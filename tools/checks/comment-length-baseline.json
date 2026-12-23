@@ -1075,7 +1075,7 @@
  "modules/cork/src/emit/integer.js": 16,
  "modules/cork/src/emit/locked.js": 1,
  "modules/cork/src/emit/memory.js": 13,
- "modules/cork/src/emit/region.js": 33,
+ "modules/cork/src/emit/region.js": 32,
  "modules/cork/src/emit/simd.js": 5,
  "modules/cork/src/emit/width.js": 2,
  "modules/cork/src/emit/x87-stack.js": 1,

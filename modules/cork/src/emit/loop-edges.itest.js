@@ -21,7 +21,7 @@
  * writes the flags first leaves an empty record, so a fault's context is not
  * promised them).
  * Beside them: loop bodies of blocks that charge the count of the block before
- * them (`planCarries` in region.js), stopped at a limit and compared with the
+ * them (`planCounts` in region.js), stopped at a limit and compared with the
  * interpreter run to the count they report; and a narrow register write
  * widened soon after (`widenedNext` in integer.js).
  */
@@ -334,7 +334,7 @@ test('loops left at the budget, a fault or their turns\' end match the interpret
 
 /**
  * A loop whose body is a run of blocks each reached by one way from the block
- * before (`planCarries`): if/else diamonds (`jcc else; then; jmp join; else:`),
+ * before (`planCounts`): if/else diamonds (`jcc else; then; jmp join; else:`),
  * a then-block alone (`jcc join; then`), a jump to the next instruction, and a
  * break out of the loop, their blocks storing through edi -- off RAM's end
  * in some programs, a fault in the middle of a block that charges the blocks
@@ -518,4 +518,111 @@ test('a narrow write widened by the next instruction matches the interpreter', a
         assert.deepEqual({ ...ran, translated: 0 }, interpreted, `seed ${seed}`);
         assert.ok(ran.translated > interpreted.stop.retired / 2, `seed ${seed} ran translated`);
     }
+});
+
+/**
+ * A loop that moves bytes through al, cl, dl and bl from block to block: loads, stores,
+ * compares and byte arithmetic, read wide or written whole in some blocks and in others not,
+ * under diamonds and breaks, some of its stores off RAM's end. What a block leaves owed to a
+ * register (`low-bytes.js`) meets every way into the next.
+ *
+ * @param {number} seed
+ * @returns {{ code: number[], chunk: number }}
+ */
+function byteMoves(seed){
+    const pick = random(seed);
+    const off = pick(4) === 0;
+    const code = [0xbd, ...le(6)]; // mov ebp, 6
+    const outer = code.length;
+    code.push(0xbe, ...le(SOURCE + pick(64))); // mov esi, source
+    code.push(0xbf, ...le(off ? END - 1 - pick(200) : DATA + 0x8000)); // mov edi, base
+    for (const reg of [0, 1, 2, 3])
+    {
+        code.push(0xb8 + reg, ...le(pick(1 << 30) * 3)); // mov r32, value
+    }
+    code.push(0x68, ...le(1 + pick(300))); // push turns
+    const head = code.length;
+    /** @type {number[]} */
+    const breaks = [];
+    const plain = ()=>{
+        /** @type {number[]} */
+        const out = [];
+        for (let n = pick(4); n > 0; n--)
+        {
+            const [r, t] = [pick(4), pick(4)];
+            out.push(...[
+                [0x8a, 0x46 | r << 3, pick(4)], //        mov r8, [esi+disp]
+                [0x8a, 0x46 | r << 3, pick(4)],
+                [0x88, 0x47 | r << 3, pick(16)], //       mov [edi+disp], r8
+                [0x88, 0xc0 | r << 3 | t], //             mov t8, r8
+                [0x00, 0xc0 | r << 3 | t], //             add t8, r8
+                [0x3c, pick(256)], //                     cmp al, imm
+                [0x84, 0xc0 | r << 3 | t], //             test t8, r8
+                [0xfe, 0xc0 | r], //                      inc r8
+                [0x0f, 0xb6, 0xc0 | t << 3 | r], //       movzx t, r8
+                [0x0f, 0xbe, 0xc0 | t << 3 | r], //       movsx t, r8
+                [0x01, 0xc0 | r << 3 | t], //             add t, r
+                [0x31, 0xc0 | t << 3 | t], //             xor t, t
+                [0xc1, 0xe0 | r, 1 + pick(8)], //         shl r, imm
+                [0xb4 | r, pick(256)], //                 mov rh, imm
+                [0x66, 0x40 | r], //                      inc r16
+                [0x0f, 0x90 + pick(16), 0xc0 | r], //     setcc r8
+                [0xd2, 0xe0 | r], //                      shl r8, cl
+                [0x89, 0x47 | r << 3, 0x20], //           mov [edi+0x20], r32
+            ][pick(18)]);
+        }
+        return out;
+    };
+    code.push(...plain());
+    for (let k = 1 + pick(4); k > 0; k--)
+    {
+        const r = pick(4);
+        code.push(0x80, 0xf8 | r, pick(256)); // cmp r8, imm
+        const cc = 0x72 + pick(6);
+        const form = pick(4);
+        const then = plain();
+        const other = plain();
+        code.push(...form === 0 ? [cc, then.length + 2, ...then, 0xeb, other.length, ...other]
+            : form === 1 ? [cc, then.length, ...then] : form === 2 ? other : []);
+        if (form === 3)
+        {
+            code.push(0x0f, cc + 0x10); // a break out of the loop
+            breaks.push(code.length);
+            code.push(0, 0, 0, 0, ...then);
+        }
+    }
+    code.push(0x46, 0x47, 0xff, 0x0c, 0x24); // inc esi; inc edi; dec dword [esp]
+    code.push(0x0f, 0x85, ...le(head - (code.length + 6))); // jnz head
+    for (const at of breaks)
+    {
+        code.splice(at, 4, ...le(code.length - (at + 4)));
+    }
+    code.push(0x83, 0xc4, 0x04); // add esp, 4
+    for (const reg of [0, 1, 2, 3])
+    {
+        code.push(0x89, 0x05 | reg << 3, ...le(DATA + reg * 4)); // mov [DATA + reg*4], r32
+    }
+    code.push(0x4d, 0x0f, 0x85, ...le(outer - (code.length + 7)), 0xf4); // dec ebp; jnz outer; hlt
+    return { code, chunk: CHUNKS[pick(CHUNKS.length)] };
+}
+
+test('low bytes moved from block to block match the interpreter', async()=>{
+    let faults = 0;
+    for (let seed = 1; seed <= 300; seed++)
+    {
+        const { code, chunk } = byteMoves(seed * 7919);
+        // Stopped by a limit, translated code stops at a way out past it: what
+        // it says it retired is what the interpreter leaves after as many, and
+        // one that ends before it stops (a halt, a fault) ends as the whole run.
+        for (const limit of [5_000_000, 1 + chunk % 997 + seed * 31])
+        {
+            const ran = await runProgram(code, { yieldChunk: chunk }, limit);
+            const counted = await runProgram(code, { translate: false },
+                ran.stop.reason === 'limit' ? ran.stop.retired : 5_000_000);
+            assert.deepEqual({ ...ran, translated: 0 }, counted,
+                `seed ${seed}, chunk ${chunk}, limit ${limit}`);
+            faults += limit === 5_000_000 && counted.stop.reason === 'fault' ? 1 : 0;
+        }
+    }
+    assert.ok(faults > 10, `${faults} programs end at a fault`);
 });
