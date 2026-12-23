@@ -40,6 +40,9 @@ engine thread's phases:
 | `idle-host` | the thread parked on a host call that answers later (a promise, `host.callGuest`) | each park costs a scheduler turn; a call made thousands of times a frame drives its guest steps in place (`host.drive`) instead of awaiting them |
 | `yield` / `idle-message-wait` | the program itself waited | look at what it waits for, not at speed |
 
+A frame rate that is well and a run that still hitches is another question: which work each long
+frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and slice by slice.
+
 The host calls under the phases name the function. Count them per frame: thousands of crossings a
 frame for one method is the defect, whatever each one costs.
 

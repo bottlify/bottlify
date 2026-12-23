@@ -2529,7 +2529,10 @@ export async function game(options){
             fakePipelineMs: options.fakePipelineMs,
             ...options.journalCalls ? { logCapacity: 100000, logCategories: {
                 'call.cpu': 'trace', 'call.gpu': 'trace', 'call.net': 'trace' } } : {},
-            ...options.journal ? { logCapacity: 1000000, logBytes: 256 * 2 ** 20,
+            // The ring lies in the bottle's memory: a share of it, or the run measured is
+            // one short of memory for its own journal.
+            ...options.journal ? { logCapacity: options.memory * 512,
+                logBytes: Math.min(256, options.memory / 32) * 2 ** 20,
                 journalLines: 1000000,
                 logCategories: options.journal } : {},
             log: Boolean(options.log),

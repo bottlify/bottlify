@@ -361,6 +361,19 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/long-frames.mjs",
+   "category": "read",
+   "question": "What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?",
+   "command": "node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)",
+   "tests": [
+    "tools/read/long-frames.test.js"
+   ],
+   "sample": "$ long-frames.mjs tools/run/reports/game-<stamp> --from 78 --to 140\n78.0 to 140.0 s since the first frame, the engine's thread\nframes of 15 ms and more: 1868 of 2484, 55393 ms in all\n      ms  a long one  an ordinary  first in\n   29171       15.62         4.50      1509  guest: translated\n    8189        4.38         1.12        56  host call: drain exports.js\n    4243        2.27         1.77       189  event loop: idle\n    2072        1.11         0.39         9  engine: the loop itself\n    1141        0.61         0.60         9  host call: swapBuffers layer-config.js\n    1087        0.58         0.09        41  translator: forming\n...\nthe longest frames: seconds since the first frame, ms, what it was in\n    115.09    162.2  guest: translated 74.4; event loop: idle 19.8; engine: the loop itself 17.4; guest: interpreted 12.5\n    101.72     91.7  translator: emitting 41.3; translator: forming 29.0; guest: translated 5.4; event loop: idle 5.1\n...\nslices of 5 ms and more: 211, 1400 ms in all\n      ms  a long one  first in\n     698        3.31       139  guest: translated\n     229        1.09        38  host call: drain exports.js\n     101        0.48        14  event loop: idle\n      61        0.29         7  host call: swapBuffers layer-config.js\n...",
+   "source": "Doom 3's demo in game/demo_mars_city1, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 1 --run-seconds 150 --cpu-profile 145 --journal kernel.slice=debug on 97b349e1c with the instrument's own change, headless Chromium 1243, a 4-core cloud VM, 2026-12-23",
+   "read": "Each sample of the thread counts under one name: a collection, a wait by who waits, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same run without it began to play six seconds sooner. Read a load apart from play by --from and --to. Here 75 % of the frames are long by the program's own code, which is speed and not a hitch; the frame at 101.72 is the translator's, forming and emitting on this thread.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/read/profile-callers.mjs",
    "category": "read",
    "question": "Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?",
