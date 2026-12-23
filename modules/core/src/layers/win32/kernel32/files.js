@@ -71,8 +71,9 @@ const ERROR_FILE_NOT_FOUND = 2;
 /** CreateSymbolicLink's flags: a link to a directory, and one an ordinary user may ask for. */
 const SYMBOLIC_LINK_FLAG_DIRECTORY = 0x1;
 const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x2;
-/** The major version from which a symbolic link exists and asks for a privilege. */
+/** The major versions from which a symbolic link asks for a privilege, and the second flag is. */
 const VISTA = 6;
+const WINDOWS_10 = 10;
 /** What CreateSymbolicLink answers a user who may not make links. */
 const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -2247,8 +2248,10 @@ export function createFileFunctions(host){
     const createSymbolicLink = bothForms(12, ([name, target, flags], text)=>{
         const directory = (flags & SYMBOLIC_LINK_FLAG_DIRECTORY) !== 0;
         const written = text.raw(target);
-        if (written === '' || (flags & ~(SYMBOLIC_LINK_FLAG_DIRECTORY
-            | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) !== 0)
+        // Before Windows 10 the second flag is none, and a program tries again without it.
+        const known = SYMBOLIC_LINK_FLAG_DIRECTORY | ((host.windows ?? 5) >= WINDOWS_10
+            ? SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE : 0);
+        if (written === '' || (flags & ~known) !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }

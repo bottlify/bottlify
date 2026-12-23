@@ -3425,7 +3425,7 @@ test('CreateSymbolicLink makes a link that stands for its target, the privilege 
     let privilege = 'missing';
     const real = /** @type {any} */ (createVolume(await filesystemModule.create(
         { pageFile: await testPageFile() }, await logHost()), null));
-    const { memory, error, fns, at } = setup({ files: real, windows: 6,
+    const { memory, error, fns, at } = setup({ files: real, windows: 10,
         linkPrivilege: ()=>privilege });
     /** @param {string} name @param {string} target @param {number} flags */
     const make = (name, target, flags)=>{
@@ -3470,6 +3470,10 @@ test('CreateSymbolicLink makes a link that stands for its target, the privilege 
         assert.equal(make(name, target, flags), 0, name);
         assert.equal(error.code, code, name);
     }
+    const seven = setup({ files: real, windows: 6, linkPrivilege: ()=>'held' });
+    assert.equal(seven.fns.CreateSymbolicLinkA.handler([seven.at(NAME, 'C:\\T\\x'),
+        seven.at(NAME2, 'target'), 2]), 0);
+    assert.equal(seven.error.code, 87, 'the unprivileged flag is Windows 10\'s');
 });
 
 test('a directory handle sets, reads and deletes a mount point through DeviceIoControl', ()=>{
