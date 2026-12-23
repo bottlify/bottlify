@@ -187,6 +187,10 @@ export function describeStoreModules(figures){
         + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
 }
 
+/** The longest call of the disk within a hold. @param {any} call @returns {string} */
+const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
+    call.bytes} bytes)` : '');
+
 /**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
@@ -211,8 +215,12 @@ export function describeRunCache(figures){
         + ` room asked ${figures.roomAsked ?? 'not measured'},`
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
-            : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}`)
-                .join(', ') + ' ms'}`
+            : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
+                holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
+        + (figures.openFlushes === undefined ? '' : `, at its open ${figures.openFlushes} flushes`
+            + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
+            + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
+            + ` their sums, ${figures.sumsWrong} of them wrong`)
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`
