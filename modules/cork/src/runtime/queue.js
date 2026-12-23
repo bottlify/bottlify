@@ -292,6 +292,7 @@ export function createQueue(state){
         buckets,
         HOT_BUCKET,
         heatOf,
+        barrenWhy,
         bucketOf,
         unqueue,
         enqueue,

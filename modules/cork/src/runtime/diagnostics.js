@@ -286,6 +286,21 @@ export function createDiagnostics(state){
      * @type {{ at: number, ms: number, what: string }[]}
      */
     const stalls = [];
+    /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
+     * @param {number} address */
+    const standingOf = address=>{
+        const keys = Array.from({ length: 8 }, (_, top)=>keyOf(address, top));
+        const heat = Math.max(...keys.map(key=>(rt.queue.has(key) ? rt.heatOf.get(key) ?? 0 : -1)));
+        const barren = keys.find(key=>rt.barrenWhy.has(key));
+        return heat >= 0 ? `queued at heat ${heat}`
+            : keys.some(key=>rt.inFlight.has(key)) ? 'with a translator'
+                : barren !== undefined ? `barren: ${rt.barrenWhy.get(barren)}`
+                    : rt.closedIn.has(address) ? 'closed in a loop'
+                        : keys.some((_, top)=>rt.entries.entryOf(address, top) >= 0)
+                            ? 'has an entry of another\'s'
+                            : rt.entries.isBlocked(address) ? 'a region\'s block with no entry'
+                                : 'turned away, not asked for since';
+    };
     /** @param {string} what @param {number} since @param {number} [floorMs] */
     const noteStall = (what, since, floorMs = 5)=>{
         if (import.meta.BOTTLIFY_DIAGNOSTICS === false || settings.timings !== true)
@@ -738,7 +753,7 @@ export function createDiagnostics(state){
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
             // How long hot code waited for its translation, by the milliseconds.
-            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures() } : {},
+            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
             // Stored modules a translator read, cut and compiled (`makeStored`).
