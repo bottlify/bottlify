@@ -27,6 +27,9 @@ const WRITE = 0x40000000;
 const PAGE_READONLY = 2;
 const PAGE_READWRITE = 4;
 const PAGE_WRITECOPY = 8;
+const PAGE_EXECUTE_READ = 0x20;
+const PAGE_EXECUTE_READWRITE = 0x40;
+const MAXIMUM_ALLOWED = 0x02000000;
 const MAP_COPY = 1;
 const MAP_WRITE = 2;
 const MAP_READ = 4;
@@ -143,6 +146,24 @@ const CASES = [
                 with: [{ to: 'v:n' }, 5, 0, 0, PAGE_READONLY, 0x8000000, { of: `f${i}` }] },
             { note: 'status' }, close(`f${i}`)]),
         sees: [5, 5, 5, 0xc0000022, 5, 5, 5, 0xc0000022, 0, 0, 5, 0] },
+    // Everything the file allows: a read-only one is opened, for all but its data's writing.
+    ...[0x80, 1].map((attributes, i)=>({
+        name: 'a file opened with MAXIMUM_ALLOWED is '
+            + ['read, written and mapped', 'read-only'][i], size: MIB, steps: [
+            { call: 'SetFileAttributesA', with: [{ text: 'C:\\data.bin' }, attributes] },
+            open('f', 'data.bin', MAXIMUM_ALLOWED), ...readWord('f', 0x20000),
+            { call: 'WriteFile', into: 'ok', with: [{ of: 'f' }, { to: 'v:word' }, 4,
+                { to: 'done' }, 0] }, { note: 'ok' },
+            ...[PAGE_READONLY, PAGE_WRITECOPY, PAGE_READWRITE, PAGE_EXECUTE_READ,
+                PAGE_EXECUTE_READWRITE].flatMap(page=>[
+                section('s', 'f', page), ...error(), close('s')])],
+        sees: [wordAt(0x20000), ...[[1, 0, 0, 0, 0, 0], [0, 0, 0, 5, 0, 5]][i]] })),
+    { name: 'a file opened by _lopen is mapped as it was opened', size: MIB,
+        steps: [0, 1, 2].flatMap(how=>[
+            { call: '_lopen', with: [{ text: 'C:\\data.bin' }, how], into: 'f' },
+            ...[PAGE_READONLY, PAGE_READWRITE].flatMap(page=>[
+                section('s', 'f', page), ...error(), close('s')]), close('f')]),
+        sees: [0, 5, 5, 5, 0, 0] },
     { name: 'a mapped file is neither cut short nor deleted', size: MIB,
         steps: [open('f', 'data.bin', READ | WRITE), section('s', 'f', PAGE_READWRITE),
             map('v', 's'),

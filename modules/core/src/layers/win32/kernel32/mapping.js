@@ -742,10 +742,8 @@ export function createMappingFunctions(host){
         }
         const rights = host.handleAccess?.(handle) ?? GENERIC_ALL;
         const granted = (/** @type {number} */ those)=>(rights & (those | GENERIC_ALL)) !== 0;
-        const writes = FILE_WRITING_PAGES.includes(page);
-        return !opened.directory && opened.read !== false && !(writes && opened.write === false)
-            && granted(FILE_READ_DATA | GENERIC_READ)
-            && (!writes || granted(FILE_WRITE_DATA | GENERIC_WRITE))
+        return !opened.directory && granted(FILE_READ_DATA | GENERIC_READ)
+            && (!FILE_WRITING_PAGES.includes(page) || granted(FILE_WRITE_DATA | GENERIC_WRITE))
             && (!EXECUTABLE_PAGES.includes(page) || granted(FILE_EXECUTE | GENERIC_EXECUTE));
     };
 

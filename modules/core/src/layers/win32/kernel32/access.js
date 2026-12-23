@@ -50,6 +50,8 @@ export const THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_PRIVILEGE_NOT_HELD = 1314;
 
+/** FILE_WRITE_DATA and FILE_APPEND_DATA. */
+const FILE_DATA_WRITING = 0x0006;
 /** A file object's rights: a file's, a directory's, a pipe end's. */
 const FILE_RIGHTS = { own: 0x01ff, read: READ_CONTROL | SYNCHRONIZE | 0x0089,
     write: READ_CONTROL | SYNCHRONIZE | 0x0116, execute: READ_CONTROL | SYNCHRONIZE | 0x00a0,
@@ -131,6 +133,28 @@ export function mappedAccess(kind, desired){
     }
     return (granted >>> 0) === all ? null : granted >>> 0;
 }
+
+/**
+ * The rights MAXIMUM_ALLOWED stands for in an open of a file: every one, of a file that may
+ * not be written all but its data's writing. Any other access as it is.
+ *
+ * @param {number} desired @param {() => boolean} readOnly
+ */
+export function fileRights(desired, readOnly){
+    const asked = wholeAddress(desired);
+    return (asked & MAXIMUM_ALLOWED) === 0 ? asked
+        : ((asked & ~MAXIMUM_ALLOWED) | (readOnly()
+            ? (STANDARD_RIGHTS_ALL | FILE_RIGHTS.own) & ~FILE_DATA_WRITING : GENERIC_ALL)) >>> 0;
+}
+
+/**
+ * The rights of a file opened for reading, writing or both and no more is said, as _lopen
+ * and a C runtime's open ask CreateFile for them.
+ *
+ * @param {{ read: boolean, write: boolean }} opened
+ */
+export const openedRights = ({ read, write })=>mappedAccess('file',
+    (read ? GENERIC_READ : 0) | (write ? GENERIC_WRITE : 0) | FILE_IMPLIED);
 
 /**
  * What an open asking for `desired` is granted: null for every right, the

@@ -240,6 +240,17 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     assert.equal(errors.at(-1), 87);
 });
 
+test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is refused', ()=>{
+    // A handle opened for FILE_EXECUTE alone, as a loader may open a library.
+    const { fns, file, fileHandle } = setup({}, { handleAccess: ()=>0x1000a0 });
+    file.data = imageAt(0x79720000);
+    const create = (/** @type {number} */ page)=>Number(
+        fns.CreateFileMappingW.natives.NtCreateSection.handler(
+            [0x300, 0xf001f, 0, 0, page, SEC_IMAGE, fileHandle])) >>> 0;
+    assert.equal(create(0x10), 0xc0000045, 'STATUS_INVALID_PAGE_PROTECTION');
+    assert.equal(create(0x20), 0xc0000022, 'to be read as well');
+});
+
 // Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
 // every byte lies within the section. What a refusal answers is Wine's tests' to say:
 // ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte
