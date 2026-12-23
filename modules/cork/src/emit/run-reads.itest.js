@@ -142,6 +142,67 @@ test('flat reads around a run\'s ends, translated and interpreted, end the same'
     assert.ok(left > 100, `${left} programs met an end of the run`);
 });
 
+/**
+ * A loop of several blocks over a pointer, a turn's reads off it in more than one block, so a
+ * look at the run's ends in one serves the next, and a way between them that moves the pointer
+ * and so needs a look of its own (an entry test), by more than the look's margin at the end.
+ *
+ * @param {() => number} next
+ */
+function loopOf(next){
+    const pick = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+    const near = ()=>pick([0, 1, 2, 3]);
+    const load = ()=>[0x8a, ...at(pick([0, 1, 2]), EBX, near())];     // mov r8, [ebx+disp]
+    const jump = (/** @type {number[]} */ over)=>[pick([0x74, 0x75, 0x72, 0x73]), over.length,
+        ...over];
+    const compare = ()=>[0x80, pick([0xf8, 0xf9, 0xfa]), pick([0x5e, 0x80, 0])]; // cmp r8, imm8
+    const add = ()=>[0x0f, 0xb6, 0xc0 | pick([0, 1, 2]), 0x01, 0xc6]; // movzx eax, r8; add esi, eax
+    const step = pick([1, 0x20, 0x40]);
+    const past = [...add(), ...next() < 0.5 ? load() : []];
+    // add ebx, step; jmp past
+    const moved = [0x83, 0xc3, step, ...next() < 0.7 ? [0xeb, past.length] : []];
+    const body = [...load(), ...compare(), ...jump([...load(), ...compare(), ...jump(moved)]),
+        ...past, ...load(), 0x43];
+    const count = [0x4f, 0x75];                                       // dec edi; jnz head
+    return [...body, ...count, -(body.length + count.length + 1) & 0xff, 0xf4];
+}
+
+test('a loop whose reads share a look across its blocks ends as interpreted, two turns a wasm'
+    + ' turn', ()=>{
+    const next = random(0x7a11);
+    let ran = 0;
+    let left = 0;
+    for (let trial = 0; trial < 1200; trial++)
+    {
+        const code = loopOf(next);
+        const place = trial % 4 === 0 ? MIDDLE : RAM - 2 - Math.floor(next() * 200);
+        const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === EBX ? place
+            : i === EDI ? 1 + Math.floor(next() * 40) : Math.floor(next() * 2 ** 31)));
+        const alone = machineOf(code, registers);
+        const expected = finish(alone);
+        const m = machineOf(code, registers);
+        const exit = m.translate(CODE).run(CODE);
+        const end = exit.kind === Exit.HALT ? 'halt' : finish(m);
+        const what = `trial ${trial}: ${Buffer.from(code).toString('hex')}`;
+        assert.equal(end, expected, what);
+        assert.deepEqual(seen(m), seen(alone), what);
+        ran += Number(exit.kind === Exit.HALT);
+        left += Number(expected !== 'halt');
+    }
+    assert.ok(ran > 100, `${ran} loops ran to their end translated`);
+    assert.ok(left > 200, `${left} loops ran off the run`);
+
+    // cmp byte [ebx], 5Eh; jne; mov al, [ebx+1]; ... mov al, [ebx+1]; inc ebx; test al, al; jne
+    const scan = [0x8a, 0x0b, 0x80, 0xf9, 0x5e, 0x75, 0x03, 0x8a, 0x43, 0x01, 0x01, 0xce,
+        0x8a, 0x43, 0x01, 0x43, 0x84, 0xc0, 0x75, 0xec, 0xf4];
+    let heads = 0;
+    regionModule({ code: scan, at: CODE, looseStacks: true, ramSize: RAM,
+        run: { at: RUN_AT, bytes: RAM }, expansion: ({ eip })=>{
+            heads += Number(eip === CODE);
+        } });
+    assert.equal(heads, 2, 'the loop\'s head is emitted once a turn of the two');
+});
+
 test('reads off one register look at the run\'s ends once, reads off esp never', ()=>{
     /** Times the code takes the null range off an address: `i32.const 65536; i32.sub`.
      * @param {number[]} code */
