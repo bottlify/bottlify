@@ -69,6 +69,7 @@ import {
     paletteEntryToPixel,
     readBitmapInfoHeader,
     readPoints,
+    isDashed,
 } from './structs.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
@@ -805,9 +806,12 @@ export function createDrawingFunctions(
                 pathMoved(path);
                 return previous;
             },
-            lineTo: (hdc, x, y)=>{
-                pathLineTo(path, device(dc.position), device(at(x, y)));
-                dc.position = at(x, y);
+            strokeTo: (hdc, points)=>{
+                for (const { x, y } of points)
+                {
+                    pathLineTo(path, device(dc.position), device(at(x, y)));
+                    dc.position = at(x, y);
+                }
                 return true;
             },
             bezierTo: (hdc, first, second, end)=>{
@@ -1034,10 +1038,8 @@ export function createDrawingFunctions(
                 dc.position = { x: x | 0, y: y | 0 };
                 return previous;
             },
-            lineTo: (hdc, x, y)=>through(()=>{
-                const at = point(x, y);
-                return interfaces.lineTo(hdc, at.x, at.y);
-            }),
+            strokeTo: (hdc, points)=>through(()=>interfaces.strokeTo(hdc,
+                points.map((/** @type {{ x: number, y: number }} */ at)=>point(at.x, at.y)))),
             textOutA: (hdc, x, y, text)=>through(()=>{
                 const at = point(x, y);
                 return interfaces.textOutA(hdc, at.x, at.y, text);
@@ -1497,7 +1499,7 @@ export function createDrawingFunctions(
     const arcIntoPath = (interfaces, handle, arc, joined)=>{
         if (joined)
         {
-            interfaces.lineTo(handle >>> 0, arc.start.x, arc.start.y);
+            interfaces.strokeTo(handle >>> 0, [arc.start]);
         }
         else
         {
@@ -1539,7 +1541,7 @@ export function createDrawingFunctions(
             arcIntoPath(interfaces, handle, directedArcCurves(dc, box), false);
             if (pie)
             {
-                interfaces.lineTo(handle >>> 0, centre.x, centre.y);
+                interfaces.strokeTo(handle >>> 0, [centre]);
             }
             pathClose(dc.path);
             interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -1549,34 +1551,59 @@ export function createDrawingFunctions(
         return interfaces.polygon(handle >>> 0, pie ? [centre, ...points] : points) ? 1 : 0;
     };
 
+    /** @typedef {{ x: number, y: number }} Place */
     /**
-     * Lines from the current position through each point, which leaves the
-     * position at the last of them: how the -To calls draw.
+     * One stroke from the current position, which it leaves at its end: lines, and cubic
+     * curves that a path keeps as curves and a drawing makes of lines. The lines of a stroke
+     * reach the device together, so that a dashed pen's dashes run on from one to the next.
      *
-     * @param {any} interfaces @param {number} handle @param {{ x: number, y: number }[]} points
+     * @param {any} interfaces @param {number} handle @param {Place} from  The current position.
      */
-    const lineThrough = (interfaces, handle, points)=>{
-        for (const point of points)
-        {
-            interfaces.lineTo(handle >>> 0, point.x, point.y);
-        }
+    const stroke = (interfaces, handle, from)=>{
+        /** @type {Place[]} */
+        let run = [];
+        const end = ()=>{
+            if (run.length > 0)
+            {
+                interfaces.strokeTo(handle >>> 0, run);
+                run = [];
+            }
+        };
+        return {
+            /** @param {Place} point */
+            line(point){
+                run.push(point);
+                from = point;
+            },
+            /** @param {Place} first @param {Place} second @param {Place} last */
+            curve(first, second, last){
+                if (interfaces.bezierTo)
+                {
+                    end();
+                    interfaces.bezierTo(handle >>> 0, first, second, last);
+                }
+                else
+                {
+                    run.push(...bezierPoints(from, first, second, last).slice(1));
+                }
+                from = last;
+            },
+            end,
+        };
     };
 
     /**
-     * A cubic curve from the current position, which is `from`: kept as a
-     * curve by a path, drawn as the lines it is made of otherwise.
+     * Cubic curves from the current position, three points each.
      *
-     * @param {any} interfaces @param {number} handle @param {{ x: number, y: number }} from
-     * @param {{ x: number, y: number }} first @param {{ x: number, y: number }} second
-     * @param {{ x: number, y: number }} end
+     * @param {any} interfaces @param {number} handle @param {Place} from @param {Place[]} through
      */
-    const curveTo = (interfaces, handle, from, first, second, end)=>{
-        if (interfaces.bezierTo)
+    const curvesThrough = (interfaces, handle, from, through)=>{
+        const drawn = stroke(interfaces, handle, from);
+        for (let at = 0; at + 2 < through.length; at += 3)
         {
-            interfaces.bezierTo(handle >>> 0, first, second, end);
-            return;
+            drawn.curve(through[at], through[at + 1], through[at + 2]);
         }
-        lineThrough(interfaces, handle, bezierPoints(from, first, second, end).slice(1));
+        drawn.end();
     };
 
     /**
@@ -1630,7 +1657,7 @@ export function createDrawingFunctions(
             for (const { points, closed } of figures)
             {
                 interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                lineThrough(interfaces, handle, closed ? [...points.slice(1), points[0]]
+                interfaces.strokeTo(handle >>> 0, closed ? [...points.slice(1), points[0]]
                     : points.slice(1));
             }
             dc.position = back;
@@ -2094,7 +2121,8 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const interfaces = bound(handle);
-                return interfaces ? (interfaces.lineTo(handle >>> 0, x | 0, y | 0), 1) : 0;
+                return interfaces ? (interfaces.strokeTo(handle >>> 0,
+                    [{ x: x | 0, y: y | 0 }]), 1) : 0;
             },
         },
 
@@ -2204,10 +2232,7 @@ export function createDrawingFunctions(
                 }
                 const points = directedArc(dcOf(handle), box);
                 const back = interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                for (const point of points.slice(1))
-                {
-                    interfaces.lineTo(handle >>> 0, point.x, point.y);
-                }
+                interfaces.strokeTo(handle >>> 0, points.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -2256,10 +2281,7 @@ export function createDrawingFunctions(
                 }
                 const through = pointsAt(wholeAddress(points), count | 0);
                 const back = interfaces.moveToEx(handle >>> 0, through[0].x, through[0].y);
-                for (const point of through.slice(1))
-                {
-                    interfaces.lineTo(handle >>> 0, point.x, point.y);
-                }
+                interfaces.strokeTo(handle >>> 0, through.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -2278,7 +2300,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                lineThrough(interfaces, handle, pointsAt(wholeAddress(points), count >>> 0));
+                interfaces.strokeTo(handle >>> 0, pointsAt(wholeAddress(points), count >>> 0));
                 return 1;
             },
         },
@@ -2303,7 +2325,7 @@ export function createDrawingFunctions(
                     arcIntoPath(interfaces, handle, directedArcCurves(dcOf(handle), box), true);
                     return 1;
                 }
-                lineThrough(interfaces, handle, directedArc(dcOf(handle), box));
+                interfaces.strokeTo(handle >>> 0, directedArc(dcOf(handle), box));
                 return 1;
             },
         },
@@ -2325,14 +2347,8 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const through = pointsAt(wholeAddress(points), count >>> 0);
-                let from = { ...dc.position };
-                for (let at = 0; at < through.length; at += 3)
-                {
-                    curveTo(interfaces, handle, from, through[at], through[at + 1],
-                        through[at + 2]);
-                    from = through[at + 2];
-                }
+                curvesThrough(interfaces, handle, { ...dc.position },
+                    pointsAt(wholeAddress(points), count >>> 0));
                 return 1;
             },
         },
@@ -2372,28 +2388,33 @@ export function createDrawingFunctions(
                 const began = { ...dc.position };
                 const path = dc.path?.open ? dc.path : null;
                 const restart = path?.pending ? path.restart : null;
-                let current = began;
                 let figure = began;
+                let drawn = stroke(interfaces, handle, began);
+                /** @param {Place} to */
+                const moved = to=>{
+                    drawn.end();
+                    interfaces.moveToEx(handle >>> 0, to.x, to.y);
+                    drawn = stroke(interfaces, handle, to);
+                };
                 for (let at = 0; at < total; at++)
                 {
                     const point = through[at];
                     const type = guest.u8(types + at);
                     if (type === PT_MOVETO)
                     {
-                        interfaces.moveToEx(handle >>> 0, point.x, point.y);
-                        current = figure = point;
+                        moved(point);
+                        figure = point;
                         continue;
                     }
                     if ((type & ~PT_CLOSEFIGURE) === PT_LINETO)
                     {
-                        interfaces.lineTo(handle >>> 0, point.x, point.y);
+                        drawn.line(point);
                     }
                     else if (type === PT_BEZIERTO && at + 2 < total
                         && guest.u8(types + at + 1) === PT_BEZIERTO
                         && (guest.u8(types + at + 2) & ~PT_CLOSEFIGURE) === PT_BEZIERTO)
                     {
-                        curveTo(interfaces, handle, current, point, through[at + 1],
-                            through[at + 2]);
+                        drawn.curve(point, through[at + 1], through[at + 2]);
                         at += 2;
                     }
                     else
@@ -2401,27 +2422,28 @@ export function createDrawingFunctions(
                         // Back to where the call began, and a path's next
                         // figure from there - or from where a closed figure
                         // began, if one was what the call started after.
-                        interfaces.moveToEx(handle >>> 0, began.x, began.y);
+                        moved(began);
                         if (path && restart)
                         {
                             path.restart = restart;
                         }
                         return 0;
                     }
-                    current = through[at];
                     if ((guest.u8(types + at) & PT_CLOSEFIGURE) !== 0)
                     {
                         if (path)
                         {
+                            drawn.end();
                             pathClose(path);
                         }
                         else
                         {
-                            interfaces.lineTo(handle >>> 0, figure.x, figure.y);
-                            interfaces.moveToEx(handle >>> 0, current.x, current.y);
+                            drawn.line(figure);
+                            moved(through[at]);
                         }
                     }
                 }
+                drawn.end();
                 return 1;
             },
         },
@@ -2484,7 +2506,7 @@ export function createDrawingFunctions(
                 for (const run of runs)
                 {
                     interfaces.moveToEx(handle >>> 0, run[0].x, run[0].y);
-                    lineThrough(interfaces, handle, run.slice(1));
+                    interfaces.strokeTo(handle >>> 0, run.slice(1));
                 }
                 interfaces.moveToEx(handle >>> 0, back.x, back.y);
                 return 1;
@@ -2511,11 +2533,7 @@ export function createDrawingFunctions(
                 }
                 const through = pointsAt(wholeAddress(points), total);
                 const back = interfaces.moveToEx(handle >>> 0, through[0].x, through[0].y);
-                for (let at = 1; at + 2 < through.length; at += 3)
-                {
-                    curveTo(interfaces, handle, through[at - 1], through[at], through[at + 1],
-                        through[at + 2]);
-                }
+                curvesThrough(interfaces, handle, through[0], through.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -2559,7 +2577,7 @@ export function createDrawingFunctions(
                 // them for each turn a sweep asks for.
                 const steps = Math.min(Math.max(1, Math.ceil(Math.abs(turn) * r / 2)),
                     Math.ceil(Math.abs(turn) / (2 * Math.PI) + 1) * 4096);
-                lineThrough(interfaces, handle, Array.from({ length: steps + 1 }, (_, index)=>{
+                interfaces.strokeTo(handle >>> 0, Array.from({ length: steps + 1 }, (_, index)=>{
                     const angle = from + turn * index / steps;
                     return { x: Math.round((x | 0) + r * Math.cos(angle)),
                         y: Math.round((y | 0) - r * Math.sin(angle)) };
@@ -2916,6 +2934,11 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom])=>{
                 const interfaces = bound(handle);
+                const pen = objects.get(dcOf(handle)?.pen ?? 0)?.attributes;
+                if (interfaces && pen && (pen.width | 0) <= 1 && isDashed(pen.style))
+                {
+                    host.divergence?.('Ellipse', 'a dashed pen outlines an ellipse whole');
+                }
                 return interfaces && interfaces.ellipse(handle >>> 0,
                     left | 0, top | 0, right | 0, bottom | 0) ? 1 : 0;
             },

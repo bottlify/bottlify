@@ -470,3 +470,10 @@ export function readPoints(guest, address, count){
     }, points);
     return points;
 }
+
+/**
+ * Whether a pen's style is one of the dashed ones it is named by, PS_DASH to PS_DASHDOTDOT.
+ *
+ * @param {number} style
+ */
+export const isDashed = style=>style >= 1 && style <= 4;
