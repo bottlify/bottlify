@@ -370,6 +370,8 @@ export async function openRunCache(opened = {}){
      * @type {Set<ReturnType<typeof serveChannel>>}
      */
     const served = new Set();
+    /** What serving them costs this thread, for the figures. */
+    const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
         for (const one of served)
@@ -462,7 +464,7 @@ export async function openRunCache(opened = {}){
             // One channel is one owner's, given no names past its own.
             own: ()=>null,
             release: (owned, held)=>(owned === prefix ? release(held) : null),
-        } }));
+        } }), asked);
         served.add(one);
         // A channel whose owner closed it is not held to the run's end.
         one.ended.finally(()=>{
@@ -533,8 +535,8 @@ export async function openRunCache(opened = {}){
         return { ...figures, budget: figures.account.kinds.cache.ceiling,
             placedBytesPeak: most.placedBytes, roundingBytesPeak: most.roundingBytes,
             spacesPeak: most.spaces, spacesPeakAt: most.weighedAt, owners, ownerTails: { ...tails },
-            // Owners' channels open.
-            served: served.size, diskLost, storeLost,
+            // Owners' channels open, and what serving them took.
+            served: served.size, asked: structuredClone(asked), diskLost, storeLost,
             persistent, saves: { ...saves } };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
@@ -790,6 +792,29 @@ export async function openRunCache(opened = {}){
 
 /** @typedef {Awaited<ReturnType<typeof openRunCache>>} RunCache */
 
+/** What a worker asks the keeper, by the first word of its request (Cellar's `remote.js`). */
+const ASKS = ['', 'reserve', 'raise', 'drop', 'own', 'release', 'room', 'evict', 'restore', 'cool',
+    'dropUnder', 'claim'];
+
+/** @typedef {{ count: number, ms: number, msPeak: number }} Timed */
+/** @returns {Timed} */
+const timed = ()=>({ count: 0, ms: 0, msPeak: 0 });
+/** @param {Timed} one @param {number} since */
+const took = (one, since)=>{
+    const ms = performance.now() - since;
+    one.count++;
+    one.ms += ms;
+    one.msPeak = Math.max(one.msPeak, ms);
+};
+
+/**
+ * What serving the workers costs this thread: each kind of request, its answers' number, sum
+ * and longest; and the looks for a next request after an answer: those that found none
+ * (`lingered`), and how many found one (`paid`).
+ */
+const createAsked = ()=>({ byKind: /** @type {Record<string, Timed>} */ ({}),
+    lingered: { ...timed(), paid: 0 } });
+
 /**
  * Serves a worker's channel to the keeper on this thread: on its event loop,
  * as Cellar's `serveKeeperChannel` does, and in place, every request waiting
@@ -799,9 +824,10 @@ export async function openRunCache(opened = {}){
  *
  * @param {ReturnType<typeof openServer>} server
  * @param {Parameters<typeof keeperWords>[0]} answer
+ * @param {ReturnType<typeof createAsked>} asked  counted into
  * @returns {{ close: () => void, ended: Promise<void>, now: () => void }}
  */
-function serveChannel(server, answer){
+function serveChannel(server, answer, asked){
     const canBlock = mayWait();
     const words = keeperWords(answer);
     /** Where the answer is written: room as Cellar's own serving has. */
@@ -830,7 +856,10 @@ function serveChannel(server, answer){
                 new Uint8Array(lying.buffer).set(request);
             }
         }
+        const since = performance.now();
+        const kind = ASKS[lying[0]] ?? 'unknown';
         const length = /** @type {number} */ (words(lying, out, request.byteLength));
+        took(asked.byKind[kind] ??= timed(), since);
         return answers[length] ??= new Uint8Array(out.buffer, 0, length);
     };
     const ended = (async()=>{
@@ -843,9 +872,18 @@ function serveChannel(server, answer){
                 // for on the event loop.
                 if (await server.serveAsync(handle) > 0 && canBlock)
                 {
-                    while (server.serve(handle, { timeoutMs: SPIN_MS }) > 0)
+                    for (let more = 1; more > 0;)
                     {
-                        // Answering.
+                        const since = performance.now();
+                        more = server.serve(handle, { timeoutMs: SPIN_MS });
+                        if (more > 0)
+                        {
+                            asked.lingered.paid++;
+                        }
+                        else
+                        {
+                            took(asked.lingered, since);
+                        }
                     }
                 }
             }
