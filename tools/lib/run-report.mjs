@@ -207,11 +207,18 @@ export function describeRunCache(figures){
         + ` (${mib(figures.coldBytes)} MiB), written ${figures.written}`
         + ` (${mib(figures.writtenBytes)} MiB), cooled ${figures.cooled ?? 0},`
         + ` raised ${figures.raised ?? 0}, gone ${figures.gone},`
-        + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0}`
+        + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0},`
+        + ` room asked ${figures.roomAsked ?? 'not measured'},`
+        + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'}`
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`
-                + ` ${mib(figures.roundingBytesPeak)} MiB${describeSpaces(figures.spacesPeak)}`);
+                + ` ${mib(figures.roundingBytesPeak)} MiB`
+                // Weighed short of the peak: said at what, as their blocks do not add up to it.
+                + (figures.spacesPeakAt === undefined
+                    || figures.spacesPeakAt === figures.placedBytesPeak ? ''
+                    : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
+                + describeSpaces(figures.spacesPeak));
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */

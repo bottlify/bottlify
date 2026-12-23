@@ -46,6 +46,28 @@ export const Said = Object.freeze({ HALTED: 1, STOPPED: 2, CLAIMED: 4, FAULTED: 
 export const LINK_BYTES = 64 * 1024;
 
 /**
+ * The page file's names of a space's frames begin with this: `space`, the page of the run's
+ * memory its frames' state lies at.
+ *
+ * @param {number} space
+ */
+export const framesPrefix = space=>`frames/${space}/`;
+
+/**
+ * An executor's calls of its frames' page file, which is the process's, as numbers of a fixed
+ * schema (Cellar's `methods`): the space, the frame, its generation, and its page's place
+ * and length. A name for each would be garbage on both sides at every fault.
+ */
+export const FRAME_CALLS = Object.freeze({ frames: {
+    evict: { args: /** @type {('f64' | 'u32')[]} */ (['u32', 'u32', 'u32', 'f64', 'u32']),
+        answer: /** @type {'u32'} */ ('u32') },
+    restore: { args: /** @type {('f64' | 'u32')[]} */ (['u32', 'u32', 'u32', 'f64', 'u32']),
+        answer: /** @type {'u32'} */ ('u32') },
+    drop: { args: /** @type {('f64' | 'u32')[]} */ (['u32', 'u32', 'u32']),
+        answer: /** @type {'void'} */ ('void') },
+} });
+
+/**
  * How long a side looks at its doorbell before it sleeps on it, in ms: the
  * other side mostly answers within microseconds, and a sleeping thread's wake
  * costs tens of them on a loaded machine - two a slice, two a host call.

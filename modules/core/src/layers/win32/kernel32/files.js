@@ -602,8 +602,12 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           read, the bytes handed to `put` with where in the range they go, valid
  *           only inside it: what a caller copies on (into guest memory) is read
  *           where it lies. The count the range had, or a promise of it.
- * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
- * @property {(node: any, offset: number, bytes: Uint8Array)
+ * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean) => number} write
+ *           `lent`: refused as a full disk, the caller lets go of the bytes and asks again.
+ * @property {(node: any) => boolean} [makeRoom]  Room made after a write refused as a full
+ *           disk, no guest memory borrowed: whether to ask again.
+ * @property {(node: any) => void} [sayFull]  Such a write refused for good.
+ * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean)
  *     => number | Promise<number>} [writeOrFetch]
  *           write, or a promise when the file must be copied up from blocks
  *           not resident yet -- see WriteFile.
@@ -989,8 +993,12 @@ export function withSystemLibraries(real, libraries, where = {}){
         },
         /** A stand-in has no section of its own: a mapping holds it. @param {any} node @param {any} kind */
         section: (node, kind)=>(opened.has(node) ? null : real.section?.(node, kind) ?? null),
-        /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
-        write: (node, offset, bytes)=>(opened.has(node) ? 0 : real.write(node, offset, bytes)),
+        /**
+         * @param {any} node @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [lent]
+         */
+        write: (node, offset, bytes, lent)=>(opened.has(node) ? 0
+            : real.write(node, offset, bytes, lent)),
         /** @param {any} node @param {number} size */
         truncate: (node, size)=>{
             if (!opened.has(node))
@@ -1124,7 +1132,8 @@ export function createFileFunctions(host){
     const store = (node, at, bytes, parks = true)=>{
         try
         {
-            return ((parks && files.writeOrFetch) || files.write).call(files, node, at, bytes);
+            return ((parks && files.writeOrFetch) || files.write)
+                .call(files, node, at, bytes, true);
         }
         catch (e){
             if (diskFull(e))
@@ -1153,6 +1162,8 @@ export function createFileFunctions(host){
         }
         let done = 0;
         let piece = 0;
+        /** Whether room was made for the piece at `done` already: once each. */
+        let asked = false;
         /**
          * A parked write consumes the current range before returning. Resume
          * at the next byte once it settles, borrowing fresh ranges then.
@@ -1182,8 +1193,17 @@ export function createFileFunctions(host){
                     /** @type {ReturnType<typeof store>} */ (0));
                 if (stored === DISK_FULL)
                 {
-                    return DISK_FULL;
+                    // Room is made with the program's bytes let go of: made while they are
+                    // borrowed, their own frame can be given away under the write.
+                    asked = !asked && files.makeRoom?.(node) === true;
+                    if (!asked)
+                    {
+                        files.sayFull?.(node);
+                        return DISK_FULL;
+                    }
+                    continue;
                 }
+                asked = false;
                 if (typeof stored !== 'number')
                 {
                     return /** @type {Promise<number>} */ (stored).then(wrote=>{
@@ -2554,11 +2574,27 @@ export function createFileFunctions(host){
             return copyFrom(from, parked);
         };
         /**
-         * @param {number} from @param {boolean} parked
+         * The chunk at `at` refused as a full disk, what it was read from let go of: copied
+         * again once, where room was made.
+         *
+         * @param {number} at @param {boolean} parked @param {boolean} asked
          * @returns {number | Promise<number>}
          */
-        const copyFrom = (from, parked)=>{
-            for (let at = from; at < entry.size; at += COPY_CHUNK)
+        const refused = (at, parked, asked)=>{
+            if (!asked && files.makeRoom?.(output) === true)
+            {
+                return copyFrom(at, parked, true);
+            }
+            files.sayFull?.(output);
+            return abort(true, parked, ERROR_DISK_FULL);
+        };
+        /**
+         * @param {number} from @param {boolean} parked
+         * @param {boolean} [asked]  room was made for the chunk at `from` already
+         * @returns {number | Promise<number>}
+         */
+        const copyFrom = (from, parked, asked = false)=>{
+            for (let at = from; at < entry.size; at += COPY_CHUNK, asked = false)
             {
                 const end = Math.min(at + COPY_CHUNK, entry.size);
                 // Each piece the source hands is written where it lies, with no
@@ -2573,7 +2609,7 @@ export function createFileFunctions(host){
                     return /** @type {Promise<number>} */ (reading).then(()=>{
                         if (full)
                         {
-                            return abort(true, true, ERROR_DISK_FULL);
+                            return refused(at, true, asked);
                         }
                         return after(told(end, CALLBACK_CHUNK_FINISHED), at + COPY_CHUNK, true);
                     }, ()=>{
@@ -2584,7 +2620,7 @@ export function createFileFunctions(host){
                 }
                 if (full)
                 {
-                    return abort(true, parked, ERROR_DISK_FULL);
+                    return refused(at, parked, asked);
                 }
                 const said = told(end, CALLBACK_CHUNK_FINISHED);
                 if (said !== null)

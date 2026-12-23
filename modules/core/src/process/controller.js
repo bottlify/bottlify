@@ -1244,7 +1244,8 @@ export function processController(deps){
                 }
                 try
                 {
-                    filesystem.write(handle, bytes);
+                    // Between two turns of the program: none of its memory is lent.
+                    filesystem.write(handle, bytes, true);
                 }
                 finally
                 {

@@ -21,7 +21,7 @@ import { createBell, createRemoteExecutor, openWorker } from './executor.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
-import { createMemory, openAccount, openWords } from '@bottlify/cellar';
+import { createMemory, frameName, openAccount, openWords } from '@bottlify/cellar';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 import { accountLosses } from '../module.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -1412,9 +1412,16 @@ test('a warm interpreter crosses on attach and refusal falls back to local compi
 // A frame another executor is putting out waits for the process's page file across its
 // link: a fault of the process's on that frame waits for it, so the process's wait answers
 // the executor's page requests, or neither ever ends.
-test('a frame another executor is putting out, touched on the process meanwhile, comes back'
-    + ' at once: the process\'s wait answers the executor\'s page file', { timeout: 60_000 },
-async()=>{
+for (const numbers of [false, true])
+{
+    test('a frame another executor is putting out, touched on the process meanwhile, comes back'
+        + ' at once: the process\'s wait answers the executor\'s page file, '
+        + (numbers ? 'asked by numbers' : 'asked by name'), { timeout: 60_000 },
+    ()=>touchedMeanwhile(numbers));
+}
+
+/** @param {boolean} numbers  whether the process's page file takes its frames by numbers */
+async function touchedMeanwhile(numbers){
     const SPACE_RAM = 64 << 20;
     const run = await createMemory({ memory: { hot: SPACE_RAM } });
     /** @type {Map<string, Uint8Array>} */
@@ -1431,6 +1438,25 @@ async()=>{
         },
         drop: (/** @type {string} */ name)=>out.delete(name),
     };
+    /** What was asked by numbers. @type {string[]} */
+    const asked = [];
+    /** @type {import('@bottlify/cellar').PageFileByFrame} */
+    const byFrame = {
+        evict(prefix, frame, generation, at, length){
+            asked.push('evict');
+            return pageFile.evict(frameName(prefix, frame, generation),
+                new Uint8Array(run.memory.buffer, at, length));
+        },
+        restore(prefix, frame, generation, at, length){
+            asked.push('restore');
+            return pageFile.restore(frameName(prefix, frame, generation),
+                new Uint8Array(run.memory.buffer, at, length));
+        },
+        drop(prefix, frame, generation){
+            asked.push('drop');
+            return pageFile.drop(frameName(prefix, frame, generation));
+        },
+    };
     const config = { ...CONFIG, run, space: 2 ** 31, memorySize: SPACE_RAM, executors: 2,
         cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
     /** @type {string[]} */
@@ -1439,7 +1465,8 @@ async()=>{
         onLoss: (/** @type {string} */ detail)=>lost.push(detail) });
     const bell = createBell(run);
     const remote = await createRemoteExecutor({ storeFailed: failOnStore, run, bell,
-        account: { ...testAccountCalls, pageFile }, host: process, index: 1,
+        account: { ...testAccountCalls, pageFile: numbers ? { ...pageFile, byFrame }
+            : pageFile }, host: process, index: 1,
         engineUrl: ENGINE_URL, config });
     try
     {
@@ -1482,6 +1509,9 @@ async()=>{
         assert.deepEqual([...process.readPhysical(frame + 8, 1)], [0x5a]);
         assert.deepEqual(lost, []);
         assert.equal(process.frames().figures().pagesOut, 1, 'it went out on the executor');
+        // The process read it back by the name the executor's numbers stand for.
+        assert.deepEqual(asked, numbers ? ['evict'] : []);
+        assert.equal(out.size, 0, 'its copy dropped');
         await ended();
     }
     finally
@@ -1489,7 +1519,7 @@ async()=>{
         await remote.close();
         run.close();
     }
-});
+}
 
 test('closing two executors while one holds the frames lock', { timeout: 30_000 }, async()=>{
     const run = await createMemory({ memory: { hot: 64 << 20 } });

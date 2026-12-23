@@ -41,7 +41,7 @@
  */
 
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
-    createReader, keeperWords,
+    createReader, frameName, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
@@ -76,6 +76,15 @@ const SAVE_MS = 2000;
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
 
+/**
+ * How far past the placed bytes its spaces were last weighed at the peak grows before a sweep
+ * weighs them again: weighing walks every record for each space, a millisecond each with
+ * 20 000 bodies, and a cache that fills is at a new peak at every sweep. An eighth is some
+ * 70 weighings from the first segment to a budget of 256 MiB, however slowly it fills, and
+ * the spaces reported are never of less than eight ninths of the peak.
+ */
+const PEAK_SHARE = 1 / 8;
+
 /** How often the keeper looks for idle bodies and empty segments. */
 const SWEEP_MS = 1000;
 
@@ -101,6 +110,53 @@ export function joinedScratches(joined){
         close(){
             rooms.releaseAll();
             return owned.close();
+        },
+    };
+}
+
+/**
+ * @typedef {Object} PlacedPeak  the most placed in the keeper's segments at once
+ * @property {number} placedBytes
+ * @property {number} roundingBytes  what rounding to blocks cost then
+ * @property {Record<string, { bodies: number, bytes: number, hotBytes: number,
+ *     placedBytes: number }>} spaces  each space as it stood there or a little before
+ * @property {number} weighedAt  the bytes placed as the spaces were weighed
+ */
+
+/**
+ * The most placed in `keeper`'s segments at once, read at each sweep and each look (the
+ * most its segments held, the keeper counts itself): what the budget is weighed against,
+ * which the keeper's figures, as they stand at the end, do not say. A run's bodies go cold
+ * as it goes on, so at its end the blocks it held are gone and their rounding with them.
+ *
+ * @param {Pick<import('@bottlify/cellar').Keeper, 'placedBytes' | 'roundingBytes'>} keeper
+ * @param {() => PlacedPeak['spaces']} weigh  each space as it stands
+ */
+export function placedPeak(keeper, weigh){
+    /** @type {PlacedPeak} */
+    const peak = { placedBytes: 0, roundingBytes: 0, spaces: {}, weighedAt: 0 };
+    /** @param {number} share  how far past where they were weighed the spaces are again */
+    const keep = share=>{
+        const placed = keeper.placedBytes();
+        if (placed > peak.placedBytes)
+        {
+            peak.placedBytes = placed;
+            peak.roundingBytes = keeper.roundingBytes();
+        }
+        // At the peak only: short of it, the spaces are not as they stood there.
+        if (placed === peak.placedBytes && placed > peak.weighedAt * (1 + share))
+        {
+            peak.spaces = weigh();
+            peak.weighedAt = placed;
+        }
+    };
+    return {
+        /** On the timer: two numbers of the keeper's, nothing made, the spaces weighed seldom. */
+        sweep: ()=>keep(PEAK_SHARE),
+        /** Asked for: at the peak now, the spaces are weighed at it exactly. */
+        look: ()=>{
+            keep(0);
+            return peak;
         },
     };
 }
@@ -151,20 +207,6 @@ export async function openRunCache(opened = {}){
         }
     };
     const account = opened.account;
-    /**
-     * The most placed in the keeper's segments at once, read at each sweep and
-     * each look (the most its segments held, the keeper counts itself): what
-     * the budget is weighed against, which the keeper's figures, as they stand
-     * at the end, do not say.
-     */
-    const peak = { placedBytes: 0,
-        /**
-         * At the most placed: what rounding to blocks cost then, and each space
-         * as it stood. A run's bodies go cold as it goes on, so at its end the
-         * blocks it held are gone and their rounding with them.
-         */
-        roundingBytes: 0, spaces: /** @type {Record<string, { bodies: number, bytes: number,
-            hotBytes: number, placedBytes: number }>} */ ({}) };
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
         // A cache alone (a tool's, a test's) counts in an account of the keeper's own.
@@ -435,17 +477,14 @@ export async function openRunCache(opened = {}){
     };
     const weighSpaces = ()=>Object.fromEntries([...spaces].sort()
         .map(space=>[space, keeper.under(`${space}/`)]));
+    const peak = placedPeak(keeper, weighSpaces);
     const look = ()=>{
+        // Asked for: at the peak now, the spaces are weighed at it exactly.
+        const most = peak.look();
         const figures = keeper.figures();
-        if (figures.placedBytes > peak.placedBytes)
-        {
-            peak.placedBytes = figures.placedBytes;
-            peak.roundingBytes = figures.roundingBytes;
-            peak.spaces = weighSpaces();
-        }
         return { ...figures, budget: figures.account.kinds.cache.ceiling,
-            placedBytesPeak: peak.placedBytes, roundingBytesPeak: peak.roundingBytes,
-            spacesPeak: peak.spaces, owners, ownerTails: { ...tails },
+            placedBytesPeak: most.placedBytes, roundingBytesPeak: most.roundingBytes,
+            spacesPeak: most.spaces, spacesPeakAt: most.weighedAt, owners, ownerTails: { ...tails },
             // Owners' channels open.
             served: served.size, diskLost, storeLost,
             persistent, saves: { ...saves } };
@@ -493,7 +532,7 @@ export async function openRunCache(opened = {}){
     };
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
-        look();
+        peak.sweep();
         keeper.sweep();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
@@ -626,7 +665,8 @@ export async function openRunCache(opened = {}){
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
          * memory and the blocks they take; and as the cache stood when it had
-         * the most placed (`spacesPeak`, `roundingBytesPeak`).
+         * the most placed (`roundingBytesPeak`), its spaces weighed there or a little before
+         * (`spacesPeak`, with `spacesPeakAt` bytes placed).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
             // What each owner whose names are out but not a channel's holds:
@@ -887,6 +927,15 @@ export function remoteCache(joined, link){
             evict: (name, view)=>client.evict(name, view.byteOffset, view.length),
             restore: (name, view)=>client.restore(name, view.byteOffset, view.length),
             drop: name=>client.keeper.drop(name),
+            // The keeper knows its bodies by name: made here, and no view of the page.
+            byFrame: {
+                evict: (prefix, frame, generation, at, length)=>client.evict(
+                    frameName(prefix, frame, generation), at, length),
+                restore: (prefix, frame, generation, at, length)=>client.restore(
+                    frameName(prefix, frame, generation), at, length),
+                drop: (prefix, frame, generation)=>client.keeper.drop(
+                    frameName(prefix, frame, generation)),
+            },
         },
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{

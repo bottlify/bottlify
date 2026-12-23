@@ -1567,6 +1567,16 @@ export function createCpuModule(){
                 shareFrames: (at, length, other)=>
                     state.host?.shareFrames?.(at, length, other) ?? null,
                 /**
+                 * `work` with this thread outside its section of the space, so what it
+                 * puts out is free at once: no guest memory may be borrowed meanwhile.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                outsideFrames: work=>(state.host?.outsideFrames
+                    ? state.host.outsideFrames(work) : work()),
+                /** @param {number} length @param {number} count */
+                makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
+                /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
                  */
@@ -1623,13 +1633,11 @@ export function createCpuModule(){
                     state.host?.mapFile?.(from, to, image, whole) === true,
                 /**
                  * A source's frames touching [from, to) made the program's own
-                 * (`CorkHost.own`).
+                 * (`CorkHost.own`): false where there is no commit for them.
                  *
-                 * @param {number} from @param {number} to
+                 * @param {number} from @param {number} to @param {boolean} [written]
                  */
-                own: (from, to)=>{
-                    state.host?.own?.(from, to);
-                },
+                own: (from, to, written)=>state.host?.own?.(from, to, written) !== false,
                 /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false

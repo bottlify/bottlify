@@ -280,7 +280,7 @@ export function createMemoryModule(){
                 const whole = wholeAddress(address);
                 holds.writing(whole, length);
                 state.regions.assert(whole, length, 'write');
-                machine.own?.(whole, whole + length);
+                machine.own?.(whole, whole + length, true);
                 return placedWord(whole);
             };
             /** The same RAM by quadword, for the 64-bit swap. @type {BigInt64Array | null | undefined} */
@@ -520,16 +520,13 @@ export function createMemoryModule(){
                 /**
                  * Makes the pages of a region backed by a source touching [from, to) the
                  * program's own (the cpu layer's `own`): an image's page made writable,
-                 * kept from then on as the program's private copy.
+                 * kept from then on as the program's private copy. False where there is no
+                 * commit for them.
                  *
                  * @param {number} from @param {number} to
+                 * @returns {boolean}
                  */
-                own: (from, to)=>{
-                    if (live())
-                    {
-                        /** @type {any} */ (cpu).own(from, to);
-                    }
-                },
+                own: (from, to)=>!live() || /** @type {any} */ (cpu).own(from, to) !== false,
                 /**
                  * Gives back the RAM under the whole frames of [from, to), which the
                  * guest holds no longer (the cpu layer's `unback`): a block freed, a
@@ -818,7 +815,7 @@ export function createMemoryModule(){
                     }
                     try
                     {
-                        machine.own(address, address + length);
+                        machine.own(address, address + length, true);
                         const at = placedRun(address, length);
                         const ram = at < 0 ? null : api.shared(at + length);
                         if (!ram || at + length > ram.length)
@@ -839,6 +836,22 @@ export function createMemoryModule(){
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>live() && !holds.borrowed(at, length)
                     ? /** @type {any} */ (cpu).shareFrames(at, length, other) ?? null : null,
+                /**
+                 * `work` done where frames it has put out are free at once (the cpu
+                 * layer's `outsideFrames`): the caller borrows no guest memory.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                outsideFrames: work=>(live()
+                    ? /** @type {any} */ (cpu).outsideFrames(work) : work()),
+                /**
+                 * Runs of pages made of the program's frames for `count` holds of `length`
+                 * bytes (the cpu layer's `makeRuns`), the caller borrowing no guest memory.
+                 *
+                 * @param {number} length @param {number} count @returns {boolean}
+                 */
+                makeRuns: (length, count)=>live()
+                    && /** @type {any} */ (cpu).makeRuns(length, count),
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]

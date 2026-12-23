@@ -518,8 +518,9 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *           Backs address space reserved alone (`reserving`) by a file where it lies in
  *           the run's cache (the memory layer's), and `back` by nothing, where it cannot.
  * @property {(from: number, to: number) => boolean} back
- * @property {(from: number, to: number) => void} own
- *           Makes pages so backed the process's own, kept whatever their file holds.
+ * @property {(from: number, to: number) => boolean | void} own
+ *           Makes pages so backed the process's own, kept whatever their file holds:
+ *           false where there is no commit for them.
  * @property {(address: number) => void} release
  * @property {boolean} [machine64]  The machine runs x86-64 images: an image section
  *           of one is taken, where a 32-bit Windows refuses it.
@@ -1487,10 +1488,7 @@ export function createMappingFunctions(host){
                         if (sourced)
                         {
                             // A page given copy-on-write later is written, so kept.
-                            region.prepareCopy = (from, to)=>{
-                                host.own(from, to);
-                                return true;
-                            };
+                            region.prepareCopy = (from, to)=>host.own(from, to) !== false;
                         }
                         if (mapping.node && !mapping.image)
                         {

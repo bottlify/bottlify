@@ -23,7 +23,8 @@ import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor, signalStopped } from './executor-channel.js';
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor, signalStopped }
+    from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
@@ -165,6 +166,39 @@ let opened = null;
 const calls = { look: ()=>0, interrupt: ()=>{} };
 
 /**
+ * The process's page file by numbers, asked across `link` (`FRAME_CALLS`).
+ *
+ * @param {import('@bottlify/cellar').Link} link
+ * @returns {import('@bottlify/cellar').PageFileByFrame}
+ */
+function framesAcross(link){
+    // A thread puts out one space's frames after another's: the last one's number is kept.
+    let last = '';
+    let space = 0;
+    /** @param {string} prefix */
+    const spaceOf = prefix=>{
+        if (prefix !== last)
+        {
+            space = Number(prefix.split('/')[1]);
+            if (framesPrefix(space) !== prefix)
+            {
+                throw new Error(`executor: ${prefix} names no space's frames`);
+            }
+            last = prefix;
+        }
+        return space;
+    };
+    return {
+        evict: (prefix, frame, generation, at, length)=>link.ask('frames', 'evict',
+            [spaceOf(prefix), frame, generation, at, length]) === 1,
+        restore: (prefix, frame, generation, at, length)=>link.ask('frames', 'restore',
+            [spaceOf(prefix), frame, generation, at, length]) === 1,
+        drop: (prefix, frame, generation)=>link.ask('frames', 'drop',
+            [spaceOf(prefix), frame, generation]),
+    };
+}
+
+/**
  * @param {ExecutorStart} start
  * @param {import('@bottlify/cellar').MemoryHandle
  *     & { parent: import('@bottlify/cellar').Link, extra: ExecutorStart }}
@@ -196,6 +230,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
                 across('restore', [name, view.byteOffset, view.length]) === true,
             drop: (/** @type {string} */ name)=>across('drop', [name]),
+            byFrame: framesAcross(link),
         },
         onLoss: (/** @type {string} */ detail)=>{
             across('lost', [detail]);
@@ -457,7 +492,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 function bind(listen){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
     joined({ handlers: side.handlers,
-        calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
+        calls: { methods: FRAME_CALLS, spinMs: ()=>calls.look(),
+            afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here).catch(e=>{
             // Said on the link ahead of its close: the process reads why as it
             // finds the link closed.

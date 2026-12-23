@@ -18,9 +18,11 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
     const line = describeRunCache({ budget: 160 * MIB, segments: 2, segmentBytes: 32 * MIB,
         segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
-        writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0 });
+        writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0,
+        roomAsked: 5, gaveForDemand: 70 });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
-        'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4'])
+        'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4',
+        'room asked 5', 'pages given to the run\'s memory 70'])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
@@ -45,6 +47,12 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(peaked.includes('; at the most placed (2.0 MiB), rounding 1.0 MiB; texels: 9 bodies'),
         peaked);
     assert.ok(peaked.endsWith('rounding 50 %'), peaked);
+    /** @param {number} at */
+    const weighed = at=>describeRunCache({ ...figures, spaces: {}, placedBytesPeak: 2 * MIB,
+        roundingBytesPeak: MIB, spacesPeak: {}, spacesPeakAt: at });
+    assert.ok(line.includes('pages given to the run\'s memory not measured'), 'never a zero');
+    assert.ok(weighed(2 * MIB).endsWith('at the most placed (2.0 MiB), rounding 1.0 MiB'));
+    assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
