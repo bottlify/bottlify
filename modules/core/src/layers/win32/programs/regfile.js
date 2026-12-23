@@ -101,7 +101,8 @@ const CONTINUED = /^\\\s*(?:;.*)?$/;
 
 /**
  * The bytes of hex data, read over as many lines as they go on for; null where
- * something else stands among them.
+ * something else stands among them, its line taken with them, a key's too: so
+ * Windows reads one (Wine's reg import tests, Wine54a and Wine55h).
  *
  * @param {string} text  The first line's, past the colon.
  * @param {() => string | undefined} nextLine
@@ -113,12 +114,15 @@ function hexData(text, nextLine){
     for (let line = text, first = true; ; first = false)
     {
         const [, listed, last = '', rest] = /** @type {RegExpExecArray} */ (HEX_LINE.exec(line));
-        const pairs = `${listed}${last}`.split(',').map(pair=>pair.trim()).filter(Boolean);
-        if (pairs.length === 0 && !first)
+        const from = bytes.length;
+        for (const [pair] of `${listed}${last}`.matchAll(/[0-9a-f]+/gi))
+        {
+            bytes.push(parseInt(pair, 16));
+        }
+        if (bytes.length === from && !first)
         {
             return null;
         }
-        bytes.push(...pairs.map(pair=>parseInt(pair, 16)));
         if (REST.test(rest))
         {
             return bytes;
@@ -209,16 +213,17 @@ const entriesOfOldFile = lines=>lines.flatMap(line=>{
  */
 export function parseRegFile(text){
     const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
-    const first = (lines.shift() ?? '').trim();
+    const first = lines[0].trim();
     if (first !== VERSION_4 && first !== VERSION_5)
     {
-        return first.startsWith(VERSION_3) ? { entries: entriesOfOldFile(lines) }
+        return first.startsWith(VERSION_3) ? { entries: entriesOfOldFile(lines.slice(1)) }
             : { error: 'not a registration file' };
     }
     /** @type {RegEntry[]} */
     const entries = [];
     let inKey = false;
-    const nextLine = ()=>lines.shift();
+    let at = 1;
+    const nextLine = ()=>lines[at++];
     for (let whole = nextLine(); whole !== undefined; whole = nextLine())
     {
         const line = whole.trim();

@@ -10,6 +10,10 @@ import { importRegEntries, parseRegFile } from './regfile.js';
 import { parseRegedit, runRegedit } from './regedit.js';
 import { parseReg, runReg } from './reg.js';
 import { fakeContext } from './context.fixture.js';
+import { createRegistryFunctions } from '../advapi32/functions.js';
+import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
+import { wow64Hive } from '../advapi32/wow64-registry.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {string} text */
 const wide = text=>[...text].flatMap(char=>[char.charCodeAt(0) & 0xff, char.charCodeAt(0) >> 8]);
@@ -128,6 +132,59 @@ test('an import writes in order, and a key that was never there is no error', as
     assert.deepEqual(calls.map(call=>call.name), ['RegCreateKeyExW', 'RegSetValueExW',
         'RegDeleteValueW', 'RegCloseKey', 'RegDeleteTreeW']);
     assert.equal(calls[0].args?.[1], 'L"A"');
+});
+
+test('a million bytes on one line, and two hundred thousand values', ()=>{
+    // A line's bytes spread into a call ran out of stack, and lines taken off the front of
+    // their list one at a time took the square of their number.
+    const long = parseRegFile(`REGEDIT4\n[HKCU\\A]\n"x"=hex:${'01,'.repeat(999999)}02\n`);
+    assert.ok(!('error' in long));
+    assert.equal(/** @type {any} */ (long.entries[1]).data.length, 1000000);
+    const many = parseRegFile(`REGEDIT4\n[HKCU\\A]\n${'"x"=dword:1\n'.repeat(200000)}`);
+    assert.ok(!('error' in many));
+    assert.equal(many.entries.length, 200001);
+});
+
+test('a key removed with a view goes with its subkeys from that view alone', async()=>{
+    for (const [view, gone, kept] of /** @type {const} */ ([
+        [0x200, 'SOFTWARE\\Wow6432Node\\Vendor', 'SOFTWARE\\Vendor'],
+        [0x100, 'SOFTWARE\\Vendor', 'SOFTWARE\\Wow6432Node\\Vendor']]))
+    {
+        for (const width of /** @type {const} */ ([32, 64]))
+        {
+            const raw = createHive({ machine64: true });
+            const machine = /** @type {any} */ (raw.root(HKEY_LOCAL_MACHINE));
+            raw.create(machine, `${gone}\\Deep\\Deeper`);
+            raw.create(machine, `${kept}\\Deep`);
+            const bytes = new Uint8Array(0x20000);
+            const guest = guestOver(bytes);
+            let next = 0x10000;
+            const block = (/** @type {number} */ size)=>{
+                next += size + 15 & ~15;
+                return next - (size + 15 & ~15);
+            };
+            const fns = /** @type {any} */ (createRegistryFunctions(/** @type {any} */ ({
+                hive: wow64Hive(raw, width), guest })));
+            const context = /** @type {any} */ ({ block,
+                read: (/** @type {number} */ at, /** @type {number} */ size)=>
+                    bytes.slice(at, at + size),
+                wide: (/** @type {string} */ text)=>{
+                    const at = block(text.length * 2 + 2);
+                    guest.setText(at, text, true);
+                    return at;
+                },
+                call: async(/** @type {string} */ _, /** @type {string} */ name,
+                    /** @type {number[]} */ args)=>fns[name].handler(args) });
+            const read = parseRegFile('REGEDIT4\n[-HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor]\n');
+            assert.ok(!('error' in read));
+            const said = `${width}-bit reg, view ${view.toString(16)}`;
+            assert.equal(await importRegEntries(context, read.entries, view), 0, said);
+            assert.equal(raw.open(machine, gone), null, said);
+            assert.ok(raw.open(machine, `${kept}\\Deep`), said);
+            assert.equal(await importRegEntries(context, read.entries, view), 0,
+                'one that is not there is no error');
+        }
+    }
 });
 
 test('regedit /s imports quietly; without /s it asks and tells; no file is not an editor', async()=>{
