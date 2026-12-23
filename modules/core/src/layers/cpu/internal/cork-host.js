@@ -2356,13 +2356,15 @@ export function createCorkHost(config){
         }
     };
     /**
-     * The translator reads only RAM already present. Leave the rest zero.
+     * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
+     * `holds` is, not to the view's length: V8's middle compiler (13.6) takes a length of
+     * 2 GiB for a negative one, and hot code's bytes were kept as zeros.
      * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
      */
     const codePiece = (out, offset, size, at)=>{
-        if (at < ram.length)
+        if (at < held)
         {
-            out.set(ram.subarray(at, Math.min(at + size, ram.length)), offset);
+            out.set(ram.subarray(at, Math.min(at + size, held)), offset);
         }
     };
 
@@ -2830,7 +2832,7 @@ export function createCorkHost(config){
         // RAM held, nothing, which a copy keeps as zeros.
         read: (/** @type {number} */ address)=>{
             const at = placed(address);
-            return at < ram.length ? ram[at] : 0;
+            return at < held ? ram[at] : 0;
         },
         readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
             const bytes = new Uint8Array(end - start);
