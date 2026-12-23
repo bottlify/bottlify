@@ -26,7 +26,8 @@ const written = [0, 0, 0, 0];
 async function hostPastRam(){
     const run = await createMemory({ memory: { hot: 2 ** 31, window: 2 ** 31 } });
     const h = createCorkHost(/** @type {any} */ ({ memoryBudget: testAccount(), run, engine,
-        space: 2 ** 31, memorySize: 2 ** 31, cork: { hashSlots: 1 << 16, flatSpace: true } }));
+        space: 2 ** 31, memorySize: 2 ** 31,
+        cork: { sliceMs: Infinity, hashSlots: 1 << 16, flatSpace: true } }));
     assert.equal(h.back(0x400000, 0x420000), true);
     return { h, run };
 }

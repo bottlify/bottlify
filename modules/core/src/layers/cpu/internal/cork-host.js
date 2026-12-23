@@ -1682,14 +1682,11 @@ export function createCorkHost(config){
         return true;
     };
     /**
-     * Backs the space's frames of [from, to), none backed yet, with `source` (Cellar's
-     * `source`). A clean frame is the source's, let go of and filled again, and charged to
-     * none; those the program may write are its own, and charged, from now. `clean` at
-     * `cleanAt` counts the clean ones. False where there is no room or one is backed already.
-     *
-     * In a space's one run they are filled now, as code there sees no first access: but for a
-     * long range (`FILLED_AT_ONCE`) that is no image (`whole`), or one that cannot be read now,
-     * which has the space's reads test their pages from then on.
+     * Backs the space's frames of [from, to), none backed yet, with `source` (Cellar's): a
+     * clean one is the source's, charged to none, `clean` at `cleanAt` their count; those the
+     * program may write are its own. False where there is no room or one is backed already.
+     * In a space's one run they are filled now, as code there sees no first access, but for a
+     * long range that is no image (`whole`), whose reads test their pages from then on.
      *
      * @param {number} from @param {number} to @param {RangeSource} source
      * @param {{ clean?: Int32Array, cleanAt?: number, whole?: boolean }} [options]
@@ -3233,12 +3230,10 @@ export function createCorkHost(config){
         }
     };
     /**
-     * A fault translated code or the wasm tier left with, before the instruction:
-     * a #GP there is what either raises for a page the program cannot reach,
-     * whose address neither carries, so the instruction runs once more on the
-     * JavaScript interpreter, which raises the same fault with the address --
-     * or, if the page was opened meanwhile, simply runs it. Any other vector is
-     * taken as it is.
+     * A fault translated code or the wasm tier left with, before the instruction: a #GP there
+     * is for a page the program cannot reach, whose address neither carries, so the
+     * instruction runs once more on the JavaScript interpreter, which raises it with the
+     * address, or runs it if the page was opened meanwhile.
      *
      * @param {number} vector
      * @returns {number}  the instructions run

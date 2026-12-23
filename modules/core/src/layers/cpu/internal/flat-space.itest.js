@@ -48,7 +48,8 @@ async function run({ code, table }, last, cork, hot = RAM){
     const memory = await createMemory({ memory: { hot, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, memorySize: RAM,
         space: 2 ** 31, trapPort: 0x1234, entryVector: 0x7000, initialStack: STACK,
-        closedBelow: FRAME, cork: { hashSlots: 1 << 16, hotThreshold: 1, ...cork } });
+        closedBelow: FRAME,
+        cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, ...cork } });
     for (const [from, to] of [[FRAME, 0x160000], [CODE & ~0xffff, CODE + FRAME],
         [STACK - STACK_RUN, STACK + STACK_RUN], [GONE, GONE + FRAME]])
     {
