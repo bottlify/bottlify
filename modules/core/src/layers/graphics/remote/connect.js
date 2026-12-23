@@ -295,6 +295,9 @@ function framePresenter(device, presentTo, refused, uploadLayer){
     /** @type {{ source: any }} */
     const external = { source: null };
     const layout = { bytesPerRow: 0 };
+    /** What `presentTo` is handed, read before it returns and filled again for the next. */
+    const shown = { surface: /** @type {Upload | null} */ (null), frameIndex: 0,
+        source: /** @type {number | undefined} */ (undefined) };
     /**
      * The queue orders the upload after the previous use of the layer. Keep
      * the old picture through a resize until the queue accepts the new one.
@@ -349,6 +352,13 @@ function framePresenter(device, presentTo, refused, uploadLayer){
         }
         return surface;
     };
+    /** @param {Upload | null} surface @param {number} frameIndex @param {number} [source] */
+    const hand = (surface, frameIndex, source)=>{
+        shown.surface = surface;
+        shown.frameIndex = frameIndex;
+        shown.source = source;
+        /** @type {Present} */ (presentTo)(shown);
+    };
     /** @param {Picture} frame */
     const present = frame=>{
         const { bitmap, pixels, frameIndex, source: drewFor } = frame;
@@ -361,8 +371,7 @@ function framePresenter(device, presentTo, refused, uploadLayer){
         if (!bitmap && !pixels)
         {
             frames++;
-            presentTo(drewFor === undefined ? { surface: null, frameIndex }
-                : { surface: null, frameIndex, source: drewFor });
+            hand(null, frameIndex, drewFor);
             return;
         }
         let surface;
@@ -388,8 +397,7 @@ function framePresenter(device, presentTo, refused, uploadLayer){
         if (surface)
         {
             frames++;
-            presentTo(drewFor === undefined ? { surface, frameIndex }
-                : { surface, frameIndex, source: drewFor });
+            hand(surface, frameIndex, drewFor);
         }
     };
 
