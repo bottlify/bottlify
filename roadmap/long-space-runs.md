@@ -1,7 +1,7 @@
 # A 64-bit program's memory without a table look-up
 
-Status: plan, no code. 2026-12-23. For whoever decides how translated code reaches a 64-bit
-process's memory. *Measured*, *calculated* and *guessed* are marked; the conditions are at the end.
+Status: 2026-12-23. Steps 1 and 2 are built (B14 and A288 in [`decisions.md`](decisions.md)), step 3
+is a plan, no code. For whoever decides how translated code reaches a 64-bit process's memory. *Measured*, *calculated* and *guessed* are marked; the conditions are at the end.
 
 ## The answer
 
@@ -18,8 +18,8 @@ process's memory. *Measured*, *calculated* and *guessed* are marked; the conditi
   has SEAM up, so each access to it by a pointer takes the slow branch. Without the bit `lz` falls
   from 17.0 to 10.2, `api` by 6 % and `spread` by 3 %.
 
-Proposed order: the seam, then one run at 64 bits with a way out to the table, then the pieces, once
-a stretch of a real Unity game is recorded to judge them by.
+The order: the seam, then one run at 64 bits with a way out to the table, then the pieces, once a
+stretch of a real Unity game is recorded to judge them by.
 
 ## Counted again: the guest's own code alone (measured)
 
@@ -47,9 +47,9 @@ the eight workloads, over November's.
   7.51, `containers` and `vm` level.
 - A base, a limit and a delta in locals: `lz` 7.47, the other four measured 0.96 to 1.03 of the table.
 
-Step 2 as it stands on this branch, counted the same way, `code` a guest instruction at 64 bits:
+As built, counted the same way, `code` a guest instruction at 64 bits:
 
-| | November | before | the first thread a frame lower | one run |
+| | November | before | step 1: the first thread a frame lower | step 2: one run |
 | --- | ---: | ---: | ---: | ---: |
 | vm | 4.62 | 8.76 | 8.76 | 7.47 |
 | entities | 7.09 | 12.29 | 11.99 | 9.01 |
@@ -155,15 +155,14 @@ piece of 250 MB in 15 to 17.
 
 ## The form I would build
 
-**1. No seam under a stack.** The frame past a stack's top follows it in the RAM, or the entry's
-SEAM is told apart from CHECK before the slow branch. Not designed further.
+**1. No seam under a stack.** Built as the first thread beginning a frame below its stack's top (B14).
 
-**2. One run at 64 bits.** `flatSpace` for a long process: what lies below 2 GiB has its home in
+**2. One run at 64 bits** (built). `flatSpace` for a long process: what lies below 2 GiB has its home in
 the run's window, each access adds the run's constant, and a read makes one unsigned compare of the
 whole 64-bit address, less 64 KiB, with how far the run reaches. The local switch that measured it
 changed Cellar's window (asked for at 64 bits), `inRun`, `flatAddressing` and the emitter's
 addresses. One thing is new against 32 bits: **a miss has to lead to a region that reads the table**
-(a variant, as `frameFallback` makes), not to the interpreter. Today a program that strays has all
+(a variant, as `frameFallback` makes), not to the interpreter. Before, a program that strayed had all
 its code read the table for good. `pieces mixed 11` did so after 222 223 of them, and a Unity
 player would soon lose the form (guessed). It was no slower for it: `rest` read 5.00 for the table's
 5.73 in `mixed`, 4.83 for 5.35 in `shared`; why was not looked into.
@@ -191,9 +190,10 @@ calculated). Such a stretch leaves out any frame with CHECK, so a closed, absent
 the table's. The locals would have to be dropped after every host call, as deltas are; my prototype
 did not do that.
 
-## Step 2 before its code: a region goes to the table, not the process
+## How step 2 works: a region goes to the table, not the process
 
-Read from the code on 2026-12-23, nothing of it built. Both widths, one mechanism.
+Written before the code, from what the code was then; built so but where a line says otherwise. Both
+widths, one mechanism. *Today* below is that day's tree.
 
 **A miss** is a flat region's access that finds no memory where the constant says: a read whose
 address is past the run's reach, or a page with `AWAY` (a frame off its home, or none given). It
