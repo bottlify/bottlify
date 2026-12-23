@@ -21,7 +21,7 @@ const KEPT_FOLDER = 'Config.Msi';
 /**
  * The volume as a recorder: every change through it adds the step that undoes it.
  *
- * @param {any} files @param {(undo: () => unknown) => void} step
+ * @param {any} files @param {import('./engine.js').Rollback['step']} step
  * @param {(detail: string) => void} lost  A file that could not be kept.
  */
 function recordFiles(files, step, lost){
@@ -35,6 +35,17 @@ function recordFiles(files, step, lost){
     const thereIs = path=>{
         const stat = files.stat(path);
         return stat && stat.exists !== false ? stat : null;
+    };
+    /** Takes a file away, whatever its attributes; throws where it stays. @param {string} path */
+    const takeAway = path=>{
+        if (thereIs(path))
+        {
+            files.setAttributes?.(path, null);
+            if (files.remove(path) === false)
+            {
+                throw new Error('it cannot be removed');
+            }
+        }
     };
     /**
      * A file before its first change: moved aside where it exists, to be
@@ -52,7 +63,7 @@ function recordFiles(files, step, lost){
         known.add(name);
         if (!stat)
         {
-            step(()=>void (thereIs(path) && files.remove(path)));
+            step(`the new file ${path}`, ()=>takeAway(path));
             return null;
         }
         const folder = `${path.slice(0, 3)}${KEPT_FOLDER}`;
@@ -81,13 +92,19 @@ function recordFiles(files, step, lost){
             return null;
         }
         kept.push(aside);
-        step(()=>{
-            if (thereIs(path))
+        step(`${path}, kept as ${aside}`, ()=>{
+            // Put back already where the open that would have replaced it was refused.
+            if (!thereIs(aside))
             {
-                files.setAttributes?.(path, null);
-                files.remove(path);
+                return;
             }
-            files.rename(aside, path);
+            // The last copy there is, until it stands in its place again.
+            kept.splice(kept.indexOf(aside), 1);
+            takeAway(path);
+            if (files.rename(aside, path) !== true)
+            {
+                throw new Error('it cannot be moved back');
+            }
         });
         return aside;
     };
@@ -113,7 +130,7 @@ function recordFiles(files, step, lost){
             const removed = files.remove(path);
             if (removed && directory)
             {
-                step(()=>files.mkdir(path));
+                step(`the folder ${path}`, ()=>files.mkdir(path));
             }
             return removed;
         },
@@ -124,7 +141,7 @@ function recordFiles(files, step, lost){
             if (missing)
             {
                 // Refused where something else has put a file in it since.
-                step(()=>files.remove(path));
+                step(`the new folder ${path}`, ()=>files.remove(path));
             }
             return made;
         },
@@ -134,7 +151,12 @@ function recordFiles(files, step, lost){
             const renamed = files.rename(from, to, ...rest);
             if (renamed === true)
             {
-                step(()=>files.rename(to, from));
+                step(`${from}, moved to ${to}`, ()=>{
+                    if (files.rename(to, from) !== true)
+                    {
+                        throw new Error('it cannot be moved back');
+                    }
+                });
                 // Another file than the one known: an installation within this one drops
                 // what it kept, which is what this one puts back.
                 known.delete(to.toLowerCase());
@@ -145,7 +167,7 @@ function recordFiles(files, step, lost){
         /** @param {string} path @param {number | null} attributes */
         setAttributes: (path, attributes)=>{
             const old = thereIs(path)?.attributes ?? null;
-            step(()=>files.setAttributes?.(path, old));
+            step(`the attributes of ${path}`, ()=>files.setAttributes?.(path, old));
             return files.setAttributes?.(path, attributes);
         },
     });
@@ -173,7 +195,7 @@ function recordFiles(files, step, lost){
 /**
  * The registry as a recorder.
  *
- * @param {any} hive @param {(undo: () => unknown) => void} step
+ * @param {any} hive @param {import('./engine.js').Rollback['step']} step
  */
 function recordHive(hive, step){
     /** What a removed key was made again as: another object. @type {Map<any, any>} */
@@ -183,7 +205,8 @@ function recordHive(hive, step){
     /** @param {any} key @param {string} name */
     const valueBefore = (key, name)=>{
         const old = hive.getValue(key, name);
-        step(()=>(old ? hive.setValue(standing(key), old.name, old.type, old.data, true)
+        step(`the registry value "${name}"`, ()=>(old
+            ? hive.setValue(standing(key), old.name, old.type, old.data, true)
             : hive.deleteValue(standing(key), name)));
     };
     return Object.assign(Object.create(hive), {
@@ -195,7 +218,7 @@ function recordHive(hive, step){
             const made = hive.create(key, path, ...rest);
             if (depth >= 0)
             {
-                step(()=>removeKeyTree(hive, standing(key),
+                step(`the new registry key ${path}`, ()=>removeKeyTree(hive, standing(key),
                     parts.slice(0, depth + 1).join('\\')));
             }
             return made;
@@ -218,7 +241,7 @@ function recordHive(hive, step){
             const answer = hive.remove(key, path);
             if (answer === 'deleted')
             {
-                step(()=>{
+                step(`the registry key ${path}`, ()=>{
                     const made = hive.create(standing(key), path, keyClass).key;
                     again.set(doomed, made);
                     for (const { name, type, data } of values)
@@ -241,10 +264,10 @@ function recordHive(hive, step){
  */
 export function beginRollback(host){
     const { files, hive, registration } = host;
-    /** @type {(() => unknown)[]} */
+    /** @type {{ what: string, undo: () => unknown }[]} */
     const steps = [];
-    /** @param {() => unknown} undo */
-    const step = undo=>void steps.push(undo);
+    /** @type {import('./engine.js').Rollback['step']} */
+    const step = (what, undo)=>void steps.push({ what, undo });
     const volume = recordFiles(files, step, detail=>host.divergence?.('MSI', detail));
     host.files = volume.files;
     host.hive = recordHive(hive, step);
@@ -252,12 +275,20 @@ export function beginRollback(host){
     const release = ()=>Object.assign(host, { files, hive, registration });
     return {
         step,
-        created: path=>step(()=>files.remove(path)),
+        created: path=>step(`the new file ${path}`, ()=>files.remove(path)),
         undo: async()=>{
             release();
-            while (steps.length > 0)
+            // Each on its own: what one cannot put back is said, and the rest goes on.
+            for (const { what, undo } of steps.splice(0).reverse())
             {
-                await /** @type {() => unknown} */ (steps.pop())();
+                try
+                {
+                    await undo();
+                }
+                catch (e){
+                    host.divergence?.('MSI', `${what} is not as it was before the installation:`
+                        + ` ${/** @type {Error} */ (e)?.message ?? e}`, 'loss');
+                }
             }
             volume.forget();
         },

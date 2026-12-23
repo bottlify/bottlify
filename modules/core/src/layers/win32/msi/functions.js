@@ -218,7 +218,7 @@ const IDOK = 1;
  * @property {(commandLine: string, at: number) => { settle: () => Promise<number> } | null}
  *     [startServer]  Start a custom action server with a link in the run.
  * @property {(path: string) => Uint8Array | null | Promise<Uint8Array | null>} [versionInfo]
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {(text: string) => void} [log]
  */
 

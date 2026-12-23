@@ -81,7 +81,7 @@ const tables = (stopAt, actions = [])=>/** @type {import('./install.fixture.js')
 /** The machine before: an older game with a file of each kind the package touches. */
 const before = async()=>{
     const host = await machine(['C:\\src', 'C:\\src\\Game', 'C:\\src\\Game\\Data',
-        'C:\\Program Files', GAME, `${GAME}\\Old`], {
+        'C:\\WINDOWS', 'C:\\WINDOWS\\TEMP', 'C:\\Program Files', GAME, `${GAME}\\Old`], {
         'C:\\src\\Game\\game.exe': 'MZ.2', 'C:\\src\\Game\\Data\\game.dat': 'new.',
         [`${GAME}\\game.exe`]: 'MZ.1', [`${GAME}\\game.ini`]: '[Main]\r\nLevel=1\r\n',
         [`${GAME}\\Old\\one.old`]: 'old',
@@ -199,6 +199,99 @@ test('rollback actions reached run last first, over what stands before them; com
         await attempt(ended, tables(undefined, actions), '', callDll);
         assert.deepEqual(ran.map(([entry])=>entry), ['Done'], 'one that ends commits');
     });
+
+test('what cannot be put back is a loss of its own, and everything else is put back', async()=>{
+    /** @param {any} on @param {string} name @param {(...args: any[]) => boolean} which @param {any} [answer] */
+    const refuse = (on, name, which, answer)=>{
+        const real = on[name];
+        on[name] = (/** @type {any[]} */ ...args)=>{
+            if (!which(...args))
+            {
+                return real.apply(on, args);
+            }
+            if (answer === undefined)
+            {
+                throw Object.assign(new Error('refused'), { code: 'BLOCK_MISS' });
+            }
+            return answer;
+        };
+    };
+    const exe = `${GAME}\\game.exe`;
+    const dat = `${GAME}\\Data\\game.dat`;
+    const saves = `${GAME}\\Saves`;
+    /** @type {[string, (host: any) => void, string[]][]} */
+    const refusals = [
+        ['a file moved back, throwing', ({ files })=>
+            refuse(files, 'rename', (_, to)=>to === exe), [exe]],
+        ['a file moved back, answering false', ({ files })=>
+            refuse(files, 'rename', (_, to)=>to === exe, false), [exe]],
+        ['the new file in its place held', ({ files })=>
+            refuse(files, 'remove', path=>path === exe, false), [exe]],
+        ['a new file held', ({ files })=>refuse(files, 'remove', path=>path === dat, false),
+            [dat, `${GAME}\\Data`]],
+        ['a new folder', ({ files })=>refuse(files, 'remove', path=>/Saves/.test(path)), [saves]],
+        ['a removed folder', ({ files })=>refuse(files, 'mkdir', path=>/Old/.test(path)),
+            [`${GAME}\\Old`, `${GAME}\\Old\\one.old`]],
+        ['attributes', ({ files })=>{
+            let once = true;
+            refuse(files, 'setAttributes', path=>path === exe && once && !(once = false));
+        }, []],
+        ['a value', ({ hive })=>refuse(hive, 'setValue', (_, name)=>name === 'Kept'), []],
+        ['a removed key', ({ hive })=>refuse(hive, 'create', (_, path)=>/Deep/.test(path)), []],
+    ];
+    for (const [what, sabotage, lost] of refusals)
+    {
+        const host = await before();
+        const was = await stateOf(host);
+        /** @type {[string, string | undefined][]} */
+        const said = [];
+        const { code } = await run(host, tables(6500), '', { openHandle: ()=>1,
+            closeHandle: ()=>true, callDll: async()=>{
+                sabotage(host);
+                return ERROR_INSTALL_FAILURE;
+            }, divergence: (/** @type {string} */ _, /** @type {string} */ detail,
+                /** @type {string} */ severity)=>said.push([detail, severity]) },
+        { 'Binary.Library': new Uint8Array(4) });
+        assert.equal(code, ERROR_INSTALL_FAILURE, what);
+        assert.ok(said.some(([, severity])=>severity === 'loss'), `${what}: said`);
+        const now = await stateOf(host);
+        const aside = Object.keys(now.tree).filter(path=>/Config\.Msi/.test(path));
+        const moved = lost.includes(exe) ? 'MZ.1' : lost.length > 1 && /Old/.test(lost[0]) ? 'old'
+            : null;
+        assert.deepEqual(aside.slice(1).map(path=>/** @type {any} */ (now.tree[path])[0]),
+            moved === null ? [] : [moved], `${what}: the only copy is kept, and no other`);
+        for (const path of [...aside, ...lost])
+        {
+            delete now.tree[path];
+            delete was.tree[path];
+        }
+        assert.deepEqual(now.tree, was.tree, what);
+        if (!/value|key/.test(what))
+        {
+            assert.deepEqual(now.registry, was.registry, what);
+        }
+        else
+        {
+            assert.equal(host.registration.productState(PRODUCT), INSTALLSTATE.UNKNOWN, what);
+        }
+    }
+});
+
+test('a rollback action that throws is said, and the rest is undone', async()=>{
+    const host = await before();
+    const was = await stateOf(host);
+    const { code, divergences } = await attempt(host, tables(6500, [['Undo', ROLLBACK, 4001]]), '',
+        async(/** @type {string} */ _, /** @type {string} */ entry)=>{
+            if (entry === 'Undo')
+            {
+                throw new Error('no such export');
+            }
+            return ERROR_INSTALL_FAILURE;
+        });
+    assert.equal(code, ERROR_INSTALL_FAILURE);
+    assert.deepEqual(await stateOf(host), was);
+    assert.ok(divergences.some(({ detail })=>/the action Undo undoes.*no such export/.test(detail)));
+});
 
 test('DISABLEROLLBACK leaves what a failed installation had done', async()=>{
     const host = await before();

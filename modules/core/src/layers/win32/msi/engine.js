@@ -72,7 +72,7 @@
  * @property {(script: { language: 'jscript' | 'vbscript', text: string, entry: string | null,
  *     data: string | null, action: string }) => Promise<number>} [runScript]
  *     A script custom action run with the Session object; its answer as a library's.
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {(text: string) => void} [log]
  */
 
@@ -80,7 +80,8 @@
  * What an installation changed, to be undone (`rollback.js`).
  *
  * @typedef {Object} Rollback
- * @property {(undo: () => unknown) => void} step  Work an undoing does, last first.
+ * @property {(what: string, undo: () => unknown) => void} step  Work an undoing does, last
+ *     first; `what` is said where it fails.
  * @property {(path: string) => void} created  A file made past the recorder.
  * @property {() => Promise<void>} undo  Everything back as it was.
  * @property {() => void} settle  The changes stay: what was kept to undo them goes.
