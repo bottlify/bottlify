@@ -198,9 +198,9 @@ test('a hold made anew at about its length is its own room again, zero, asking t
         const again = (/** @type {number} */ length)=>held.again?.(length) ?? null;
         const smaller = again(35_008);
         assert.ok(smaller);
-        assert.equal(smaller.length, 35_008);
+        assert.equal(smaller.length, grainsOf(65_640));
         assert.equal(smaller.byteOffset, held.bytes.byteOffset, 'the same room');
-        assert.ok(smaller.every(byte=>byte === 0), 'zero, as a new store is');
+        assert.ok(smaller.subarray(0, 35_008).every(byte=>byte === 0), 'zero, as a new store is');
         assert.equal(again(grainsOf(65_640))?.length, grainsOf(65_640), 'all of its room');
         assert.equal(again(grainsOf(65_640) + 1), null, 'more than it holds');
         assert.equal(again(1000), null, 'less than half of it: the room would be wasted');
@@ -283,13 +283,13 @@ test('a hold takes again the cache\'s name of a hold of its name let go', ()=>{
     assert.equal(scratches.figures().holds, 10, 'every hold counted');
 });
 
-test('a hold made anew at the length it has is answered its own view, none made', async()=>{
+test('a store changing length within its room needs no new view', async()=>{
     const scratches = createScratches((key, size)=>({ bytes: new Uint8Array(size),
         release: ()=>{} }));
     const held = scratches.hold('gl/buffer', 4096);
     const again = /** @type {(length: number) => Uint8Array} */ (held.again);
     assert.equal(again.call(held, 4096), again.call(held, 4096), 'the same view');
-    // A buffer re-specified at its size every frame: a view made at each was a frame's.
-    assert.ok(await bytesPerCall(()=>again.call(held, 4096)) < 8);
-    assert.equal(again.call(held, 3000).length, 3000);
+    let size = 0;
+    assert.ok(await bytesPerCall(()=>again.call(held, 3000 + (size++ & 1023))) < 8);
+    assert.equal(again.call(held, 3000), again.call(held, 4096));
 });

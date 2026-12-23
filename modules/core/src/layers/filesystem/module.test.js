@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
+import { heldTable } from '../log/internal/metric-names.js';
 import { testPageFile } from '../../process/page-file.fixture.js';
 import { createFilesystemModule, filesystemModule } from './module.js';
 import { PIECE_SIZE } from './internal/memory-store.js';
@@ -770,6 +772,24 @@ test('a directory is not moved into itself: refused, and left where it was', asy
     fs.rename('C:\\Data', 'C:\\Database');
     assert.equal(fs.stat('C:\\Database\\save.dat')?.size, 4,
         'a name that only begins with the directory\'s is not inside it');
+});
+
+test('a frame counts a shared page file once without building its report', async t=>{
+    const metrics = createMetrics(testRun);
+    const pageFile = await testPageFile();
+    const layer = createFilesystemModule();
+    const fs = await layer.create({ pageFile, drives: { Z: {}, C: {} } },
+        { requireApi: ()=>({ metrics }) });
+    t.after(()=>layer.dispose());
+    const held = metrics.find('filesystem', heldTable('heaps'));
+    const handle = fs.open('Z:\\write.tmp',
+        { write: true, disposition: fs.Disposition.CREATE_NEW });
+    fs.write(handle, bytes('changed'));
+    fs.close(handle);
+    const made = await bytesPerCall(metrics.sample);
+    assert.ok(pageFile.workingBytes() > 0);
+    assert.equal(held?.get(0, 0), pageFile.workingBytes());
+    assert.ok(made < 24, `${made} bytes a writable layer sample`);
 });
 
 test('the writable layer says what it holds, and on a page file holds no more than its pool',
