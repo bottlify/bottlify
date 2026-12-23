@@ -71,6 +71,7 @@ const SLOT_NAME = Object.fromEntries(Object.entries(SLOT).map(([name, slot])=>[s
  * cannot take it.
  *
  * @param {{ files?: Record<string, string>, version?: number,
+ *     compiles?: import('../../cache/module.js').CacheSpace,
  *     resource?: import('../common/image-work.js').ResourceReader,
  *     shaderCompiled?: (record: any) => void }} [options]
  */
@@ -257,7 +258,8 @@ function guest(options = {}){
     /** @type {Map<number, { object: any, iid: string }>} */
     const published = new Map();
     let nextPointer = 0x3000000;
-    const host = { compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images'),
+    const host = { compiles: options.compiles ?? freshSpace('d3dx-compiles'),
+        images: freshSpace('d3dx-images'),
         guest: guestOver(memory), resource: options.resource,
         heap, callGuest,
         vtables: { publish: (/** @type {any} */ obj, /** @type {string} */ iid)=>{
@@ -453,7 +455,7 @@ const EFFECT = [['GetPool', 1], ['SetTechnique', 1], ['GetCurrentTechnique', 0],
 test('the vtables are in the header\'s order, each slot popping its own arguments', ()=>{
     const host = { guest: guestOver(new Uint8Array(4)) };
     const helpers = { giveBuffer: ()=>0, includer: ()=>async()=>null, macrosAt: ()=>[],
-        publishConstantTable: ()=>0 };
+        compile: ()=>assert.fail('nothing is compiled here'), publishConstantTable: ()=>0 };
     /** @param {any} descriptor */
     const slots = descriptor=>descriptor.methods.map((/** @type {any} */ m)=>
         [m.name, argBytesOf(m, { method: true }) / 4 - 1]);
@@ -491,6 +493,7 @@ test('each width places its own code of the setters, the passes and the commit',
                 return at;
             }, free: ()=>{} } };
         const helpers = { giveBuffer: ()=>0, includer: ()=>async()=>null, macrosAt: ()=>[],
+            compile: ()=>assert.fail('nothing is compiled here'),
             publishConstantTable: ()=>0 };
         const methods = /** @type {any[]} */ (createEffects(host, helpers).effectInterface.methods);
         return { memory, named: (/** @type {string} */ name)=>methods.find(m=>m.name === name) };
@@ -699,6 +702,37 @@ test('an effect is built once per source, macros and flags; any of them apart bu
         assert.equal(shaders.length, 3, 'another source builds it again');
         await g.effect(source);
         assert.equal(shaders.length, 3, 'the first is still kept');
+    });
+
+test('an effect of an earlier process has its shaders from the cache, those bound to arguments too',
+    async()=>{
+        const space = freshSpace('d3dx-compiles');
+        let compiled = 0;
+        const compiles = { ...space, put: (/** @type {[string, Uint8Array]} */ ...kept)=>{
+            compiled++;
+            return space.put(...kept);
+        } };
+        const source = 'float4 ps(uniform float k) : COLOR { return k; }\n'
+            + 'technique t { pass a { PixelShader = compile ps_2_0 ps(0.25); }\n'
+            + 'pass b { PixelShader = compile ps_2_0 ps(0.5); } }\n';
+        const start = async()=>{
+            /** @type {number[][]} */
+            const shaders = [];
+            const g = guest({ compiles, shaderCompiled: record=>{
+                if (record.profile !== 'fx')
+                {
+                    shaders.push([...record.tokens ?? []]);
+                }
+            } });
+            await g.effect(source);
+            return shaders;
+        };
+        const first = await start();
+        assert.equal(first.length, 2);
+        assert.notDeepEqual(first[0], first[1], 'each argument is a shader of its own');
+        assert.equal(compiled, 2);
+        assert.deepEqual(await start(), first);
+        assert.equal(compiled, 2, 'the second start compiles nothing');
     });
 
 test('a string array sized by its list has that many elements, each its string', async()=>{
