@@ -2071,7 +2071,8 @@ export function withRecords(region, form, targets){
  *     INSTRUCTION_LIMIT records, including instructions a helper expands to.
  *     ran: whether code at an address was jumped to: a branch's target and a callee that never
  *     were are left out, and are the region's `stops`, but for a target the entry's own function
- *     runs on into, whose having run no jump tells;
+ *     runs on into, whose having run no jump tells, and for all of them where the entry's loop
+ *     was never left (`goesOn`);
  *     stops: addresses of the entry's own function not taken in, and callees not formed
  *     in (`apart` 'translated'): each a way out, to the region that holds it (`stopsOf` in
  *     runtime/translated-once.js);
@@ -2295,6 +2296,7 @@ function newForming(){
                 const targets = exit.targets;
                 const resume = !calling && !exit.table && TERMINAL.has(exit.kind);
                 const forward = calling || exit.table;
+                cased = !calling && exit.table !== undefined;
                 candidate = resume ? exit.next
                     : targets[forward ? index : targets.length - index - 1];
                 falls = !forward && candidate === exit.next
@@ -2320,6 +2322,72 @@ function newForming(){
         }
         return false;
     };
+    /**
+     * Whether the region goes on where nothing jumped to: a loop is hot before it is first
+     * left, so the code after the entry's says nothing by not having run. Where no jump was
+     * counted past that loop, what waits is taken, and nothing after it is judged.
+     */
+    const goesOn = ()=>{
+        if (ran === undefined || judged || waiting.length === 0)
+        {
+            return false;
+        }
+        judged = true;
+        /** The entry's function, callees left out, and of it what leads back to the entry. */
+        const own = new Set([first]);
+        for (const start of own)
+        {
+            const block = blockAt(start);
+            if (block)
+            {
+                waysOn(block, WAY).forEach(way=>own.add(way));
+            }
+        }
+        /** @type {Set<number>} */
+        const loop = new Set();
+        for (let grown = -1; grown < loop.size;)
+        {
+            grown = loop.size;
+            for (const block of blocks)
+            {
+                if (own.has(block.start)
+                    && waysOn(block, WAY).some(way=>way === first || loop.has(way)))
+                {
+                    loop.add(block.start);
+                }
+            }
+        }
+        if (!loop.has(first))
+        {
+            return false;
+        }
+        for (const start of own)
+        {
+            if (!loop.has(start) && ran(start))
+            {
+                return false;
+            }
+        }
+        const leaving = blocks.filter(block=>own.has(block.start) && block.exit.table === undefined
+            && waysOn(block, WAY).some(way=>waiting.includes(way)));
+        if (leaving.length === 0)
+        {
+            return false;
+        }
+        open = late = true;
+        depth = 0;
+        inPredicted = false;
+        for (const block of leaving)
+        {
+            for (const way of waysOn(block, WAY))
+            {
+                const at = waiting.indexOf(way);
+                at >= 0 && waiting.splice(at, 1);
+            }
+            follow(block.exit);
+        }
+        return true;
+    };
     /** @type {number[] | undefined} */
     let stopped;
     /** @type {((address: number) => boolean) | undefined} */
@@ -2329,12 +2397,17 @@ function newForming(){
     const waiting = [];
     /** Callees that never ran: out of the region however they are met. @type {number[]} */
     const shut = [];
+    /** Whether the entry's loop was looked at, and code that never ran is taken (`goesOn`). */
+    let judged = false;
+    let open = false;
+    /** Whether the candidate is a switch's case. */
+    let cased = false;
     /** Whether one that waited was taken after all, and whether a cap left something out. */
     let late = false;
     let capped = false;
     /** Whether a callee is left out for never having run. @param {number} target */
     const unran = target=>{
-        if (ran === undefined || target === first || ran(target)
+        if (ran === undefined || open || target === first || ran(target)
             || starts.rows[starts.find(target) + FLAGS] & FELL)
         {
             return false;
@@ -2791,6 +2864,7 @@ function newForming(){
         stopped = stops?.length ? [...new Set(stops)].sort(ascending) : undefined;
         ran = hasRun;
         waiting.length = shut.length = 0;
+        judged = open = false;
         late = capped = false;
         first = entry;
         falls = false;
@@ -2856,7 +2930,7 @@ function newForming(){
                     waiting.splice(at, 1);
                     late = true;
                 }
-                else if (!falls && !ran(start))
+                else if (!falls && (!open || cased) && !ran(start))
                 {
                     at < 0 && waiting.push(start);
                     continue;
@@ -3137,7 +3211,7 @@ function newForming(){
             {
                 block.instructions.length = written;
             }
-        } while (blocks.length < BLOCK_LIMIT && next());
+        } while (blocks.length < BLOCK_LIMIT && (next() || goesOn() && next()));
 
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */

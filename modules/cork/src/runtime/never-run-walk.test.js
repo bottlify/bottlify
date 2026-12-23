@@ -56,7 +56,8 @@ function program(next, count){
 
 /**
  * The blocks to keep of a region formed with everything: from the entry, a branch's target
- * that ran or that a kept block runs on into, and a callee that ran, whole.
+ * that ran or that a kept block runs on into, and a callee that ran, whole. All of it where
+ * the entry is in a loop and nothing kept past that loop ran.
  *
  * @param {import('../region.js').Region} whole @param {(address: number) => boolean} ran
  * @param {boolean} calls  whether callees are formed in
@@ -86,6 +87,27 @@ function keptOf({ blocks, entry }, ran, calls){
             }
         }
     }
+    // What leads back to the entry, by a search from each block.
+    const leadsBack = (/** @type {number} */ from)=>{
+        const met = new Set([from]);
+        for (const start of met)
+        {
+            for (const way of waysOn(/** @type {import('../region.js').Block} */ (at.get(start)),
+                [0]).filter(to=>own.has(to)))
+            {
+                if (way === entry)
+                {
+                    return true;
+                }
+                met.add(way);
+            }
+        }
+        return false;
+    };
+    if (leadsBack(entry) && ![...own].some(start=>ran(start) && !leadsBack(start)))
+    {
+        return new Set(at.keys());
+    }
     for (const start of calls ? own : [])
     {
         const block = /** @type {import('../region.js').Block} */ (at.get(start));
@@ -108,6 +130,40 @@ function keptOf({ blocks, entry }, ran, calls){
 const shapeOf = ({ blocks, hash, stops })=>({ hash, stops, blocks: blocks.map(
     ({ start, end, exit })=>[start, end, exit.kind, [...exit.targets], exit.next,
         exit.backEdge, exit.apart]) });
+
+test('the code after a loop never left is taken with its callees, and judged once it was', ()=>{
+    // L: dec ecx; jz OUT; jmp L; OUT: call F; ret; F: inc eax; ret
+    const code = [0x49, 0x74, 0x02, 0xeb, 0xfb, 0xe8, 0x01, 0, 0, 0, 0xc3, 0x40, 0xc3];
+    const read = (/** @type {number} */ address)=>code[address - BASE] ?? 0xc3;
+    const [out, callee] = [BASE + 5, BASE + 11];
+    const starts = (/** @type {import('../region.js').Region} */ { blocks })=>
+        blocks.map(({ start })=>start);
+    const never = formRegion(read, BASE, { ran: at=>at === BASE });
+    assert.deepEqual(starts(never), starts(formRegion(read, BASE)));
+    assert.equal(never.stops, undefined);
+    const left = formRegion(read, BASE, { ran: at=>at === BASE || at === out });
+    assert.ok(starts(left).includes(out));
+    assert.deepEqual(left.stops, [BASE + 10, callee], 'the call was never made');
+});
+
+test('a switch\'s case that never ran stays out of a loop never left', ()=>{
+    // L: cmp eax, 1; ja OUT; jmp [TABLE + eax*4]; A: dec ecx; jnz L; jmp OUT;
+    // B: inc ecx; jmp L; OUT: ret -- an interpreter's loop: what a case never taken leads to
+    // is the loop's own, not the code after it.
+    const table = BASE + 0x100;
+    const [first, second, out] = [BASE + 12, BASE + 17, BASE + 20];
+    const code = new Uint8Array(0x200).fill(0xcc);
+    code.set([0x83, 0xf8, 0x01, 0x77, 0x0f, 0xff, 0x24, 0x85, table & 0xff, table >>> 8, 0, 0,
+        0x49, 0x75, 0xf1, 0xeb, 0x03, 0x41, 0xeb, 0xec, 0xc3]);
+    new Uint32Array(code.buffer, 0x100, 2).set([first, second]);
+    const read = (/** @type {number} */ address)=>code[address - BASE] ?? 0xcc;
+    const starts = (/** @type {import('../region.js').Region} */ { blocks })=>
+        blocks.map(({ start })=>start);
+    assert.ok([first, second, out].every(at=>starts(formRegion(read, BASE)).includes(at)));
+    const region = formRegion(read, BASE, { ran: at=>at === BASE || at === first });
+    assert.ok(starts(region).includes(out), 'the way out is taken');
+    assert.deepEqual(region.stops, [second]);
+});
 
 for (const [bits, mode] of /** @type {const} */ ([[32, undefined], [64, MODE_64]]))
 {
