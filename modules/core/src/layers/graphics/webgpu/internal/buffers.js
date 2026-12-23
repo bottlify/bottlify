@@ -445,6 +445,7 @@ export function createDynamicBuffer(options){
         at: -1, size: capacity, from: null, next: null, start: 0, end: 0, more: null,
     });
     let live = allocate();
+    let exposed = false;
 
     /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
     const upload = (part, at, run, first)=>{
@@ -521,6 +522,12 @@ export function createDynamicBuffer(options){
         }
         if (options.carry)
         {
+            // Before the first upload both backings read as zero.
+            // Once the device has seen one it may have written it itself.
+            if (written === 0 && !exposed)
+            {
+                return;
+            }
             live.from = old.gpu;
             live.start = live.end = 0;
             live.more = live.next = null;
@@ -576,6 +583,7 @@ export function createDynamicBuffer(options){
         /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
         touched: false,
         get gpu(){
+            exposed = true;
             return live.gpu;
         },
         /**

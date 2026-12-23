@@ -349,6 +349,29 @@ function carrying(size){
     return { gpu, dynamic, endFrame };
 }
 
+test('the first discard of an untouched buffer has nothing to carry', ()=>{
+    const { gpu, dynamic, endFrame } = carrying(384);
+    fill(dynamic, 0, 96, LockFlags.DISCARD, 0x22);
+    endFrame();
+    assert.equal(gpu.of('createCommandEncoder').length, 0);
+    assert.equal(gpu.of('copyBufferToBuffer').length, 0);
+    assert.equal(gpu.of('writeBuffer')[0].size, 96);
+    assert.equal(dynamic.gpu.bytes[95], 0x22);
+    assert.equal(dynamic.gpu.bytes[96], 0);
+    fill(dynamic, 96, 96, LockFlags.DISCARD, 0x33);
+    endFrame();
+    assert.equal(dynamic.gpu.bytes[95], 0x22);
+    assert.equal(dynamic.gpu.bytes[96], 0x33);
+});
+
+test('a backing handed to the device can have bytes before its first upload', ()=>{
+    const { dynamic, endFrame } = carrying(384);
+    dynamic.gpu.bytes[300] = 0x77;
+    fill(dynamic, 0, 96, LockFlags.DISCARD, 0x22);
+    endFrame();
+    assert.equal(dynamic.gpu.bytes[300], 0x77);
+});
+
 test('a lock with neither flag after a read carries the rest on the GPU and sends the range', ()=>{
     // World of Warcraft locks part of a large buffer a draw of the frame has
     // read: resending all of it was most of a frame's uploads.
