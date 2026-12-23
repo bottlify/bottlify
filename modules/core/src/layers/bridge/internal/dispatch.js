@@ -163,6 +163,10 @@ import { isDriven } from './drive.js';
  *     dwords of `args` it fills (`argumentPlan`).
  * @property {boolean} undeclared  Nothing is known of its arguments but their bytes, and no
  *     64-bit caller of it was said yet.
+ */
+
+/**
+ * @typedef {Object} CallFrame
  * @property {string} name
  * @property {number} freeStack    What is safe to write below now.
  * @property {number} callerStack  ESP as the caller left it: the return address
