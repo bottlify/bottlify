@@ -20,9 +20,10 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
+import { formRegion, formationOf, formedWith } from '../region.js';
 import { stopKinds } from './block-profile.js';
-import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
+import { formFirst } from './first-form.js';
+import { ownSpan } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { Cut, cutWorth } from './cut-module.js';
 import { same } from './stored-functions.js';
@@ -318,40 +319,33 @@ export function createStore(state){
      * @returns {import('../region.js').Region}
      */
     const formNew = (eip, entryTop, shared)=>{
-        const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const region = formAt(eip, seam === undefined ? {} : { stops: [seam] }, shared, liveBase);
-        counts.formedBlocks += region.blocks.length;
-        for (const block of region.blocks)
-        {
-            if (block.start !== eip && entries.holderAt(block.start, entryTop) !== NO_FACTS)
-            {
-                counts.formedHeld++;
-            }
-        }
-        // A stop can break a loop or leave room under the caps for another path.
-        // Judge copies on the blocks forming actually takes.
-        const unrun = seen === null ? [] : unrunStops(region, seen);
-        const stoppedAt = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling
-            && unrun.length > 0 ? stopKinds(region, unrun) : null;
-        const whole = stoppedAt === null ? [0, 0] : ownSpan(region);
-        const reachable = unrun.length === 0 ? region : formAt(eip, {
-            stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
-            bases: region.bases }, shared);
-        if (reachable !== region)
-        {
-            releaseBlocks(region);
-        }
-        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop,
-            entries.holderAt,
-            rt.facts.holds);
+        /** @type {ReturnType<typeof stopKinds> | null} */
+        let stoppedAt = null;
+        let whole = [0, 0];
+        const { region: stopped, unrun, held } = formFirst({
+            form: (told, first)=>formAt(eip, told, shared, first ? liveBase : undefined),
+            seen,
+            running: settings.translateOnce === false ? null
+                : { holderAt: entries.holderAt, holds: rt.facts.holds },
+            note(region, stops){
+                counts.formedBlocks += region.blocks.length;
+                for (const block of region.blocks)
+                {
+                    if (block.start !== eip
+                        && entries.holderAt(block.start, entryTop) !== NO_FACTS)
+                    {
+                        counts.formedHeld++;
+                    }
+                }
+                if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && stops.length > 0)
+                {
+                    stoppedAt = stopKinds(region, stops);
+                    whole = ownSpan(region);
+                }
+            },
+        }, entryTop, rt.seamStops.get(keyOf(eip, entryTop)));
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
-        const stopped = held.length === 0 ? reachable : formAt(eip, {
-            stops: [...held, ...reachable.stops ?? []], bases: region.bases }, shared);
-        if (stopped !== reachable)
-        {
-            releaseBlocks(reachable);
-        }
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
         {
             const [from, to] = ownSpan(stopped);
