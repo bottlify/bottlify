@@ -824,8 +824,7 @@ export function createCxxExceptions64(host){
         {
             return;
         }
-        const { pointers, below } = pass.withPointers(pass.faultContext);
-        await below.callNested(translator, { rcx: pass.record.code, rdx: pointers },
+        await pass.callNested(translator, { rcx: pass.record.code, rdx: pass.pointers },
             pass.faultContext);
     };
 
