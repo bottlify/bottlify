@@ -653,6 +653,7 @@ export function createEncodingFunctions(host){
      */
     const nameToStr = wide=>({
         argBytes: 20,
+        noRoom: 0,
         /** @param {number[]} args */
         handler: ([, name, type, out, room])=>{
             let text = '';

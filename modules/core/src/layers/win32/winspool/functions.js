@@ -463,35 +463,35 @@ export function createSpoolerFunctions(host){
         GetPrinterDataW: signed(
             'DWORD GetPrinterDataW(HANDLE, LPWSTR pValueName, '
                 + 'LPDWORD pType, LPBYTE, DWORD nSize, LPDWORD pcbNeeded)',
-            onHandle(24, true)),
+            onHandle(24, true), 8),
         GetPrinterDataExW: signed(
             'DWORD GetPrinterDataExW(HANDLE, LPCWSTR pKeyName, '
                 + 'LPCWSTR pValueName, ...)',
-            onHandle(28, true)),
+            onHandle(28, true), 8),
         SetPrinterDataW: signed(
             'DWORD SetPrinterDataW(HANDLE, LPWSTR pValueName, '
                 + 'DWORD Type, LPBYTE, DWORD)',
-            onHandle(20, true)),
+            onHandle(20, true), 8),
         SetPrinterDataExW: signed(
             'DWORD SetPrinterDataExW(HANDLE, LPCWSTR, LPCWSTR, '
                 + 'DWORD Type, LPBYTE, DWORD)',
-            onHandle(24, true)),
+            onHandle(24, true), 8),
         DeletePrinterDataExW: signed(
             'DWORD DeletePrinterDataExW(HANDLE, LPCWSTR pKeyName, '
                 + 'LPCWSTR pValueName)',
-            onHandle(12, true)),
+            onHandle(12, true), 8),
         EnumPrinterDataW: signed(
             'DWORD EnumPrinterDataW(HANDLE, DWORD dwIndex, LPWSTR, '
                 + 'DWORD, LPDWORD, ...)',
-            onHandle(36, true)),
+            onHandle(36, true), 8),
         EnumPrinterDataExW: signed(
             'DWORD EnumPrinterDataExW(HANDLE, LPCWSTR pKeyName, '
                 + 'LPBYTE, DWORD, LPDWORD, LPDWORD)',
-            onHandle(24, true)),
+            onHandle(24, true), 8),
         EnumPrinterKeyW: signed(
             'DWORD EnumPrinterKeyW(HANDLE, LPCWSTR pKeyName, LPWSTR, '
                 + 'DWORD, LPDWORD)',
-            onHandle(20, true)),
+            onHandle(20, true), 8),
 
         /** No printer, here or shared */
         AddPrinterConnectionW: signed('BOOL AddPrinterConnectionW(LPWSTR pName)', noPrinter(4)),

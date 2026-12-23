@@ -120,6 +120,7 @@ export function createImmFunctions(host){
          */
         ...Object.fromEntries(['A', 'W'].map(width=>[`ImmEscape${width}`, {
             sig: `LRESULT ImmEscape${width}(HKL hKL, HIMC hIMC, UINT uEscape, LPVOID lpData)`,
+            noRoom: 0,
             handler: ()=>0,
         }])),
 

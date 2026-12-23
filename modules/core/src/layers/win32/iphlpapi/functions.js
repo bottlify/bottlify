@@ -483,6 +483,7 @@ export function createIphlpapiFunctions(host){
          */
         GetIfEntry: {
             sig: 'DWORD GetIfEntry(PMIB_IFROW pIfRow)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0)
@@ -506,6 +507,7 @@ export function createIphlpapiFunctions(host){
          */
         GetInterfaceInfo: {
             sig: 'DWORD GetInterfaceInfo(PIP_INTERFACE_INFO pIfTable, PULONG dwOutBufLen)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([table, size])=>{
                 if (wholeAddress(size) === 0)
@@ -537,6 +539,7 @@ export function createIphlpapiFunctions(host){
          */
         GetAdaptersInfo: {
             sig: 'DWORD GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutBufLen)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([info, size])=>{
                 if (wholeAddress(size) === 0)
@@ -562,6 +565,7 @@ export function createIphlpapiFunctions(host){
          */
         GetIpAddrTable: {
             sig: 'DWORD GetIpAddrTable(PMIB_IPADDRTABLE pIpAddrTable, PULONG pdwSize, BOOL bOrder)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([table, size, order])=>{
                 if (wholeAddress(size) === 0)
@@ -608,6 +612,7 @@ export function createIphlpapiFunctions(host){
          */
         GetNumberOfInterfaces: {
             sig: 'DWORD GetNumberOfInterfaces(PDWORD pdwNumIf)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([count])=>{
                 if (wholeAddress(count) === 0)
@@ -746,6 +751,7 @@ export function createIphlpapiFunctions(host){
          */
         GetBestInterface: {
             sig: 'DWORD GetBestInterface(IPAddr dwDestAddr, PDWORD pdwBestIfIndex)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([destination, out])=>{
                 if (wholeAddress(out) === 0)
@@ -778,6 +784,7 @@ export function createIphlpapiFunctions(host){
          */
         NotifyAddrChange: {
             sig: 'DWORD NotifyAddrChange(PHANDLE Handle, LPOVERLAPPED overlapped)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([handle, overlapped])=>{
                 if (wholeAddress(overlapped) === 0)
@@ -839,6 +846,7 @@ export function createIphlpapiFunctions(host){
          */
         IpReleaseAddress: {
             sig: 'DWORD IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([map])=>(wholeAddress(map) === 0 || readU32(wholeAddress(map)) !== INDEX
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),

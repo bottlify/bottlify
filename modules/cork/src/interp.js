@@ -15,9 +15,9 @@
  * instruction named.
  */
 
-import { FRAME_OUT, FRAME_TRIMMED, deltaOf } from '@bottlify/cellar';
+import { FRAME_OUT, FRAME_TRIMMED, deltaOf, reaches } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
-import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
+import { Fault, Unsupported, asChange, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
 import { storeVector } from './ir-simd.js';
@@ -235,6 +235,8 @@ export function interpret(state, maxInstructions = 1, options = {}){
         cache = new Map();
         runsBy.set(state, cache);
     }
+    /** @type {import('./decode/decoder.js').Instruction | null} */
+    let running = null;
     try
     {
         while (state.retired < end && !state.halted)
@@ -244,6 +246,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
                 break;
             }
             unasked = false;
+            running = null;
             const run = runAt(state, cache);
             if (run.refused !== null)
             {
@@ -267,6 +270,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
             {
                 if (i === run.count)
                 {
+                    running = null;
                     if (alone || run.closed || !extendRun(state, run))
                     {
                         break;
@@ -275,6 +279,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
                 }
                 const next = nexts[i];
                 const step = steps[i];
+                running = run.decoded[i];
                 // The instruction's own address, for a page fault raised from
                 // inside the step after eip has moved to the next instruction.
                 state.faultEip = starts[i];
@@ -306,7 +311,8 @@ export function interpret(state, maxInstructions = 1, options = {}){
         {
             e.eip = state.faultEip;
         }
-        throw e;
+        // Of its own access, not of its fetch.
+        throw running === null ? e : asChange(e, running);
     }
     finally
     {
@@ -505,7 +511,23 @@ export class BlockMemory {
             this.faultFrameIn(address, write);
             entry = this.frames[frame];
         }
-        return (address + deltaOf(entry)) >>> 0;
+        const at = (address + deltaOf(entry)) >>> 0;
+        this.reachFrame(this.ramBase + at);
+        return at;
+    }
+
+    /**
+     * The views taken again where the frame at `at` lies past them: another thread grew the
+     * memory for it since they were, and a store past a view's end goes nowhere.
+     *
+     * @param {number} at  in the memory
+     */
+    reachFrame(at){
+        if (at >= this.bytes8.byteLength)
+        {
+            reaches(this.memory, at + 1);
+            this.fit();
+        }
     }
 
     /**
@@ -524,7 +546,9 @@ export class BlockMemory {
             entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
                 address >>> Tables.MMU_SHIFT);
         }
-        return this.blockBase + address + Number(entry - (entry & 0xffffn));
+        const at = this.blockBase + address + Number(entry - (entry & 0xffffn));
+        this.reachFrame(this.ramBase + at);
+        return at;
     }
 
     /**

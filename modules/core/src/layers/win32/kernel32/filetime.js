@@ -977,6 +977,7 @@ export function createFileTimeFunctions(host){
         EnumDynamicTimeZoneInformation: {
             sig: 'DWORD EnumDynamicTimeZoneInformation(DWORD dwIndex, '
                 + 'PDYNAMIC_TIME_ZONE_INFORMATION)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([index, information])=>{
                 if (information === 0)

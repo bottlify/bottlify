@@ -218,6 +218,34 @@ for (const wide of [false, true])
 
 for (const wide of [false, true])
 {
+    test(`a store into a frame the memory grew for elsewhere lands there, ${wide ? 8 : 4}-byte`
+        + ' entries', ()=>{
+        const layout = { ...ownLayout({ ramBase: 0, ramSize: 1 << 20, stateAt: 1 << 20,
+            hashSlots: 1 << 16, address: wide ? 'i64' : 'i32', entryBytes: wide ? 8 : 4 }),
+        place: 0 };
+        const pages = pagesFor(layout, tablesSize(layout));
+        const memory = new WebAssembly.Memory({ initial: pages, maximum: pages + 1,
+            shared: true });
+        // The buffer this thread saw before the grow, until it grows the memory itself.
+        let seen = memory.buffer;
+        const stale = Object.create(WebAssembly.Memory.prototype, { buffer: { get: ()=>seen },
+            grow: { value: (/** @type {number} */ more)=>{
+                const was = memory.grow(more);
+                seen = memory.buffer;
+                return was;
+            } } });
+        const state = blockState({ memory: stale, layout: /** @type {any} */ (layout) });
+        memory.grow(1);
+        mapFrame(new (wide ? BigInt64Array : Int32Array)(memory.buffer, mmuAt(layout), 16),
+            nullFrameOf(layout), 5, pages * 0x10000);
+        state.memory.write(0x50004, 1, 87);
+        assert.equal(new Uint8Array(memory.buffer)[pages * 0x10000 + 4], 87);
+        assert.equal(state.memory.read(0x50004, 1), 87);
+    });
+}
+
+for (const wide of [false, true])
+{
     test(`a string's run faults as a store where its destination cannot be brought, as a read`
         + ` where its source cannot, ${wide ? 8 : 4}-byte entries`, ()=>{
         const layout = ownLayout({ ramBase: 0, ramSize: 1 << 20, stateAt: 1 << 20,
@@ -272,6 +300,41 @@ for (const bits of /** @type {const} */ ([32, 64]))
             (long ? state.r : state.reg)[7] = long ? BigInt(edi) : edi;
             assert.throws(()=>run(state, 10), { address, write: true });
             assert.ok(ram.subarray(0x3fff0, 0x40000).every(byte=>byte === 0xcc), 'none before it');
+        }
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`what reads a closed page to write it again faults as a store, what only reads it as a`
+        + ` read, ${bits} bits`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const ram = new Uint8Array(memory.buffer, layout.ramBase, layout.ramSize);
+        createPageTable(memory, layout).markRange(0x40000, 0x2000, PageFlag.INACCESSIBLE);
+        const long = bits === 64;
+        /** @param {number[]} code @param {number} at */
+        const run = (code, at)=>{
+            ram.set([...code, 0xf4], at);
+            const state = /** @type {any} */ (long ? blockState64({ memory, layout })
+                : blockState({ memory, layout }));
+            Object.assign(state, { eip: at, rip: BigInt(at), halted: false });
+            const registers = long ? state.r : state.reg;
+            registers[4] = long ? 0x8000n : 0x8000;
+            registers[7] = long ? 0x40180n : 0x40180;
+            return ()=>/** @type {any} */ (long ? interpret64 : interpret)(state, 10);
+        };
+        for (const [what, code, write] of /** @type {[string, number[], boolean][]} */ ([
+            ['inc', [0xff, 0x07], true], ['add', [0x01, 0x07], true], ['not', [0xf7, 0x17], true],
+            ['shl', [0xd1, 0x27], true], ['shld', [0x0f, 0xa4, 0x07, 0x03], true],
+            ['xchg', [0x87, 0x07], true], ['lock xadd', [0xf0, 0x0f, 0xc1, 0x07], true],
+            ['cmpxchg', [0x0f, 0xb1, 0x07], true], ['bts', [0x0f, 0xab, 0x07], true],
+            ['mov to it', [0x89, 0x07], true], ['mov from it', [0x8b, 0x07], false],
+            ['cmp', [0x39, 0x07], false], ['test', [0x85, 0x07], false],
+            ['add from it', [0x03, 0x07], false], ['bt', [0x0f, 0xa3, 0x07], false],
+            ['push', [0xff, 0x37], false]]))
+        {
+            assert.throws(run(code, 0x1000), { address: 0x40180, write }, what);
         }
     });
 }

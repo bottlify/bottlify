@@ -25,7 +25,7 @@ import { eflagsOf } from './emit/flags.js';
 import { blockMemoryOf } from './interp.js';
 
 /** @typedef {import('./interp.js').BlockMemory} BlockMemory */
-import { Fault, Unsupported } from './ir.js';
+import { Fault, Unsupported, asChange } from './ir.js';
 import { evaluate64, freshX87 } from './ir64.js';
 import { LOW_SPACE, Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 
@@ -160,12 +160,11 @@ class WindowMemory {
             {
                 return BigInt(block.read(low, size) >>> 0);
             }
-            // The last dword first: a read across into a closed page faults before
-            // the value is put together.
+            // The first dword first: a fault names the first byte it could not reach.
             let value = 0n;
-            for (let offset = size - 4; offset >= 0; offset -= 4)
+            for (let offset = 0; offset < size; offset += 4)
             {
-                value = value << 32n | BigInt(block.read(low + offset, 4) >>> 0);
+                value |= BigInt(block.read(low + offset, 4) >>> 0) << BigInt(offset * 8);
             }
             return value;
         }
@@ -570,18 +569,24 @@ export function interpret64(state, budget, options = {}){
                 throw new Unsupported(instruction.reason, at);
             }
             const fallthrough = at + instruction.length;
-            if (/** @type {{ atomic?: boolean }} */ (memory).atomic === true
-                && isLocked(instruction))
+            try
             {
-                evaluateLocked(instruction, state);
+                if (/** @type {{ atomic?: boolean }} */ (memory).atomic === true
+                    && isLocked(instruction))
+                {
+                    evaluateLocked(instruction, state);
+                }
+                else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
+                {
+                    state.blockMemory.held(()=>evaluate64(instruction, state));
+                }
+                else
+                {
+                    evaluate64(instruction, state);
+                }
             }
-            else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
-            {
-                state.blockMemory.held(()=>evaluate64(instruction, state));
-            }
-            else
-            {
-                evaluate64(instruction, state);
+            catch (e){
+                throw asChange(e, instruction);
             }
             jumped = Number(state.rip) !== fallthrough;
             runStart = jumped;

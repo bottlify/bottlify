@@ -1906,12 +1906,12 @@ export function createRegistryFunctions(host){
 
     return {
         RegOpenKeyExA: signed(
-            'LONG RegOpenKeyExA(HKEY, LPCSTR, DWORD ulOptions, REGSAM, '
+            'LSTATUS RegOpenKeyExA(HKEY, LPCSTR, DWORD ulOptions, REGSAM, '
                 + 'PHKEY)',
             openKeyEx),
 
         RegOpenKeyExW: signed(
-            'LONG RegOpenKeyExW(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY)',
+            'LSTATUS RegOpenKeyExW(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY)',
             openKeyExWith(readWideText)),
 
         /**
@@ -1920,19 +1920,19 @@ export function createRegistryFunctions(host){
          * The 16-bit ancestor of RegOpenKeyExA, and still called: no options,
          * no access mask, otherwise the same function.
          */
-        RegOpenKeyA: signed('LONG RegOpenKeyA(HKEY, LPCSTR, PHKEY)', openKeyWith(readText)),
+        RegOpenKeyA: signed('LSTATUS RegOpenKeyA(HKEY, LPCSTR, PHKEY)', openKeyWith(readText)),
 
         /**
          * LONG RegCreateKeyExA(HKEY, LPCSTR, DWORD, LPSTR lpClass, DWORD, REGSAM,
          *                      LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD lpdwDisposition)
          */
         RegCreateKeyExA: signed(
-            'LONG RegCreateKeyExA(HKEY, LPCSTR, DWORD, LPSTR lpClass, '
+            'LSTATUS RegCreateKeyExA(HKEY, LPCSTR, DWORD, LPSTR lpClass, '
                 + 'DWORD, REGSAM, LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD lpdwDisposition)',
             createKeyEx),
 
         RegCreateKeyExW: {
-            sig: 'LONG RegCreateKeyExW(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, '
+            sig: 'LSTATUS RegCreateKeyExW(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, '
                 + 'LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD)',
             handler: onKey((key, [, subKey, , keyClass, , sam, , result, disposition])=>
                 createKey(key, readWideText(subKey), result, disposition,
@@ -1946,7 +1946,7 @@ export function createRegistryFunctions(host){
          * the Ex form exists.
          */
         RegCreateKeyA: {
-            sig: 'LONG RegCreateKeyA(HKEY, LPCSTR, PHKEY)',
+            sig: 'LSTATUS RegCreateKeyA(HKEY, LPCSTR, PHKEY)',
             handler: onKey((key, [, subKey, result])=>createKey(key, readText(subKey), result, 0)),
         },
 
@@ -1961,7 +1961,7 @@ export function createRegistryFunctions(host){
          * pass zero.
          */
         RegSetValueA: {
-            sig: 'LONG RegSetValueA(HKEY, LPCSTR lpSubKey, DWORD dwType, LPCSTR lpData, '
+            sig: 'LSTATUS RegSetValueA(HKEY, LPCSTR lpSubKey, DWORD dwType, LPCSTR lpData, '
                 + 'DWORD cbData)',
             handler: onKey((key, [, subKey, type, data])=>{
                 if ((type >>> 0) !== REG_SZ || data === 0)
@@ -1984,7 +1984,7 @@ export function createRegistryFunctions(host){
          * the value needs rather than reading it.
          */
         RegQueryValueA: {
-            sig: 'LONG RegQueryValueA(HKEY, LPCSTR lpSubKey, LPSTR lpValue, PLONG lpcbValue)',
+            sig: 'LSTATUS RegQueryValueA(HKEY, LPCSTR lpSubKey, LPSTR lpValue, PLONG lpcbValue)',
             handler: onKey((key, [, subKey, buffer, sizePointer])=>{
                 const name = readText(subKey);
                 const target = name === null || name === ''
@@ -2027,7 +2027,7 @@ export function createRegistryFunctions(host){
          * a stale key is asking to be told.
          */
         RegFlushKey: {
-            sig: 'LONG RegFlushKey(HKEY)',
+            sig: 'LSTATUS RegFlushKey(HKEY)',
             handler: onKey(()=>ERROR_SUCCESS),
         },
 
@@ -2039,7 +2039,7 @@ export function createRegistryFunctions(host){
          * is open; RegQueryReflectionKey says it is disabled.
          */
         RegDisableReflectionKey: {
-            sig: 'LONG RegDisableReflectionKey(HKEY)',
+            sig: 'LSTATUS RegDisableReflectionKey(HKEY)',
             handler: onKey(()=>ERROR_SUCCESS),
         },
         RegEnableReflectionKey: {
@@ -2047,7 +2047,7 @@ export function createRegistryFunctions(host){
             handler: onKey(()=>ERROR_SUCCESS),
         },
         RegQueryReflectionKey: {
-            sig: 'LONG RegQueryReflectionKey(HKEY hBase, BOOL *bIsReflectionDisabled)',
+            sig: 'LSTATUS RegQueryReflectionKey(HKEY hBase, BOOL *bIsReflectionDisabled)',
             /** @param {number[]} args */
             handler: onKey((/** @type {any} */ _key, /** @type {number[]} */ [, out])=>{
                 if ((out >>> 0) === 0)
@@ -2066,7 +2066,7 @@ export function createRegistryFunctions(host){
          * here, so there is no cache to give up: success.
          */
         RegDisablePredefinedCache: {
-            sig: 'LONG RegDisablePredefinedCache(void)',
+            sig: 'LSTATUS RegDisablePredefinedCache(void)',
             handler: ()=>ERROR_SUCCESS,
         },
         RegDisablePredefinedCacheEx: { argBytes: 0, handler: ()=>ERROR_SUCCESS },
@@ -2219,7 +2219,7 @@ export function createRegistryFunctions(host){
 
         /** A key RegLoadAppKey opened is written back to its file as it goes. */
         RegCloseKey: {
-            sig: 'LONG RegCloseKey(HKEY)',
+            sig: 'LSTATUS RegCloseKey(HKEY)',
             /** @param {number[]} args */
             handler: ([handle])=>closeKey(handle >>> 0),
         },
@@ -2233,13 +2233,13 @@ export function createRegistryFunctions(host){
          * must not require a buffer.
          */
         RegQueryValueExA: signed(
-            'LONG RegQueryValueExA(HKEY, LPCSTR, LPDWORD, '
+            'LSTATUS RegQueryValueExA(HKEY, LPCSTR, LPDWORD, '
                 + 'LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)',
             queryValueEx(false)),
 
         /** LONG RegQueryValueExW: the same, its name and its string values wide. */
         RegQueryValueExW: signed(
-            'LONG RegQueryValueExW(HKEY, LPCSTR, LPDWORD, '
+            'LSTATUS RegQueryValueExW(HKEY, LPCSTR, LPDWORD, '
                 + 'LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)',
             queryValueEx(true)),
 
@@ -2249,12 +2249,13 @@ export function createRegistryFunctions(host){
          * either reads back through the other.
          */
         RegSetValueExA: {
-            sig: 'LONG RegSetValueEx(HKEY, LPCSTR, DWORD, DWORD dwType, const BYTE*, DWORD cbData)',
+            sig: 'LSTATUS RegSetValueEx(HKEY, LPCSTR, DWORD, DWORD dwType, const BYTE*, '
+                + 'DWORD cbData)',
             handler: onKey((key, [, name, , type, data, size])=>
                 setValueIn(ANSI, key, ANSI.read(name), type, data, size)),
         },
         RegSetValueExW: {
-            sig: 'LONG RegSetValueExW(HKEY, LPCSTR, DWORD, DWORD dwType, const BYTE*, '
+            sig: 'LSTATUS RegSetValueExW(HKEY, LPCSTR, DWORD, DWORD dwType, const BYTE*, '
                 + 'DWORD cbData)',
             handler: onKey((key, [, name, , type, data, size])=>
                 setValueIn(WIDE, key, WIDE.read(name), type, data, size)),
@@ -2266,8 +2267,8 @@ export function createRegistryFunctions(host){
          * RegDeleteKeyEx(HKEY, LPCSTR, REGSAM, DWORD) is RegDeleteKey, the
          * registry having one view on a 32-bit system.
          */
-        RegDeleteValueA: signed('LONG RegDeleteValue(HKEY, LPCSTR)', deleteValue(ANSI)),
-        RegDeleteValueW: signed('LONG RegDeleteValueW(HKEY, LPCSTR)', deleteValue(WIDE)),
+        RegDeleteValueA: signed('LSTATUS RegDeleteValue(HKEY, LPCSTR)', deleteValue(ANSI)),
+        RegDeleteValueW: signed('LSTATUS RegDeleteValueW(HKEY, LPCSTR)', deleteValue(WIDE)),
         RegDeleteKeyA: deleteKey(ANSI, 8),
         RegDeleteKeyW: deleteKey(WIDE, 8),
         RegDeleteKeyExA: deleteKey(ANSI, 16),
@@ -2287,11 +2288,11 @@ export function createRegistryFunctions(host){
          * terminator but the data's, in bytes.
          */
         RegEnumKeyA: signed(
-            'LONG RegEnumKey(HKEY, DWORD dwIndex, LPSTR lpName, '
+            'LSTATUS RegEnumKey(HKEY, DWORD dwIndex, LPSTR lpName, '
                 + 'DWORD cchName)',
             enumKey(ANSI)),
         RegEnumKeyW: signed(
-            'LONG RegEnumKeyW(HKEY, DWORD dwIndex, LPSTR lpName, '
+            'LSTATUS RegEnumKeyW(HKEY, DWORD dwIndex, LPSTR lpName, '
                 + 'DWORD cchName)',
             enumKey(WIDE)),
         RegEnumKeyExA: enumKeyEx(ANSI),
@@ -2301,10 +2302,10 @@ export function createRegistryFunctions(host){
         RegQueryInfoKeyA: queryInfoKey(ANSI),
         RegQueryInfoKeyW: queryInfoKey(WIDE),
 
-        RegOpenKeyW: signed('LONG RegOpenKeyW(HKEY, LPCWSTR, PHKEY)', openKeyWith(readWideText)),
+        RegOpenKeyW: signed('LSTATUS RegOpenKeyW(HKEY, LPCWSTR, PHKEY)', openKeyWith(readWideText)),
 
         RegCreateKeyW: {
-            sig: 'LONG RegCreateKeyW(HKEY, LPCWSTR, PHKEY)',
+            sig: 'LSTATUS RegCreateKeyW(HKEY, LPCWSTR, PHKEY)',
             handler: onKey((key, [, subKey, result])=>
                 createKey(key, readWideText(subKey), result, 0)),
         },
@@ -2314,7 +2315,7 @@ export function createRegistryFunctions(host){
          * string only, to its first NUL whatever the size says.
          */
         RegSetValueW: {
-            sig: 'LONG RegSetValueW(HKEY, LPCWSTR lpSubKey, DWORD dwType, LPCWSTR lpData, '
+            sig: 'LSTATUS RegSetValueW(HKEY, LPCWSTR lpSubKey, DWORD dwType, LPCWSTR lpData, '
                 + 'DWORD cbData)',
             handler: onKey((key, [, subKey, type, data])=>{
                 if ((type >>> 0) !== REG_SZ || data === 0)
@@ -2331,7 +2332,7 @@ export function createRegistryFunctions(host){
 
         /** RegQueryValueA's reading in wide text, the size still in bytes. */
         RegQueryValueW: {
-            sig: 'LONG RegQueryValueW(HKEY, LPCWSTR lpSubKey, LPWSTR lpValue, PLONG lpcbValue)',
+            sig: 'LSTATUS RegQueryValueW(HKEY, LPCWSTR lpSubKey, LPWSTR lpValue, PLONG lpcbValue)',
             handler: onKey((key, [, subKey, buffer, sizePointer])=>{
                 const target = beneath(key, readWideText(subKey));
                 const value = target ? hive.getValue(target, '') : null;
@@ -2359,11 +2360,11 @@ export function createRegistryFunctions(host){
         },
 
         RegGetValueA: signed(
-            'LONG RegGetValue(HKEY, LPCSTR lpSubKey, LPCSTR lpValue, '
+            'LSTATUS RegGetValue(HKEY, LPCSTR lpSubKey, LPCSTR lpValue, '
                 + 'DWORD dwFlags, LPDWORD pdwType, PVOID pvData, LPDWORD pcbData)',
             getValue(ANSI)),
         RegGetValueW: signed(
-            'LONG RegGetValueW(HKEY, LPCSTR lpSubKey, LPCSTR lpValue, '
+            'LSTATUS RegGetValueW(HKEY, LPCSTR lpSubKey, LPCSTR lpValue, '
                 + 'DWORD dwFlags, LPDWORD pdwType, PVOID pvData, LPDWORD pcbData)',
             getValue(WIDE)),
 
@@ -2374,13 +2375,13 @@ export function createRegistryFunctions(host){
          * delete wants it there.
          */
         RegSetKeyValueA: {
-            sig: 'LONG RegSetKeyValue(HKEY, LPCSTR lpSubKey, LPCSTR lpValueName, DWORD dwType, '
+            sig: 'LSTATUS RegSetKeyValue(HKEY, LPCSTR lpSubKey, LPCSTR lpValueName, DWORD dwType, '
                 + 'LPCVOID lpData, DWORD cbData)',
             handler: onKey((key, [, subKey, name, type, data, size])=>
                 setKeyValue(ANSI, key, subKey, name, type, data, size)),
         },
         RegSetKeyValueW: {
-            sig: 'LONG RegSetKeyValueW(HKEY, LPCSTR lpSubKey, LPCSTR lpValueName, DWORD dwType, '
+            sig: 'LSTATUS RegSetKeyValueW(HKEY, LPCSTR lpSubKey, LPCSTR lpValueName, DWORD dwType, '
                 + 'LPCVOID lpData, DWORD cbData)',
             handler: onKey((key, [, subKey, name, type, data, size])=>
                 setKeyValue(WIDE, key, subKey, name, type, data, size)),
@@ -2399,21 +2400,21 @@ export function createRegistryFunctions(host){
          * under the key and its values, the key itself kept.
          */
         RegDeleteTreeA: {
-            sig: 'LONG RegDeleteTree(HKEY, LPCSTR lpSubKey)',
+            sig: 'LSTATUS RegDeleteTree(HKEY, LPCSTR lpSubKey)',
             handler: onKey((key, [, subKey])=>deleteTree(ANSI, key, subKey)),
         },
         RegDeleteTreeW: {
-            sig: 'LONG RegDeleteTreeW(HKEY, LPCSTR lpSubKey)',
+            sig: 'LSTATUS RegDeleteTreeW(HKEY, LPCSTR lpSubKey)',
             handler: onKey((key, [, subKey])=>deleteTree(WIDE, key, subKey)),
         },
 
         RegCopyTreeA: {
-            sig: 'LONG RegCopyTree(HKEY hKeySrc, LPCSTR lpSubKey, HKEY hKeyDest)',
+            sig: 'LSTATUS RegCopyTree(HKEY hKeySrc, LPCSTR lpSubKey, HKEY hKeyDest)',
             handler: onKey((key, [, subKey, destination])=>
                 copyTree(ANSI, key, subKey, destination)),
         },
         RegCopyTreeW: {
-            sig: 'LONG RegCopyTreeW(HKEY hKeySrc, LPCSTR lpSubKey, HKEY hKeyDest)',
+            sig: 'LSTATUS RegCopyTreeW(HKEY hKeySrc, LPCSTR lpSubKey, HKEY hKeyDest)',
             handler: onKey((key, [, subKey, destination])=>
                 copyTree(WIDE, key, subKey, destination)),
         },
@@ -2423,7 +2424,7 @@ export function createRegistryFunctions(host){
          * that is always valid and closing which does nothing.
          */
         RegOpenCurrentUser: {
-            sig: 'LONG RegOpenCurrentUser(REGSAM, PHKEY)',
+            sig: 'LSTATUS RegOpenCurrentUser(REGSAM, PHKEY)',
             /** @param {number[]} args */
             handler: ([, result])=>{
                 if (wholeAddress(result) === 0)
@@ -2441,14 +2442,14 @@ export function createRegistryFunctions(host){
          * on the network.
          */
         RegConnectRegistryA: {
-            sig: 'LONG RegConnectRegistry(LPCSTR lpMachineName, HKEY hKey, PHKEY)',
+            sig: 'LSTATUS RegConnectRegistry(LPCSTR lpMachineName, HKEY hKey, PHKEY)',
             /** @param {number[]} args */
             handler: ([machine, handle, result])=>
                 connectRegistry(ANSI.read(wholeAddress(machine)), handle >>> 0,
                     wholeAddress(result)),
         },
         RegConnectRegistryW: {
-            sig: 'LONG RegConnectRegistryW(LPCSTR lpMachineName, HKEY hKey, PHKEY)',
+            sig: 'LSTATUS RegConnectRegistryW(LPCSTR lpMachineName, HKEY hKey, PHKEY)',
             /** @param {number[]} args */
             handler: ([machine, handle, result])=>
                 connectRegistry(WIDE.read(wholeAddress(machine)), handle >>> 0,
@@ -2460,17 +2461,17 @@ export function createRegistryFunctions(host){
          * is ERROR_ALREADY_EXISTS.
          */
         RegSaveKeyA: signed(
-            'LONG RegSaveKeyA(HKEY, LPCSTR lpFile, LPSECURITY_ATTRIBUTES)',
+            'LSTATUS RegSaveKeyA(HKEY, LPCSTR lpFile, LPSECURITY_ATTRIBUTES)',
             saveKeyWith(ANSI, 12)),
         RegSaveKeyW: signed(
-            'LONG RegSaveKeyW(HKEY, LPCSTR lpFile, LPSECURITY_ATTRIBUTES)',
+            'LSTATUS RegSaveKeyW(HKEY, LPCSTR lpFile, LPSECURITY_ATTRIBUTES)',
             saveKeyWith(WIDE, 12)),
         RegSaveKeyExA: signed(
-            'LONG RegSaveKeyExA(HKEY, LPCSTR, LPSECURITY_ATTRIBUTES, '
+            'LSTATUS RegSaveKeyExA(HKEY, LPCSTR, LPSECURITY_ATTRIBUTES, '
                 + 'DWORD Flags)',
             saveKeyWith(ANSI, 16)),
         RegSaveKeyExW: signed(
-            'LONG RegSaveKeyExW(HKEY, LPCSTR, LPSECURITY_ATTRIBUTES, '
+            'LSTATUS RegSaveKeyExW(HKEY, LPCSTR, LPSECURITY_ATTRIBUTES, '
                 + 'DWORD Flags)',
             saveKeyWith(WIDE, 16)),
 
@@ -2479,25 +2480,25 @@ export function createRegistryFunctions(host){
          * HKEY_USERS until RegUnLoadKey writes it back.
          */
         RegLoadKeyA: {
-            sig: 'LONG RegLoadKeyA(HKEY, LPCSTR lpSubKey, LPCSTR lpFile)',
+            sig: 'LSTATUS RegLoadKeyA(HKEY, LPCSTR lpSubKey, LPCSTR lpFile)',
             /** @param {number[]} args */
             handler: ([handle, name, file])=>
                 loadKey(handle >>> 0, ANSI.read(wholeAddress(name)), ANSI.read(wholeAddress(file))),
         },
         RegLoadKeyW: {
-            sig: 'LONG RegLoadKeyW(HKEY, LPCSTR lpSubKey, LPCSTR lpFile)',
+            sig: 'LSTATUS RegLoadKeyW(HKEY, LPCSTR lpSubKey, LPCSTR lpFile)',
             /** @param {number[]} args */
             handler: ([handle, name, file])=>
                 loadKey(handle >>> 0, WIDE.read(wholeAddress(name)), WIDE.read(wholeAddress(file))),
         },
 
         RegUnLoadKeyA: {
-            sig: 'LONG RegUnLoadKeyA(HKEY, LPCSTR lpSubKey)',
+            sig: 'LSTATUS RegUnLoadKeyA(HKEY, LPCSTR lpSubKey)',
             /** @param {number[]} args */
             handler: ([handle, name])=>unloadKey(handle >>> 0, ANSI.read(wholeAddress(name))),
         },
         RegUnLoadKeyW: {
-            sig: 'LONG RegUnLoadKeyW(HKEY, LPCSTR lpSubKey)',
+            sig: 'LSTATUS RegUnLoadKeyW(HKEY, LPCSTR lpSubKey)',
             /** @param {number[]} args */
             handler: ([handle, name])=>unloadKey(handle >>> 0, WIDE.read(wholeAddress(name))),
         },
@@ -2507,13 +2508,13 @@ export function createRegistryFunctions(host){
          * the handle alone.
          */
         RegLoadAppKeyA: {
-            sig: 'LONG RegLoadAppKeyA(LPCSTR lpFile, PHKEY, REGSAM, DWORD dwOptions, '
+            sig: 'LSTATUS RegLoadAppKeyA(LPCSTR lpFile, PHKEY, REGSAM, DWORD dwOptions, '
                 + 'DWORD Reserved)',
             /** @param {number[]} args */
             handler: ([file, out])=>loadAppKey(ANSI.read(wholeAddress(file)), wholeAddress(out)),
         },
         RegLoadAppKeyW: {
-            sig: 'LONG RegLoadAppKeyW(LPCSTR lpFile, PHKEY, REGSAM, DWORD dwOptions, '
+            sig: 'LSTATUS RegLoadAppKeyW(LPCSTR lpFile, PHKEY, REGSAM, DWORD dwOptions, '
                 + 'DWORD Reserved)',
             /** @param {number[]} args */
             handler: ([file, out])=>loadAppKey(WIDE.read(wholeAddress(file)), wholeAddress(out)),
@@ -2526,7 +2527,7 @@ export function createRegistryFunctions(host){
          * REG_NOTIFY_THREAD_AGNOSTIC asks.
          */
         RegNotifyChangeKeyValue: {
-            sig: 'LONG RegNotifyChangeKeyValue(HKEY, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
+            sig: 'LSTATUS RegNotifyChangeKeyValue(HKEY, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
                 + 'HANDLE hEvent, BOOL fAsynchronous)',
             /** @param {number[]} args */
             handler: ([handle, subtree, filter, event, asynchronous])=>{

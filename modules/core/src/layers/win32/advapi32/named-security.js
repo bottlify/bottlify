@@ -721,23 +721,23 @@ export function createNamedSecurityFunctions(host){
                 + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, '
                 + 'PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl, '
                 + 'PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
-            getNamedSecurityInfo(false)),
+            getNamedSecurityInfo(false), 8),
         GetNamedSecurityInfoW: signed(
             'DWORD GetNamedSecurityInfoW(LPCTSTR pObjectName, '
                 + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, '
                 + 'PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl, '
                 + 'PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
-            getNamedSecurityInfo(true)),
+            getNamedSecurityInfo(true), 8),
         SetNamedSecurityInfoA: signed(
             'DWORD SetNamedSecurityInfoA(LPTSTR pObjectName, '
                 + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID psidOwner, '
                 + 'PSID psidGroup, PACL pDacl, PACL pSacl)',
-            setNamedSecurityInfo(false)),
+            setNamedSecurityInfo(false), 8),
         SetNamedSecurityInfoW: signed(
             'DWORD SetNamedSecurityInfoW(LPTSTR pObjectName, '
                 + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID psidOwner, '
                 + 'PSID psidGroup, PACL pDacl, PACL pSacl)',
-            setNamedSecurityInfo(true)),
+            setNamedSecurityInfo(true), 8),
         GetFileSecurityA: signed(
             'BOOL GetFileSecurityA(LPCTSTR lpFileName, '
                 + 'SECURITY_INFORMATION RequestedInformation, '
@@ -761,12 +761,12 @@ export function createNamedSecurityFunctions(host){
                 + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
             setFileSecurity(true)),
         RegGetKeySecurity: signed(
-            'LONG RegGetKeySecurity(HKEY hKey, '
+            'LSTATUS RegGetKeySecurity(HKEY hKey, '
                 + 'SECURITY_INFORMATION SecurityInformation, '
                 + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
             regGetKeySecurity),
         RegSetKeySecurity: signed(
-            'LONG RegSetKeySecurity(HKEY hKey, '
+            'LSTATUS RegSetKeySecurity(HKEY hKey, '
                 + 'SECURITY_INFORMATION SecurityInformation, '
                 + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
             regSetKeySecurity),

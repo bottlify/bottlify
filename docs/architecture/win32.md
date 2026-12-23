@@ -120,6 +120,15 @@ own source in every win32 library as built, a helper's spec too (`check-wide-add
 while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
 said once a function - its bytes would be read or written 4 GiB below.
 
+When the machine has no memory for a call, the program gets Windows' own answer and the run goes
+on. The bridge takes it from the type its `sig` returns (`noRoomFor` in `system/signature.js`):
+E_OUTOFMEMORY for an HRESULT, STATUS_NO_MEMORY for an NTSTATUS, 0 with the last error
+ERROR_NOT_ENOUGH_MEMORY for a BOOL or a pointer. Where the type does not tell - WaitForSingleObject's
+DWORD, whose 0 is success - the entry says it by `noRoom`. A function that tells neither way answers 0
+and is a loss in the journal; `check-no-room.mjs` keeps their number from growing. Each function is
+said once and counted in the report (`refusedRoom`). A handler takes its memory before it changes
+anything: the bridge undoes nothing.
+
 The memory layer's `readInto` fills the requested span of a caller's buffer and returns the
 number of bytes read. After disposal it clears just that span and returns zero. A counted
 ANSI read then returns an empty string, while a live read keeps any embedded NULs.

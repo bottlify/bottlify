@@ -509,7 +509,7 @@ const shownFor = (run, link)=>{
  *
  * @param {RunMemory} run @param {(data: any) => void} frame
  */
-const toldFrames = (run, frame)=>{
+export const toldFrames = (run, frame)=>{
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
     /** @type {{ frameIndex: number, source: number | undefined }} */
     const counted = { frameIndex: 0, source: undefined };
@@ -541,8 +541,8 @@ const toldFrames = (run, frame)=>{
                 frame(counted);
                 return;
             }
-            const buffer = run.memory.buffer;
             const length = bytesPerRow * height;
+            const buffer = bufferReaching(run.memory, at + length);
             const { pixels } = readBack;
             if (pixels.buffer !== buffer || pixels.byteOffset !== at || pixels.length !== length)
             {

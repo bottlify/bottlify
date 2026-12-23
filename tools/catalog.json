@@ -1043,6 +1043,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-view-reach.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core or cork make a view at a place of a wasm memory over a buffer that may end before it, another thread having grown the memory since?",
+   "command": "node tools/checks/check-view-reach.mjs",
+   "tests": [
+    "tools/checks/check-view-reach.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-copies.mjs",
    "category": "checks",
    "kind": "check",
@@ -1138,6 +1149,20 @@
    ],
    "parts": [
     "tools/checks/crossings-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-no-room.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does every exported function tell what it answers when there is no memory for the call, by its result's type or `noRoom`?",
+   "command": "node tools/checks/check-no-room.mjs [--write] [--list [LIBRARY]]",
+   "tests": [
+    "tools/checks/check-no-room.test.js"
+   ],
+   "parts": [
+    "tools/checks/no-room-baseline.json"
    ]
   },
   {

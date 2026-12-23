@@ -11,6 +11,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/c
 import { settledBytes } from '../opengl/allocation.fixture.js';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { NumberList } from '../internal/number-list.js';
 
 /** @param {string} detail */
@@ -501,3 +502,18 @@ test('the page reader answers what reads a range in place by guest address, and 
         assert.equal(lender.reader.closed(), true);
         assert.equal(lender.reader.reads(0x10000, 4096), -1);
     });
+
+test('the borrower reads what lies past the end its thread saw of the memory', async()=>{
+    const { run, lending, placed, borrowing } = await lendingOver(1 << 16, -1, 0, 0, 16 << 20);
+    const memory = staleMemory(run.memory);
+    const from = 0x10000;
+    const borrower = createBorrower({ ...lending, memory }, placed, borrowing, unexpected, from);
+    const at = memory.buffer.byteLength;
+    borrower.memory(at);
+    borrower.past(at - from);
+    run.memory.grow(1);
+    new Uint8Array(run.memory.buffer)[at + 5] = 7;
+    assert.equal(borrower.past(at + 6 - from)[at + 5 - from], 7);
+    assert.equal(borrower.memory(at + 6)[at + 5], 7);
+    borrower.close();
+});

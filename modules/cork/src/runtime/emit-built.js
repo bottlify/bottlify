@@ -18,6 +18,7 @@
  * clone carries.
  */
 
+import { reaches } from '@bottlify/cellar';
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
@@ -361,15 +362,27 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
  */
 
 /**
+ * A memory's buffer as long as it is now, for a translator to read: it takes a page past the
+ * end for zeros, and this thread may hold the shorter buffer it saw before another grew it.
+ *
+ * @param {{ buffer: ArrayBufferLike }} memory
+ */
+export function bufferNow(memory){
+    reaches(memory, Infinity);
+    return memory.buffer;
+}
+
+/**
  * The emitter works with offsets relative to the process or executor. Only
  * the runtime has the absolute locations needed to read the original bytes.
- * @param {ArrayBufferLike} buffer
+ * @param {{ buffer: ArrayBufferLike }} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number[]} pages
  */
-export function relinkPages(buffer, layout, pages){
+export function relinkPages(memory, layout, pages){
     const { tables, mmu, pageFlags, entryBytes, ramBase, codeBase = 0 } = layout;
-    return { buffer, tables, mmu, pageFlags, entryBytes, ramBase, codeBase, pages };
+    return { buffer: bufferNow(memory), tables, mmu, pageFlags, entryBytes, ramBase, codeBase,
+        pages };
 }
 
 /**

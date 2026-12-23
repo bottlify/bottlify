@@ -232,7 +232,7 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
             /** @type {[number, Uint8Array]} */ ([page, page < last ? bytes : new Uint8Array(4096)]));
         const copied = relinkBatch({ ...relink, pages: copies }, layout, FEATURES, OPTIONS);
         const { pages, ...rest } = relink;
-        const ram = relinkPages(memory.buffer, { ...layout, ramBase: at },
+        const ram = relinkPages(memory, { ...layout, ramBase: at },
             pages.map(([page])=>page));
         const inPlace = relinkBatch({ ...rest, ram }, layout, FEATURES, OPTIONS);
         assert.ok(inPlace.results.length > 0);
@@ -285,7 +285,7 @@ test('a relink reads mapped code through the live tables even for a placed emiss
     const region = formRegion(address=>bytes[frame + address - entry], entry,
         { ...FORM, translatable: address=>address >>> 12 === page });
     const request = { jobs: [{ entry, entryTop: 0, hash: region.hash }], form: FORM };
-    const ram = relinkPages(memory.buffer, live, [page]);
+    const ram = relinkPages(memory, live, [page]);
     for (const emit of [live, placedLayout(live), placedLayout(sharedLayout(live))])
     {
         const direct = relinkBatch({ ...request, ram }, emit, FEATURES);
@@ -350,7 +350,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const owned = emitBatch([{ region, entryTop: 0, copies: job.copies }], state, FEATURES);
             assert.deepEqual(fresh.module, owned.module);
             assert.deepEqual(fresh.results, owned.results);
-            const ram = relinkPages(shared, state, [page]);
+            const ram = relinkPages({ buffer: shared }, state, [page]);
             new Uint8Array(shared).set(code, state.ramBase + entry);
             const live = { jobs: [job], form, ram };
             const taken = relinkBatch(live, state, FEATURES);
@@ -375,7 +375,7 @@ test('regions formed in shared memory see the same bytes as copied pages across 
     for (const bits of /** @type {const} */ ([32, 64]))
     {
         const state = ownLayout({ bits, ramSize: memory.length, ramBase: 0 });
-        const ram = relinkPages(memory.buffer, state, pages);
+        const ram = relinkPages(memory, state, pages);
         const form = { ...FORM, mode: bits === 64 ? MODE_64 : undefined };
         const jobs = [];
         for (const entry of [4090, 17 * 4096, 33 * 4096])
@@ -444,4 +444,19 @@ test('a batch says the options its functions were emitted under: alike for the s
         said({ precise: true }), said({ atomic: true }), said({ hash: false }),
         said({ leaveOut: ['x'] }), said({}, { tailCalls: false })];
     assert.equal(new Set([own, ...others]).size, others.length + 1);
+});
+
+test('a translator is given the memory as long as it is now, not as this thread saw it last', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+    let seen = memory.buffer;
+    // What V8 hands a thread until its next interrupt after another grew the memory.
+    const stale = Object.create(WebAssembly.Memory.prototype, { buffer: { get: ()=>seen },
+        grow: { value: (/** @type {number} */ pages)=>{
+            const was = memory.grow(pages);
+            seen = memory.buffer;
+            return was;
+        } } });
+    memory.grow(1);
+    assert.equal(stale.buffer.byteLength, 65536);
+    assert.equal(relinkPages(stale, ownLayout({ ramSize: 65536 }), []).buffer.byteLength, 131072);
 });

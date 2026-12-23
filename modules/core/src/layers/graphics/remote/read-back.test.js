@@ -14,6 +14,7 @@ import { placeRings } from './ring.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { lendingOver } from './lending.fixture.js';
+import { staleMemory } from '../../../system/memory-reach.fixture.js';
 
 const address = 2 ** 34 + 127;
 
@@ -207,3 +208,19 @@ test('the two ends send no pixel record on a grant and exactly one on refusal',
         assert.deepEqual([...new Set(target)], [0x11]);
         assert.equal(sender.received().wrote, 1);
     });
+
+test('bytes read back land past the end the worker\'s thread saw of the memory', async()=>{
+    const { run } = await lendingOver(1 << 16, -1, 0, 0, 16 << 20);
+    const memory = staleMemory(run.memory);
+    const at = run.place(4096);
+    const target = memory.buffer.byteLength;
+    run.memory.grow(1);
+    const owner = grantWrites({ memory: run.memory, at }, ()=>({ at: target, close: ()=>{} }),
+        ()=>{});
+    const write = requestWrites({ memory, at }, (request, to, length)=>{
+        owner.grant(request, to, length);
+        return true;
+    }, owner.finish);
+    assert.equal(write(0x1000, Uint8Array.of(7, 9)), true);
+    assert.deepEqual([...new Uint8Array(run.memory.buffer, target, 2)], [7, 9]);
+});

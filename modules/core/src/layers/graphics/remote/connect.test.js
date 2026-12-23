@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
-import { connectGraphicsWorker, lendBackend, lentOf } from './connect.js';
+import { connectGraphicsWorker, lendBackend, lentOf, toldFrames } from './connect.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';
 import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
@@ -16,6 +16,7 @@ import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
+import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { linkSide } from '../../../system/run-link.js';
 import { GRAPHICS_LINK } from './worker.js';
 import { createLinkMemory, linkBytes } from '@bottlify/cellar';
@@ -1088,4 +1089,18 @@ test('what two roots lent is summed, and of their claims\' waits the longest is 
         sender(4, { read: waits(1, 8, 8, 4096), room: waits(1, 5, 5, 16) }),
     ]), { lent: 7, lentBytes: 70,
         waitedFor: { read: waits(3, 17, 8, 4096), room: waits(1, 5, 5, 16) } });
+});
+
+test('a frame told past the end this thread saw of the memory is shown whole', async()=>{
+    const { run } = await lendingOver(1 << 16, -1, 0, 0, 16 << 20);
+    const memory = staleMemory(run.memory);
+    const at = memory.buffer.byteLength;
+    run.memory.grow(1);
+    new Uint8Array(run.memory.buffer).fill(9, at, at + 32);
+    /** @type {any} */
+    let shown = null;
+    toldFrames(/** @type {any} */ ({ memory }), one=>{
+        shown = one;
+    }).frame(1, -1, at, 8, 2, 4, 0, 1, 0, 0, 0, 0, 0, 0);
+    assert.deepEqual([...shown.pixels], new Array(32).fill(9));
 });

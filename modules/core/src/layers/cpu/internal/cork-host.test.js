@@ -11,7 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
-import { FRAME_CHECK, createMemory, frameBits } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_SEAM, createMemory, frameBits } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
@@ -1946,6 +1946,67 @@ test('an executor reads frames another one was given past the end its stale buff
     const at = second.placed(last);
     assert.equal(second.ramView(at + 1)?.[at], 0x5a);
     assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
+});
+
+test('a frame 4 GiB above the null frame, its low half the same, is backed, its place changing'
+    + ' too', async()=>{
+    const run = await createMemory({ memory: { hot: 4.5 * 2 ** 30 } });
+    const h = spaceHost({ run });
+    assert.equal(h.back(0x20000, 0x30000), true);
+    const nullPage = engine.nullFrameOf(h.stateLayout()) / 0x10000;
+    // Every page taken but the one there.
+    const { pages } = /** @type {any} */ (run);
+    for (let length = 2 ** 15; length >= 1; length /= 2)
+    {
+        while ((length === 1 ? pages.take() : pages.takeRun(length)) !== null)
+        {
+            // None left of that length.
+        }
+    }
+    pages.give(nullPage + 0x10000);
+    const at = 0x400000;
+    assert.equal(h.back(at, at + 0x10000), true);
+    assert.equal(h.placed(at), (nullPage + 0x10000) * 0x10000);
+    // A page of it closed: the entry has CHECK, and why.
+    h.pageAccess(at + 0x8000, 4096, false);
+    const held = ()=>h.holdPages(at, 4096, true) && h.holdPages(at, 4096, false);
+    assert.equal(held(), true);
+    // As it stands between the two writes of a change: CHECK, and no reason beside it.
+    const words = new Int32Array(run.memory.buffer, h.framesAt() + at / 0x10000 * 8, 1);
+    const entry = words[0];
+    words[0] = entry & ~0xffff | FRAME_CHECK | FRAME_SEAM;
+    assert.equal(held(), true);
+    words[0] = entry;
+    // mov dword [at], 0x5a; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 0, 0, 0x40, 0, 0x5a, 0, 0, 0, 0xf4));
+    h.writeReg32('eip', 0x20000);
+    h.runSlice(100);
+    assert.equal(h.fault(), null);
+    assert.equal(h.readPhysical(at, 1)[0], 0x5a);
+    run.close();
+});
+
+test('the JavaScript interpreter stores into a frame past the end its stale buffer says', async()=>{
+    const run = await spaceRun();
+    const first = spaceHost({ executors: 2, run });
+    const second = spaceHost({ executors: 2, executor: 1, cork: { wasmInterpreter: false },
+        run: { ...run, memory: staleMemory(run.memory) }, slotAt: first.slotAt() });
+    first.back(0x20000, 0x30000);
+    // mov dword [0x400f0008], 0x5a; mov eax, [0x400f0008]; hlt
+    first.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 8, 0, 0x0f, 0x40, 0x5a, 0, 0, 0,
+        0xa1, 8, 0, 0x0f, 0x40, 0xf4));
+    // The interpreter has its views before the memory grows.
+    second.writeReg32('eip', 0x2000f);
+    second.runSlice(1);
+    for (let k = 0; k < 16; k++)
+    {
+        assert.equal(first.back(0x40000000 + k * 0x10000, 0x40010000 + k * 0x10000), true);
+    }
+    second.writeReg32('eip', 0x20000);
+    second.runSlice(100);
+    assert.equal(second.fault(), null);
+    assert.equal(second.readReg32('eax'), 0x5a);
+    assert.equal(first.readPhysical(0x400f0008, 1)[0], 0x5a);
 });
 
 // Translated code keeps a frame's delta in a local while its region runs (Cellar's quiet): a

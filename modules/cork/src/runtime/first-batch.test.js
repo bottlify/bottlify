@@ -164,7 +164,7 @@ test('what is written as a translator reads it costs a region, not an answer', (
             bytes[flags + 2] = next(8) === 0 ? 32 : 0;
         };
         words.fill(0);
-        const ram = relinkPages(memory.buffer, layout, []);
+        const ram = relinkPages(memory, layout, []);
         const { firsts, jobs, pages: read, over } = formBatch({
             jobs: starts.map(entry=>({ entry, entryTop: 0 })),
             ram,

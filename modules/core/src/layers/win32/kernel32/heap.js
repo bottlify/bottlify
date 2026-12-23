@@ -4466,6 +4466,7 @@ export function createHeapFunctions(host){
         DiscardVirtualMemory: {
             wholeSizes: true,
             sig: 'DWORD DiscardVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, size])=>hinted('discard', address, size),
         },
@@ -4478,6 +4479,7 @@ export function createHeapFunctions(host){
         OfferVirtualMemory: {
             wholeSizes: true,
             sig: 'DWORD OfferVirtualMemory(PVOID VirtualAddress, SIZE_T Size, DWORD Priority)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, size, priority])=>((priority >>> 0) < 1 || (priority >>> 0) > 4
                 || pageOffset(address, size) ? ERROR_INVALID_PARAMETER
@@ -4491,6 +4493,7 @@ export function createHeapFunctions(host){
         ReclaimVirtualMemory: {
             wholeSizes: true,
             sig: 'DWORD ReclaimVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, size])=>(pageOffset(address, size) ? ERROR_INVALID_PARAMETER
                 : hinted('reclaim', address, size)),
