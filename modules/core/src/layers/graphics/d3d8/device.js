@@ -759,7 +759,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     /** Every stream's record in the order made, as a draw hands them on (`drawn.js`). */
     /** @type {{ buffer: any, stride: number }[]} */
     const streamRecords = [];
-    /** Each held while a stage binds it (`HeldBindings`). @type {Map<number, any>} */
+    /** Each held while a stage binds it. @type {HeldBindings} */
     const textures = new HeldBindings();
     /** @type {any} */
     let indices = null;
@@ -2005,8 +2005,16 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects = [], from, to){
-            return D3D8_COMMANDS.runCommands(device, records, objects,
-                refusedCommand, from, to);
+            textures.begin();
+            try
+            {
+                return D3D8_COMMANDS.runCommands(device, records, objects,
+                    refusedCommand, from, to);
+            }
+            finally
+            {
+                textures.settle();
+            }
         },
 
         /** What a live view reads once a frame (`figures.js`). Null without a backend. */
