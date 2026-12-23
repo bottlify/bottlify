@@ -207,8 +207,8 @@ export const SETTINGS = {
     exactNaN: { kind: 'debug', value: false,
         doc: 'Every NaN a float operation makes carries x86\'s sign, not the host\'s.' },
     flatSpace: { kind: 'debug', value: true,
-        doc: 'A 32-bit process\'s memory asked for as one run, which its translated code addresses'
-            + ' with no table read; the frame table where none is had, and in a region that keeps'
+        doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
+            + ' no table read; the frame table where none is had, and in a region that keeps'
             + ' missing the run. `false` keeps every process to the table.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is

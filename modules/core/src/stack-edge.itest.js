@@ -129,7 +129,8 @@ const UNTESTED = ['a read', 'an SSE read', 'a push'];
 
 for (const [bits, config, form] of /** @type {[32 | 64, object, string][]} */ ([
     [32, {}, 'in one run'], [32, { flatSpace: false }, 'through the table'],
-    [32, { translate: false }, 'interpreted'], [64, {}, 'through the table'],
+    [32, { translate: false }, 'interpreted'], [64, {}, 'in one run'],
+    [64, { flatSpace: false }, 'through the table'],
     [64, { translate: false }, 'interpreted']]))
 {
     for (const access of Object.keys(ACCESSES)
