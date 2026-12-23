@@ -468,7 +468,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
  * @property {(end: number) => Uint8Array} memory  the lending's memory, to `end` at least
  * @property {number} from  where the program's memory begins in the lending's
- * @property {(end: number) => Uint8Array} past  its memory from there on, where a place is a small number
+ * @property {(end: number) => Uint8Array} past  the same from there on, a place a small number
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
  */
