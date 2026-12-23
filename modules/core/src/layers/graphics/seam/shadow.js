@@ -510,18 +510,21 @@ export function createCommandReader(deps){
  *     storage, the ring's `Buffer.Rename` made
  */
 
+/** What plays a ring where the caller names nothing. */
+const UNNAMED = 'another host call';
+
 /**
- * Play the guest's commands before the host call. Refresh the mirror
- * when its answer arrives, before reporting any failure.
+ * Plays the guest's commands, then the host call; its answer refreshes the mirror first.
  * @template T
- * @param {{ sync: () => void, settled: () => void } | null | undefined} shadow
+ * @param {{ sync: (why?: string) => void, settled: () => void } | null | undefined} shadow
  * @param {(...args: any[]) => T} call
  * @param {any} [device] @param {number[]} [args]  a device method and its arguments
  * @param {(value: any, args: number[]) => void} [report]  the answer, after the mirror is current
+ * @param {string} [why]  the call's name, for the tally of what plays the ring
  * @returns {T}
  */
-export function settledAfter(shadow, call, device, args, report){
-    shadow?.sync();
+export function settledAfter(shadow, call, device, args, report, why){
+    shadow?.sync(why);
     const answer = args ? call(device, args) : call();
     if (!shadow && !report)
     {
@@ -558,7 +561,8 @@ export function settledAfter(shadow, call, device, args, report){
  * can then rely on the same state as the guest's.
  *
  * @param {Record<string, (device: any, args: number[]) => any>} methods
- * @param {(device: any) => { sync: () => void, settled: () => void } | null | undefined} shadowOf
+ * @param {(device: any) => { sync: (why?: string) => void,
+ *     settled: () => void } | null | undefined} shadowOf
  * @param {(name: string, value: any, args: number[]) => void} refused
  */
 export function syncedMethods(methods, shadowOf, refused){
@@ -566,7 +570,8 @@ export function syncedMethods(methods, shadowOf, refused){
         /** @param {any} value @param {number[]} args */
         const report = (value, args)=>refused(name, value, args);
         /** @param {any} device @param {number[]} args */
-        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report);
+        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report,
+            name);
         return [name, call];
     }));
 }
@@ -679,6 +684,8 @@ export function createDeviceRings(ringAt){
  *     ring carries (`commandCode`), and how the host makes one: a device
  *     without them gets no ring.
  * @property {ShadowPhases} [phases]  Where `sync`'s time is accounted.
+ * @property {ReturnType<typeof import('./ring-tally.js').createRingTally>} [tally]  And by
+ *     what asked for it.
  * @property {number} [ringBytes]  The command ring's size, `DEVICE_RING_BYTES` unless
  *     given: a gate that fills it many times over gives a smaller one.
  */
@@ -703,6 +710,7 @@ export function createShadow(deps){
     const { device } = deps;
     // Nothing timed in a production bundle, and no phase looked for.
     const phases = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? deps.phases ?? null : null;
+    const tally = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? deps.tally ?? null : null;
     const name = deps.name ?? 'IDirect3DDevice8';
     let address = 0;
     let refused = 0;
@@ -1655,11 +1663,26 @@ export function createShadow(deps){
 
     /** `sync`'s work, once the block is made. */
     const syncAll = ()=>{
-        if (address !== 0)
+        if (address === 0)
+        {
+            return;
+        }
+        const why = asking;
+        asking = UNNAMED;
+        const waiting = tally !== null && commandReader !== null && !taking
+            && commandReader.waiting() > 0;
+        if (!waiting)
         {
             syncNow();
+            return;
         }
+        const calls = commandReader?.taken() ?? 0;
+        const began = tally?.begin() ?? 0;
+        syncNow();
+        tally?.end(why, (commandReader?.taken() ?? 0) - calls, began);
     };
+    /** What asks for the next play of the ring, for the tally. */
+    let asking = UNNAMED;
     /**
      * Before the host writes a mirror from what the device holds: the calls
      * other threads' routines recorded meanwhile made first, so the mirror is
@@ -1881,9 +1904,10 @@ export function createShadow(deps){
          * buffers it let go of first, then the calls in the command ring that
          * may read them.
          */
-        sync(){
+        sync(why = UNNAMED){
             if (address !== 0)
             {
+                asking = why;
                 holding(syncAll);
             }
         },
@@ -1903,7 +1927,10 @@ export function createShadow(deps){
             {
                 return false;
             }
-            return lock.whenFree(syncAll);
+            asking = 'the drain between turns';
+            const played = lock.whenFree(syncAll);
+            asking = UNNAMED;
+            return played;
         },
 
         /**
@@ -1929,6 +1956,7 @@ export function createShadow(deps){
                 && !(commandReader?.holds(word=>pointers.has(word)) ?? false);
             if (!free)
             {
+                asking = 'a reference given back';
                 holding(syncAll);
             }
         },
@@ -2333,6 +2361,8 @@ export function createShadow(deps){
                 .slice(0, 12)),
             // Calls the command ring carried past the bridge, and those it holds yet.
             commandCalls: commandReader?.taken() ?? 0,
+            // Where a window of the ring's play went (`ring-tally.js`).
+            ringPlay: tally?.figures() ?? null,
             commandsQueued: commandReader?.queued() ?? 0,
             // Why routines left for the host, as they counted (`LEFT_HELD`...).
             left: address === 0 ? { held: 0, full: 0, checks: 0 } : {
