@@ -154,7 +154,7 @@ export function createTestMachine(given = {}){
         layout,
         memory,
         pages,
-        /** @param {number} address @param {number[] | Uint8Array} data */
+        /** @param {number} address @param {ArrayLike<number>} data */
         write(address, data){
             writePlaced(bytes(), layout.ramBase, place, address, data);
         },

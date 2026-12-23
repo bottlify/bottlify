@@ -315,7 +315,7 @@ export function equivalence(compiled, sources, model, long){
         m.write(DATA, new Uint8Array(span));
         for (const [address, bytes] of input.memory ?? [])
         {
-            m.write(address, Array.from(bytes));
+            m.write(address, bytes);
         }
         const words = input.stack ?? [];
         // The words as the 32-bit stack has them: a double's two, low first.
@@ -504,7 +504,7 @@ export function equivalence(compiled, sources, model, long){
         new Uint8Array(m.memory.buffer, m.layout.ramBase + DATA, span).fill(0);
         for (const [address, bytes] of input.memory ?? [])
         {
-            m.write(address, Array.from(bytes));
+            m.write(address, bytes);
         }
         // A thiscall case's first word is `this`, which the call passes in ECX.
         const thiscall = fn.convention === 'thiscall';
@@ -651,7 +651,7 @@ export function equivalence(compiled, sources, model, long){
         const memory = span > 0 ? SOURCE.fill(0) : new Uint8Array(DATA);
         for (const [address, bytes] of input.memory ?? [])
         {
-            memory.set(Array.from(bytes), address);
+            memory.set(bytes, address);
         }
         /** @type {number[]} ST0 first */
         const st = [...input.x87 ?? []].reverse();
