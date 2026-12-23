@@ -473,18 +473,25 @@ const nonzeroBytes = word=>(((word & 0x7f7f7f7f) + 0x7f7f7f7f) | word) & 0x80808
  * Halves every hot count, four to a word, `halvings` times over: a count is then a
  * rate (`hotDecay`). A count that was not zero stays 1 at least - a region is formed
  * of the code that ran (`seenWith`), and a start halved to nothing read as never run,
- * cutting regions there. A word of zeros is left unwritten: its page may never have
- * been touched.
+ * cutting regions there. So counts of 0 and 1 stand as they are, nearly all of them once
+ * a program is translated: eight words of such are passed over by one test, and left
+ * unwritten, their page perhaps never touched.
  *
- * @param {Uint32Array} words @param {number} halvings  1 to 8
+ * @param {Uint32Array} words  a multiple of eight @param {number} halvings  1 to 8
  */
 export function halveCounts(words, halvings){
     const kept = (0xff >>> halvings) * 0x01010101;
-    for (let at = 0; at < words.length; at++)
+    for (let run = 0; run < words.length; run += 8)
     {
-        const word = words[at];
-        if (word !== 0)
+        const any = words[run] | words[run + 1] | words[run + 2] | words[run + 3]
+            | words[run + 4] | words[run + 5] | words[run + 6] | words[run + 7];
+        if ((any & 0xfefefefe) === 0)
         {
+            continue;
+        }
+        for (let at = run; at < run + 8; at++)
+        {
+            const word = words[at];
             const halved = (word >>> halvings) & kept;
             words[at] = halved | ((nonzeroBytes(word) & ~nonzeroBytes(halved)) >>> 7);
         }

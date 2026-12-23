@@ -2222,12 +2222,20 @@ test('hot counts halved keep a start that ran at 1 at least: a region is formed 
     ()=>{
         // Halved to nothing, a start read as never run, and a region was cut there:
         // crc-x87 moved between its regions 70 604 times a run against 4.
-        const counts = new Uint8Array([0, 1, 2, 3, 64, 255, 0, 0, 7, 0, 0, 0]);
+        const counts = new Uint8Array(96);
+        counts.set([0, 1, 2, 3, 64, 255, 0, 0, 7]);
+        // A run of ones alone, and one whose last count is the only one to halve.
+        counts.fill(1, 32, 64);
+        counts[95] = 200;
         const words = new Uint32Array(counts.buffer);
+        /** @param {(count: number) => number} halved */
+        const by = halved=>[...counts].map(count=>(count === 0 ? 0 : Math.max(1, halved(count))));
+        const once = by(count=>count >> 1);
         halveCounts(words, 1);
-        assert.deepEqual([...counts], [0, 1, 1, 1, 32, 127, 0, 0, 3, 0, 0, 0]);
+        assert.deepEqual([...counts], once);
+        const gone = by(()=>0);
         halveCounts(words, 8);
-        assert.deepEqual([...counts], [0, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0]);
+        assert.deepEqual([...counts], gone);
     });
 
 test('by default a start is a candidate once jumped to 64 times: a start met 40 times is not', ()=>{
