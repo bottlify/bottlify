@@ -89,8 +89,8 @@ import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
 import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed,
-    createTokenFunctions, isTokenMember,
+    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY,
+    accountNamed, createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -5336,6 +5336,10 @@ export function createWin32Module(){
                 }),
 
                 // The AVIFile library with no file handlers registered.
+                'authz.dll': ({ createAuthzFunctions })=>createAuthzFunctions({ guest,
+                    setLastError: setError, divergence: config?.divergence,
+                    rights: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                        DESCRIPTOR_RIGHTS] }),
                 'AVIFIL32.dll': ({ createAvifilFunctions })=>createAvifilFunctions({ guest }),
 
                 // The DMOs' registry, kept under the classes root where Windows
