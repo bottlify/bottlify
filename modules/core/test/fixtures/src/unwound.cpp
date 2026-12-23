@@ -9,7 +9,9 @@
  * destructors, __finally blocks, filters and catches, with a destructor that
  * throws and catches of its own, one that calls the system back into the
  * program, one that waits for another thread that throws meanwhile, one that
- * runs past a time slice, and one that leaves by longjmp. The gate runs it
+ * runs past a time slice, and one that leaves by longjmp; and a __finally and a
+ * filter each left by an exception and by longjmp, and a destructor by a throw,
+ * which ends the process. The gate runs it
  * with the unwind's calls made in place and made a turn each, and holds the
  * two to one text.
  */
@@ -132,6 +134,7 @@ struct Spins
         note('p', 0);
     }
 };
+struct Escapes { ~Escapes() noexcept(false) { note('t', 0); throw 9; } };
 static jmp_buf mark;
 struct Leaves { ~Leaves() noexcept(false) { note('l', 0); longjmp(mark, 4); } };
 
@@ -234,6 +237,100 @@ __declspec(noinline) static void jumped(void)
     note('j', value);
 }
 
+/* A __finally run by an unwind, and a filter, left by what `leave` does: the frames
+ * between that point and the one gone on in are unwound, none of them twice. */
+static void leave(int byJump)
+{
+    if (byJump)
+    {
+        longjmp(mark, 6);
+    }
+    RaiseException(0xe0002222, 0, 0, 0);
+}
+/* Between two guarded calls: with none there clang's scope ranges overlap by the byte
+ * the first call returns to, and a __finally of both would be run for each. */
+static volatile int apart;
+__declspec(noinline) static void finallyLeft(int byJump)
+{
+    __try
+    {
+        __try
+        {
+            __try
+            {
+                RaiseException(0xe0001111, 0, 0, 0);
+                apart = 1;
+            }
+            __finally
+            {
+                note('y', 0);
+            }
+            apart = 2;
+        }
+        __finally
+        {
+            note('y', 1);
+            leave(byJump);
+        }
+        apart = 3;
+    }
+    __finally
+    {
+        note('y', 2);
+    }
+}
+static int leaves(int byJump)
+{
+    note('f', 3);
+    leave(byJump);
+    return 1;
+}
+__declspec(noinline) static void filterLeft(int byJump)
+{
+    __try
+    {
+        __try
+        {
+            RaiseException(0xe0001111, 0, 0, 0);
+        }
+        __except (_exception_code() == 0xe0001111 ? leaves(byJump) : 0)
+        {
+            note('X', 1);
+        }
+    }
+    __finally
+    {
+        note('y', 3);
+    }
+}
+__declspec(noinline) static void left(void (*from)(int), int byJump)
+{
+    int value = MARK(mark);
+    if (value != 0)
+    {
+        note('j', value);
+        return;
+    }
+    __try
+    {
+        from(byJump);
+    }
+    __except (filter(_exception_code() == 0xe0002222 ? 2 : 1, 1))
+    {
+        note('e', 2);
+    }
+}
+
+typedef void(__cdecl *Terminate)(void);
+__declspec(dllimport) Terminate __cdecl set_terminate(Terminate);
+static void __cdecl terminated(void)
+{
+    note('T', 0);
+    text[length] = 0;
+    say(text);
+    ExitProcess(0);
+}
+
 extern "C" int mainCRTStartup(void)
 {
     asked = CreateEventA(0, 0, 0, 0);
@@ -250,9 +347,20 @@ extern "C" int mainCRTStartup(void)
     rethrown();
     structured();
     jumped();
+    for (int byJump = 0; byJump < 2; byJump++)
+    {
+        note('H', byJump);
+        left(finallyLeft, byJump);
+        note('I', byJump);
+        left(filterLeft, byJump);
+    }
     caught<Nothing>('F');
+    /* The last: no C++ exception leaves a destructor an unwind runs. */
+    set_terminate(terminated);
+    caught<Escapes>('K');
+    note('?', 0);
     text[length] = 0;
     say(text);
-    ExitProcess(0);
+    ExitProcess(1);
     return 0;
 }

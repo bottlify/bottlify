@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { createSeh64 } from './seh64.js';
+import { addressIn, createSeh64 } from './seh64.js';
 import { createUnwinder } from './unwind.js';
 import { argumentPlan, typedArguments } from '../../bridge/internal/arguments.js';
 import { shapeOf } from '../../../system/signature.js';
@@ -133,8 +133,8 @@ test('a catch block\'s continuation past 4 GiB comes back from RAX whole', async
     const interpreter = {
         /** @param {any} visit @param {any} pass */
         search: async(visit, pass)=>{
-            const rip = await pass.callNested(WIDE + 0x1090, { rcx: 0, rdx: visit.establisher },
-                visit.context);
+            const rip = addressIn(await pass.call(WIDE + 0x1090,
+                { rcx: 0, rdx: visit.establisher }));
             return pass.continueAt({ ...visit.context, rip });
         },
         unwind: async()=>{},

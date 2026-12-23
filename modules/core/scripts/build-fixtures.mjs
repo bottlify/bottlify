@@ -176,6 +176,7 @@ const IMPORTS = {
             '__CxxFrameHandler3', '__C_specific_handler', '_CxxThrowException@8',
             '_except_handler3',
             'qsort',
+            '?set_terminate@@YAP6AXXZP6AXXZ@Z',
             '??3@YAXPAX@Z', '??3@YAXPEAX@Z', '_setjmp3', '_setjmp', 'longjmp', 'fprintf', 'fwrite',
             'fread',
             '__iob_func',
