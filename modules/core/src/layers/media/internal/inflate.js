@@ -40,6 +40,9 @@ const MAX_BITS = 15;
 /** Thrown for input that is not a deflate stream this decoder can finish. */
 export class InflateError extends Error {}
 
+/** Ends the decoding of a stream whose destination is full (`surplus`); never leaves here. */
+const FULL = new InflateError('the destination is full');
+
 /**
  * A canonical Huffman code as counts per length and the symbols in code
  * order, which is all decoding a bit at a time needs (3.2.2).
@@ -332,9 +335,11 @@ export function createInflater(){
         /**
          * Fill exactly the requested spans. A generator may reuse the previous
          * span once resumed. Empty input parts and empty destinations are allowed.
+         * With `surplus`, data past the last span is left unread; without it, refused.
          * @param {Uint8Array[]} parts @param {Iterable<Uint8Array>} spans
+         * @param {{ surplus?: boolean }} [options]
          */
-        inflateInto(parts, spans){
+        inflateInto(parts, spans, { surplus = false } = {}){
             const iterator = spans[Symbol.iterator]();
             const advance = ()=>{
                 for (;;)
@@ -353,13 +358,20 @@ export function createInflater(){
                     current = advance();
                     if (!current)
                     {
-                        throw new InflateError('more data than the destination holds');
+                        throw surplus ? FULL
+                            : new InflateError('more data than the destination holds');
                     }
                     return current;
                 });
                 if (last !== (current?.length ?? 0) || advance())
                 {
                     throw new InflateError('the destination was not filled');
+                }
+            }
+            catch (e){
+                if (e !== FULL)
+                {
+                    throw e;
                 }
             }
             finally
