@@ -1618,12 +1618,14 @@ function describe(result, context, calls, symbols){
             if (lent)
             {
                 say(`      lends: ${lent.lent} made, ${lent.outstanding} out,`
-                    + ` ${lent.waited ?? 'not measured'} waits,`
-                    + ` ${lent.waitedMs ?? 'not measured'} ms,`
+                    + ` waits ${lent.waitedFor === undefined ? 'not measured'
+                        : Object.entries(lent.waitedFor).map(([what, one])=>`for ${what}`
+                            + ` ${one.count} (${one.ms} ms, at most ${one.msPeak} for a lend of`
+                            + ` ${one.msPeakBytes} bytes)`).join(', ')},`
                     + ` ${lent.stashed} copied into the stash by a claim`
                     + ` (${lent.pieced ?? 'not measured'} in pieces,`
-                    + ` ${lent.roomless ?? 'not measured'} that found no room and waited for the`
-                    + ` read); not lent: Cellar refused ${lent.refused} (no slot`
+                    + ` ${lent.roomless ?? 'not measured'} that found no room);`
+                    + ` not lent: Cellar refused ${lent.refused} (no slot`
                     + ` ${lent.noSlot ?? 'not measured'}, a frame that would not pin`
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
