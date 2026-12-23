@@ -163,6 +163,10 @@ export function createCorkRuntime(env){
     let tierEntered = null;
     // Where the last run left held, -1 for none, and the stores into code told of by then.
     let heldAt = -1;
+    /** The mark of the flat region the last run left by at an access (`regionMark`), or 0. */
+    let missedBy = 0;
+    /** The same of the run that left held at `heldAt`. */
+    let heldBy = 0;
     let heldStores = 0;
     let missesInserted = 0;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
@@ -239,6 +243,7 @@ export function createCorkRuntime(env){
             // no code: the window it left for was one it did not reach (`heldMissed`),
             // unless this run ends in the fault it was left for.
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
+            const leftBy = heldBy;
             heldAt = -1;
             if (wide && rt.loose && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
             {
@@ -246,8 +251,9 @@ export function createCorkRuntime(env){
                 // interpreter, or by translated code, which left at once.
                 stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
-            const code = enterRegion(fn, label, budget, view(), layout, rangeParam)
-                & (1 << MARK_SHIFT) - 1;
+            const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            missedBy = answer >>> MARK_SHIFT;
+            const code = answer & (1 << MARK_SHIFT) - 1;
             const retired = (counterWord() - before) >>> 0;
             translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);
@@ -282,7 +288,10 @@ export function createCorkRuntime(env){
             else if (leftHeld >= 0 && kind !== 'fault' && kind !== 'stale'
                 && pages.staleSize() === 0)
             {
-                heldMissed(leftHeld);
+                for (const record of heldMissed(leftHeld, leftBy))
+                {
+                    this.noteHot(record.entry, record.entryTop, 256);
+                }
             }
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && kind === 'untranslated')
             {
@@ -328,6 +337,7 @@ export function createCorkRuntime(env){
                 if (code >>> 8 === HELD)
                 {
                     heldAt = view().getUint32(layout.eip, true);
+                    heldBy = missedBy;
                     heldStores = counts.codeStores;
                 }
                 // A rare case is no candidate either: the block it left has its entry.
@@ -484,7 +494,22 @@ export function createCorkRuntime(env){
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
-        runLeft: strayed=>rt.framesMapped(undefined, strayed),
+        runLeft: ()=>rt.framesMapped(),
+        /** The host's interpreter made the access a region left before at `at`, which its run
+         * does not have: a region that keeps missing reads the frame table (`runMissed`). */
+        runMissed(at){
+            if (missedBy === 0)
+            {
+                return;
+            }
+            // A miss the host told of: no window that was a false alarm.
+            heldAt = -1;
+            for (const record of rt.runMissed(at, missedBy))
+            {
+                this.noteHot(record.entry, record.entryTop, 256);
+            }
+            missedBy = 0;
+        },
         runTop,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
