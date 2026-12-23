@@ -1895,7 +1895,9 @@
    "browser": false,
    "question": "Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/profile.test.js"
+   ]
   },
   {
    "path": "tools/lib/copy-probe.mjs",

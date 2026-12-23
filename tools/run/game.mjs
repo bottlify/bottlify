@@ -62,8 +62,8 @@ import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
-import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise }
-    from '../lib/profile.mjs';
+import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise,
+    workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
@@ -121,8 +121,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  *   /memory                  every browser process's memory by allocator (memory-dump.mjs);
  *                            writes the trace, answers its path and the report's lines
  *   /snapshot                every worker's heap as a snapshot file, one at a time,
- *                            with `--cpu-profile` (which attaches the workers);
- *                            answers the files
+ *                            with `--worker --cpu-profile N` (which attaches the
+ *                            workers), in its window and after it; answers the files
  *   /stop                    the run ended now, as though its time were up
  *
  * @param {number} port
@@ -2941,12 +2941,8 @@ export async function game(options){
                     return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };
                 },
                 snapshots: async()=>{
-                    if (profiler === null)
-                    {
-                        return 'not taken: --cpu-profile attaches the workers';
-                    }
                     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-                    return profiler.snapshots(index=>join(REPORTS_DIR,
+                    return workerSnapshots(profiler, index=>join(REPORTS_DIR,
                         `game-${stamp}-snapshot-${index}.heapsnapshot`));
                 },
             })
