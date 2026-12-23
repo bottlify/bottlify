@@ -940,6 +940,7 @@ export function serveGraphics(scope, deps){
                 ...roomServices,
                 liveDump,
                 backend,
+                occlusionCounted,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 depthClipControl: options.depthClipControl === true
                     && device.features?.has?.('depth-clip-control') === true,
@@ -961,6 +962,7 @@ export function serveGraphics(scope, deps){
                 // The RGBA its contexts on the processor sample, held as the rooms are.
                 holds: roomServices.holds,
                 liveDump,
+                occlusionCounted,
                 backend: ()=>backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 writeBack: wrote,

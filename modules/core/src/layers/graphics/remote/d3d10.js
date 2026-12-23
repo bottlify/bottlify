@@ -23,11 +23,9 @@
  */
 
 import { createRecording, playedInPlace } from './replay.js';
+import { D3D10_COUNTS } from './counted.js';
 import { createPort, observed } from '../../../system/port.js';
 
-/** D3D10_QUERY_OCCLUSION and _OCCLUSION_PREDICATE: the GPU's counts. */
-const QUERY_OCCLUSION = 1;
-const QUERY_OCCLUSION_PREDICATE = 5;
 /** D3D10_USAGE_STAGING, and D3D10_MAP_READ and _READ_WRITE. */
 const USAGE_STAGING = 3;
 const MAP_READ = 1;
@@ -47,13 +45,8 @@ export function answeredByRenderer10(target, name, args){
         case 'diagnostics':
         case 'idle':
             return true;
-        case 'GetData': {
-            /** @type {{ desc?: { Query?: number } }} */
-            const out = {};
-            target?.GetDesc?.(out);
-            const query = out.desc?.Query;
-            return query === QUERY_OCCLUSION || query === QUERY_OCCLUSION_PREDICATE;
-        }
+        case 'GetData':
+            return D3D10_COUNTS.counts(target);
         case 'Map':
             // A staging resource read back: what the GPU copied into it is
             // the played device's to say.
@@ -122,6 +115,7 @@ export function recordedDirect3D10(factory, options, transport){
         holdPages,
         transport,
         answered: answeredByRenderer10,
+        counting: D3D10_COUNTS,
         answers: ANSWERS,
     });
     return recording.root;
@@ -164,5 +158,5 @@ export function playedDirect3D10(factory, options){
             watchWrites: memory.watch,
         },
     }), { write: options.writeBack, pointerSize: options.pointerSize,
-        borrower: options.borrower });
+        borrower: options.borrower, counting: D3D10_COUNTS });
 }

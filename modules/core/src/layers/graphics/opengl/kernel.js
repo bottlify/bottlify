@@ -130,6 +130,10 @@
  *     condition: (query: any, inverted: boolean) => void } | null} [queries]
  *           Occlusion counted on the device and rendering conditional on it
  *           (`context-queries.js`, `gpu.js`); null where nothing draws later
+ * @property {boolean} twinCounts  what queries count is a twin's elsewhere to say
+ *           (`countTold`): nothing is known here at a query's end
+ * @property {(() => void) | null} countKnown  told of each count known, where a twin
+ *           elsewhere is to be told it (`countsKnown`)
  * @property {((rect: { x: number, y: number, width: number, height: number })
  *             => Promise<Uint8Array | null> | null) | null} [readBack]
  *           The read buffer's colour on the device, RGBA, its bottom row first:

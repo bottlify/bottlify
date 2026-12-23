@@ -7009,6 +7009,30 @@ export function createRenderer(options){
             recorded.texels = null;
         }
     };
+
+    /**
+     * A frame done with, once nobody plays it again: a replay still queued reads its draws and
+     * their blocks, which the next recording would write over.
+     *
+     * @param {any} recorded
+     */
+    const letGoOfFrame = recorded=>{
+        if (recorded.replays > 0)
+        {
+            recorded.leaving = true;
+            return;
+        }
+        releaseFrame(recorded);
+    };
+    /** A replay of a frame shown is over: the last lets go of one done with. @param {any} shown */
+    const replayOver = shown=>{
+        shown.replays--;
+        if (shown.leaving && shown.replays === 0)
+        {
+            shown.leaving = false;
+            releaseFrame(shown);
+        }
+    };
     /** What each frame drew, the one being recorded among them (`frame-history.js`). */
     const frameHistory = createFrameHistory(240, import.meta.BOTTLIFY_DIAGNOSTICS !== false);
     let frameStats = frameHistory.current();
@@ -7057,6 +7081,8 @@ export function createRenderer(options){
                 arena,
                 texels: null,
                 drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined), parked: false,
+                // Replays of it still to come, and whether it goes once they are over.
+                replays: 0, leaving: false,
             };
         }
         return recording;
@@ -9134,9 +9160,11 @@ export function createRenderer(options){
             return false;
         }
         replayingLast = true;
+        shown.replays++;
         const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
         const played = chain.then(()=>replay(shown, shown.surface,
             shotAsked ? surfacesOf(shotAsked) : null, { cut }))
+            .finally(()=>replayOver(shown))
             .then(shots=>handSnapshots(shotAsked, shots))
             .catch(failure);
         chain = played;
@@ -9168,6 +9196,23 @@ export function createRenderer(options){
         {
             throw new Error('pick: no frame has been shown');
         }
+        // Held for the whole search: each of its replays is asked for once the one before is read.
+        shown.replays++;
+        try
+        {
+            return await pickIn(shown, x, y, tolerance, depth);
+        }
+        finally
+        {
+            replayOver(shown);
+        }
+    };
+
+    /**
+     * @param {any} shown @param {number | undefined} x @param {number | undefined} y
+     * @param {number} tolerance @param {number} depth
+     */
+    const pickIn = async(shown, x, y, tolerance, depth)=>{
         const { lines, sceneDraws, scene: read } = shownDraws();
         // A program that draws its scene into a texture and puts it on the
         // screen with a pass at the end is read in that texture, at the place
@@ -12501,7 +12546,7 @@ export function createRenderer(options){
             {
                 if (lastShown?.parked)
                 {
-                    releaseFrame(lastShown);
+                    letGoOfFrame(lastShown);
                 }
                 recorded.surface = surface;
                 lastShown = recorded;
@@ -13085,7 +13130,7 @@ export function createRenderer(options){
                 }
                 else
                 {
-                    releaseFrame(recorded);
+                    letGoOfFrame(recorded);
                 }
             }
             // Ended whatever happened. One object owns the command encoder and
