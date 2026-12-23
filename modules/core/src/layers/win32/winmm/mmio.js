@@ -1104,7 +1104,6 @@ export function createMmioFunctions(host){
      * @param {boolean} wide
      */
     const install = wide=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [fcc, proc, flags])=>{
             const code = fcc >>> 0;

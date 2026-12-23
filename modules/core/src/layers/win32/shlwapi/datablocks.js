@@ -274,7 +274,6 @@ export function createDataBlockFunctions(host){
 
     /** @param {boolean} wide */
     const stringFromGuid = wide=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([guid, buffer, room])=>{
             if ((guid >>> 0) === 0 || (buffer >>> 0) === 0 || (room | 0) < 39)

@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { signed } from '../../../system/signature.js';
 
 /**
  * A drop's HDROP: the global block WM_DROPFILES hands a window, a DROPFILES
@@ -124,7 +125,6 @@ export function createDropFunctions(host, decode, encode){
      * @param {boolean} wide
      */
     const dragQueryFile = wide=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: async([drop, index, buffer, room])=>{
             const read = await readDrop(drop);
@@ -158,8 +158,12 @@ export function createDropFunctions(host, decode, encode){
     });
 
     return {
-        DragQueryFileA: dragQueryFile(false),
-        DragQueryFileW: dragQueryFile(true),
+        DragQueryFileA: signed(
+            'UINT DragQueryFileA(HDROP hDrop, UINT iFile, LPSTR lpszFile, UINT cch)',
+            dragQueryFile(false)),
+        DragQueryFileW: signed(
+            'UINT DragQueryFileW(HDROP hDrop, UINT iFile, LPWSTR lpszFile, UINT cch)',
+            dragQueryFile(true)),
 
         /**
          * Where the drop fell, in the window's client coordinates; TRUE when

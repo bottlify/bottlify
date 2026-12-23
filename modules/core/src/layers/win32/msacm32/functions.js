@@ -24,7 +24,7 @@ import {
     imaSamplesPerBlock, msSamplesPerBlock,
 } from './codecs.js';
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
+import { namesOf, partsOf } from '../../../system/signature.js';
 
 const MMSYSERR_NOERROR = 0;
 const MMSYSERR_INVALHANDLE = 5;
@@ -820,12 +820,31 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         return MMSYSERR_INVALFLAG;
     };
 
-    /** An entry point answering `result`. @param {number} argCount @param {number} result */
-    const answers = (argCount, result)=>({ argBytes: argCount * 4, handler: ()=>result });
+    /**
+     * The calls no driver here takes.
+     *
+     * @param {string[]} signatures  each by its name, or the names of both its spellings
+     */
+    const unsupported = signatures=>Object.fromEntries(signatures.flatMap(
+        sig=>namesOf(partsOf(sig).name).map(name=>[name,
+            { sig, handler: ()=>MMSYSERR_NOTSUPPORTED }])));
+
+    /**
+     * A call in both spellings, its body told whether the structure's strings are wide.
+     *
+     * @param {string} sig  the family's @param {(args: number[], wide: boolean) => any} body
+     */
+    const both = (sig, body)=>{
+        const { name } = partsOf(sig);
+        return {
+            [`${name}A`]: { sig, handler: (/** @type {number[]} */ args)=>body(args, false) },
+            [`${name}W`]: { sig, handler: (/** @type {number[]} */ args)=>body(args, true) },
+        };
+    };
 
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const functions = {
-        acmGetVersion: signed('DWORD acmGetVersion(void)', answers(0, ACM_VERSION)),
+        acmGetVersion: { sig: 'DWORD acmGetVersion(void)', handler: ()=>ACM_VERSION },
 
         acmMetrics: {
             sig: 'MMRESULT acmMetrics(HACMOBJ hao, UINT uMetric, LPVOID pMetric)',
@@ -970,9 +989,24 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        acmDriverMessage: answers(4, MMSYSERR_NOTSUPPORTED),
-        acmDriverPriority: answers(3, MMSYSERR_NOTSUPPORTED),
-        acmDriverRemove: answers(2, MMSYSERR_NOTSUPPORTED),
+        ...unsupported([
+            'MMRESULT acmDriverAddA/W(LPHACMDRIVERID phadid, HINSTANCE hinstModule, LPARAM lParam, '
+                + 'DWORD dwPriority, DWORD fdwAdd)',
+            'LRESULT acmDriverMessage(HACMDRIVER had, UINT uMsg, LPARAM lParam1, LPARAM lParam2)',
+            'MMRESULT acmDriverPriority(HACMDRIVERID hadid, DWORD dwPriority, DWORD fdwPriority)',
+            'MMRESULT acmDriverRemove(HACMDRIVERID hadid, DWORD fdwRemove)',
+            'MMRESULT acmStreamMessage(HACMSTREAM has, UINT uMsg, LPARAM lParam1, LPARAM lParam2)',
+            'MMRESULT acmFormatChooseA/W(LPACMFORMATCHOOSEA pafmtc)',
+            'MMRESULT acmFilterChooseA/W(LPACMFILTERCHOOSEA pafltrc)',
+            'MMRESULT acmFilterDetailsA/W(HACMDRIVER had, LPACMFILTERDETAILSA pafd, '
+                + 'DWORD fdwDetails)',
+            'MMRESULT acmFilterEnumA/W(HACMDRIVER had, LPACMFILTERDETAILSA pafd, '
+                + 'ACMFILTERENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+            'MMRESULT acmFilterTagDetailsA/W(HACMDRIVER had, LPACMFILTERTAGDETAILSA paftd, '
+                + 'DWORD fdwDetails)',
+            'MMRESULT acmFilterTagEnumA/W(HACMDRIVER had, LPACMFILTERTAGDETAILSA paftd, '
+                + 'ACMFILTERTAGENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+        ]),
 
         /**
          * What the driver would turn the source into, with whatever of the
@@ -1272,32 +1306,23 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 return MMSYSERR_NOERROR;
             },
         },
-        acmStreamMessage: answers(4, MMSYSERR_NOTSUPPORTED),
         /** Nothing is ever pending. */
         acmStreamReset: {
             sig: 'MMRESULT acmStreamReset(HACMSTREAM has, DWORD fdwReset)',
             handler: ([handle])=>(streams.has(handle >>> 0)
                 ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
         },
-        acmDriverDetailsA: { argBytes: 12, handler: args=>driverDetails(args, false) },
-        acmDriverDetailsW: { argBytes: 12, handler: args=>driverDetails(args, true) },
-        acmFormatEnumA: { argBytes: 20, handler: args=>formatEnum(args, false) },
-        acmFormatEnumW: { argBytes: 20, handler: args=>formatEnum(args, true) },
-        acmFormatTagEnumA: { argBytes: 20, handler: args=>formatTagEnum(args, false) },
-        acmFormatTagEnumW: { argBytes: 20, handler: args=>formatTagEnum(args, true) },
-        acmFormatTagDetailsA: { argBytes: 12, handler: args=>formatTagDetails(args, false) },
-        acmFormatTagDetailsW: { argBytes: 12, handler: args=>formatTagDetails(args, true) },
-        acmFormatDetailsA: { argBytes: 12, handler: args=>formatDetails(args, false) },
-        acmFormatDetailsW: { argBytes: 12, handler: args=>formatDetails(args, true) },
+        ...both('MMRESULT acmDriverDetails(HACMDRIVERID hadid, LPACMDRIVERDETAILSA padd, '
+            + 'DWORD fdwDetails)', driverDetails),
+        ...both('MMRESULT acmFormatEnum(HACMDRIVER had, LPACMFORMATDETAILSA pafd, '
+            + 'ACMFORMATENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)', formatEnum),
+        ...both('MMRESULT acmFormatTagEnum(HACMDRIVER had, LPACMFORMATTAGDETAILSA paftd, '
+            + 'ACMFORMATTAGENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+        formatTagEnum),
+        ...both('MMRESULT acmFormatTagDetails(HACMDRIVER had, LPACMFORMATTAGDETAILSA paftd, '
+            + 'DWORD fdwDetails)', formatTagDetails),
+        ...both('MMRESULT acmFormatDetails(HACMDRIVER had, LPACMFORMATDETAILSA pafd, '
+            + 'DWORD fdwDetails)', formatDetails),
     };
-    for (const [base, argCount] of /** @type {[string, number][]} */ ([
-        ['acmDriverAdd', 5], ['acmFormatChoose', 1],
-        ['acmFilterChoose', 1], ['acmFilterDetails', 3], ['acmFilterEnum', 5],
-        ['acmFilterTagDetails', 3], ['acmFilterTagEnum', 5],
-    ]))
-    {
-        functions[`${base}A`] = answers(argCount, MMSYSERR_NOTSUPPORTED);
-        functions[`${base}W`] = answers(argCount, MMSYSERR_NOTSUPPORTED);
-    }
     return functions;
 }

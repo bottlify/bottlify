@@ -15,6 +15,7 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
+import { partsOf } from '../../../system/signature.js';
 
 export const IID_IIMAGELIST = '{46EB5926-582E-4017-9FDF-E8998DAA0950}';
 export const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
@@ -99,52 +100,64 @@ export function createImageListObjects(host){
     };
 
     /**
-     * A method: argument bytes after `this`, and what it does with the list's
-     * handle and its arguments.
+     * A method: its signature, and what it does with the list's handle and its
+     * arguments.
      *
-     * @param {string} name @param {number} argBytes
+     * @param {string} sig
      * @param {((handle: number, args: number[]) => any) | null} body
      */
-    const method = (name, argBytes, body)=>({
-        name, argBytes: argBytes + 4,
-        /** @param {any} object @param {number[]} args */
-        invoke: (object, args)=>(body ? body(object.state.handle, args) : notDone(name)),
-    });
+    const method = (sig, body)=>{
+        const { name } = partsOf(sig);
+        return {
+            name, sig,
+            /** @param {any} object @param {number[]} args */
+            invoke: (object, args)=>(body ? body(object.state.handle, args) : notDone(name)),
+        };
+    };
 
     const flat = host.flat;
     const LIST = [
-        method('Add', 12, (h, [image, mask, out])=>indexed(flat('ImageList_Add', [h, image, mask]),
-            out)),
-        method('ReplaceIcon', 12, (h, [i, icon, out])=>indexed(
+        method('HRESULT Add(HBITMAP hbmImage, HBITMAP hbmMask, int *pi)',
+            (h, [image, mask, out])=>indexed(flat('ImageList_Add', [h, image, mask]),
+                out)),
+        method('HRESULT ReplaceIcon(int i, HICON hicon, int *pi)', (h, [i, icon, out])=>indexed(
             flat('ImageList_ReplaceIcon', [h, i, icon]), out)),
-        method('SetOverlayImage', 8, (h, [image, overlay])=>ok(
+        method('HRESULT SetOverlayImage(int iImage, int iOverlay)', (h, [image, overlay])=>ok(
             flat('ImageList_SetOverlayImage', [h, image, overlay]))),
-        method('Replace', 12, (h, [i, image, mask])=>ok(flat('ImageList_Replace',
-            [h, i, image, mask]))),
-        method('AddMasked', 12, (h, [image, key, out])=>indexed(
-            flat('ImageList_AddMasked', [h, image, key]), out)),
-        method('Draw', 4, (h, [params])=>{
+        method('HRESULT Replace(int i, HBITMAP hbmImage, HBITMAP hbmMask)',
+            (h, [i, image, mask])=>ok(flat('ImageList_Replace',
+                [h, i, image, mask]))),
+        method('HRESULT AddMasked(HBITMAP hbmImage, COLORREF crMask, int *pi)',
+            (h, [image, key, out])=>indexed(
+                flat('ImageList_AddMasked', [h, image, key]), out)),
+        method('HRESULT Draw(IMAGELISTDRAWPARAMS *pimldp)', (h, [params])=>{
             if ((params >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
             return valid(flat('ImageList_DrawIndirect', [params]));
         }),
-        method('Remove', 4, (h, [i])=>valid(flat('ImageList_Remove', [h, i]))),
-        method('GetIcon', 12, null),
-        method('GetImageInfo', 8, (h, [i, info])=>ok(flat('ImageList_GetImageInfo',
-            [h, i, info]))),
-        method('Copy', 16, (h, [to, source, from, flags])=>ok(flat('ImageList_Copy',
-            [h, to, source, from, flags]))),
-        method('Merge', 28, (h, [first, second, other, dx, dy, riid, out])=>handOut(
+        method('HRESULT Remove(int i)', (h, [i])=>valid(flat('ImageList_Remove', [h, i]))),
+        method('HRESULT GetIcon(int i, UINT flags, HICON *picon)', null),
+        method('HRESULT GetImageInfo(int i, IMAGEINFO *pImageInfo)',
+            (h, [i, info])=>ok(flat('ImageList_GetImageInfo',
+                [h, i, info]))),
+        method('HRESULT Copy(int iDst, IUnknown *punkSrc, int iSrc, UINT uFlags)',
+            (h, [to, source, from, flags])=>ok(flat('ImageList_Copy',
+                [h, to, source, from, flags]))),
+        method('HRESULT Merge(int i1, IUnknown *punk2, int i2, int dx, int dy, REFIID riid, '
+            + 'void **ppv)', (h, [first, second, other, dx, dy, riid, out])=>handOut(
             flat('ImageList_Merge', [h, first, second, other, dx, dy]), riid, out)),
-        method('Clone', 8, (h, [riid, out])=>handOut(flat('ImageList_Duplicate', [h]), riid,
-            out)),
-        method('GetImageRect', 8, null),
-        method('GetIconSize', 8, (h, [cx, cy])=>((cx >>> 0) === 0 || (cy >>> 0) === 0
-            ? E_INVALIDARG : ok(flat('ImageList_GetIconSize', [h, cx, cy])))),
-        method('SetIconSize', 8, (h, [cx, cy])=>ok(flat('ImageList_SetIconSize', [h, cx, cy]))),
-        method('GetImageCount', 4, (h, [out])=>{
+        method('HRESULT Clone(REFIID riid, void **ppv)',
+            (h, [riid, out])=>handOut(flat('ImageList_Duplicate', [h]), riid,
+                out)),
+        method('HRESULT GetImageRect(int i, RECT *prc)', null),
+        method('HRESULT GetIconSize(int *cx, int *cy)',
+            (h, [cx, cy])=>((cx >>> 0) === 0 || (cy >>> 0) === 0
+                ? E_INVALIDARG : ok(flat('ImageList_GetIconSize', [h, cx, cy])))),
+        method('HRESULT SetIconSize(int cx, int cy)',
+            (h, [cx, cy])=>ok(flat('ImageList_SetIconSize', [h, cx, cy]))),
+        method('HRESULT GetImageCount(int *pi)', (h, [out])=>{
             if ((out >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -152,9 +165,10 @@ export function createImageListObjects(host){
             host.guest.set32(out, flat('ImageList_GetImageCount', [h]));
             return S_OK;
         }),
-        method('SetImageCount', 4, (h, [count])=>ok(flat('ImageList_SetImageCount',
-            [h, count]))),
-        method('SetBkColor', 8, (h, [color, out])=>{
+        method('HRESULT SetImageCount(UINT uNewCount)',
+            (h, [count])=>ok(flat('ImageList_SetImageCount',
+                [h, count]))),
+        method('HRESULT SetBkColor(COLORREF clrBk, COLORREF *pclr)', (h, [color, out])=>{
             const before = flat('ImageList_SetBkColor', [h, color]);
             if ((out >>> 0) !== 0)
             {
@@ -162,7 +176,7 @@ export function createImageListObjects(host){
             }
             return S_OK;
         }),
-        method('GetBkColor', 4, (h, [out])=>{
+        method('HRESULT GetBkColor(COLORREF *pclr)', (h, [out])=>{
             if ((out >>> 0) === 0)
             {
                 return E_INVALIDARG;
@@ -170,19 +184,26 @@ export function createImageListObjects(host){
             host.guest.set32(out, flat('ImageList_GetBkColor', [h]));
             return S_OK;
         }),
-        method('BeginDrag', 12, (h, [i, dx, dy])=>ok(flat('ImageList_BeginDrag', [h, i, dx, dy]))),
-        method('EndDrag', 0, ()=>{
+        method('HRESULT BeginDrag(int iTrack, int dxHotspot, int dyHotspot)',
+            (h, [i, dx, dy])=>ok(flat('ImageList_BeginDrag', [h, i, dx, dy]))),
+        method('HRESULT EndDrag(void)', ()=>{
             flat('ImageList_EndDrag', []);
             return S_OK;
         }),
-        method('DragEnter', 12, (h, [hwnd, x, y])=>ok(flat('ImageList_DragEnter', [hwnd, x, y]))),
-        method('DragLeave', 4, (h, [hwnd])=>ok(flat('ImageList_DragLeave', [hwnd]))),
-        method('DragMove', 8, (h, [x, y])=>ok(flat('ImageList_DragMove', [x, y]))),
-        method('SetDragCursorImage', 16, (h, [cursor, i, dx, dy])=>ok(
+        method('HRESULT DragEnter(HWND hwndLock, int x, int y)',
+            (h, [hwnd, x, y])=>ok(flat('ImageList_DragEnter', [hwnd, x, y]))),
+        method('HRESULT DragLeave(HWND hwndLock)',
+            (h, [hwnd])=>ok(flat('ImageList_DragLeave', [hwnd]))),
+        method('HRESULT DragMove(int x, int y)',
+            (h, [x, y])=>ok(flat('ImageList_DragMove', [x, y]))),
+        method('HRESULT SetDragCursorImage(IUnknown *punk, int iDrag, int dxHotspot, '
+            + 'int dyHotspot)', (h, [cursor, i, dx, dy])=>ok(
             flat('ImageList_SetDragCursorImage', [cursor, i, dx, dy]))),
-        method('DragShowNolock', 4, (h, [show])=>ok(flat('ImageList_DragShowNolock', [show]))),
-        method('GetDragImage', 16, null),
-        method('GetItemFlags', 8, (h, [i, out])=>{
+        method('HRESULT DragShowNolock(BOOL fShow)',
+            (h, [show])=>ok(flat('ImageList_DragShowNolock', [show]))),
+        method('HRESULT GetDragImage(POINT *ppt, POINT *pptHotspot, REFIID riid, void **ppv)',
+            null),
+        method('HRESULT GetItemFlags(int i, DWORD *dwFlags)', (h, [i, out])=>{
             const flags = host.itemFlags(h, i | 0);
             if (flags === null || (out >>> 0) === 0)
             {
@@ -191,22 +212,26 @@ export function createImageListObjects(host){
             host.guest.set32(out, flags);
             return S_OK;
         }),
-        method('GetOverlayImage', 8, null),
+        method('HRESULT GetOverlayImage(int iOverlay, int *piIndex)', null),
     ];
     const LIST2 = [
-        method('Resize', 8, (h, [cx, cy])=>ok(flat('ImageList_SetIconSize', [h, cx, cy]))),
-        method('GetOriginalSize', 16, null),
-        method('SetOriginalSize', 12, null),
-        method('SetCallback', 4, null),
-        method('GetCallback', 8, null),
-        method('ForceImagePresent', 8, null),
-        method('DiscardImages', 12, null),
-        method('PreloadImages', 4, null),
-        method('GetStatistics', 4, null),
-        method('Initialize', 20, (h, [cx, cy, flags, initial, grow])=>(host.initialize(h, cx | 0,
-            cy | 0, flags >>> 0, Math.max(initial | 0, 0), grow | 0) ? S_OK : E_INVALIDARG)),
-        method('Replace2', 20, null),
-        method('ReplaceFromImageList', 20, null),
+        method('HRESULT Resize(int cxNewIconSize, int cyNewIconSize)',
+            (h, [cx, cy])=>ok(flat('ImageList_SetIconSize', [h, cx, cy]))),
+        method('HRESULT GetOriginalSize(int iImage, DWORD dwFlags, int *pcx, int *pcy)', null),
+        method('HRESULT SetOriginalSize(int iImage, int cx, int cy)', null),
+        method('HRESULT SetCallback(IUnknown *punk)', null),
+        method('HRESULT GetCallback(REFIID riid, void **ppv)', null),
+        method('HRESULT ForceImagePresent(int iImage, DWORD dwFlags)', null),
+        method('HRESULT DiscardImages(int iFirstImage, int iLastImage, DWORD dwFlags)', null),
+        method('HRESULT PreloadImages(IMAGELISTDRAWPARAMS *pimldp)', null),
+        method('HRESULT GetStatistics(IMAGELISTSTATS *pils)', null),
+        method('HRESULT Initialize(int cx, int cy, UINT flags, int cInitial, int cGrow)',
+            (h, [cx, cy, flags, initial, grow])=>(host.initialize(h, cx | 0,
+                cy | 0, flags >>> 0, Math.max(initial | 0, 0), grow | 0) ? S_OK : E_INVALIDARG)),
+        method('HRESULT Replace2(int i, HBITMAP hbmImage, HBITMAP hbmMask, IUnknown *punk, '
+            + 'DWORD dwFlags)', null),
+        method('HRESULT ReplaceFromImageList(int i, IImageList *pil, int iSrc, IUnknown *punk, '
+            + 'DWORD dwFlags)', null),
     ];
 
     /** @type {Map<number, any>} handle -> its object */

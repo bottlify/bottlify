@@ -567,7 +567,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const fileOperation = wide=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [operation])=>{
             const at = wholeAddress(operation);
@@ -608,8 +607,7 @@ export function createShellFunctions(host){
      *
      * @param {boolean} wide
      */
-    const createDirectory = (wide, argBytes = 12)=>({
-        argBytes,
+    const createDirectory = wide=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, path])=>{
             const volume = fileVolume();
@@ -632,7 +630,6 @@ export function createShellFunctions(host){
     /** @type {Set<string>} The notification area's icons, by window and id. */
     const trayIcons = new Set();
     const notifyIcon = {
-        argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [message, data])=>{
             if ((data >>> 0) === 0)
@@ -1078,7 +1075,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const shellExecute = wide=>({
-        argBytes: 24,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, operation, file, parameters, directory])=>start(
             textOf(operation, wide), textOf(file, wide),
@@ -1092,7 +1088,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const shellExecuteEx = wide=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [info])=>{
             const at = wholeAddress(info);
@@ -1126,7 +1121,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const pathFromList = wide=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [list, path])=>{
             const found = pathOf(wholeAddress(list));
@@ -1178,7 +1172,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const extractIcon = wide=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, file, index])=>{
             const name = (textOf(file, wide) ?? '').trim();
@@ -1228,7 +1221,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const prepareForWrite = wide=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, , path, flags])=>{
             const named = textOf(path, wide);
@@ -1278,7 +1270,6 @@ export function createShellFunctions(host){
      * program's own path alone, which is what GetModuleFileName answers.
      */
     const commandLineToArgv = {
-        argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [line, count])=>{
             /** @param {number} code */
@@ -1328,7 +1319,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const findExecutable = wide=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [file, directory, result])=>{
             const name = textOf(file, wide);
@@ -1389,7 +1379,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const extractIconEx = wide=>({
-        argBytes: 20,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [file, index, large, small, count])=>{
             const name = (textOf(file, wide) ?? '').trim();
@@ -1457,7 +1446,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const extractAssociatedIconEx = wide=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, file, indexAt, idAt])=>{
             const name = (textOf(file, wide) ?? '').trim();
@@ -1499,7 +1487,6 @@ export function createShellFunctions(host){
      * @param {boolean} wide
      */
     const dataFromList = wide=>({
-        argBytes: 20,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, list, format, out, size])=>{
             const path = pathOf(wholeAddress(list));
@@ -1809,7 +1796,7 @@ export function createShellFunctions(host){
          */
         SHCreateDirectory: signed(
             'int SHCreateDirectory(HWND hwnd, LPCWSTR pszPath)',
-            createDirectory(true, 8)),
+            createDirectory(true)),
 
         /**
          * Tells the shell a file or a folder changed so its windows repaint.

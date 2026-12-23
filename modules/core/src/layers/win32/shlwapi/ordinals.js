@@ -371,7 +371,6 @@ export function createOrdinalFunctions(host){
     };
     /** @param {boolean} wide */
     const shFormatDateTime = wide=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: async([fileTime, flags, buffer, room])=>{
             if ((buffer >>> 0) === 0 || (room | 0) <= 0 || (fileTime >>> 0) === 0)
@@ -409,7 +408,6 @@ export function createOrdinalFunctions(host){
      * @param {boolean} wide
      */
     const getAcceptLanguages = wide=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: async([buffer, countAt])=>{
             if ((countAt >>> 0) === 0)

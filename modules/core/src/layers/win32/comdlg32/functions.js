@@ -143,7 +143,6 @@ export function createCommonDialogFunctions(host){
      * @param {number} size
      */
     const picker = size=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [address])=>{
             extendedError = checked(address, size);
@@ -156,13 +155,13 @@ export function createCommonDialogFunctions(host){
      * return or to set up. The default asked for by a caller that also
      * handed in settings is refused for that first, as Windows refuses it.
      *
-     * @param {string} name @param {number} size
+     * @param {string} sig @param {number} size
      * @param {{ hDevMode: number, hDevNames: number, Flags: number }} at
      */
-    const noPrinter = (name, size, at)=>{
-        const refused = refuse(name, { argBytes: 4, why: 'no printer is installed' });
+    const noPrinter = (sig, size, at)=>{
+        const refused = refuse(sig, { why: 'no printer is installed' });
         return {
-            argBytes: 4,
+            sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
                 extendedError = checked(address, size);
@@ -193,11 +192,10 @@ export function createCommonDialogFunctions(host){
      * FindText and ReplaceText: the structure checked as Windows checks it,
      * then the window refused (the module comment says why).
      *
-     * @param {string} name @param {boolean} replace
+     * @param {string} sig @param {boolean} replace
      */
-    const findDialog = (name, replace)=>{
-        const refused = refuse(name, {
-            argBytes: 4,
+    const findDialog = (sig, replace)=>{
+        const refused = refuse(sig, {
             answer: ()=>{
                 extendedError = CDERR_DIALOGFAILURE;
                 return 0;
@@ -205,7 +203,7 @@ export function createCommonDialogFunctions(host){
             why: 'no modeless Find or Replace window is made',
         });
         return {
-            argBytes: 4,
+            sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
                 extendedError = checked(address, FINDREPLACE_SIZE);
@@ -239,13 +237,12 @@ export function createCommonDialogFunctions(host){
      * said so at once - the structure's size, its owner, the page it opens
      * on, its page ranges - and no printer is E_FAIL with the extended error.
      *
-     * @param {string} name
+     * @param {string} sig
      */
-    const printDlgEx = name=>{
-        const refused = refuse(name,
-            { argBytes: 4, answer: E_FAIL, why: 'no printer is installed' });
+    const printDlgEx = sig=>{
+        const refused = refuse(sig, { answer: E_FAIL, why: 'no printer is installed' });
         return {
-            argBytes: 4,
+            sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
                 if ((address >>> 0) === 0 || guest.u32(address) !== PRINTDLGEX_SIZE)
@@ -316,7 +313,6 @@ export function createCommonDialogFunctions(host){
      * @param {'open' | 'save'} kind @param {boolean} wide
      */
     const fileDialog = (kind, wide)=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [openFileName])=>after(ask(kind, openFileName, wide),
             error=>{
@@ -352,39 +348,33 @@ export function createCommonDialogFunctions(host){
          * Cancelled: FALSE, an extended error of zero, the colour and the
          * font the program had left as they were.
          */
-        ChooseColorA: signed('BOOL ChooseColorA(LPCHOOSECOLORA)', picker(CHOOSECOLOR_SIZE)),
-        ChooseColorW: signed('BOOL ChooseColorW(LPCHOOSECOLORA)', picker(CHOOSECOLOR_SIZE)),
-        ChooseFontA: signed('BOOL ChooseFontA(LPCHOOSEFONTA)', picker(CHOOSEFONT_SIZE)),
-        ChooseFontW: signed('BOOL ChooseFontW(LPCHOOSEFONTA)', picker(CHOOSEFONT_SIZE)),
+        ChooseColorA: signed('BOOL ChooseColorA(LPCHOOSECOLORA lpcc)', picker(CHOOSECOLOR_SIZE)),
+        ChooseColorW: signed('BOOL ChooseColorW(LPCHOOSECOLORW lpcc)', picker(CHOOSECOLOR_SIZE)),
+        ChooseFontA: signed('BOOL ChooseFontA(LPCHOOSEFONTA lpcf)', picker(CHOOSEFONT_SIZE)),
+        ChooseFontW: signed('BOOL ChooseFontW(LPCHOOSEFONTW lpcf)', picker(CHOOSEFONT_SIZE)),
 
-        PrintDlgA: signed(
-            'BOOL PrintDlgA(LPPRINTDLGA)',
-            noPrinter('PrintDlgA', PRINTDLG_SIZE, PRINTDLG)),
-        PrintDlgW: signed(
-            'BOOL PrintDlgW(LPPRINTDLGA)',
-            noPrinter('PrintDlgW', PRINTDLG_SIZE, PRINTDLG)),
-        PageSetupDlgA: signed(
-            'BOOL PageSetupDlgA(LPPAGESETUPDLGA)',
-            noPrinter('PageSetupDlgA', PAGESETUPDLG_SIZE, PAGESETUPDLG)),
-        PageSetupDlgW: signed(
-            'BOOL PageSetupDlgW(LPPAGESETUPDLGA)',
-            noPrinter('PageSetupDlgW', PAGESETUPDLG_SIZE, PAGESETUPDLG)),
+        PrintDlgA: noPrinter('BOOL PrintDlgA(LPPRINTDLGA lppd)', PRINTDLG_SIZE, PRINTDLG),
+        PrintDlgW: noPrinter('BOOL PrintDlgW(LPPRINTDLGW lppd)', PRINTDLG_SIZE, PRINTDLG),
+        PageSetupDlgA: noPrinter('BOOL PageSetupDlgA(LPPAGESETUPDLGA lppsd)',
+            PAGESETUPDLG_SIZE, PAGESETUPDLG),
+        PageSetupDlgW: noPrinter('BOOL PageSetupDlgW(LPPAGESETUPDLGW lppsd)',
+            PAGESETUPDLG_SIZE, PAGESETUPDLG),
 
-        PrintDlgExA: signed('HRESULT PrintDlgExA(LPPRINTDLGEXA)', printDlgEx('PrintDlgExA')),
-        PrintDlgExW: signed('HRESULT PrintDlgExW(LPPRINTDLGEXA)', printDlgEx('PrintDlgExW')),
+        PrintDlgExA: printDlgEx('HRESULT PrintDlgExA(LPPRINTDLGEXA lppd)'),
+        PrintDlgExW: printDlgEx('HRESULT PrintDlgExW(LPPRINTDLGEXW lppd)'),
 
-        FindTextA: signed('HWND FindTextA(LPFINDREPLACEA)', findDialog('FindTextA', false)),
-        FindTextW: signed('HWND FindTextW(LPFINDREPLACEA)', findDialog('FindTextW', false)),
-        ReplaceTextA: signed('HWND ReplaceTextA(LPFINDREPLACEA)', findDialog('ReplaceTextA', true)),
-        ReplaceTextW: signed('HWND ReplaceTextW(LPFINDREPLACEA)', findDialog('ReplaceTextW', true)),
+        FindTextA: findDialog('HWND FindTextA(LPFINDREPLACEA lpfr)', false),
+        FindTextW: findDialog('HWND FindTextW(LPFINDREPLACEW lpfr)', false),
+        ReplaceTextA: findDialog('HWND ReplaceTextA(LPFINDREPLACEA lpfr)', true),
+        ReplaceTextW: findDialog('HWND ReplaceTextW(LPFINDREPLACEW lpfr)', true),
 
-        GetOpenFileNameA: signed('BOOL GetOpenFileNameA(LPOPENFILENAMEA)',
+        GetOpenFileNameA: signed('BOOL GetOpenFileNameA(LPOPENFILENAMEA lpofn)',
             fileDialog('open', false)),
-        GetOpenFileNameW: signed('BOOL GetOpenFileNameW(LPOPENFILENAMEA)',
+        GetOpenFileNameW: signed('BOOL GetOpenFileNameW(LPOPENFILENAMEW lpofn)',
             fileDialog('open', true)),
-        GetSaveFileNameA: signed('BOOL GetSaveFileNameA(LPOPENFILENAMEA)',
+        GetSaveFileNameA: signed('BOOL GetSaveFileNameA(LPOPENFILENAMEA lpofn)',
             fileDialog('save', false)),
-        GetSaveFileNameW: signed('BOOL GetSaveFileNameW(LPOPENFILENAMEA)',
+        GetSaveFileNameW: signed('BOOL GetSaveFileNameW(LPOPENFILENAMEW lpofn)',
             fileDialog('save', true)),
 
         /**

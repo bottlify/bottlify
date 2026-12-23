@@ -305,7 +305,6 @@ export function createDataStructureFunctions(host){
      * Str_GetPtrA/W: the string's length with its terminator, or what fitted, terminator counted.
      */
     const strGetPtr = (/** @type {boolean} */ wide)=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([source, dest, size])=>{
             const unit = wide ? 2 : 1;
@@ -331,7 +330,6 @@ export function createDataStructureFunctions(host){
     });
     /** Str_SetPtrA/W: the slot holds its own copy of the string, or nothing for NULL. */
     const strSetPtr = (/** @type {boolean} */ wide)=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([slot, source])=>{
             const unit = wide ? 2 : 1;

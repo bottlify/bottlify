@@ -231,7 +231,6 @@ export function createShellExtras(host, parts){
      * @param {boolean} isWide
      */
     const doEnvironmentSubst = isWide=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: async([buffer, size])=>{
             const room = size >>> 0;
@@ -261,7 +260,6 @@ export function createShellExtras(host, parts){
      * @param {boolean} isWide
      */
     const folderPathAndSubDir = isWide=>({
-        argBytes: 24,
         /** @param {number[]} args */
         handler: async([window, csidl, token, flags, subDir, path])=>{
             if ((path >>> 0) === 0)
@@ -474,7 +472,6 @@ export function createShellExtras(host, parts){
      * @param {boolean} isWide
      */
     const newLinkInfo = isWide=>({
-        argBytes: 20,
         /** @param {number[]} args */
         handler: ([target, directory, out, mustCopy, flags])=>{
             answerOut(mustCopy, 0);
@@ -515,8 +512,10 @@ export function createShellExtras(host, parts){
     let nextNotification = 1;
 
     const functions = {
-        DoEnvironmentSubstA: doEnvironmentSubst(false),
-        DoEnvironmentSubstW: doEnvironmentSubst(true),
+        DoEnvironmentSubstA: signed('DWORD DoEnvironmentSubstA(LPSTR pszSrc, UINT cchSrc)',
+            doEnvironmentSubst(false)),
+        DoEnvironmentSubstW: signed('DWORD DoEnvironmentSubstW(LPWSTR pszSrc, UINT cchSrc)',
+            doEnvironmentSubst(true)),
 
         SHGetFolderPathAndSubDirA: signed(
             'HRESULT SHGetFolderPathAndSubDirA(HWND hwnd, int csidl, HANDLE hToken, '

@@ -121,7 +121,6 @@ export function createDesktopFunctions(host){
      * @param {(address: number) => string} read  a string of the call's width
      */
     const about = read=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: ([owner, app, other, icon])=>{
             const user32 = host.library?.('USER32.dll');
@@ -325,18 +324,14 @@ export function createDesktopFunctions(host){
          * the object's server is not loaded into this one in its place, since
          * the object would then run where the program does not expect it.
          */
-        SHLoadInProc: signed(
-            'HRESULT SHLoadInProc(REFCLSID rclsid)',
-            refuse('SHLoadInProc', { argBytes: 4, answer: E_FAIL,
-                why: 'no shell process to load an object into' })),
+        SHLoadInProc: refuse('HRESULT SHLoadInProc(REFCLSID rclsid)', { answer: E_FAIL,
+            why: 'no shell process to load an object into' }),
 
         /**
          * A document noted in the Start menu's recent list. There is no Start
          * menu and nothing is kept; the call has no answer to give.
          */
-        SHAddToRecentDocs: signed(
-            'void SHAddToRecentDocs(UINT uFlags, LPCVOID pv)',
-            refuse('SHAddToRecentDocs', { argBytes: 8, answer: 0,
-                why: 'no recent-documents list: nothing is kept' })),
+        SHAddToRecentDocs: refuse('void SHAddToRecentDocs(UINT uFlags, LPCVOID pv)', {
+            why: 'no recent-documents list: nothing is kept' }),
     };
 }
