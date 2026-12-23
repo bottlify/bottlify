@@ -159,6 +159,30 @@ export function createCarries(device){
             last = backing;
         },
 
+        /**
+         * A buffer about to be destroyed: no frame reads what is copied from or into it, and
+         * a submit that names it would be refused whole, another owner's frame with it.
+         * @param {any} gpu
+         */
+        forget(gpu){
+            let backing = first;
+            first = last = null;
+            while (backing)
+            {
+                const next = backing.next;
+                backing.next = null;
+                if (backing.gpu === gpu || backing.from === gpu)
+                {
+                    backing.more = backing.from = null;
+                }
+                else
+                {
+                    this.add(backing);
+                }
+                backing = next;
+            }
+        },
+
         finish(){
             let backing = first;
             first = last = null;

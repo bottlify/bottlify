@@ -448,6 +448,7 @@ export function createBackend(options){
         {
             if (dying[i].at < dying[i].owner.frames.submits)
             {
+                carries.forget(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -1831,7 +1832,10 @@ export function createBackend(options){
 
         /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
         destroyDynamicBuffer(buffer){
-            letGoOf(buffer).forEach(({ gpu })=>gpu.destroy());
+            letGoOf(buffer).forEach(({ gpu })=>{
+                carries.forget(gpu);
+                gpu.destroy();
+            });
         },
         /**
          * A surface its owner is done with - a texture the program deleted: its
