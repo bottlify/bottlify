@@ -220,8 +220,8 @@ machine's data. Run `node tools/run/play.mjs <bundle-id> (then open the page it 
 [`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]`
 
 ```
-winetest build 4e819f054dd2d9ee855ee3f1e30d8c1bb8f80fcf, 2 at a time, 120 s each
-  kernel32:sync                pass            executed 355430 failures     0   11.7 s
+winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each
+  kernel32:sync                fail            executed 357048 failures     1   10.9 s
 ```
 
 From `node tools/run/wine-tests.mjs kernel32:sync`. One row a test: how it ended, the checks it executed and those that failed, and its time; report.md beside it groups the failing lines and, with --baseline, says what got worse.
