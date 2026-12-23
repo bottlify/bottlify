@@ -709,6 +709,7 @@ export async function layerConfig(deps){
             trustedRoots: options.win32?.trustedRoots,
             // Off only for a gate's second path (`handleWords`).
             handleWords: options.win32?.handleWords,
+            userWords: options.win32?.userWords,
             // The Steam account the embedder signed in with and the games it
             // owns: the run's Steam client answers a game for it.
             steam: options.win32?.steam,
@@ -832,6 +833,8 @@ export async function layerConfig(deps){
                 },
             },
             cursor: ()=>core().api('input')?.cursor?.() ?? { x: 0, y: 0 },
+            /** @param {(x: number, y: number) => void} listener */
+            whenCursorMoves: listener=>core().api('input')?.whenCursorMoves?.(listener),
             // The cursor space a program declares with ClipCursor: the input
             // layer scales pointer motion into it, so a menu built for a smaller
             // logical screen than the backbuffer tracks the pointer exactly.

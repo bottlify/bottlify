@@ -536,7 +536,9 @@ export async function openRunCache(opened = {}){
             placedBytesPeak: most.placedBytes, roundingBytesPeak: most.roundingBytes,
             spacesPeak: most.spaces, spacesPeakAt: most.weighedAt, owners, ownerTails: { ...tails },
             // Owners' channels open, and what serving them took.
-            served: served.size, asked: structuredClone(asked), diskLost, storeLost,
+            served: served.size, asked: { lingered: { ...asked.lingered },
+                byKind: Object.fromEntries(Object.entries(asked.byKind)
+                    .map(([kind, one])=>[kind, { ...one }])) }, diskLost, storeLost,
             persistent, saves: { ...saves } };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */

@@ -996,6 +996,12 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {() => { x: number, y: number }} [cursor]
  *           Where the pointer is. Absent in a build with no input, and then
  *           the answer is the origin.
+ * @property {(listener: (x: number, y: number) => void) => void} [whenCursorMoves]
+ *           Tells the listener where the pointer is, now and at every move, for the
+ *           guest's own GetCursorPos (`user-words.js`).
+ * @property {boolean} [userWords]  false: no such words, every call the host's.
+ * @property {(bytes: number) => number} [allocateCode]  Pages for guest code.
+ * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  * @property {(key: number) => number} [keyState]
  *           Whether a virtual key is down, as GetKeyState reports it: the
  *           high bit set while it is held. Absent means nothing is pressed,

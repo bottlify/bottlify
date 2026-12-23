@@ -108,24 +108,56 @@ export function guestFunctionOf(i386, long){
 
 /**
  * A function's code as bytes placed at `at`: its `return host()` goes to
- * `trap`, the export's or method's own.
+ * `trap`, the export's or method's own, and each table of one address that
+ * `addresses` names holds the address given.
  *
  * @param {CompiledGuestCode | undefined} compiled
  * @param {number} at @param {number} trap
+ * @param {Readonly<Record<string, number>>} [addresses]
  * @returns {Uint8Array<ArrayBuffer>}
  */
-export function compiledAt(compiled, at, trap){
+export function compiledAt(compiled, at, trap, addresses = {}){
     if (compiled === undefined)
     {
         throw new Error('guest code: a function the build refused at this width is placed');
     }
     const bytes = new Uint8Array(compiled.code);
+    const view = new DataView(bytes.buffer);
     const { host } = compiled;
     if (host !== undefined)
     {
         // An address after `mov eax`, else a displacement from the end of the jump.
-        new DataView(bytes.buffer).setUint32(host, bytes[host - 1] === 0xb8
+        view.setUint32(host, bytes[host - 1] === 0xb8
             ? trap >>> 0 : (trap - (at + host + 4)) >>> 0, true);
     }
+    for (const [name, address] of Object.entries(addresses))
+    {
+        const place = compiled.tables?.[name];
+        if (place === undefined)
+        {
+            throw new Error(`guest code: no table ${name} to hold an address`);
+        }
+        view.setUint32(place, address >>> 0, true);
+    }
     return bytes;
+}
+
+/**
+ * A function's code placed in pages for guest code, `compiledAt` where it lies.
+ *
+ * @param {CompiledGuestCode | undefined} compiled
+ * @param {number} trap
+ * @param {{ allocateCode: (bytes: number) => number,
+ *     guest: { setBytes: (address: number, bytes: Uint8Array) => void } }} into
+ * @param {Readonly<Record<string, number>>} [addresses]
+ * @returns {number} where it lies, or `trap` where there is no room for it
+ */
+export function placeCompiled(compiled, trap, { allocateCode, guest }, addresses){
+    const at = compiled === undefined ? 0 : allocateCode(compiled.code.length);
+    if (at === 0)
+    {
+        return trap;
+    }
+    guest.setBytes(at, compiledAt(compiled, at, trap, addresses));
+    return at;
 }
