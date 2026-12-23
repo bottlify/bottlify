@@ -1342,22 +1342,6 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  */
 
 /**
- * Adds a region's function to the module.
- *
- * @param {ModuleContext} context
- * @param {import('../region.js').Region} region
- * @param {{ entryTop?: number, checked?: boolean, frameFallback?: number,
- *     ownWindows?: boolean, copies?: boolean,
- *     precision?: X87Precision, floats?: boolean }} [options]  the x87 top the entry is
- *     compiled for; checked: the entries test nothing of the x87 stack's shape (`planStack`);
- *     copies: a structured region's blocks inside its loops are entered through copies of
- *     them (`emitCopies`) -- false, they have no entry (`closed`); precision: the precision
- *     control its x87 is compiled for, the module's (`prepareModule`'s wide and narrow) by
- *     default; floats: compiled for single, its arithmetic on floats in f32 (`Singles` in
- *     x87.js)
- * @returns {Translation}
- */
-/**
  * What a region may no longer take for granted of the frames, one bit each: the stack in one
  * run of them, the frames its code addresses fixed, or its memory in the space's one run
  * (`inRun`), whose region reads the frame table.
@@ -1379,6 +1363,22 @@ const tabled = context=>{
     return made;
 };
 
+/**
+ * Adds a region's function to the module.
+ *
+ * @param {ModuleContext} context
+ * @param {import('../region.js').Region} region
+ * @param {{ entryTop?: number, checked?: boolean, frameFallback?: number,
+ *     ownWindows?: boolean, copies?: boolean,
+ *     precision?: X87Precision, floats?: boolean }} [options]  the x87 top the entry is
+ *     compiled for; checked: the entries test nothing of the x87 stack's shape (`planStack`);
+ *     copies: a structured region's blocks inside its loops are entered through copies of
+ *     them (`emitCopies`) -- false, they have no entry (`closed`); precision: the precision
+ *     control its x87 is compiled for, the module's (`prepareModule`'s wide and narrow) by
+ *     default; floats: compiled for single, its arithmetic on floats in f32 (`Singles` in
+ *     x87.js)
+ * @returns {Translation}
+ */
 export function emitRegion(context, region, options = {}){
     openTables();
     try

@@ -129,7 +129,7 @@ const READS_OVER = [0x31, 0xf6, 0xbb, ...le(DATA), 0xb9, ...le(FRAMES), 0x8b, 0x
     0x3d, ...le(GONE), 0x74, 0x0c, 0x81, 0xc3, ...le(0x10000), 0xff, 0xc9, 0x75, 0xe9, 0xeb, 0xdd,
     0xbe, 1, 0, 0, 0, 0xf4];
 
-for (const bits of [32, 64])
+for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`${bits} bits: a frame of the run laid elsewhere while another executor reads it is read`
         + ' there, not at the home it left', async()=>{
@@ -139,6 +139,7 @@ for (const bits of [32, 64])
         {
             const run = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 },
                 threads: 8 });
+            /** @type {any} */
             const config = { memorySize: 2 ** 30, trapPort: 0x1234, entryVector: 0x7000,
                 ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
                 initialStack: 0x300000, executors: 2, cork: { hashSlots: 1 << 16,
