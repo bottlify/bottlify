@@ -73,7 +73,7 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeDrops, describeCodeMarks, describeStart,
+    describeCodeDrops, describeCodeMarks, describeParts, describeStart,
     describeStoresOnCode, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -984,6 +984,7 @@ function describeCork(cork, say){
     say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
     say(`    ${describeCodeDrops(cork)}`);
+    say(`    ${describeParts(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).

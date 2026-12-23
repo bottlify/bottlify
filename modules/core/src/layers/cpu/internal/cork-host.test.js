@@ -376,6 +376,10 @@ test('a slice of translated code that runs slowly is over near a deadline that c
         `2 ms and a part: ${slices[1]}`);
     assert.ok(slices[2] >= 1_000_000 && slices[3] >= 1_000_000, 'the budget, no deadline near');
     assert.equal(runs, 2, 'and not left between: an exit unwinds the calls under it');
+    const parts = h.corkDiagnostics().parts.windows.reduce((/** @type {number[]} */ all,
+        /** @type {number[]} */ one)=>all.map((sum, at)=>sum + one[at]), [0, 0, 0, 0]);
+    assert.equal(parts[2], 2, 'the report counts the two slices given in parts');
+    assert.ok(parts[3] >= 2 && parts[1] < parts[0], `their ends and their time: ${parts}`);
     assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
 });
 

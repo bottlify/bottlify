@@ -11,7 +11,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
     describeStoresOnCode, describeWriteWatch, liveWriteWatch,
-    parseWriteWatches } from './run-report.mjs';
+    parseWriteWatches,
+    describeParts } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -283,4 +284,13 @@ test('what an executor took of the stored translations is one line', ()=>{
     heldBytes: 4 << 20 }), 'stored translations: 90 of 100 regions taken; 8 cut out of 2 batches'
         + ' (3.0 MiB) in 5 cuts (0.5 MiB), 1 of those batches taken whole since; holds 7 modules,'
         + ' 4.0 MiB');
+});
+
+test('the slices given in parts are told as a share of the slices\' time, window by window', ()=>{
+    assert.equal(describeParts({}), 'slices given in parts: not measured');
+    const line = describeParts({ parts: { windowMs: 10_000,
+        windows: [[100, 0, 0, 0], [100, 50, 4, 9], [0, 0, 0, 0]] } });
+    assert.ok(line.startsWith('slices given in parts: 4, 25.0% of the slices\' time, 9 parts'),
+        line);
+    assert.ok(line.endsWith('share/ends: 0: 0.0%/0, 10: 50.0%/9'), line);
 });

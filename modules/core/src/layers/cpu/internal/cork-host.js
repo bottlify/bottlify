@@ -149,6 +149,9 @@ const NEAR_PART = 32768;
 const PART_MS = 0.5;
 const COLD_MS = 250;
 const DUE_MS = 64;
+/** The windows the report tells slices given in parts by (`countParts`). */
+const PARTS_WINDOW_MS = 10_000;
+const PARTS_WINDOWS = 32;
 const STALL_MS = 20;
 /**
  * The rate the guest's own clock runs at (`clock: 'virtual'`): a millisecond a
@@ -3759,6 +3762,22 @@ export function createCorkHost(config){
     };
     /** Until when a slice is given in parts (`FIRST_PART`), and the modules made as of the last. */
     const cold = { until: 0, modules: 0 };
+    /**
+     * Slices given in parts, for the report, by windows of `PARTS_WINDOW_MS` since the first
+     * slice, the last window's for all after it: the ms of all slices, the ms of those that
+     * could have parts and their count, and the parts that ended with their slice going on.
+     */
+    const parted = { from: -1, windows: new Float64Array(4 * PARTS_WINDOWS) };
+    /** @param {number} at @param {number} ms @param {boolean} inParts @param {number} ends */
+    const countParts = (at, ms, inParts, ends)=>{
+        parted.from = parted.from < 0 ? at : parted.from;
+        const row = 4 * Math.min(PARTS_WINDOWS - 1,
+            Math.floor((at - parted.from) / PARTS_WINDOW_MS));
+        parted.windows[row] += ms;
+        parted.windows[row + 1] += inParts ? ms : 0;
+        parted.windows[row + 2] += inParts ? 1 : 0;
+        parted.windows[row + 3] += ends;
+    };
     /** @param {number} maxInstructions @param {number} withinMs */
     const runSliceInside = (maxInstructions, withinMs)=>{
         const sliceAt = clock();
@@ -3829,6 +3848,7 @@ export function createCorkHost(config){
         let part = firstPart;
         let partFrom = 0;
         let partAt = wallAt;
+        let partEnds = 0;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
             if (retried || ran - partFrom >= part)
@@ -3840,6 +3860,7 @@ export function createCorkHost(config){
                 }
                 if (ran - partFrom >= part)
                 {
+                    partEnds++;
                     part = at - partAt < PART_MS ? part * 2 : firstPart;
                     partFrom = ran;
                     partAt = at;
@@ -4033,6 +4054,10 @@ export function createCorkHost(config){
         {
             const endedAt = now();
             cold.until = endedAt - wallAt >= limitMs ? endedAt + COLD_MS : cold.until;
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                countParts(wallAt, endedAt - wallAt, firstPart !== maxInstructions, partEnds);
+            }
         }
         const slice = recent[slices++ % RECENT];
         slice.at = startedAt;
@@ -4180,6 +4205,8 @@ export function createCorkHost(config){
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
         corkDiagnostics: ()=>({
             ...runtime.diagnostics(frames?.kindOf),
+            parts: { windowMs: PARTS_WINDOW_MS, windows: Array.from({ length: PARTS_WINDOWS },
+                (_, at)=>Array.from(parted.windows.subarray(4 * at, 4 * at + 4))) },
             frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
                 : undefined,
             // Entries that read a page not their frame's, or one paged out: none in a sound table.
