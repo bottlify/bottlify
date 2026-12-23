@@ -603,9 +603,10 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
         ? undefined
         : m.importFunction('env', 'trap',
             m.type({ params: [ValType.i32], results: [ValType.i32] }));
-    // A double carries the host clock exactly below 2^53 and avoids a BigInt per read.
+    // The count is left in the state page (`layout.tsc`), as a double, exact below 2^53: one
+    // given back, as a BigInt, would be an object made at every read.
     const rdtsc = m.importFunction('env', 'rdtsc',
-        m.type({ params: [ValType.i32], results: [ValType.f64] }));
+        m.type({ params: [ValType.i32], results: [] }));
     // The transcendentals wasm has no operation for, as the host's Math.
     const unary = m.type({ params: [ValType.f64], results: [ValType.f64] });
     /** @type {Record<string, number>} the others' types, by name */

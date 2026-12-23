@@ -259,7 +259,8 @@ export function createTestMachine(given = {}){
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     trap: trap ?? (()=>0),
-                    rdtsc: rdtsc ?? (()=>0), ...bases,
+                    rdtsc: ()=>new DataView(memory.buffer).setFloat64(layout.tsc,
+                        rdtsc?.() ?? 0, true), ...bases,
                 },
             });
             const run = /** @type {import('../runtime/entries.js').Entry['fn']} */ (

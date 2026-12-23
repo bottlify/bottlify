@@ -133,7 +133,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
                 trapped.push(value);
                 return TRAP_END_TURN;
             },
-            rdtsc,
+            rdtsc: ()=>view().setFloat64(layout.tsc, rdtsc(), true),
         },
     });
     // Past the RAM a growing memory holds, every page is closed until it grows.

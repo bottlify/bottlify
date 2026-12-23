@@ -603,7 +603,7 @@ export function createModules(state){
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, trap: imports.trap,
-                    rdtsc: imports.rdtsc ?? (()=>0),
+                    rdtsc: imports.rdtsc ?? (()=>{}),
                     ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     ...baseGlobals,
                     ...rt.transferChecks ? {

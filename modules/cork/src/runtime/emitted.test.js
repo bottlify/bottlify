@@ -282,6 +282,8 @@ const EMITTED = {
     245: '3bc9f5553c0086e2',
     // Long mode's switch over a loaded entry is picked by its index.
     246: '4ba3de46c4c4c705',
+    // An rdtsc's count is read from the state page, not given back by the host's import.
+    247: 'fc6780efa43fa15e',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -336,6 +338,7 @@ function digest(){
     const trapped = [0xbb, 1, 0, 0, 0, 0x66, 0xba, 0x77, 0xb0, 0xb8, 7, 0, 0, 0, 0xef, 0x43, 0xf4];
     for (const [name, bytes] of /** @type {const} */ ([['trap', trapped],
         ['trap x87', [0xd9, 0xe8, ...trapped]],
+        ['counter', [0x0f, 0x31, 0xf4]],                        // rdtsc; hlt
         ['strings', [0xf3, 0xab, 0xf3, 0xa5, 0xf2, 0xae, 0xf3, 0xa6, 0xf3, 0xac, 0xf4]]]))
     {
         const call = formRegion(address=>bytes[address - 0x1000] ?? 0, 0x1000, {});

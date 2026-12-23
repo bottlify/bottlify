@@ -115,18 +115,19 @@ export function openTsc(place, identity){
                 ? bufferReaching(memory, end) : memory) };
         },
         /**
-         * The count to answer for `ticks`: past every count any executor read before.
+         * The count to answer for the ticks at `counts[from]`, past every count any executor
+         * read before, into `counts[to]`: handed on by value it would be an object.
          *
-         * @param {number} ticks @returns {number}
+         * @param {Float64Array} counts @param {number} from @param {number} to
          */
-        later(ticks){
+        later(counts, from, to){
             lockOwned(words, LOCK, identity, null, 'time-stamp counter');
             const seen = words[LAST_HIGH] * BASE + words[LAST_LOW];
-            const next = ticks > seen ? ticks : seen + 1;
+            const next = counts[from] > seen ? counts[from] : seen + 1;
             words[LAST_HIGH] = Math.floor(next / BASE);
             words[LAST_LOW] = next & LOW;
             unlockOwned(words, LOCK, identity);
-            return next;
+            counts[to] = next;
         },
     };
 }
