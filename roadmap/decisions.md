@@ -295,6 +295,9 @@ process of the one run -- so they live in a store beside the hive for the run's 
 is written to the volume, so a later run starts fresh. The registry side of A34 (a key answered in
 Windows' own shape, set accepted and kept nowhere) stands. *2026-10-27.*
 
+*Reconsidered 2026-12-23:* a descriptor is kept under the file's number and not its path, so it
+follows a rename and a hard link and a file made where one was deleted has the volume's own.
+
 *Checked 2026-12-23:* the registry side is where the files' was. Keeping a key's descriptor means a
 field of the hive's node, crossing the link between processes with the rest of the hive's calls,
 answered by RegGetKeySecurity, GetNamedSecurityInfo and GetSecurityInfo alike. ASP.NET's

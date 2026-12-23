@@ -144,7 +144,7 @@ const defaultFileDacl = directory=>{
         .map(sid=>aceBytes(ACCESS_ALLOWED_ACE_TYPE, flags, FILE_ALL_ACCESS, sidBytes(sid))));
 };
 
-/** @param {string} path  The path a descriptor is kept under, forward slashes folded. */
+/** @param {string} path  Case and forward slashes folded. */
 const keyForPath = path=>path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 
 /**
@@ -188,7 +188,7 @@ const parentOf = path=>{
 };
 
 /**
- * The run's store of the descriptors programs set on files, by path: a map, or
+ * The run's store of the descriptors programs set on files, by `fileKey`: a map, or
  * the run's across a link (`system-link.js`), which answers these two.
  *
  * @typedef {Pick<Map<string, { owner?: Uint8Array, group?: Uint8Array,
@@ -200,16 +200,15 @@ const parentOf = path=>{
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(bytes: number) => number} [allocate]  LocalFree-compatible: where a
  *           descriptor is handed out. Without it a read fails as out of memory.
- * @property {{ stat: (path: string) => { exists: boolean, isDirectory: boolean } | null }}
- *           [files]  The volume. Without it no file is found.
+ * @property {{ stat: (path: string) => { exists: boolean, isDirectory: boolean } | null,
+ *              fileId?: (path: string) => number }} [files]
+ *           The volume. Without it no file is found.
  * @property {{ root: (root: number) => number | null,
  *              open: (key: number, path?: string | null) => number | null }} hive
  * @property {FileSecurity} security
- *           The run's store of the descriptors programs set on files, by path,
+ *           The run's store of the descriptors programs set on files,
  *           shared by every process of the run.
  * @property {(path: string) => string} [resolvePath]  A path made absolute, to key the store by.
- * @property {(path: string) => void} [dropSecurity]  Drops a path's entry on delete.
- * @property {(from: string, to: string) => void} [moveSecurity]  Moves it on rename.
  * @property {(code: number) => void} [setLastError]  For the BOOL file-security calls.
  * @property {() => { describe: (name: string, wanted: number) => Uint8Array | null,
  *              keep: (name: string, parts: { owner?: Uint8Array, group?: Uint8Array,
@@ -229,9 +228,19 @@ export function createNamedSecurityFunctions(host){
     const codec = createDescriptorCodec(guest);
     const store = host.security;
 
-    /** @param {string} path */
-    const pathKey = path=>keyForPath(host.resolvePath?.(path) ?? path);
-
+    /**
+     * What a file's descriptor is kept under: the file's number on its drive,
+     * which every name of it has, a rename carries and no later file is given;
+     * its path for one the volume does not number (a library standing in the
+     * system folder).
+     *
+     * @param {string} path
+     */
+    const fileKey = path=>{
+        const at = host.resolvePath?.(path) ?? path;
+        const number = host.files?.fileId?.(at) ?? 0;
+        return number === 0 ? keyForPath(at) : `${at.slice(0, 2).toLowerCase()}#${number}`;
+    };
 
     /**
      * Whether a path names something on the volume, and if not, why: the
@@ -351,7 +360,7 @@ export function createNamedSecurityFunctions(host){
         }
         if (kind === 'file')
         {
-            const held = store.get(pathKey(name));
+            const held = store.get(fileKey(name));
             const directory = host.files?.stat(name)?.isDirectory === true;
             const dacl = held && 'dacl' in held
                 ? (held.dacl ? fileMappedAcl(held.dacl) : null)
@@ -374,7 +383,7 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * Keeps on a file's path the parts a program set, for the run: the SIDs
+     * Keeps on a file the parts a program set, for the run: the SIDs
      * and the DACL it gave, each only where its bit is in `given`. A key's are
      * taken and kept nowhere, as the one account enforces nothing.
      *
@@ -382,7 +391,7 @@ export function createNamedSecurityFunctions(host){
      * @param {number} dacl
      */
     const keepFileSecurity = (name, given, owner, group, dacl)=>{
-        store.set(pathKey(name), { ...store.get(pathKey(name)),
+        store.set(fileKey(name), { ...store.get(fileKey(name)),
             ...partsGiven(given, owner, group, dacl) });
     };
 
@@ -428,13 +437,13 @@ export function createNamedSecurityFunctions(host){
 
     /**
      * Keeps the parts a descriptor holds -- owner, group and a present DACL,
-     * each only where its bit is in `given` -- on a file's path.
+     * each only where its bit is in `given` -- on a file.
      *
      * @param {string} name @param {number} given
      * @param {import('./descriptors.js').DescriptorParts} parts
      */
     const recordDescriptor = (name, given, parts)=>{
-        const held = { ...store.get(pathKey(name)) };
+        const held = { ...store.get(fileKey(name)) };
         if ((given & OWNER_SECURITY_INFORMATION) !== 0 && parts.owner)
         {
             held.owner = parts.owner;
@@ -447,7 +456,7 @@ export function createNamedSecurityFunctions(host){
         {
             held.dacl = parts.dacl;
         }
-        store.set(pathKey(name), held);
+        store.set(fileKey(name), held);
     };
 
     /** @param {number} code @returns {0} fails a BOOL call with a last error */
@@ -612,7 +621,7 @@ export function createNamedSecurityFunctions(host){
      *   PSECURITY_DESCRIPTOR pSecurityDescriptor)
      *
      * The parts the information names, taken from the descriptor, kept on the
-     * file's path for the run.
+     * file for the run.
      *
      * @param {boolean} wide
      */

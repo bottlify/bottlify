@@ -11,6 +11,10 @@ import { createNamedSecurityFunctions } from './named-security.js';
 import { createRegistryService } from './registry-service.js';
 import { HKEY_LOCAL_MACHINE, createHive } from './registry.js';
 import { SERVICE_BY_NAME, createServiceFunctions } from './services.js';
+import { createVolume } from '../kernel32/vfs.js';
+import { filesystemModule } from '../../filesystem/module.js';
+import { testPageFile } from '../../../process/page-file.fixture.js';
+import { logHost } from '../../log/testing.fixture.js';
 import { createTokenFunctions } from './tokens.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -42,7 +46,8 @@ const PART = 0x500;
 const ADMINISTRATORS = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
 const SYSTEM = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
 
-function setup(){
+/** @param {{ files?: any }} [extra]  A volume in place of the two names below. */
+function setup(extra = {}){
     const bytes = new Uint8Array(0x2000);
     const view = new DataView(bytes.buffer);
     /** @type {Set<string>} */
@@ -76,6 +81,7 @@ function setup(){
         security: new Map(),
         /** @param {string} api @param {string} detail */
         divergence: (api, detail)=>divergences.push([api, detail]),
+        ...extra,
     };
     const fns = createNamedSecurityFunctions(host);
     /** @param {number} at */
@@ -298,6 +304,45 @@ test('the permissions step of an installer: read the DACL, merge an entry, set i
         0, 0, DACL_OUT, 0, SD_OUT]), 0);
     assert.equal(bytes[dword(DACL_OUT) + 4], 4, 'the DACL set on it, kept for the run');
 });
+
+test('a descriptor is the file\'s: it follows a rename and a second name, and goes with the file',
+    async()=>{
+        const volume = /** @type {any} */ (createVolume(await filesystemModule.create(
+            { pageFile: await testPageFile() }, await logHost()), null));
+        const { bytes, fns, dword, narrow } = setup({ files: volume });
+        const make = (/** @type {string} */ path)=>volume.close(
+            volume.open(path, { read: true, write: true, create: true }));
+        const aces = (/** @type {string} */ path)=>{
+            assert.equal(fns.GetNamedSecurityInfoA.handler([narrow(path), SE_FILE_OBJECT, DACL,
+                0, 0, DACL_OUT, 0, SD_OUT]), 0, path);
+            return bytes[dword(DACL_OUT) + 4];
+        };
+        const empty = (/** @type {string} */ path)=>{
+            bytes.set([2, 0, 8, 0, 0, 0, 0, 0], PART);
+            assert.equal(fns.SetNamedSecurityInfoA.handler([narrow(path), SE_FILE_OBJECT, DACL,
+                0, 0, PART, 0]), 0, path);
+        };
+        make('C:\\a.txt');
+        volume.mkdir('C:\\dir');
+        assert.deepEqual([aces('C:\\a.txt'), aces('C:\\dir')], [3, 3], 'none set: the volume\'s');
+        empty('C:\\a.txt');
+        empty('C:\\dir');
+        assert.equal(aces('c:/A.TXT'), 0, 'however the name is written');
+        assert.equal(volume.link('C:\\b.txt', 'C:\\a.txt'), null);
+        assert.equal(aces('C:\\b.txt'), 0, 'under its other name');
+        assert.ok(volume.rename('C:\\a.txt', 'C:\\dir\\c.txt'));
+        assert.equal(aces('C:\\dir\\c.txt'), 0, 'renamed');
+        assert.ok(volume.rename('C:\\dir', 'C:\\moved'));
+        assert.deepEqual([aces('C:\\moved'), aces('C:\\moved\\c.txt')], [0, 0],
+            'a directory renamed, and what is in it');
+        make('C:\\a.txt');
+        volume.mkdir('C:\\dir');
+        assert.deepEqual([aces('C:\\a.txt'), aces('C:\\dir')], [3, 3],
+            'another file in the old place has its own');
+        assert.ok(volume.remove('C:\\b.txt') && volume.remove('C:\\moved\\c.txt'));
+        make('C:\\b.txt');
+        assert.equal(aces('C:\\b.txt'), 3, 'deleted and made again');
+    });
 
 test('DecryptFile: a file that is there is in the clear already; one that is not, fails', ()=>{
     const { host, fns, narrow, wide } = setup();
