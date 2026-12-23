@@ -87,7 +87,7 @@ import { createWindowFunctions } from './user32/windows.js';
 import { createWindowDirectory } from './user32/directory.js';
 import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
-import { RECORD_SECURITY } from './advapi32/named-security.js';
+import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
     ADMINISTRATORS_SID, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed,
     createTokenFunctions, isTokenMember,
@@ -6322,6 +6322,8 @@ export function createWin32Module(){
                         /** @param {number} handle @param {number} wanted */
                         serviceSecurity: (handle, wanted)=>/** @type {any} */ (
                             libraries['ADVAPI32.dll'])[SERVICE_SECURITY]?.(handle, wanted) ?? null,
+                        keySecurity: ()=>/** @type {any} */ (
+                            libraries['ADVAPI32.dll'])[KEY_SECURITY],
                         setLastError: setError,
                         handles,
                         allocate: bytes=>heap.allocate(bytes),

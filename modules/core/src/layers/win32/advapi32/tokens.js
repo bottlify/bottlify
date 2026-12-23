@@ -351,6 +351,11 @@ const SACL_SECURITY_INFORMATION = 0x8;
 const LABEL_SECURITY_INFORMATION = 0x10;
 /** SE_OBJECT_TYPE of a service, whose security is the service manager's. */
 const SE_SERVICE = 2;
+const SE_REGISTRY_KEY = 4;
+const SE_REGISTRY_WOW64_32KEY = 12;
+/** @param {number} type */
+const isKeyType = type=>(type >>> 0) === SE_REGISTRY_KEY
+    || (type >>> 0) === SE_REGISTRY_WOW64_32KEY;
 /** Every standard and specific right: what GENERIC_ALL comes to on any object. */
 const ALL_RIGHTS = 0x001fffff;
 
@@ -865,6 +870,8 @@ export const accountNamed = written=>{
  * @property {(handle: number, wanted: number) => Uint8Array | null} [serviceSecurity]
  *           A service handle's descriptor, self-relative with the parts asked
  *           for, or null for a handle that is not one.
+ * @property {() => import('./descriptors.js').KeySecurity} [keySecurity]
+ *           A registry key's security, the registry's to keep.
  * @property {() => any} [currentThread]
  *           The calling thread, whose impersonation token SetThreadToken and
  *           ImpersonateSelf set. Absent, every caller is one thread.
@@ -2778,7 +2785,8 @@ export function createTokenFunctions(host){
                 }
                 const bytes = (type >>> 0) === SE_SERVICE
                     ? host.serviceSecurity?.(handle >>> 0, wanted >>> 0) ?? null
-                    : kernelDescriptor(handle, wanted >>> 0);
+                    : isKeyType(type) ? host.keySecurity?.().describe(handle, wanted >>> 0) ?? null
+                        : kernelDescriptor(handle, wanted >>> 0);
                 if (bytes === null)
                 {
                     return ERROR_INVALID_HANDLE;
@@ -2803,7 +2811,7 @@ export function createTokenFunctions(host){
         },
 
         /**
-         * The parts given become the kernel object's; a service's are taken
+         * The parts given become the kernel object's or the key's; a service's are taken
          * and kept nowhere, as the service manager here keeps none.
          */
         SetSecurityInfo: {
@@ -2816,8 +2824,9 @@ export function createTokenFunctions(host){
                 {
                     return ERROR_SUCCESS;
                 }
-                const object = kernelObject(handle);
-                if (object === null)
+                const key = isKeyType(type);
+                const object = key ? null : kernelObject(handle);
+                if (!key && object === null)
                 {
                     return ERROR_INVALID_HANDLE;
                 }
@@ -2828,6 +2837,11 @@ export function createTokenFunctions(host){
                 const parts = { control: SE_DACL_PRESENT | SE_SACL_PRESENT,
                     owner: sidAt(owner) ?? undefined, group: sidAt(group) ?? undefined,
                     dacl: aclOf(wholeAddress(dacl)), sacl: aclOf(wholeAddress(sacl)) };
+                if (object === null)
+                {
+                    return host.keySecurity?.().keep(handle, wanted >>> 0, parts)
+                        ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+                }
                 storeParts(object, parts, wanted >>> 0);
                 return ERROR_SUCCESS;
             },

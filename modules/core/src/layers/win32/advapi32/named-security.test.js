@@ -7,7 +7,7 @@
 import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNamedSecurityFunctions } from './named-security.js';
+import { KEY_SECURITY, createNamedSecurityFunctions } from './named-security.js';
 import { createRegistryService } from './registry-service.js';
 import { HKEY_LOCAL_MACHINE, createHive } from './registry.js';
 import { SERVICE_BY_NAME, createServiceFunctions } from './services.js';
@@ -57,6 +57,9 @@ function setup(extra = {}){
     /** @type {[string, string][]} */
     const divergences = [];
     let heap = 0x1000;
+    const hive = createRegistryService(createHive());
+    /** Handles onto keys the test opens. @type {Map<number, number>} */
+    const keys = new Map();
     const host = {
         guest: guestOver(bytes),
         /** @param {number} size */
@@ -77,8 +80,9 @@ function setup(extra = {}){
                 return files.has(folded) ? { exists: true, isDirectory: false, size: 1 } : null;
             },
         },
-        hive: createRegistryService(createHive()),
+        hive,
         security: new Map(),
+        keyOf: (/** @type {number} */ handle)=>hive.root(handle >>> 0) ?? keys.get(handle) ?? null,
         /** @param {string} api @param {string} detail */
         divergence: (api, detail)=>divergences.push([api, detail]),
         ...extra,
@@ -98,7 +102,7 @@ function setup(extra = {}){
         return NAME;
     };
     const clearOuts = ()=>bytes.fill(0xcc, OWNER_OUT, SD_OUT + 4);
-    return { bytes, view, host, fns, dword, narrow, wide, clearOuts, divergences };
+    return { bytes, view, host, hive, keys, fns, dword, narrow, wide, clearOuts, divergences };
 }
 
 test('a directory that had none set has the NTFS DACL: full control, inheritable', ()=>{
@@ -242,7 +246,7 @@ test('a service by name has the service manager\'s security, and what is set is 
         0, 0, ACL_AT, 0]), ERROR_SERVICE_DOES_NOT_EXIST);
 });
 
-test('setting a file\'s security keeps it for the run; a key\'s is accepted and kept nowhere',
+test('setting a file\'s security keeps it for the run, and what is no descriptor is refused',
     ()=>{
         // advapi32's security tests: SetNamedSecurityInfo of a path that is
         // not there is ERROR_FILE_NOT_FOUND, with the last error untouched --
@@ -259,9 +263,6 @@ test('setting a file\'s security keeps it for the run; a key\'s is accepted and 
             SE_FILE_OBJECT, DACL, 0, 0, ACL_AT, 0]), 0, 'an empty DACL');
         assert.equal(fns.SetNamedSecurityInfoA.handler([narrow('C:\\Program Files'),
             SE_FILE_OBJECT, DACL, 0, 0, 0, 0]), 0, 'a null DACL');
-        assert.equal(fns.SetNamedSecurityInfoA.handler([narrow('MACHINE\\Software'),
-            SE_REGISTRY_KEY, DACL, 0, 0, ACL_AT, 0]), 0, 'a key');
-
         assert.equal(fns.GetNamedSecurityInfoA.handler([narrow('C:\\Program Files'),
             SE_FILE_OBJECT, DACL, 0, 0, DACL_OUT, 0, SD_OUT]), 0);
         assert.equal(dword(DACL_OUT), 0, 'the null DACL that was set last, read back');
@@ -343,6 +344,57 @@ test('a descriptor is the file\'s: it follows a rename and a second name, and go
         make('C:\\b.txt');
         assert.equal(aces('C:\\b.txt'), 3, 'deleted and made again');
     });
+
+test('a key keeps what is set on it, by its name, its handle or as it is made', ()=>{
+    const { bytes, view, host, hive, keys, fns, dword, narrow } = setup();
+    const HKLM = 0x80000002;
+    const machine = /** @type {number} */ (hive.root(HKLM));
+    const [HANDLE, BUFFER, SIZE, EMPTY] = [0x44, 0x700, 0x6f0, PART];
+    const make = (/** @type {string} */ path)=>{
+        const { key } = hive.create(machine, path);
+        keys.set(HANDLE, key);
+        return key;
+    };
+    const aces = (/** @type {string} */ name)=>{
+        assert.equal(fns.GetNamedSecurityInfoA.handler([narrow(name), SE_REGISTRY_KEY, DACL,
+            0, 0, DACL_OUT, 0, SD_OUT]), 0, name);
+        return bytes[dword(DACL_OUT) + 4];
+    };
+    const empty = (/** @type {string} */ name)=>{
+        bytes.set([2, 0, 8, 0, 0, 0, 0, 0], EMPTY);
+        assert.equal(fns.SetNamedSecurityInfoA.handler([narrow(name), SE_REGISTRY_KEY, DACL,
+            0, 0, EMPTY, 0]), 0, name);
+    };
+    const first = make('Software\\Test');
+    assert.equal(aces('MACHINE\\Software\\Test'), 3, 'none set: Windows\' own');
+    empty('MACHINE\\Software\\Test');
+    assert.equal(aces('machine\\SOFTWARE\\test'), 0);
+    assert.equal(aces('MACHINE\\Software'), 3, 'its parent has its own');
+    view.setUint32(SIZE, 0x100, true);
+    assert.equal(fns.RegGetKeySecurity.handler([HANDLE, DACL, BUFFER, SIZE]), 0);
+    assert.equal(bytes[BUFFER + dword(BUFFER + 16) + 4], 0, 'the same by its handle');
+
+    // One ACE, everybody's GENERIC_ALL, read back as the key's own rights.
+    const acl = BUFFER + dword(BUFFER + 16);
+    bytes.set([2, 0, 28, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0, 0, 0, 0x10, 1, 1, 0, 0, 0, 0, 0, 1,
+        0, 0, 0, 0], acl);
+    assert.equal(fns.RegSetKeySecurity.handler([HANDLE, DACL, BUFFER]), 0);
+    assert.equal(aces('MACHINE\\Software\\Test'), 1, 'set by its handle, read by its name');
+    assert.equal(dword(dword(DACL_OUT) + 12), 0xf003f, 'KEY_ALL_ACCESS');
+
+    assert.equal(hive.remove(machine, 'Software\\Test'), 'deleted');
+    assert.notEqual(make('Software\\Test'), first);
+    assert.equal(aces('MACHINE\\Software\\Test'), 3, 'deleted and made again');
+    fns[KEY_SECURITY].record(/** @type {number} */ (host.keyOf(HANDLE)), BUFFER);
+    assert.equal(aces('MACHINE\\Software\\Test'), 1, 'made with a descriptor');
+
+    make('Software\\Classes\\.tst');
+    empty('CLASSES_ROOT\\.tst');
+    assert.equal(aces('MACHINE\\Software\\Classes\\.tst'), 0,
+        'one key, through the classes root and where it is');
+    assert.equal(fns.RegGetKeySecurity.handler([0x48, DACL, BUFFER, SIZE]), 6);
+    assert.equal(fns.RegSetKeySecurity.handler([0x48, DACL, BUFFER]), 6, 'no key\'s handle');
+});
 
 test('DecryptFile: a file that is there is in the clear already; one that is not, fails', ()=>{
     const { host, fns, narrow, wide } = setup();

@@ -31,7 +31,8 @@ const SID = 0x600;
 
 /**
  * @param {{ currentThread?: () => any, pipeClient?: (handle: number) => any,
- *     pointerSize?: 4 | 8, windows?: number }} [extra]
+ *     pointerSize?: 4 | 8, windows?: number,
+ *     keySecurity?: () => import('./descriptors.js').KeySecurity }} [extra]
  */
 function setup({ pointerSize = 4, ...extra } = {}){
     const bytes = new Uint8Array(0x1000);
@@ -352,6 +353,29 @@ test('the native security calls set, query and check a kernel object, as NTSTATU
     assert.equal(dword(GRANTED), 0x1);
     assert.equal(natives.NtAccessCheck.handler([sd, token, 0x1, MAPPING, PRIV, PRIVLEN,
         GRANTED, 0]), 0xc0000005, 'nowhere for the status: STATUS_ACCESS_VIOLATION');
+});
+
+test('a registry key\'s security by its handle is the registry\'s to answer and keep', ()=>{
+    /** @type {any[]} */
+    const kept = [];
+    const { bytes, fns, dword } = setup({ keySecurity: ()=>({
+        describe: handle=>(handle === 0x44 ? selfRelativeDescriptor({
+            owner: ADMINISTRATORS_SID }).bytes : null),
+        keep: (handle, given, parts)=>{
+            kept.push([handle, given, parts.owner && [...parts.owner]]);
+            return handle === 0x44;
+        },
+        record: ()=>{},
+    }) });
+    for (const type of [4, 12])
+    {
+        assert.equal(fns.GetSecurityInfo.handler([0x44, type, 1, OUT, 0, 0, 0, NEEDED]), 0);
+        assert.deepEqual(bytes.slice(dword(OUT), dword(OUT) + 16), ADMINISTRATORS_SID);
+        assert.equal(fns.SetSecurityInfo.handler([0x44, type, 1, dword(OUT), 0, 0, 0]), 0);
+        assert.deepEqual(kept.pop(), [0x44, 1, [...ADMINISTRATORS_SID]]);
+        assert.equal(fns.GetSecurityInfo.handler([0x48, type, 1, OUT, 0, 0, 0, NEEDED]), 6);
+        assert.equal(fns.SetSecurityInfo.handler([0x48, type, 1, 0, 0, 0, 0]), 6);
+    }
 });
 
 test('CopySid copies a SID that fits and refuses one that does not', ()=>{

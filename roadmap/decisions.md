@@ -298,10 +298,9 @@ Windows' own shape, set accepted and kept nowhere) stands. *2026-10-27.*
 *Reconsidered 2026-12-23:* a descriptor is kept under the file's number and not its path, so it
 follows a rename and a hard link and a file made where one was deleted has the volume's own.
 
-*Checked 2026-12-23:* the registry side is where the files' was. Keeping a key's descriptor means a
-field of the hive's node, crossing the link between processes with the rest of the hive's calls,
-answered by RegGetKeySecurity, GetNamedSecurityInfo and GetSecurityInfo alike. ASP.NET's
-registration reads a key's DACL, adds an entry and sets it; that it reads it again was not seen.
+*Reconsidered 2026-12-23, the registry side:* a key keeps what is set on it for the run, by its
+name, its handle or as it is made, in the same store under the key's number, so a key deleted and
+made again has Windows' own shape. A key made inside another does not inherit its entries.
 
 **A35. kernel32 exports the Windows 95 family's own calls, and each fails as it does when what it
 reaches for is absent.** XP's kernel32 is believed (not checked against an XP export table) not to
