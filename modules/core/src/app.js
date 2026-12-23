@@ -216,10 +216,13 @@ export const PENDING_YIELD_MS = 1;
  * @param {() => boolean} [deps.signalled]    Whether a message is known to be waiting.
  * @param {Record<string, number>} [deps.counts]  Counted into: each turn, by why it went to
  *     the event loop (`suspended`, `fetching`, `spun`, `signalled`, `interval`) or `kept`.
- * @returns {{ yield: RunPacing['yield'], resumed: () => void }}
+ * @returns {{ yield: RunPacing['yield'], resumed: () => void, waited: () => void }}
+ *     `waited` is told of a wait made on the event loop: the turn after it goes there for
+ *     nothing the wait was there for.
  */
 export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
     let rested = now();
+    let back = false;
     /** @param {YieldPending} pending */
     const trip = pending=>{
         // An answer outstanding is looked for at once only when the turn ran
@@ -227,12 +230,14 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         // trip a turn behind a loader running beside a thread parked on
         // Present was the largest host phase of a run (2.46 M trips in 1500 s).
         const since = now() - rested;
-        const look = pending.spun > 0 || since >= PENDING_YIELD_MS;
+        const spun = pending.spun > 0 && !back;
+        const look = spun || since >= PENDING_YIELD_MS && !back;
+        back = false;
         // Why the turn went to the event loop, the first reason that held -- what a report
         // reads when the trips are many.
         const why = pending.suspended > 0 && look ? 'suspended'
             : pending.fetching > 0 && look ? 'fetching'
-                : pending.spun > 0 ? 'spun' : signalled() ? 'signalled'
+                : spun ? 'spun' : signalled() ? 'signalled'
                     : since >= intervalMs ? 'interval' : null;
         if (counts)
         {
@@ -247,7 +252,10 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
     const resumed = ()=>{
         rested = now();
     };
-    return { yield: trip, resumed };
+    const waited = ()=>{
+        back = true;
+    };
+    return { yield: trip, resumed, waited };
 }
 
 /**
@@ -297,11 +305,14 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
     // program sleeping a millisecond a frame had its engine post 80 000 a
     // second, whose garbage held 356 MB of a worker's heap in Chromium and more
     // where JavaScriptCore lets it grow.
+    const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
     return {
         counts: ()=>({ ...counts }),
         now,
-        ...pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
+        yield: paced.yield,
+        resumed: paced.resumed,
         wait({ timer, sleep, deadlineMs, wakes }){
+            paced.waited();
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.

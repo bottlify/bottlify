@@ -207,6 +207,31 @@ test('a request does not grow past what a failed one would cost', ()=>{
     assert.equal(groups[1].blocks.length, 4);
 });
 
+test('the turn after a wait on the event loop goes there again for nothing the wait was there for',
+    async()=>{
+        let now = 0;
+        let posted = false;
+        const paced = pacedYield({ macrotask: async()=>{}, now: ()=>now, intervalMs: 4,
+            signalled: ()=>posted });
+        const nothing = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
+        for (const pending of [{ spun: 1 }, { suspended: 1, spun: 1 }, { fetching: 1, spun: 1 },
+            { suspended: 1 }, { fetching: 1 }])
+        {
+            now += PENDING_YIELD_MS;
+            paced.waited();
+            assert.equal(paced.yield({ ...nothing, ...pending }), null, JSON.stringify(pending));
+            assert.ok(paced.yield({ ...nothing, ...pending }), 'the one after it does');
+            paced.resumed();
+        }
+        paced.waited();
+        posted = true;
+        assert.ok(paced.yield(nothing), 'a message heard is taken');
+        posted = false;
+        now += 4;
+        paced.waited();
+        assert.ok(paced.yield(nothing), 'and the interval holds, however many the waits');
+    });
+
 test('a small gap is downloaded again rather than paid for in a round trip', ()=>{
     const near = [
         { index: 0, offset: 0, packed: 1000 },
@@ -1276,8 +1301,12 @@ test("a page's pacing yields on its own clock and looks again on its timer or on
     assert.ok(pacing.yield(nothing) instanceof Promise, "the page's bound is a few milliseconds");
     await pacing.wait({ timer: false, sleep: true, deadlineMs: 0, wakes: [] });
     assert.deepEqual(took, ['macrotask', 'macrotask']);
-    await pacing.yield({ ...nothing, spun: 1 });
-    assert.deepEqual(pacing.counts?.(), { kept: 1, interval: 1, spun: 1 },
+    // Two milliseconds since the last trip told of: the interval's own look is not put off.
+    pacing.resumed?.();
+    const spun = { ...nothing, spun: 1 };
+    assert.equal(pacing.yield(spun), null, 'the wait was on the event loop already');
+    await pacing.yield(spun);
+    assert.deepEqual(pacing.counts?.(), { kept: 2, interval: 1, spun: 1 },
         'each turn is counted by why it went to the event loop, or kept');
 
     let woke = false;
