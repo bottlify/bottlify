@@ -1183,6 +1183,17 @@
    ]
   },
   {
+   "path": "tools/checks/run-checks.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every rule of the code at once, each check run whatever the others say, and the list of them",
+   "command": "npm run check:boundaries -- [--only RE] [--jobs N]",
+   "tests": [
+    "tools/checks/run-checks.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-is-main.mjs",
    "category": "checks",
    "kind": "check",

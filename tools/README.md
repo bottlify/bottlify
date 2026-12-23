@@ -1127,6 +1127,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-pointer-outs.mjs`](checks/check-pointer-outs.mjs) - Does a handler or COM method write a pointer out (void **, IUnknown **, LPOLESTR *) as a dword, cutting it in a 64-bit process? (`node tools/checks/check-pointer-outs.mjs [--write] [--list]`)
 - [`checks/check-wide-addresses.mjs`](checks/check-wide-addresses.mjs) - A 64-bit process's handler answers the same call the same wherever its memory lies: RAX whole, what it writes, what it faults on; and none cuts an address it is handed whole back to a dword (`node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]`)
 - [`checks/check-out-before-park.mjs`](checks/check-out-before-park.mjs) - A handler writes guest memory or its last error only as its wait ends, never before it parks (`npm run check:boundaries`)
+- [`checks/run-checks.mjs`](checks/run-checks.mjs) - Every rule of the code at once, each check run whatever the others say, and the list of them (`npm run check:boundaries -- [--only RE] [--jobs N]`)
 - [`checks/check-is-main.mjs`](checks/check-is-main.mjs) - No script decides it was started by comparing paths itself (`npm run check:boundaries`)
 - [`checks/check-link-slots.mjs`](checks/check-link-slots.mjs) - One machine a slot of a process's link (`npm run check:boundaries`)
 - [`checks/check-run-links.mjs`](checks/check-run-links.mjs) - Every Cellar link core opens goes through linkSide (`npm run check:boundaries`)
