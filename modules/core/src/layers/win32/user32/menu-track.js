@@ -702,6 +702,9 @@ export function createMenuTracking(given){
             }
         },
 
+        /** Where a menu is shown as a popup, or null. @param {any} menu */
+        popupOf: menu=>[...open.values()].find(level=>level.menu === menu) ?? null,
+
         /** The menu that has the mouse: its owner, and whether it is no bar's. */
         holder: ()=>(active?.holding ? active : null),
 

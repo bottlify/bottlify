@@ -8691,6 +8691,7 @@ export function createWindowFunctions(host){
             trackPopup: (handle, flags, x, y, hwnd)=>menuTracking.popup(handle, flags, x, y, hwnd,
                 host.callerThread?.()),
             endMenu: menuTracking.end,
+            openPopup: menuTracking.popupOf,
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {

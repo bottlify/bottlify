@@ -9084,3 +9084,41 @@ test('a click is a click though the button is told that it loses the mouse', asy
     }
     assert.deepEqual(commands, [[9, button], [9, button]]);
 });
+
+test('an open popup\'s items are where GetMenuItemRect says, and a click there chooses', async()=>{
+    // user32's menu tests (click_menu) press where they are told an item is.
+    const [MOVE, UP] = [0x0200, 0x0202];
+    /** @type {any[]} */
+    const found = [];
+    const { fns, memory, queue } = listening(({ message })=>{
+        if (message === WM_ENTERIDLE && found.length > 0)
+        {
+            // The click landed elsewhere: the menu is given up, not waited for.
+            return fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0]);
+        }
+        if (message === WM_ENTERIDLE)
+        {
+            for (const [index, owner] of [[0, hwnd], [1, hwnd], [1, 0]])
+            {
+                assert.equal(fns.GetMenuItemRect.handler([owner, menu, index, RECT_BUFFER]), 1);
+                const [left, top] = [0, 4].map(at=>memory.u32(RECT_BUFFER + at) + 5);
+                found.push(fns.MenuItemFromPoint.handler([owner, menu, left, top]));
+                if (index === 1 && owner !== 0)
+                {
+                    queue.post({ hwnd, message: MOVE, wParam: 0, lParam: 0, x: left, y: top });
+                    queue.post({ hwnd, message: UP, wParam: 0, lParam: 0, x: left, y: top });
+                }
+            }
+            found.push(fns.MenuItemFromPoint.handler([hwnd, menu, 0, 0]));
+        }
+        return undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    for (const id of [7, 8])
+    {
+        fns.AppendMenuA.handler([menu, 0, id, 0]);
+    }
+    assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 40, 40, 0, hwnd, 0]), 8);
+    assert.deepEqual(found, [0, 1, 1, -1]);
+});
