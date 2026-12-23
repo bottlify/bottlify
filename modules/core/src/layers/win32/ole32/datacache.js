@@ -1724,7 +1724,18 @@ export function createDataCaches(context){
             } },
     ];
 
+    /** The interfaces of the cache itself, which the default handler has too and sends on. */
+    const CACHE_INTERFACES = Object.entries({
+        [IID_IOLECACHE]: OLE_CACHE_METHODS.slice(0, 5),
+        [IID_IVIEWOBJECT]: VIEW_OBJECT_METHODS.slice(0, 6),
+        [IID_IOLECACHE2]: OLE_CACHE_METHODS,
+        [IID_IOLECACHECONTROL]: CACHE_CONTROL_METHODS,
+        [IID_IVIEWOBJECT2]: VIEW_OBJECT_METHODS,
+    }).map(([id, methods])=>({ id, methods }));
+
     return {
+        interfaces: CACHE_INTERFACES,
+
         /**
          * A data cache, its one count the caller's: the inner IUnknown when
          * aggregated, which the outer object holds.
@@ -1739,19 +1750,12 @@ export function createDataCaches(context){
             const state = { outer, object: null, clsid, entries: [], next: 2, storage: 0,
                 dirty: false, view: { aspects: 0, advf: 0, sink: 0 }, running: 0, sinkPointer: 0,
                 loadedFromStorage: false, closed: false };
-            const interfaces = [
-                { id: IID_IOLECACHE2, methods: OLE_CACHE_METHODS },
-                { id: IID_IOLECACHECONTROL, methods: CACHE_CONTROL_METHODS },
-                { id: IID_IDATAOBJECT, methods: DATA_OBJECT_METHODS },
-                { id: IID_IVIEWOBJECT2, methods: VIEW_OBJECT_METHODS },
-                { id: IID_IPERSISTSTORAGE, methods: PERSIST_STORAGE_METHODS },
-            ];
             const object = env.makeObject(CLSID_DATA_CACHE, {
                 state,
                 interfaces: [
-                    { id: IID_IOLECACHE, methods: OLE_CACHE_METHODS.slice(0, 5) },
-                    { id: IID_IVIEWOBJECT, methods: VIEW_OBJECT_METHODS.slice(0, 6) },
-                    ...interfaces,
+                    ...CACHE_INTERFACES,
+                    { id: IID_IDATAOBJECT, methods: DATA_OBJECT_METHODS },
+                    { id: IID_IPERSISTSTORAGE, methods: PERSIST_STORAGE_METHODS },
                 ],
                 lastRelease: async()=>{
                     state.closed = true;

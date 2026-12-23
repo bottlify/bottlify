@@ -36,7 +36,6 @@
 import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import { NDR_LOCAL_DATA_REPRESENTATION, RPC_MESSAGE, STUB_DESC, STUB_MESSAGE } from './ndr.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 const RPC_S_OK = 0;
 const RPC_S_OUT_OF_MEMORY = 14;
@@ -668,9 +667,9 @@ export function createMidl(host){
         return address;
     };
 
-    /** @param {boolean} wide */
-    const compose = wide=>({
-        argBytes: 24,
+    /** @param {string} sig @param {boolean} wide */
+    const compose = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([object, protseq, address, endpointText, options, out])=>{
             let objectText = textAt(object, wide);
@@ -701,9 +700,9 @@ export function createMidl(host){
         },
     });
 
-    /** @param {boolean} wide */
-    const fromString = wide=>({
-        argBytes: 8,
+    /** @param {string} sig @param {boolean} wide */
+    const fromString = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text, out])=>{
             const parts = parseStringBinding(textAt(text, wide) ?? '');
@@ -730,55 +729,51 @@ export function createMidl(host){
         },
     });
 
-    /** @param {boolean} wide */
-    const useEndpoint = wide=>({
-        argBytes: 16,
+    /** @param {string} sig @param {boolean} wide */
+    const useEndpoint = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([protseq, calls, endpointText])=>
             useProtseqEndpoint(protseq, calls, endpointText, wide),
     });
 
-    const registerIf = {
-        argBytes: 12,
+    /**
+     * RpcServerRegisterIf and its longer forms. Of the options those also take, a
+     * server that listens on its own account is not served here.
+     *
+     * @param {string} sig
+     */
+    const registerIf = sig=>({
+        sig,
         /** @param {number[]} args */
-        handler: ([spec, managerType, epv])=>registerInterface(spec >>> 0,
-            wholeAddress(managerType),
-            wholeAddress(epv)),
-    };
-    // The same registration with the options it also takes, which a server that
-    // listens on its own account does not use here.
-    const registerIfEx = {
-        argBytes: 24,
-        /** @param {number[]} args */
-        handler: ([spec, managerType, epv, flags])=>{
+        handler: ([spec, managerType, epv, flags = 0])=>{
             if ((flags & 1) !== 0)
             {
                 report('RPC_IF_AUTOLISTEN: the server listens only when RpcServerListen is called');
             }
-            return registerInterface(spec >>> 0, managerType >>> 0, epv >>> 0);
+            return registerInterface(wholeAddress(spec), wholeAddress(managerType),
+                wholeAddress(epv));
         },
-    };
+    });
 
     return {
-        RpcServerUseProtseqEpA: signed(
-            'RPC_STATUS RpcServerUseProtseqEpA(RPC_CSTR Protseq, '
-                + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)',
-            useEndpoint(false)),
-        RpcServerUseProtseqEpW: signed(
-            'RPC_STATUS RpcServerUseProtseqEpW(RPC_CSTR Protseq, '
-                + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)',
-            useEndpoint(true)),
+        RpcServerUseProtseqEpA: useEndpoint('RPC_STATUS RpcServerUseProtseqEpA(RPC_CSTR Protseq, '
+            + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)', false),
+        RpcServerUseProtseqEpW: useEndpoint('RPC_STATUS RpcServerUseProtseqEpW(RPC_WSTR Protseq, '
+            + 'unsigned int MaxCalls, RPC_WSTR Endpoint, void *SecurityDescriptor)', true),
 
         /**
          * With no manager type UUID, the interface's own manager is the one
          * its stubs call.
          */
-        RpcServerRegisterIf: signed(
-            'RPC_STATUS RpcServerRegisterIf(RPC_IF_HANDLE IfSpec, '
-                + 'UUID *MgrTypeUuid, void *MgrEpv)',
-            registerIf),
-        RpcServerRegisterIfEx: registerIfEx,
-        RpcServerRegisterIf2: { ...registerIfEx, argBytes: 28 },
+        RpcServerRegisterIf: registerIf('RPC_STATUS RpcServerRegisterIf(RPC_IF_HANDLE IfSpec, '
+            + 'UUID *MgrTypeUuid, RPC_MGR_EPV *MgrEpv)'),
+        RpcServerRegisterIfEx: registerIf('RPC_STATUS RpcServerRegisterIfEx(RPC_IF_HANDLE IfSpec, '
+            + 'UUID *MgrTypeUuid, RPC_MGR_EPV *MgrEpv, unsigned int Flags, unsigned int MaxCalls, '
+            + 'RPC_IF_CALLBACK_FN *IfCallback)'),
+        RpcServerRegisterIf2: registerIf('RPC_STATUS RpcServerRegisterIf2(RPC_IF_HANDLE IfSpec, '
+            + 'UUID *MgrTypeUuid, RPC_MGR_EPV *MgrEpv, unsigned int Flags, unsigned int MaxCalls, '
+            + 'unsigned int MaxRpcSize, RPC_IF_CALLBACK_FN *IfCallbackFn)'),
 
         RpcServerUnregisterIf: {
             sig: 'RPC_STATUS RpcServerUnregisterIf(RPC_IF_HANDLE IfSpec, UUID *MgrTypeUuid, '
@@ -918,25 +913,17 @@ export function createMidl(host){
             },
         },
 
-        RpcStringBindingComposeA: signed(
-            'RPC_STATUS RpcStringBindingComposeA(RPC_CSTR ObjUuid, '
-                + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
-                + 'RPC_CSTR *StringBinding)',
-            compose(false)),
-        RpcStringBindingComposeW: signed(
-            'RPC_STATUS RpcStringBindingComposeW(RPC_CSTR ObjUuid, '
-                + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
-                + 'RPC_CSTR *StringBinding)',
-            compose(true)),
+        RpcStringBindingComposeA: compose('RPC_STATUS RpcStringBindingComposeA(RPC_CSTR ObjUuid, '
+            + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
+            + 'RPC_CSTR *StringBinding)', false),
+        RpcStringBindingComposeW: compose('RPC_STATUS RpcStringBindingComposeW(RPC_WSTR ObjUuid, '
+            + 'RPC_WSTR ProtSeq, RPC_WSTR NetworkAddr, RPC_WSTR Endpoint, RPC_WSTR Options, '
+            + 'RPC_WSTR *StringBinding)', true),
 
-        RpcBindingFromStringBindingA: signed(
-            'RPC_STATUS RpcBindingFromStringBindingA(RPC_CSTR StringBinding, '
-                + 'RPC_BINDING_HANDLE *Binding)',
-            fromString(false)),
-        RpcBindingFromStringBindingW: signed(
-            'RPC_STATUS RpcBindingFromStringBindingW(RPC_CSTR StringBinding, '
-                + 'RPC_BINDING_HANDLE *Binding)',
-            fromString(true)),
+        RpcBindingFromStringBindingA: fromString('RPC_STATUS RpcBindingFromStringBindingA('
+            + 'RPC_CSTR StringBinding, RPC_BINDING_HANDLE *Binding)', false),
+        RpcBindingFromStringBindingW: fromString('RPC_STATUS RpcBindingFromStringBindingW('
+            + 'RPC_WSTR StringBinding, RPC_BINDING_HANDLE *Binding)', true),
 
         /** Freed, and the handle cleared. */
         RpcBindingFree: {

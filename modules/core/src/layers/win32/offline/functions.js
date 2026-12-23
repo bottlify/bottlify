@@ -5,7 +5,6 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -95,11 +94,11 @@ export function createTelephonyFunctions(host){
     const apps = new Set();
     let nextApp = 0x7a900004;
 
-    /** @param {number} argBytes @param {number} error */
-    const refuse = (argBytes, error)=>({ argBytes, handler: ()=>error });
-    /** @param {number} argBytes */
-    const device = argBytes=>({
-        argBytes,
+    /** @param {string} sig @param {number} error */
+    const refuse = (sig, error)=>({ sig, handler: ()=>error });
+    /** @param {string} sig */
+    const device = sig=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [app])=>apps.has(app >>> 0)
             ? LINEERR_BADDEVICEID : LINEERR_INVALAPPHANDLE,
@@ -128,32 +127,24 @@ export function createTelephonyFunctions(host){
             /** @param {number[]} args */
             handler: ([app])=>apps.delete(app >>> 0) ? 0 : LINEERR_INVALAPPHANDLE,
         },
-        lineNegotiateAPIVersion: signed(
-            'LONG lineNegotiateAPIVersion(hLineApp, dwDeviceID, '
-                + 'dwAPILowVersion, dwAPIHighVersion, lpdwAPIVersion, lpExtensionID)',
-            device(24)),
-        lineGetDevCaps: signed(
-            'LONG lineGetDevCaps(hLineApp, dwDeviceID, dwAPIVersion, '
-                + 'dwExtVersion, lpLineDevCaps)',
-            device(20)),
-        lineOpen: signed(
-            'LONG lineOpen(hLineApp, dwDeviceID, lphLine, dwAPIVersion, '
-                + 'dwExtVersion, dwCallbackInstance, dwPrivileges, dwMediaModes, lpCallParams)',
-            device(36)),
+        lineNegotiateAPIVersion: device('LONG lineNegotiateAPIVersion(HLINEAPP hLineApp, '
+            + 'DWORD dwDeviceID, DWORD dwAPILowVersion, DWORD dwAPIHighVersion, '
+            + 'LPDWORD lpdwAPIVersion, LPLINEEXTENSIONID lpExtensionID)'),
+        lineGetDevCaps: device('LONG lineGetDevCaps(HLINEAPP hLineApp, DWORD dwDeviceID, '
+            + 'DWORD dwAPIVersion, DWORD dwExtVersion, LPLINEDEVCAPS lpLineDevCaps)'),
+        lineOpen: device('LONG lineOpen(HLINEAPP hLineApp, DWORD dwDeviceID, LPHLINE lphLine, '
+            + 'DWORD dwAPIVersion, DWORD dwExtVersion, DWORD_PTR dwCallbackInstance, '
+            + 'DWORD dwPrivileges, DWORD dwMediaModes, LPLINECALLPARAMS const lpCallParams)'),
         /** No line was ever opened. */
-        lineClose: signed('LONG lineClose(HLINE hLine)', refuse(4, LINEERR_INVALLINEHANDLE)),
-        lineMakeCall: signed(
-            'LONG lineMakeCall(hLine, lphCall, lpszDestAddress, '
-                + 'dwCountryCode, lpCallParams)',
-            refuse(20, LINEERR_INVALLINEHANDLE)),
-        lineGetID: signed(
-            'LONG lineGetID(hLine, dwAddressID, hCall, dwSelect, lpDeviceID, '
-                + 'lpszDeviceClass)',
-            refuse(24, LINEERR_INVALLINEHANDLE)),
-        lineAnswer: signed(
-            'LONG lineAnswer(HCALL hCall, LPCSTR lpsUserUserInfo, '
-                + 'DWORD dwSize)',
-            refuse(12, LINEERR_INVALCALLHANDLE)),
+        lineClose: refuse('LONG lineClose(HLINE hLine)', LINEERR_INVALLINEHANDLE),
+        lineMakeCall: refuse('LONG lineMakeCall(HLINE hLine, LPHCALL lphCall, '
+            + 'LPCSTR lpszDestAddress, DWORD dwCountryCode, LPLINECALLPARAMS const lpCallParams)',
+        LINEERR_INVALLINEHANDLE),
+        lineGetID: refuse('LONG lineGetID(HLINE hLine, DWORD dwAddressID, HCALL hCall, '
+            + 'DWORD dwSelect, LPVARSTRING lpDeviceID, LPCSTR lpszDeviceClass)',
+        LINEERR_INVALLINEHANDLE),
+        lineAnswer: refuse('LONG lineAnswer(HCALL hCall, LPCSTR lpsUserUserInfo, DWORD dwSize)',
+            LINEERR_INVALCALLHANDLE),
     };
 }
 
@@ -178,14 +169,15 @@ export function createSessionNotificationFunctions(){
 
 /** @param {OfflineHost} host */
 export function createSensFunctions(host){
-    const unreachable = {
-        argBytes: 8,
+    /** @param {string} sig */
+    const unreachable = sig=>({
+        sig,
         /** @param {number[]} args */
         handler: ([destination])=>{
             host.setLastError?.(wholeAddress(destination) === 0 ? ERROR_INVALID_PARAMETER : 0);
             return 0;
         },
-    };
+    });
     return {
         /**
          * FALSE with a last error of 0 is the documented answer for "no
@@ -199,9 +191,9 @@ export function createSensFunctions(host){
             },
         },
 
-        IsDestinationReachableA: signed('BOOL IsDestinationReachableA(LPCSTR, LPQOCINFO)',
-            unreachable),
-        IsDestinationReachableW: signed('BOOL IsDestinationReachableW(LPCWSTR, LPQOCINFO)',
-            unreachable),
+        IsDestinationReachableA: unreachable(
+            'BOOL IsDestinationReachableA(LPCSTR lpszDestination, LPQOCINFO lpQOCInfo)'),
+        IsDestinationReachableW: unreachable(
+            'BOOL IsDestinationReachableW(LPCWSTR lpszDestination, LPQOCINFO lpQOCInfo)'),
     };
 }

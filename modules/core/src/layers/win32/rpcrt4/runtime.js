@@ -41,7 +41,7 @@ import {
     STUB_VTBL, factoryClass, readProxyFiles, registerProxyFiles, unregisterProxyFiles,
 } from './proxyfile.js';
 import { wholeAddress } from '../common/pointers.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
+import { partsOf, shapeOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -109,8 +109,7 @@ const STUBLESS_ENTRY = 0xffffffff;
  * @property {(entry: number, args: number[], thread: unknown) => Promise<number>} call
  *           A stdcall into guest code on `thread`.
  * @property {() => unknown} callerThread  Whose call is being handled.
- * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: (args: number[]) =>
- *     any })
+ * @property {(name: string, fn: { sig?: string, handler: (args: number[]) => any })
  *     => number} register  A guest address that runs a host routine.
  * @property {(code: number) => any} raise
  *           RaiseException(code, EXCEPTION_NONCONTINUABLE) from a handler that
@@ -237,52 +236,43 @@ export function createRuntime(host){
      */
     const buffered = new Set();
 
+    /** What each family of the engine's entry points marshals. */
+    const NDR_TYPES = ['Pointer', 'SimpleStruct', 'ConformantString', 'ConformantArray',
+        'ConformantVaryingArray', 'FixedArray', 'InterfacePointer',
+        // A [user_marshal] type is not walked yet: its format character is
+        // refused out loud, as any the walker does not know.
+        'UserMarshal'];
+
     /**
-     * An engine entry point: (message, memory, format) in, a status raised on
+     * One of the engine's passes as each family names it: a status raised on
      * the calling thread if it fails.
      *
-     * @param {(call: import('./ndr.js').NdrCall, memory: number, format: number)
-     *     => Promise<void>} pass
-     * @param {number} [answer]  What the entry point returns.
+     * @param {string} result @param {string} pass @param {string} memory  its parameter
+     * @param {(call: import('./ndr.js').NdrCall, memory: number, format: number,
+     *     mustAlloc: boolean) => Promise<void>} run
      */
-    const engineCall = (pass, answer = 0)=>({
-        argBytes: 12,
-        addresses: [0, 1, 2],
+    const passOf = (result, pass, memory, run)=>NDR_TYPES.map(type=>({
+        sig: `${result}Ndr${type}${pass}(PMIDL_STUB_MESSAGE pStubMsg, ${memory}, `
+            + `PFORMAT_STRING pFormat${pass === 'Unmarshall' ? ', unsigned char fMustAlloc' : ''})`,
         /** @param {number[]} args */
-        handler: ([message, memory, format])=>{
+        handler: ([message, at, format, mustAlloc])=>{
             const thread = host.callerThread();
             return raising(thread, async()=>{
-                await pass({ message: wholeAddress(message), thread }, wholeAddress(memory),
-                    wholeAddress(format));
-                return answer;
-            });
-        },
-    });
-
-    /** (message, ppMemory, format, fMustAlloc): an unmarshal entry point. */
-    const unmarshalCall = {
-        argBytes: 16,
-        addresses: [0, 1, 2],
-        /** @param {number[]} args */
-        handler: ([message, ppMemory, format, mustAlloc])=>{
-            const thread = host.callerThread();
-            return raising(thread, async()=>{
-                await ndr.unmarshall({ message: wholeAddress(message), thread },
-                    wholeAddress(ppMemory), wholeAddress(format), (mustAlloc & 0xff) !== 0);
+                await run({ message: wholeAddress(message), thread }, wholeAddress(at),
+                    wholeAddress(format), (mustAlloc & 0xff) !== 0);
                 return 0;
             });
         },
-    };
+    }));
 
-    /** The engine's four passes, as each family of entry points names them. */
-    const family = {
-        BufferSize: engineCall((call, memory, format)=>ndr.bufferSize(call, memory, format)),
-        Marshall: engineCall((call, memory, format)=>ndr.marshall(call, memory, format)),
-        Unmarshall: unmarshalCall,
-        Free: signed(
-            'BOOL Free(LPVOID lpMem)',
-            engineCall((call, memory, format)=>ndr.free(call, memory, format))),
-    };
+    const passes = Object.fromEntries([
+        ...passOf('void ', 'BufferSize', 'unsigned char *pMemory', ndr.bufferSize),
+        ...passOf('unsigned char *', 'Marshall', 'unsigned char *pMemory', ndr.marshall),
+        ...passOf('unsigned char *', 'Unmarshall', 'unsigned char **ppMemory', ndr.unmarshall),
+        // A string holds nothing to free, and has no such entry.
+        ...passOf('void ', 'Free', 'unsigned char *pMemory', ndr.free)
+            .filter(({ sig })=>!sig.includes('ConformantString')),
+    ].map(spec=>[partsOf(spec.sig).name, spec]));
 
     // --- the objects handed out ------------------------------------------------
 
@@ -291,8 +281,7 @@ export function createRuntime(host){
      * shares it, and each routine finds its object from `this`.
      *
      * @param {string} name
-     * @param {{ name: string, argBytes?: number, sig?: string, handler: (args: number[]) => any
-     *     }[]} methods
+     * @param {{ sig: string, handler: (args: number[]) => any }[]} methods  without `this`
      */
     const hostVtable = (name, methods)=>{
         let table = 0;
@@ -307,8 +296,8 @@ export function createRuntime(host){
                 return 0;
             }
             methods.forEach((method, index)=>w32(made + index * 4,
-                host.register(`${name}::${method.name}`,
-                    { argBytes: argBytesOf(method), handler: method.handler })));
+                host.register(`${name}::${partsOf(method.sig).name}`,
+                    { ...shapeOf(method, { method: true }), handler: method.handler })));
             table = made;
             return table;
         };
@@ -343,7 +332,7 @@ export function createRuntime(host){
      * @param {(self: number) => any} [destroy]  When the count reaches zero.
      */
     const unknownMethods = (refs, answers, destroy)=>[
-        { name: 'QueryInterface', argBytes: 12,
+        { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
             handler: (/** @type {number[]} */ [self, riid, out])=>{
                 if ((out >>> 0) === 0)
                 {
@@ -358,12 +347,12 @@ export function createRuntime(host){
                 w32(out, self);
                 return S_OK;
             } },
-        { name: 'AddRef', argBytes: 4,
+        { sig: 'ULONG AddRef(void)',
             handler: (/** @type {number[]} */ [self])=>{
                 w32(self + refs, u32(self + refs) + 1);
                 return u32(self + refs);
             } },
-        { name: 'Release', argBytes: 4,
+        { sig: 'ULONG Release(void)',
             handler: (/** @type {number[]} */ [self])=>{
                 const left = Math.max(u32(self + refs) - 1, 0);
                 w32(self + refs, left);
@@ -376,8 +365,7 @@ export function createRuntime(host){
     // object, and is then the interface's own unknown.
     const proxyBufferVtable = hostVtable('IRpcProxyBuffer', [
         {
-            name: 'QueryInterface',
-            argBytes: 12,
+            sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
             handler: ([buffer, riid, out])=>{
                 if ((out >>> 0) === 0)
                 {
@@ -411,7 +399,7 @@ export function createRuntime(host){
                 return 0;
             });
         }).slice(1),
-        { name: 'Connect', argBytes: 8,
+        { sig: 'HRESULT Connect(IRpcChannelBuffer *pRpcChannelBuffer)',
             handler: ([buffer, channel])=>{
                 const thread = host.callerThread();
                 const pointer = buffer - PROXY.BUFFER;
@@ -424,7 +412,7 @@ export function createRuntime(host){
                     return S_OK;
                 });
             } },
-        { name: 'Disconnect', argBytes: 4,
+        { sig: 'void Disconnect(void)',
             handler: ([buffer])=>disconnectProxy(buffer - PROXY.BUFFER, host.callerThread())
                 .then(()=>0) },
     ]);
@@ -447,12 +435,8 @@ export function createRuntime(host){
     const factoryVtable = hostVtable('IPSFactoryBuffer', [
         ...unknownMethods(FACTORY.REFS, [IID_IUNKNOWN, IID_IPSFACTORYBUFFER]),
         {
-            name: 'CreateProxy',
-            argBytes: 20,
-            /**
-             * HRESULT CreateProxy(IUnknown *pUnkOuter, REFIID riid,
-             *                     IRpcProxyBuffer **ppProxy, void **ppv)
-             */
+            sig: 'HRESULT CreateProxy(IUnknown *pUnkOuter, REFIID riid, IRpcProxyBuffer **ppProxy, '
+                + 'void **ppv)',
             handler: ([factory, outer, riid, ppProxy, ppv])=>{
                 const thread = host.callerThread();
                 for (const out of [ppProxy, ppv])
@@ -508,9 +492,7 @@ export function createRuntime(host){
             },
         },
         {
-            name: 'CreateStub',
-            argBytes: 16,
-            /** HRESULT CreateStub(REFIID riid, IUnknown *pUnkServer, IRpcStubBuffer **ppStub) */
+            sig: 'HRESULT CreateStub(REFIID riid, IUnknown *pUnkServer, IRpcStubBuffer **ppStub)',
             handler: ([factory, riid, server, ppStub])=>{
                 const thread = host.callerThread();
                 if ((ppStub >>> 0) === 0)
@@ -855,7 +837,7 @@ export function createRuntime(host){
             handler: ([size])=>host.allocate(size >>> 0),
         },
         NdrOleFree: {
-            argBytes: 4,
+            sig: 'void NdrOleFree(void *NodeToFree)',
             /** @param {number[]} args */
             handler: ([node])=>{
                 if ((node >>> 0) !== 0)
@@ -866,48 +848,10 @@ export function createRuntime(host){
             },
         },
 
-        NdrPointerBufferSize: family.BufferSize,
-        NdrPointerMarshall: family.Marshall,
-        NdrPointerUnmarshall: family.Unmarshall,
-        NdrPointerFree: family.Free,
-        NdrSimpleStructBufferSize: family.BufferSize,
-        NdrSimpleStructMarshall: family.Marshall,
-        NdrSimpleStructUnmarshall: family.Unmarshall,
-        NdrSimpleStructFree: family.Free,
-        NdrConformantStringBufferSize: family.BufferSize,
-        NdrConformantStringMarshall: family.Marshall,
-        NdrConformantStringUnmarshall: family.Unmarshall,
-        NdrConformantArrayBufferSize: family.BufferSize,
-        NdrConformantArrayMarshall: family.Marshall,
-        NdrConformantArrayUnmarshall: family.Unmarshall,
-        NdrConformantArrayFree: family.Free,
-        NdrConformantVaryingArrayBufferSize: family.BufferSize,
-        NdrConformantVaryingArrayMarshall: family.Marshall,
-        NdrConformantVaryingArrayUnmarshall: family.Unmarshall,
-        NdrConformantVaryingArrayFree: family.Free,
-        NdrFixedArrayBufferSize: family.BufferSize,
-        NdrFixedArrayMarshall: family.Marshall,
-        NdrFixedArrayUnmarshall: family.Unmarshall,
-        NdrFixedArrayFree: family.Free,
-        NdrInterfacePointerBufferSize: family.BufferSize,
-        NdrInterfacePointerMarshall: family.Marshall,
-        NdrInterfacePointerUnmarshall: family.Unmarshall,
-        NdrInterfacePointerFree: family.Free,
-        // A [user_marshal] type is not walked yet: its format character is
-        // refused out loud, as any the walker does not know.
-        NdrUserMarshalBufferSize: family.BufferSize,
-        NdrUserMarshalMarshall: family.Marshall,
-        NdrUserMarshalUnmarshall: family.Unmarshall,
-        NdrUserMarshalFree: family.Free,
+        ...passes,
 
-        NdrSimpleTypeMarshall: signed(
-            'void NdrSimpleTypeMarshall(PMIDL_STUB_MESSAGE pStubMsg, '
-                + 'unsigned char *pMemory, unsigned char FormatChar)',
-            simpleType('marshall')),
-        NdrSimpleTypeUnmarshall: signed(
-            'void NdrSimpleTypeUnmarshall(PMIDL_STUB_MESSAGE, '
-                + 'unsigned char *, unsigned char)',
-            simpleType('unmarshall')),
+        NdrSimpleTypeMarshall: simpleType('NdrSimpleTypeMarshall', 'marshall'),
+        NdrSimpleTypeUnmarshall: simpleType('NdrSimpleTypeUnmarshall', 'unmarshall'),
 
         /**
          * The interpreter's entry points, which `-Oi`/`-Oif` code calls in
@@ -1212,11 +1156,12 @@ export function createRuntime(host){
     return exported;
 
     /**
-     * @param {'marshall' | 'unmarshall'} direction
+     * @param {string} name @param {'marshall' | 'unmarshall'} direction
      */
-    function simpleType(direction){
+    function simpleType(name, direction){
         return {
-            argBytes: 12,
+            sig: `void ${name}(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *pMemory, `
+                + 'unsigned char FormatChar)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [message, memory, fc])=>{
                 try

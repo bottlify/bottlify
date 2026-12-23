@@ -24,7 +24,7 @@
 
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
-import { signed } from '../../../system/signature.js';
+import { partsOf, signed } from '../../../system/signature.js';
 
 const SEC_E_OK = 0;
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
@@ -252,20 +252,43 @@ export function createNcryptFunctions(host){
                 return NTE_NOT_SUPPORTED;
             },
         },
-        NCryptCreatePersistedKey: answers(24, NTE_INVALID_HANDLE),
-        NCryptOpenKey: answers(20, NTE_INVALID_HANDLE),
-        NCryptFinalizeKey: answers(8, NTE_INVALID_HANDLE),
-        NCryptDeleteKey: answers(8, NTE_INVALID_HANDLE),
-        NCryptFreeObject: answers(4, NTE_INVALID_HANDLE),
-        NCryptSetProperty: answers(20, NTE_INVALID_HANDLE),
-        NCryptGetProperty: answers(24, NTE_INVALID_HANDLE),
-        NCryptExportKey: answers(32, NTE_INVALID_HANDLE),
-        NCryptImportKey: answers(32, NTE_INVALID_HANDLE),
-        NCryptSignHash: answers(32, NTE_INVALID_HANDLE),
-        NCryptDecrypt: answers(32, NTE_INVALID_HANDLE),
-        NCryptEncrypt: answers(32, NTE_INVALID_HANDLE),
-        NCryptIsKeyHandle: answers(4, 0),
+        ...Object.fromEntries([
+            'SECURITY_STATUS NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE hProvider, '
+                + 'NCRYPT_KEY_HANDLE *phKey, LPCWSTR pszAlgId, LPCWSTR pszKeyName, '
+                + 'DWORD dwLegacyKeySpec, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptOpenKey(NCRYPT_PROV_HANDLE hProvider, '
+                + 'NCRYPT_KEY_HANDLE *phKey, LPCWSTR pszKeyName, DWORD dwLegacyKeySpec, '
+                + 'DWORD dwFlags)',
+            'SECURITY_STATUS NCryptFinalizeKey(NCRYPT_KEY_HANDLE hKey, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptDeleteKey(NCRYPT_KEY_HANDLE hKey, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptFreeObject(NCRYPT_HANDLE hObject)',
+            'SECURITY_STATUS NCryptSetProperty(NCRYPT_HANDLE hObject, LPCWSTR pszProperty, '
+                + 'PBYTE pbInput, DWORD cbInput, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptGetProperty(NCRYPT_HANDLE hObject, LPCWSTR pszProperty, '
+                + 'PBYTE pbOutput, DWORD cbOutput, DWORD *pcbResult, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptExportKey(NCRYPT_KEY_HANDLE hKey, '
+                + 'NCRYPT_KEY_HANDLE hExportKey, LPCWSTR pszBlobType, '
+                + 'NCryptBufferDesc *pParameterList, PBYTE pbOutput, DWORD cbOutput, '
+                + 'DWORD *pcbResult, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptImportKey(NCRYPT_PROV_HANDLE hProvider, '
+                + 'NCRYPT_KEY_HANDLE hImportKey, LPCWSTR pszBlobType, '
+                + 'NCryptBufferDesc *pParameterList, NCRYPT_KEY_HANDLE *phKey, PBYTE pbData, '
+                + 'DWORD cbData, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptSignHash(NCRYPT_KEY_HANDLE hKey, VOID *pPaddingInfo, '
+                + 'PBYTE pbHashValue, DWORD cbHashValue, PBYTE pbSignature, DWORD cbSignature, '
+                + 'DWORD *pcbResult, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptDecrypt(NCRYPT_KEY_HANDLE hKey, PBYTE pbInput, DWORD cbInput, '
+                + 'VOID *pPaddingInfo, PBYTE pbOutput, DWORD cbOutput, DWORD *pcbResult, '
+                + 'DWORD dwFlags)',
+            'SECURITY_STATUS NCryptEncrypt(NCRYPT_KEY_HANDLE hKey, PBYTE pbInput, DWORD cbInput, '
+                + 'VOID *pPaddingInfo, PBYTE pbOutput, DWORD cbOutput, DWORD *pcbResult, '
+                + 'DWORD dwFlags)',
+        ].map(sig=>[partsOf(sig).name, { sig, handler: ()=>NTE_INVALID_HANDLE }])),
+        NCryptIsKeyHandle: {
+            sig: 'BOOL NCryptIsKeyHandle(NCRYPT_KEY_HANDLE hKey)',
+            handler: ()=>0,
+        },
         // Nothing allocated here for a caller to free.
-        NCryptFreeBuffer: answers(4, 0),
+        NCryptFreeBuffer: { sig: 'SECURITY_STATUS NCryptFreeBuffer(PVOID pvInput)', handler: ()=>0 },
     };
 }

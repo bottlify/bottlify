@@ -105,7 +105,7 @@ function patchOf(node){
  * @param {ts.FunctionLikeDeclaration} fn @param {number} at  where its list of dwords is taken
  * @returns {Site[]}
  */
-function sitesOf(fn, at){
+export function sitesOf(fn, at){
     const list = fn.parameters[at];
     if (!list || !fn.body)
     {

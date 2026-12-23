@@ -25,6 +25,7 @@ import { GUID_NULL, GUID_SIZE, formatGuid, parseGuid } from '../../../system/gui
 import { HKEY_CLASSES_ROOT, REG_SZ } from '../advapi32/registry.js';
 import { ansiUnit, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
+import { argBytesOf } from '../../../system/signature.js';
 import { publishEnumerator } from './enumerator.js';
 import {
     CF, DVASPECT_CONTENT, FORMATETC, METAFILEPICT, OLEVERB, SLOT, STGMEDIUM, createOleUtil,
@@ -349,7 +350,7 @@ function compObjFields(bytes){
  */
 
 /**
- * Builds the table: name -> { argBytes, handler }.
+ * Builds the table: name -> { sig, handler }.
  *
  * @param {Ole2Env} env
  */
@@ -982,24 +983,23 @@ export function createOle2Functions(env){
     };
 
     /**
-     * A refusal whose out-parameter, at `out` among the arguments, is zeroed
-     * first: a program reads the pointer as often as the answer.
+     * A refusal whose out-parameter, the last argument, is zeroed first: a
+     * program reads the pointer as often as the answer.
      *
-     * @param {string} name @param {number} argBytes @param {number} out
-     * @param {number} answer @param {string} why
+     * @param {string} sig @param {{ answer: number, why: string }} refusal
      */
-    const refuseWithOut = (name, argBytes, out, answer, why)=>{
-        const refusal = refuse(name, { argBytes, answer, why });
+    const refuseWithOut = (sig, refusal)=>{
+        const refused = refuse(sig, refusal);
+        const out = argBytesOf(refused) / 4 - 1;
         return {
-            argBytes,
-            addresses: [out],
+            ...refused,
             /** @param {number[]} args */
             handler: args=>{
                 if (wholeAddress(args[out]) !== 0)
                 {
                     guest.setPtr(args[out], 0);
                 }
-                return refusal.handler();
+                return refused.handler();
             },
         };
     };
@@ -2034,18 +2034,21 @@ export function createOle2Functions(env){
                 env.callerThread()),
         },
 
-        // HRESULT OleCreateFromFile(REFCLSID, LPCOLESTR, REFIID, DWORD, LPFORMATETC,
-        //   LPOLECLIENTSITE, LPSTORAGE, LPVOID *)
-        OleCreateFromFile: refuseWithOut('OleCreateFromFile', 32, 7, REGDB_E_CLASSNOTREG,
-            'an object embedded from a file needs its class\'s server or the packager'),
-        // HRESULT OleCreateLinkToFile(LPCOLESTR, REFIID, DWORD, LPFORMATETC,
-        //   LPOLECLIENTSITE, LPSTORAGE, LPVOID *)
-        OleCreateLinkToFile: refuseWithOut('OleCreateLinkToFile', 28, 6, REGDB_E_CLASSNOTREG,
-            'a linked object needs its source\'s server'),
-        // HRESULT OleCreateLink(LPMONIKER, REFIID, DWORD, LPFORMATETC, LPOLECLIENTSITE,
-        //   LPSTORAGE, LPVOID *)
-        OleCreateLink: refuseWithOut('OleCreateLink', 28, 6, REGDB_E_CLASSNOTREG,
-            'a linked object needs its source\'s server'),
+        OleCreateFromFile: refuseWithOut(
+            'HRESULT OleCreateFromFile(REFCLSID rclsid, LPCOLESTR lpszFileName, REFIID riid, '
+                + 'DWORD renderopt, LPFORMATETC lpFormatEtc, LPOLECLIENTSITE pClientSite, '
+                + 'LPSTORAGE pStg, LPVOID *ppvObj)', { answer: REGDB_E_CLASSNOTREG,
+                why: 'an object embedded from a file needs its class\'s server or the packager' }),
+        OleCreateLinkToFile: refuseWithOut(
+            'HRESULT OleCreateLinkToFile(LPCOLESTR lpszFileName, REFIID riid, DWORD renderopt, '
+                + 'LPFORMATETC lpFormatEtc, LPOLECLIENTSITE pClientSite, LPSTORAGE pStg, '
+                + 'LPVOID *ppvObj)', { answer: REGDB_E_CLASSNOTREG,
+                why: 'a linked object needs its source\'s server' }),
+        OleCreateLink: refuseWithOut(
+            'HRESULT OleCreateLink(LPMONIKER pmkLinkSrc, REFIID riid, DWORD renderopt, '
+                + 'LPFORMATETC lpFormatEtc, LPOLECLIENTSITE pClientSite, LPSTORAGE pStg, '
+                + 'LPVOID *ppvObj)', { answer: REGDB_E_CLASSNOTREG,
+                why: 'a linked object needs its source\'s server' }),
         /**
          * An aggregated cache is handed out as its inner IUnknown and nothing
          * else (ole2.c test_data_cache).
@@ -2124,15 +2127,14 @@ export function createOle2Functions(env){
                     factory, guest.guid(riid), out, env.callerThread());
             },
         },
-        // HGLOBAL OleGetIconOfClass(REFCLSID, LPOLESTR, BOOL): NULL on failure.
-        OleGetIconOfClass: refuse('OleGetIconOfClass', { argBytes: 12,
-            why: 'no metafile of a class\'s icon is drawn here' }),
-        // HRESULT OleConvertIStorageToOLESTREAM(LPSTORAGE, LPOLESTREAM)
-        OleConvertIStorageToOLESTREAM: refuse('OleConvertIStorageToOLESTREAM', { argBytes: 8,
-            answer: CONVERT10_E_STG_NO_STD_STREAM,
+        // NULL on failure.
+        OleGetIconOfClass: refuse('HGLOBAL OleGetIconOfClass(REFCLSID rclsid, LPOLESTR lpszLabel, '
+            + 'BOOL fUseTypeAsLabel)', { why: 'no metafile of a class\'s icon is drawn here' }),
+        OleConvertIStorageToOLESTREAM: refuse('HRESULT OleConvertIStorageToOLESTREAM('
+            + 'LPSTORAGE pstg, LPOLESTREAM lpolestream)', { answer: CONVERT10_E_STG_NO_STD_STREAM,
             why: 'no OLE 1 stream is written from a storage' }),
-        // HRESULT OleConvertOLESTREAMToIStorage(LPOLESTREAM, LPSTORAGE, const DVTARGETDEVICE *)
-        OleConvertOLESTREAMToIStorage: refuse('OleConvertOLESTREAMToIStorage', { argBytes: 12,
+        OleConvertOLESTREAMToIStorage: refuse('HRESULT OleConvertOLESTREAMToIStorage('
+            + 'LPOLESTREAM lpolestream, LPSTORAGE pstg, const DVTARGETDEVICE *ptd)', {
             answer: CONVERT10_E_OLESTREAM_FMT, why: 'no OLE 1 stream is read into a storage' }),
     };
     return table;

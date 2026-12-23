@@ -113,7 +113,7 @@ export function createCombaseFunctions(host){
             },
         },
         RoActivateInstance: {
-            argBytes: 8,
+            sig: 'HRESULT RoActivateInstance(HSTRING activatableClassId, IInspectable **instance)',
             /** @param {number[]} args */
             handler: ([, out])=>{
                 if (out !== 0)
