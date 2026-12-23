@@ -27,6 +27,7 @@ import * as int64 from './inguest-int64.js';
 import { COMPILED as INT64 } from './inguest-int64.calls.js';
 import * as print from './inguest-print.js';
 import { COMPILED as PRINT } from './inguest-print.calls.js';
+import { shapeOf } from '../../../system/signature.js';
 
 /** The buffers, past 4 GiB, and the bytes their low halves name. */
 const HIGH = HIGH_64 + 0x200000;
@@ -177,10 +178,11 @@ test('the handler, through the 64-bit trap, is given every pointer past 4 GiB wh
             const setRegisters = (/** @type {Record<string, number>} */ { edx })=>
                 dispatcher.answerHigh(edx >>> 0);
             const entry = guestEntry(sources[c.name], compiled[c.name],
-                { guest: view, setRegisters }, { argBytes: 0, handler: ()=>{
+                { guest: view, setRegisters }, { handler: ()=>{
                     throw new Error(`${c.name}: handed to the host`);
                 } });
-            dispatcher.register(1, { name: `msvcrt!${c.name}`, ...entry });
+            dispatcher.register(1, { name: `msvcrt!${c.name}`, ...entry,
+                ...shapeOf(entry) });
             dispatcher.dispatch(1);
             holds(c, m, twin, 'through the trap', /** @type {bigint} */ (r.get('rax')));
         });
