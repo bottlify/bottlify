@@ -84,18 +84,20 @@ import { isMain } from '../lib/common.mjs';
 const ROOT = new URL('../../', import.meta.url);
 const LOCAL = new URL('to_install/wine-tests/', ROOT);
 
+/** @typedef {'i386' | 'x86-64'} Width  what a test program's process is */
+
 /**
  * The two winetests of Wine's daily CI build, the newest one: the file and where it is, and
  * where its programs go. Both hold a `version_test.exe`, so each width has a folder.
  */
 export const WINETEST = Object.freeze({
-    i386: winetestBuild('winetest.exe', 'extracted/'),
-    x64: winetestBuild('winetest64.exe', 'extracted-x64/'),
+    i386: winetestBuild('i386', 'winetest.exe', 'extracted/'),
+    x64: winetestBuild('x86-64', 'winetest64.exe', 'extracted-x64/'),
 });
 
-/** @param {string} file @param {string} extracted */
-function winetestBuild(file, extracted){
-    return { file, extracted, url: 'https://gitlab.winehq.org/wine/wine/-/jobs/artifacts/master/raw/'
+/** @param {Width} width @param {string} file @param {string} extracted */
+function winetestBuild(width, file, extracted){
+    return { width, file, extracted, url: 'https://gitlab.winehq.org/wine/wine/-/jobs/artifacts/master/raw/'
         + `${file}?job=build-daily-winetest` };
 }
 
@@ -452,6 +454,66 @@ async function buildId(winetest){
     const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
     const { loadString } = await import('../../modules/core/src/layers/loader/internal/resources.js');
     return loadString(winetest, parsePe(winetest, { wide: true }), 1);
+}
+
+/**
+ * The width of a winetest's own programs, which are built as it is.
+ *
+ * @param {Uint8Array} winetest
+ * @returns {Promise<Width>}
+ */
+export async function widthOf(winetest){
+    const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
+    return parsePe(winetest, { wide: true }).bits === 64 ? 'x86-64' : 'i386';
+}
+
+/**
+ * Refuses a winetest of the other width than asked for: its programs would lie in the
+ * other's folder under the same names, and a later run would start them.
+ *
+ * @param {string} path @param {Width} found @param {{ width: Width }} asked
+ */
+export function checkPackage(path, found, asked){
+    if (found !== asked.width)
+    {
+        throw new Error(`wine-tests: ${path} holds ${found} tests, not ${asked.width} ones: run`
+            + ` ${found === 'i386' ? 'without' : 'with'} --x64`);
+    }
+}
+
+/**
+ * The width of a baseline, refused where it is not the run's. A report from before they
+ * said it is i386: the tool opened no other.
+ *
+ * @param {{ width?: Width }} baseline @param {Width} width
+ * @returns {Width}
+ */
+export function baselineWidth(baseline, width){
+    const its = baseline.width ?? 'i386';
+    if (its !== width)
+    {
+        throw new Error(`wine-tests: the baseline ${baseline.width ? `is of ${its}`
+            : `says no width and is taken as ${its}`}, this run is ${width}`);
+    }
+    return its;
+}
+
+/**
+ * Refuses a node the project does not run on: its answers are another engine's.
+ *
+ * @param {string} version @param {string} wanted  package.json's `engines.node`
+ */
+export function checkNode(version, wanted){
+    const least = /^>=(\d+)$/.exec(wanted)?.[1];
+    if (least === undefined)
+    {
+        throw new Error(`wine-tests: package.json asks for node ${wanted},`
+            + ' which cannot be read here');
+    }
+    if (parseInt(version, 10) < Number(least))
+    {
+        throw new Error(`wine-tests: this is node ${version}, and package.json asks for ${wanted}`);
+    }
 }
 
 /**
@@ -905,7 +967,7 @@ export function regressions(report, baseline){
 }
 
 /**
- * @param {{ build: string | null, started: string, tests: TestReport[] }} report
+ * @param {{ build: string | null, width: Width, started: string, tests: TestReport[] }} report
  * @param {{ failures: number, baseline: { tests: TestReport[] } | null }} options
  * @returns {string}
  */
@@ -916,7 +978,8 @@ export function markdown(report, { failures, baseline }){
     const lines = [
         `# Wine conformance tests under Bottlify`,
         '',
-        `Tests from Wine build ${report.build ?? 'unknown'}, started ${report.started}.`,
+        `Tests from Wine build ${report.build ?? 'unknown'}, ${report.width},`
+            + ` started ${report.started}.`,
         '',
     ];
 
@@ -1125,6 +1188,17 @@ async function main(){
     }
 
     const winetest = new Uint8Array(await readFile(options.winetest));
+    const width = await widthOf(winetest);
+    checkPackage(options.winetest, width, options.build);
+    const baseline = options.baseline ? JSON.parse(await readFile(options.baseline, 'utf8')) : null;
+    if (baseline)
+    {
+        baselineWidth(baseline, width);
+        if (!baseline.width)
+        {
+            console.log('the baseline says no width: taken as i386');
+        }
+    }
     const build = await buildId(winetest);
     const extracted = new URL(options.build.extracted, LOCAL);
     await mkdir(extracted, { recursive: true });
@@ -1133,7 +1207,7 @@ async function main(){
         adapter: options.adapter, graphicsConfig: options.graphicsConfig };
     /** @type {Map<string, string>} module -> its bundle, for --browser */
     const bundles = new Map();
-    console.log(`winetest build ${build ?? 'unknown'}, ${options.jobs} at a time,`
+    console.log(`winetest build ${build ?? 'unknown'}, ${width}, ${options.jobs} at a time,`
         + ` ${options.timeout} s each`
         + (options.browser ? `, in a browser on ${options.adapter}` : ''));
 
@@ -1205,6 +1279,7 @@ async function main(){
 
     const report = {
         build,
+        width,
         started: started.toISOString(),
         tests: [...unavailable, ...results],
     };
@@ -1213,7 +1288,6 @@ async function main(){
         ? pathToFileURL(`${options.out.replace(/\/$/, '')}/`)
         : new URL(`reports/${stamp}/`, LOCAL);
     await mkdir(out, { recursive: true });
-    const baseline = options.baseline ? JSON.parse(await readFile(options.baseline, 'utf8')) : null;
     await writeFile(new URL('report.json', out), `${JSON.stringify(report, null, 1)}\n`);
     await writeFile(new URL('report.md', out),
         markdown(report, { failures: options.failures, baseline }));
@@ -1233,6 +1307,8 @@ async function main(){
 
 if (isMain(import.meta.url))
 {
+    checkNode(process.versions.node,
+        JSON.parse(readFileSync(new URL('package.json', ROOT), 'utf8')).engines.node);
     if (process.argv[2] === '--child')
     {
         const [, , , exePath, test, settings] = process.argv;

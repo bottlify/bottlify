@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    WINETEST, classify, extractTest, markdown, parseArgs, parseOutput, regressions, summarise,
-    windowsOf,
+    WINETEST, baselineWidth, checkNode, checkPackage, classify, extractTest, markdown, parseArgs,
+    parseOutput, regressions, summarise, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
 /** @param {Partial<import('./wine-tests.mjs').ChildResult>} [extra] */
@@ -118,7 +118,7 @@ test('the markdown groups a failing line checked in a loop and compares with a b
         '1000:t: 10 tests executed (0 marked as todo, 0 as flaky, 3 failures), 0 skipped.',
     ].join('\n') }));
     const before = { ...now, failures: 7, status: 'fail' };
-    const text = markdown({ build: 'b', started: 's', tests: [now] },
+    const text = markdown({ build: 'b', width: 'i386', started: 's', tests: [now] },
         { failures: 20, baseline: { tests: [before] } });
     assert.match(text, /`a\.c:5` \(x2\): n=1/);
     assert.match(text, /\| lib:t \| - \| fail \| 10 \| 3 \| 0 \| 0 \| 0\.0 \| fail, 7 -> 3 \|/);
@@ -127,7 +127,7 @@ test('the markdown groups a failing line checked in a loop and compares with a b
 test('the names a test asked for and did not get are listed, but for the Wine probe', ()=>{
     const report = summarise('lib', 't', result({
         missing: ['ntdll.dll!wine_server_call', 'msvcrt.dll!_get_environ'] }));
-    const text = markdown({ build: 'b', started: 's', tests: [report] },
+    const text = markdown({ build: 'b', width: 'i386', started: 's', tests: [report] },
         { failures: 20, baseline: null });
     assert.match(text, /## Asked for by name and not found\n\n- lib:t: msvcrt\.dll!_get_environ\n/);
 });
@@ -258,4 +258,36 @@ test('--raw names where each test\'s output is kept, and is no library', ()=>{
     assert.equal(options.raw, 'kept');
     assert.deepEqual(options.specs, ['version']);
     assert.equal(parseArgs(['version']).raw, undefined);
+});
+
+test('a winetest of the other width than asked for is refused, by what it is', async()=>{
+    const i386 = await widthOf(winetestOfOne(32, 'VERSION_TEST.EXE', [1]));
+    const x64 = await widthOf(winetestOfOne(64, 'VERSION_TEST.EXE', [1]));
+    assert.deepEqual([i386, x64], ['i386', 'x86-64']);
+    checkPackage('winetest.exe', i386, WINETEST.i386);
+    checkPackage('winetest64.exe', x64, WINETEST.x64);
+    assert.throws(()=>checkPackage('mine.exe', x64, WINETEST.i386),
+        /mine\.exe holds x86-64 tests, not i386 ones: run with --x64/);
+    assert.throws(()=>checkPackage('mine.exe', i386, WINETEST.x64),
+        /mine\.exe holds i386 tests, not x86-64 ones: run without --x64/);
+});
+
+test('a baseline of the other width is refused, and one without a width is taken as i386', ()=>{
+    assert.equal(baselineWidth({ width: 'x86-64' }, 'x86-64'), 'x86-64');
+    assert.equal(baselineWidth({}, 'i386'), 'i386');
+    assert.throws(()=>baselineWidth({ width: 'i386' }, 'x86-64'), /baseline is of i386/);
+    assert.throws(()=>baselineWidth({}, 'x86-64'), /says no width and is taken as i386/);
+});
+
+test('the report says the width its tests ran at', ()=>{
+    const text = markdown({ build: 'abc', width: 'x86-64', started: 'now', tests: [] },
+        { failures: 5, baseline: null });
+    assert.match(text, /Tests from Wine build abc, x86-64, started now\./);
+});
+
+test('a node older than package.json asks for is refused, with both versions', ()=>{
+    checkNode('24.0.0', '>=24');
+    checkNode('25.1.0', '>=24');
+    assert.throws(()=>checkNode('22.24.0', '>=24'), /node 22\.24\.0.*>=24/);
+    assert.throws(()=>checkNode('24.0.0', '^24 || 26'), /cannot be read/);
 });
