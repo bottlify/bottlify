@@ -161,6 +161,9 @@ test('the counter read off the time-stamp counter moves while the guest clock st
         initialStack: STACK,
         cork: { sliceMs: Infinity },
     });
+    // What this thread saw pass since the clock moved bounds the reads from above: a limit
+    // of the test's own took a pause of the process for the counter's.
+    const began = performance.now();
     // The guest's clock as a turn leaves it: moved once, then still.
     host.useGuestClock(()=>UPTIME_MS);
     // 3000 MHz of time-stamp ticks over a 1 GHz counter: three a count.
@@ -189,22 +192,24 @@ test('the counter read off the time-stamp counter moves while the guest clock st
     };
 
     run(first);
+    const firstMs = performance.now() - began;
     assert.equal(host.readReg32('eax'), 1, 'the counter answered TRUE');
     assert.equal(host.readReg32('esp'), STACK, 'popping its one argument');
     const before = read(OUT);
     // At 1 GHz, a nanosecond a count.
-    const uptime = BigInt(UPTIME_MS) * 1_000_000n;
-    assert.ok(before >= uptime && before < uptime + 20_000_000n,
-        `on the guest's clock, in the counter's ticks: ${before}`);
+    const past = Number(before - BigInt(UPTIME_MS) * 1_000_000n) / 1e6;
+    assert.ok(past >= 0 && past <= firstMs + 1,
+        `on the guest's clock, in the counter's ticks: ${past} ms past it, read in ${firstMs}`);
     const from = performance.now();
     while (performance.now() - from < 5)
     {
         // Real time passes; the guest's clock does not move.
     }
     run(second);
+    const passed = performance.now() - began;
     const moved = Number(read(OUT + 8) - before) / 1e6;
-    assert.ok(moved >= 4 && moved < 20,
-        `the second read is the time that passed later, not one count: ${moved} ms`);
+    assert.ok(moved >= 4 && moved <= passed + 1,
+        `the second read is the time that passed later, not one count: ${moved} ms of ${passed}`);
     assert.equal(run(nullAt), TRAP + 1, 'a null pointer is the host to answer for');
 
     host.stop();
