@@ -565,7 +565,7 @@ export function createD3dxFunctions(host, options = {}){
         {
             if ((out >>> 0) !== 0)
             {
-                guest.fill(out, 0, 4);
+                guest.setPtr(out, 0);
             }
         }
     };
@@ -898,7 +898,7 @@ export function createD3dxFunctions(host, options = {}){
             handler: ([shader, , comments, out])=>{
                 if (wholeAddress(out) !== 0)
                 {
-                    guest.fill(out, 0, 4);
+                    guest.setPtr(out, 0);
                 }
                 if (wholeAddress(shader) === 0 || wholeAddress(out) === 0 || !host.heap
                     || !host.vtables)

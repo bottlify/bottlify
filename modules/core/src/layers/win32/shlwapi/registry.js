@@ -262,7 +262,7 @@ export function createRegistryHelpers(host){
                 return 0;
             }
             const block = read.data.length > 0 ? host.allocate(read.data.length) : 0;
-            const out = host.allocate(4);
+            const out = host.allocate(guest.pointerSize);
             if (!out || (read.data.length > 0 && !block))
             {
                 [block, out].filter(Boolean).forEach(address=>host.free?.(address));
@@ -272,9 +272,9 @@ export function createRegistryHelpers(host){
             {
                 guest.setBytes(block, read.data);
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const status = /** @type {number} */ (create.handler([block, 1, out])) | 0;
-            const stream = status < 0 ? 0 : guest.u32(out);
+            const stream = status < 0 ? 0 : guest.ptr(out);
             host.free?.(out);
             if (stream === 0 && block)
             {
@@ -441,7 +441,7 @@ export function createRegistryHelpers(host){
             {
                 return ERROR_CALL_NOT_IMPLEMENTED;
             }
-            const out = host.allocate(4);
+            const out = host.allocate(guest.pointerSize);
             if (!out)
             {
                 return ERROR_OUTOFMEMORY;
@@ -455,7 +455,7 @@ export function createRegistryHelpers(host){
                 {
                     return status;
                 }
-                const handle = guest.u32(out);
+                const handle = guest.ptr(out);
                 try
                 {
                     return await queryValue(width, [handle, value, 0, typeOut, data, sizeOut]);
@@ -495,17 +495,17 @@ export function createRegistryHelpers(host){
             return 0;
         }
         const units = [...path, '\0'];
-        const name = host.allocate(units.length * 2 + 4);
+        const name = host.allocate(units.length * 2 + guest.pointerSize);
         const out = name + units.length * 2;
         guest.setBytes(name, Uint8Array.from(units.flatMap(unit=>[unit.charCodeAt(0) & 0xff,
             unit.charCodeAt(0) >>> 8])));
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         try
         {
             const status = create
                 ? registry('RegCreateKeyExW', [root, name, 0, 0, 0, KEY_ALL_ACCESS, 0, out, 0])
                 : registry('RegOpenKeyExW', [root, name, 0, KEY_ALL_ACCESS, out]);
-            return status === ERROR_SUCCESS ? guest.u32(out) : 0;
+            return status === ERROR_SUCCESS ? guest.ptr(out) : 0;
         }
         finally
         {
@@ -620,14 +620,14 @@ export function createRegistryHelpers(host){
                 return stream;
             }
             const create = host.library?.('ole32.dll')?.CreateStreamOnHGlobal;
-            const out = host.allocate?.(4) ?? 0;
+            const out = host.allocate?.(guest.pointerSize) ?? 0;
             if (!create || !out)
             {
                 return 0;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const status = /** @type {number} */ (create.handler([0, 1, out])) | 0;
-            const empty = status < 0 ? 0 : guest.u32(out);
+            const empty = status < 0 ? 0 : guest.ptr(out);
             host.free?.(out);
             return empty;
         },
@@ -712,7 +712,7 @@ export function createRegistryHelpers(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 if (CLSID_QUERY_ASSOCIATIONS.some((word, at)=>(args[at] >>> 0) !== word))
                 {
                     return CLASS_E_CLASSNOTAVAILABLE;

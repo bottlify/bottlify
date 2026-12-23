@@ -38,7 +38,7 @@ const ansi = text=>[...Buffer.from(`${text}\0`, 'latin1')];
  * @param {Places} places @param {string} name @param {(number | number[])[]} args
  */
 const call = ({ iat }, name, args)=>[
-    ...args.toReversed().flatMap(arg=>(Array.isArray(arg) ? arg : [0x68, ...u32(arg)])),
+    ...[...args].reverse().flatMap(arg=>(Array.isArray(arg) ? arg : [0x68, ...u32(arg)])),
     0xff, 0x15, ...u32(iat(name))];
 /** push dword [address] @param {number} address */
 const held = address=>[0xff, 0x35, ...u32(address)];
@@ -89,8 +89,8 @@ const setup = buildExe({
 
 /** A file handle over bytes, as far as the fetcher reads one. @param {Uint8Array} bytes */
 const heldInMemory = bytes=>({
-    read: async(/** @type {Uint8Array} */ into, /** @type {number} */ offset,
-        /** @type {number} */ length, /** @type {number} */ position)=>{
+    /** @param {Uint8Array} into @param {number} offset @param {number} length @param {number} position */
+    read: async(into, offset, length, position)=>{
         const part = bytes.subarray(position, position + length);
         into.set(part, offset);
         return { bytesRead: part.length, buffer: into };

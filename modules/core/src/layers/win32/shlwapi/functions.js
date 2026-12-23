@@ -836,13 +836,13 @@ export function createShlwapiFunctions(host){
                 {
                     return 0;
                 }
-                const out = host.allocate(4);
+                const out = host.allocate(guest.pointerSize);
                 try
                 {
                     const status = /** @type {number} */ (await host.advapi32().RegOpenKeyExW
                         .handler([key, 0, 0, MAXIMUM_ALLOWED, out])) >>> 0;
                     return status === ERROR_SUCCESS
-                        ? guest.u32(out)
+                        ? guest.ptr(out)
                         : 0;
                 }
                 finally

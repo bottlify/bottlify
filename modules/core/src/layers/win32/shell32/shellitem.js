@@ -414,7 +414,7 @@ export function createShellItems(host, namespace){
          */
         { sig: 'HRESULT GetImage(SIZE size, SIIGBF flags, HBITMAP *phbm)',
             name: 'GetImage', invoke: (object, [, , , out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 return E_NOTIMPL;
             } },
     ];

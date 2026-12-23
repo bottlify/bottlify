@@ -1051,7 +1051,7 @@ export function createSystemFunctions(host){
             {
                 if ((argument >>> 0) !== 0)
                 {
-                    guest.set32(wholeAddress(argument), redirectionOff());
+                    guest.setPtr(wholeAddress(argument), redirectionOff());
                 }
                 turnRedirection(1);
             }

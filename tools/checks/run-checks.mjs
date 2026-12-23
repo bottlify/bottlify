@@ -68,6 +68,7 @@ export const CHECKS = [
     'tools/checks/check-module-registries.mjs',
     'tools/checks/check-no-room.mjs',
     'tools/checks/check-out-before-park.mjs',
+    'tools/checks/check-out-widths.mjs',
     'tools/checks/check-overlapped-layout.mjs',
     'tools/checks/check-package-files.mjs',
     'tools/checks/check-pointer-outs.mjs',

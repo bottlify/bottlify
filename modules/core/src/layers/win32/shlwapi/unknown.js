@@ -672,7 +672,7 @@ export function createUnknownFunctions(host){
             handler: async(/** @type {number[]} */ args)=>{
                 if (clears !== undefined && (args[clears] >>> 0) !== 0)
                 {
-                    guest.set32(args[clears], 0);
+                    guest.setPtr(args[clears], 0);
                 }
                 const object = wholeAddress(args[0]);
                 if (object === 0)
@@ -702,7 +702,7 @@ export function createUnknownFunctions(host){
      * @param {number} object @param {Uint8Array} iid @param {unknown} thread
      */
     async function queryInterface(object, iid, thread){
-        const block = host.allocate(20);
+        const block = host.allocate(16 + guest.pointerSize);
         if (block === 0)
         {
             return 0;
@@ -710,10 +710,10 @@ export function createUnknownFunctions(host){
         try
         {
             guest.setBytes(block, iid);
-            guest.set32(block + 16, 0);
+            guest.setPtr(block + 16, 0);
             const answer = await callMethod(object, SLOT_QUERY_INTERFACE, [block, block + 16],
                 thread);
-            return answer >= 0 ? guest.u32(block + 16) : 0;
+            return answer >= 0 ? guest.ptr(block + 16) : 0;
         }
         finally
         {

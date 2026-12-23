@@ -100,15 +100,16 @@ export function createUsKeyFunctions(host){
             return 0;
         }
         const name = wideBlock(path);
-        const out = /** @type {(bytes: number) => number} */ (host.allocate)(4);
+        const out = /** @type {(bytes: number) => number} */ (host.allocate)(
+            guest.pointerSize);
         try
         {
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             const status = create
                 ? registry('RegCreateKeyExW', [parent, name, 0, 0, 0, access, 0, out, 0])
                 : registry('RegOpenKeyExW', [parent, name, 0, access, out]);
             return status === ERROR_SUCCESS
-                ? guest.u32(out)
+                ? guest.ptr(out)
                 : 0;
         }
         finally
@@ -161,7 +162,7 @@ export function createUsKeyFunctions(host){
         }
         keys.set(handle, { user, machine,
             path: parent ? `${parent.path}\\${sub}` : sub, access: access >>> 0 });
-        guest.set32(out, handle);
+        guest.setPtr(out, handle);
         return ERROR_SUCCESS;
     };
 
@@ -330,7 +331,8 @@ export function createUsKeyFunctions(host){
             {
                 return ERROR_CALL_NOT_IMPLEMENTED;
             }
-            const out = /** @type {(bytes: number) => number} */ (host.allocate)(4);
+            const out = /** @type {(bytes: number) => number} */ (host.allocate)(
+                guest.pointerSize);
             try
             {
                 const opened = openUs(width, [subKey, KEY_ALL_ACCESS, 0, out, flags], true);
@@ -338,7 +340,7 @@ export function createUsKeyFunctions(host){
                 {
                     return opened;
                 }
-                const handle = guest.u32(out);
+                const handle = guest.ptr(out);
                 const key = /** @type {UsKey} */ (keys.get(handle));
                 const status = writeValue(width, key, [handle, value, type, data, size, flags]);
                 for (const open of [key.user, key.machine].filter(Boolean))

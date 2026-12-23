@@ -994,7 +994,7 @@ export function createConstantTableObjects(host){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32s(out, pointerWords(pointer));
+        guest.setPtr(out, pointer);
         return D3D_OK;
     };
 

@@ -78,8 +78,8 @@ test('a pointer or a handle handed to a 64-bit program is written whole', ()=>{
 
     guest.fill(OUT, 0xcc, 8);
     assert.equal(fns.RegConnectRegistryA.handler([0, HKEY_LOCAL_MACHINE, OUT]), 0);
-    assert.equal(guest.ptr(OUT) % BASE, HKEY_LOCAL_MACHINE);
-    assert.notEqual(guest.u32(OUT + 4), 0xcccccccc);
+    // winreg.h's HKEY_LOCAL_MACHINE is a LONG made a pointer: its upper half is its sign.
+    assert.deepEqual([guest.u32(OUT), guest.u32(OUT + 4)], [HKEY_LOCAL_MACHINE, 0xffffffff]);
 
     // A new key's handle, in a variable that held something.
     guest.fill(OUT, 0xcc, 8);

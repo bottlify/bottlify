@@ -1626,7 +1626,7 @@ export function createRegistryFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        guest.setPtr(result, handle);
+        guest.setIptr(result, handle | 0);
         return ERROR_SUCCESS;
     };
 

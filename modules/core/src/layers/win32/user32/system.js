@@ -5996,7 +5996,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                guest.set32s(wholeAddress(list), [HKL_EN_US]);
+                guest.setIptr(wholeAddress(list), HKL_EN_US);
                 return 1;
             },
         },
