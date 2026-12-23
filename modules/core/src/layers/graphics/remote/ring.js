@@ -819,11 +819,13 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
         /**
          * Blocks until a record may have come since `seen`, `timeoutMs` at most, serving
          * what the thread serves meanwhile (Cellar's `serveWhileWaiting`): for a thread that
-         * may block.
+         * may block. A look apart at most while a record waits for memory, whose coming back
+         * rings no bell.
          *
          * @param {number} seen @param {number} timeoutMs
          */
-        wait: (seen, timeoutMs)=>ring.waitBell(seen, timeoutMs),
+        wait: (seen, timeoutMs)=>ring.waitBell(seen,
+            refusedAt < 0 ? timeoutMs : Math.min(timeoutMs, GATHER_LOOK_MS)),
 
         /** Whether a record is kept past its taking, or written and not taken yet. */
         unread: ()=>held || ring.held() > 0,

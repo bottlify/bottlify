@@ -370,7 +370,12 @@ test('refusing another slot page consumes neither a fresh nor a reused number', 
     const run = await createMemory({ memory: { hot: 8 << 20 } });
     t.after(()=>run.close());
     const table = createHandleTable({ run, limit: FIRST_HANDLE + 128 * 4 });
-    const refused = ()=>{
+    /** @param {number} bytes @param {{ wait?: boolean }} [options] */
+    const refused = (bytes, options)=>{
+        if (options?.wait === false)
+        {
+            return -1;
+        }
         throw new RoomRefused('no room', 'none');
     };
     for (let i = 0; i < 100; i++)

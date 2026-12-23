@@ -200,6 +200,39 @@ test('a record there is no memory to gather is read once there is, and the readi
         assert.throws(()=>other.into.drain(), RoomRefused);
     });
 
+test('a thread that blocks for a record looks again once there is memory to gather it', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const { out, into, taken } = pairOver(
+        placeRings(run, { calls: 16 << 10, replies: 64 }).calls, undefined, run);
+    const { place } = run;
+    let refused = false;
+    t.mock.method(run, 'place', (/** @type {number} */ bytes)=>{
+        if (!refused)
+        {
+            refused = true;
+            throw new RoomRefused('no page', 'none');
+        }
+        return place.call(run, bytes);
+    });
+    out.writer.value(bytesOf(10 << 10, 5), NONE);
+    out.publish(KIND.BATCH, 1);
+    // As a fence waits: a drain, then the bell, which memory given back does not ring.
+    const began = performance.now();
+    while (taken.length === 0 && performance.now() - began < 5000)
+    {
+        const seen = into.seen();
+        into.drain();
+        if (taken.length === 0)
+        {
+            into.wait(seen, 5000);
+        }
+    }
+    assert.equal(taken.length, 1);
+    assert.ok(performance.now() - began < 2500, 'long before the wait is over');
+    into.close();
+    run.close();
+});
+
 test('a writer that finds no room serves its thread until the reader makes some, every record in'
     + ' order', ()=>{
     const { out, into, taken } = pair(8 << 10);

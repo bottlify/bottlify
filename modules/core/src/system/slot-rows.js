@@ -5,7 +5,6 @@
  */
 
 import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
-import { roomDenied } from './byte-range.js';
 
 /** @typedef {import('@bottlify/cellar').Table} Table */
 /** @typedef {{ rows: SlotRows, table: Table }} Page */
@@ -17,9 +16,9 @@ import { roomDenied } from './byte-range.js';
  * @param {Run | undefined} run
  * @param {{ columns: string[], rows: number, slots?: boolean }} shape
  * @param {number} [extra]  Space for fractional columns.
+ * @param {number} [at]  its placement, where the caller made it
  */
-export function localTable(run, shape, extra = 0){
-    const at = run?.place(tableBytes(shape) + extra);
+export function localTable(run, shape, extra = 0, at = run?.place(tableBytes(shape) + extra)){
     try
     {
         return openTable(createTableMemory({ ...shape, local: true, memory: run?.memory, at }));
@@ -75,8 +74,8 @@ export class SlotRows {
 
     /**
      * Has room for `least` more records before they are asked for: a record is often the
-     * last thing a call makes, and refused there it is refused half way. No room for it is
-     * nobody's failure yet, and it is asked for again the next time.
+     * last thing a call makes, and refused there it is refused half way. Not waited for: no
+     * room for it is nobody's failure yet, and it is asked for again the next time.
      *
      * @param {number} least  under a page's rows
      */
@@ -93,22 +92,21 @@ export class SlotRows {
         }
         if (left < least)
         {
-            try
+            const at = this.run?.place(tableBytes(this.shape) + this.#extra(), { wait: false });
+            if (at !== -1)
             {
-                this.#add();
-            }
-            catch (e){
-                if (!roomDenied(e))
-                {
-                    throw e;
-                }
+                this.#add(at);
             }
         }
     }
 
-    /** @returns {Page} */
-    #add(){
-        const table = localTable(this.run, this.shape, 8 * this.fractions * this.shape.rows);
+    #extra(){
+        return 8 * this.fractions * this.shape.rows;
+    }
+
+    /** @param {number} [at]  its placement, where it is made already @returns {Page} */
+    #add(at){
+        const table = localTable(this.run, this.shape, this.#extra(), at);
         const page = { rows: this, table };
         this.pages.push(page);
         return page;
