@@ -227,6 +227,46 @@ test('a whole map and a partial map take only the store bytes in a larger room',
     assert.equal(new Set(sources).size, 1, 'no view per map');
 });
 
+test('a store defined again holds what it is given, zeros where it is given nothing or less', ()=>{
+    /** What each room asked was asked for: whether its caller writes all of it. @type {boolean[]} */
+    const wholes = [];
+    const bytes = new Uint8Array(0x10000).fill(5);
+    let next = 0x8000;
+    /** @param {string} name @param {number} length @param {boolean} [whole] */
+    const holds = (name, length, whole)=>{
+        const held = /** @type {any} */ (roomy.api).hold(name, length, whole);
+        const again = (/** @type {number} */ size, /** @type {number} */ was,
+            /** @type {boolean} */ all)=>{
+            wholes.push(all);
+            return held.again(size, was, all);
+        };
+        return { bytes: held.bytes, release: held.release, until(){}, again };
+    };
+    const allocate = (/** @type {number} */ size)=>{
+        next += size + 16 & ~15;
+        return next;
+    };
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds,
+        memory: { guest: portOver(bytes, {}, 4, 0), free(){}, allocate } }));
+    filled(gl, 4000);
+    const stored = ()=>{
+        const at = gl.glMapBufferARB(GL.ARRAY_BUFFER, GL.READ_ONLY);
+        const read = bytes.slice(at, at + 3000);
+        gl.glUnmapBufferARB(GL.ARRAY_BUFFER);
+        return read;
+    };
+    const full = Uint8Array.from({ length: 3000 }, (_, i)=>i + 1);
+    for (const [data, expected, whole] of /** @type {[any, Uint8Array, boolean][]} */ ([
+        [full, full, true], [null, new Uint8Array(3000), false],
+        [0x100, bytes.slice(0, 3000), true], [0, new Uint8Array(3000), false]]))
+    {
+        gl.glBufferDataARB(GL.ARRAY_BUFFER, 3000, data, GL.DYNAMIC_DRAW);
+        assert.deepEqual(stored(), expected);
+        assert.equal(wholes.at(-1), whole);
+    }
+    assert.equal(wholes.length, 4, 'its own room each time');
+});
+
 test('a range past 4 GiB keeps the upper address through alignment and write-back', ()=>{
     const base = 2 ** 33;
     const { gl, bytes, held } = fixture(base);

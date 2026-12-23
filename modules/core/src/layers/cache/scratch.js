@@ -65,9 +65,10 @@ const URGENT = Object.freeze({ urgent: true });
  * `again` returns the whole room with its first `length` bytes zeroed, or null
  * if released, too small or over twice what both stores need. The caller
  * gives the previous length when the store can alternate between sizes.
+ * `whole` of either: the caller writes every byte next, so none is zeroed.
  * `release` may be handed on alone; `until` and `again` are called on the hold.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
- *     again?: (length: number, previous?: number) => Uint8Array | null }} Held
+ *     again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null }} Held
  */
 
 /**
@@ -89,9 +90,9 @@ class HeldRoom {
     /**
      * @param {HeldRooms} rooms @param {string} name @param {string} key  the cache's name
      * @param {number} size @param {{ bytes: Uint8Array, release: () => void }} got
-     * @param {number} length
+     * @param {number} length @param {boolean} whole
      */
-    constructor(rooms, name, key, size, got, length){
+    constructor(rooms, name, key, size, got, length, whole){
         this.rooms = rooms;
         this.name = name;
         this.key = key;
@@ -99,7 +100,7 @@ class HeldRoom {
         this.got = got;
         // A block of the cache holds what its last holder left in it; shared memory, so
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
-        zero(got.bytes, 0, length);
+        whole || zero(got.bytes, 0, length);
         this.bytes = got.bytes.subarray(0, length);
         // Its own: holders hand it on alone, as a brush's or a frame's `free`.
         this.release = ()=>rooms.letGo(this);
@@ -110,14 +111,14 @@ class HeldRoom {
         this.rooms.owned.register(owner, this, this);
     }
 
-    /** @param {number} next @param {number} [previous] */
-    again(next, previous = 0){
+    /** @param {number} next @param {number} [previous] @param {boolean} [whole] */
+    again(next, previous = 0, whole = false){
         if (next > this.size || roomFor(Math.max(previous, next)) * 2 < this.size
             || !this.rooms.holding.has(this))
         {
             return null;
         }
-        zero(this.got.bytes, 0, next);
+        whole || zero(this.got.bytes, 0, next);
         return this.got.bytes;
     }
 }
@@ -290,15 +291,18 @@ export function createScratches(hold){
          * Memory of `length` bytes, zero, kept until `release`: held in the
          * cache under `name` (its pages, which the figures count, placed as
          * the cache places any body). Every hold is one of its own, two of
-         * one name included.
+         * one name included. With `whole` it holds what it held: the caller writes all of
+         * it next.
          *
-         * @param {string} name @param {number} length @returns {Held}
+         * @param {string} name @param {number} length @param {boolean} [whole]
+         * @returns {Held}
          */
-        hold(name, length){
+        hold(name, length, whole = false){
             const number = ++counts.holds;
             const size = roomFor(length);
             const key = freeKeys.get(name)?.pop() ?? `${name}/${number}`;
-            const held = new HeldRoom(rooms, name, key, size, take(name, key, size), length);
+            const held = new HeldRoom(rooms, name, key, size, take(name, key, size), length,
+                whole);
             holding.add(held);
             return held;
         },

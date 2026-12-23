@@ -149,7 +149,8 @@ export function joinedScratches(joined){
     const rooms = createScratches(owned.space.hold);
     return {
         scratch: (/** @type {string} */ name)=>rooms.scratch(name),
-        hold: (/** @type {string} */ name, /** @type {number} */ length)=>rooms.hold(name, length),
+        hold: (/** @type {string} */ name, /** @type {number} */ length,
+            /** @type {boolean} */ whole = false)=>rooms.hold(name, length, whole),
         /** Lets go of every room still held, then the names. */
         close(){
             rooms.releaseAll();

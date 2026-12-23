@@ -204,11 +204,19 @@ test('a hold made anew at about its length is its own room again, zero, asking t
         assert.equal(again(grainsOf(65_640))?.length, grainsOf(65_640), 'all of its room');
         assert.equal(again(grainsOf(65_640) + 1), null, 'more than it holds');
         assert.equal(again(1000), null, 'less than half of it: the room would be wasted');
+        // One the caller writes whole next is not zeroed first; the one after it is.
+        smaller.fill(9);
+        assert.ok(held.again?.(40_000, 0, true)?.subarray(0, 40_000).every(byte=>byte === 9));
+        assert.ok(again(40_000)?.subarray(0, 40_000).every(byte=>byte === 0));
+        smaller.fill(9);
         assert.equal(asked, 1);
         assert.deepEqual(scratches.figures().byName, { 'gl/buffer': { held: 1,
             bytes: grainsOf(65_640) } });
         held.release();
         assert.equal(again(35_008), null, 'let go of: nothing to keep');
+        assert.ok(scratches.hold('gl/buffer', 65_640, true).bytes.some(byte=>byte === 9),
+            'the room as its last holder left it');
+        assert.ok(scratches.hold('gl/buffer', 65_640).bytes.every(byte=>byte === 0));
     });
 
 test('a hold with no room in the cache is refused, counted', async()=>{

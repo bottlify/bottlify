@@ -154,7 +154,7 @@
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdBlocks
  *           memory for a compressed level's kept blocks, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
- * @property {(length: number) => import('../../cache/scratch.js').Held} holdBuffer
+ * @property {(length: number, whole?: boolean) => import('../../cache/scratch.js').Held} holdBuffer
  *           memory for a buffer object's store, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdUniforms

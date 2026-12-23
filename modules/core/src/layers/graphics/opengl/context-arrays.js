@@ -1228,17 +1228,19 @@ export function installArrayCalls(context, kernel){
     };
 
     /**
-     * A store of `size` zero bytes for `buffer`, held in the run's cache, in
-     * place of the one it had: false where the cache has no room (GL_OUT_OF_MEMORY,
-     * said as a loss), the buffer as it was.
+     * A store of `size` bytes for `buffer`, held in the run's cache, in place of the one it
+     * had: zeros, unless the `data` its caller writes into it next fills all of it. False
+     * where the cache has no room (GL_OUT_OF_MEMORY, said as a loss), the buffer as it was.
      *
      * @param {import('./objects.js').BufferObject} buffer @param {number} size
-     * @param {string} call
+     * @param {string} call @param {number | ByteSource | ByteWindow | null} data
      */
-    const storeFor = (buffer, size, call)=>{
+    const storeFor = (buffer, size, call, data)=>{
+        const whole = typeof data === 'number' ? data !== 0 && Boolean(kernel.memory())
+            : (data?.length ?? 0) >= size;
         // A program may orphan a store between uploads. Give back an
         // oversized room when both definitions fit in less than half of it.
-        const again = buffer.held?.again?.(size, buffer.size);
+        const again = buffer.held?.again?.(size, buffer.size, whole);
         if (again)
         {
             buffer.data = again;
@@ -1253,7 +1255,7 @@ export function installArrayCalls(context, kernel){
         let held;
         try
         {
-            held = kernel.holdBuffer(size);
+            held = kernel.holdBuffer(size, whole);
         }
         catch (e){
             // The cache's refusal (`cache/scratch.js` NoRoom), known by its name: this
@@ -2543,7 +2545,7 @@ export function installArrayCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            if (!storeFor(buffer, size, 'glBufferDataARB'))
+            if (!storeFor(buffer, size, 'glBufferDataARB', data))
             {
                 return;
             }
@@ -2606,7 +2608,7 @@ export function installArrayCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            if (!storeFor(buffer, size, 'glBufferStorage'))
+            if (!storeFor(buffer, size, 'glBufferStorage', data))
             {
                 return;
             }
