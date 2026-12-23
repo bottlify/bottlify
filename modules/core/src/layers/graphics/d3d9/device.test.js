@@ -221,6 +221,31 @@ test('Reset puts every render state back to its default', ()=>{
     assertFullyReleased(device);
 });
 
+test('Reset clears the shader constants, with the rest of the state it loses', ()=>{
+    // "All state information" is lost, as the documentation of Reset has it.
+    const device = createDevice();
+    for (const stage of ['Vertex', 'Pixel'])
+    {
+        assert.equal(device[`Set${stage}ShaderConstantF`](3, [1, 2, 3, 4], 1), D3D_OK);
+        assert.equal(device[`Set${stage}ShaderConstantI`](5, [1, 2, 3, 4], 1), D3D_OK);
+        assert.equal(device[`Set${stage}ShaderConstantB`](15, [1], 1), D3D_OK);
+    }
+    assert.equal(device.Reset(), D3D_OK);
+    for (const stage of ['Vertex', 'Pixel'])
+    {
+        for (const [kind, register, width] of /** @type {const} */ ([['F', 3, 4], ['I', 5, 4],
+            ['B', 15, 1]]))
+        {
+            /** @type {{ values?: ArrayLike<number> }} */
+            const out = {};
+            assert.equal(device[`Get${stage}ShaderConstant${kind}`](register, 1, out), D3D_OK);
+            assert.deepEqual([.../** @type {any} */ (out.values)], new Array(width).fill(0),
+                `${stage} ${kind}`);
+        }
+    }
+    assertFullyReleased(device);
+});
+
 test('an unknown render state is not a state', ()=>{
     const device = createDevice();
     /** @type {{ value?: any }} */

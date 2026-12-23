@@ -2568,6 +2568,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         vertexDeclaration = { declaration: null, fvf: 0 };
         vertexShader = null;
         pixelShader = null;
+        vertexConstants.clear();
+        pixelConstants.clear();
         streams.clear();
         streamFrequencies.clear();
         textures.clear();

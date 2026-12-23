@@ -611,6 +611,7 @@ export function createShader(options){
  * @property {(start: number, count: number, out: { values?: Uint32Array }) => number} getB
  * @property {() => ConstantFile} copy
  * @property {(other: ConstantFile) => void} assign
+ * @property {() => void} clear  every register zero, as a new device has them
  */
 
 /**
@@ -700,6 +701,11 @@ export function createConstantFile(sizes){
             floats.set(other.floats);
             ints.set(other.ints);
             bools.set(other.bools);
+        },
+        clear(){
+            floats.fill(0);
+            ints.fill(0);
+            bools.fill(0);
         },
     };
     return file;

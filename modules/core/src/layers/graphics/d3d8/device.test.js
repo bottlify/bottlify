@@ -293,6 +293,23 @@ test('Reset puts every render state back to its default', ()=>{
     assertFullyReleased(device);
 });
 
+test('Reset clears the shader constants, with the rest of the state it loses', ()=>{
+    const device = createDevice();
+    for (const stage of ['Vertex', 'Pixel'])
+    {
+        assert.equal(device[`Set${stage}ShaderConstant`](3, [1, 2, 3, 4], 1), D3D_OK);
+    }
+    assert.equal(device.Reset(), D3D_OK);
+    for (const stage of ['Vertex', 'Pixel'])
+    {
+        /** @type {{ values?: ArrayLike<number> }} */
+        const out = {};
+        assert.equal(device[`Get${stage}ShaderConstant`](3, 1, out), D3D_OK);
+        assert.deepEqual([.../** @type {any} */ (out.values)], [0, 0, 0, 0], stage);
+    }
+    assertFullyReleased(device);
+});
+
 // --- lights, which have no defaults at all until one is written ---
 
 test('reading a light that was never written fails and writes nothing', ()=>{

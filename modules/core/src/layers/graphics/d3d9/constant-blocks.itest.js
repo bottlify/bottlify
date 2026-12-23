@@ -19,7 +19,7 @@
  * and none, the fixed function's stage in its place; the transforms it reads;
  * the states behind the renderer's own registers; a state block of everything captured and
  * applied, which writes the files without the setters; draws, frames presented between them
- * and a reset of the device, its constants set again after it. Direct3D 8's own calls draw the
+ * and a reset of the device, which clears them. Direct3D 8's own calls draw the
  * same way, through a shader and without.
  */
 
@@ -234,15 +234,6 @@ function programOf(seed){
         if (below(4) === 0)
         {
             calls.push({ name: 'Reset', args: [] });
-            for (const stage of ['Vertex', 'Pixel'])
-            {
-                calls.push({ name: `Set${stage}ShaderConstantF`, args: [0,
-                    Array.from({ length: SET_FLOATS * 4 }, ()=>next() * 4 - 2), SET_FLOATS] },
-                { name: `Set${stage}ShaderConstantI`, args: [0, Array.from({ length: 64 }, word),
-                    16] },
-                { name: `Set${stage}ShaderConstantB`, args: [0, Array.from({ length: 16 },
-                    ()=>below(2)), 16] });
-            }
         }
     }
     return calls;
@@ -427,6 +418,9 @@ async function play(calls, keep){
         {
             assert.equal(device.Reset(parameters), D3D_OK);
             bindAll();
+            // The constants are lost with the rest of the state.
+            files.Vertex = emptyFiles();
+            files.Pixel = emptyFiles();
         }
         else if (name === 'Present')
         {

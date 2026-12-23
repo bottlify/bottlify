@@ -2156,6 +2156,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             drawStateVersion++;
             clipPlanes = new Map();
             clipStatus = { ClipUnion: 0, ClipIntersection: 0 };
+            vertexConstants.clear();
+            pixelConstants.clear();
             buildImplicitResources();
             // The ramp outlasts the reset; whether it is shown follows the mode.
             showGamma();
