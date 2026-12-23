@@ -4197,6 +4197,8 @@ export function createWin32Module(){
                     }),
                     ...createMappingFunctions({
                         guest, run: config?.run,
+                        globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                            PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
                         // A child's views, unmapped where the child runs.
                         processTarget,
                         askChild,
