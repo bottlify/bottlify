@@ -259,14 +259,19 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const count = size / 0x10000;
             const source = await countedBundle({ 'data.bin': patterned(size) });
             t.after(()=>source.cleanup());
-            const app = await createApp({ ...machine(bits), bundle: source.bundle,
-                memorySize: 64 * MIB, pageFile: false,
-                executable: programOf(bits, [open('f', 'data.bin'), section('s', 'f'),
-                    map('v', 's'), { sweep: 'v', at: 0x2340, stride: 0x10000, count }]) });
-            t.after(()=>app.dispose());
-            assert.equal(await app.run({ timeoutMs: 50000 }), 0);
-            assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
-                [sweptOf(0x2340, 0x10000, count)]);
+            // Of a section that could be written too: the view only reads.
+            for (const [access, page] of [[READ, PAGE_READONLY], [READ | WRITE, PAGE_READWRITE]])
+            {
+                const app = await createApp({ ...machine(bits), bundle: source.bundle,
+                    memorySize: 64 * MIB, pageFile: false,
+                    executable: programOf(bits, [open('f', 'data.bin', access),
+                        section('s', 'f', page), map('v', 's'),
+                        { sweep: 'v', at: 0x2340, stride: 0x10000, count }]) });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+                assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
+                    [sweptOf(0x2340, 0x10000, count)]);
+            }
         });
 
     test(`a process's child maps its section by name, and each sees the other's writes`
