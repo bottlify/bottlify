@@ -60,13 +60,11 @@ const URGENT = Object.freeze({ urgent: true });
  */
 
 /**
- * Memory one object keeps for its life (`hold`): `bytes` until `release`,
- * after which it is not touched again, or until `until`'s object is collected.
- * `again` returns the whole room with its first `length` bytes zeroed, or null
- * if released, too small or over twice what both stores need. The caller
- * gives the previous length when the store can alternate between sizes.
- * `whole` of either: the caller writes every byte next, so none is zeroed.
- * `release` may be handed on alone; `until` and `again` are called on the hold.
+ * Memory one object keeps for its life (`hold`): `bytes` until `release`, after which it is
+ * not touched again, or until `until`'s object is collected. `again` returns the whole room,
+ * its first `length` bytes zeroed unless `whole` says the caller writes them all; null if
+ * released, too small or over twice what both stores need (`previous` the length before, where
+ * sizes alternate). `release` may be handed on alone; the others are called on the hold.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
  *     again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null }} Held
  */
