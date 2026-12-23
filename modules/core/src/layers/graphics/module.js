@@ -12,7 +12,7 @@ import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
-import { ringTrace } from './d3d8/commands.js';
+import { ringTrace } from './d3d8/ring-trace.js';
 import { profileBehaviour, profileCaps } from './seam/adapter.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';

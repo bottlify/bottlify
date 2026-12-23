@@ -8,3 +8,4 @@
 
 export { createDirect3D10 } from '../d3d10/root.js';
 export { createDirect3D10Libraries } from '../seam/direct3d10-libraries.js';
+export { recordedDirect3D10 } from '../remote/d3d10.js';

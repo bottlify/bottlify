@@ -8,3 +8,4 @@
 
 export { createOpengl } from '../opengl/exports.js';
 export { createOpenglLibraries } from '../seam/opengl-libraries.js';
+export { recordedOpengl } from '../remote/opengl.js';
