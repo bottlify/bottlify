@@ -126,7 +126,7 @@ const EN_US = {
         [T.SPARENT, 'en'], [T.SCONSOLEFALLBACKNAME, 'en-US'],
         [T.SLOCALIZEDLANGUAGENAME, 'English'], [T.SENGLISHDISPLAYNAME, 'English (United States)'],
         [T.SNATIVEDISPLAYNAME, 'English (United States)'], [T.SPERCENT, '%'],
-        [T.SPERMILLE, '‰'], [T.SMONTHDAY, 'MMMM d'], [T.SOPENTYPELANGUAGETAG, 'ENG '],
+        [T.SPERMILLE, '\u2030'], [T.SMONTHDAY, 'MMMM d'], [T.SOPENTYPELANGUAGETAG, 'ENG '],
         [T.SSORTLOCALE, 'en-US'], [T.SRELATIVELONGDATE, 'MMMM d'], [T.SSHORTESTAM, 'a'],
         [T.SSHORTESTPM, 'p'], [T.SENGLANGUAGE, 'English'], [T.SENGCOUNTRY, 'United States'],
         [T.SENGCURRNAME, 'US Dollar'], [T.SNATIVECURRNAME, 'US Dollar'], [T.SSORTNAME, 'Default'],
@@ -199,7 +199,7 @@ export function localeValues(locale){
 export const isNumberType = type=>NUMBER_TYPES.has(type);
 
 /** The CLDR group and decimal separators Windows writes otherwise. */
-const SEPARATOR_FIXES = new Map([[' ', ' ']]);
+const SEPARATOR_FIXES = new Map([['\u202f', ' ']]);
 
 /**
  * A date or time as the platform writes it in a locale, as a Windows

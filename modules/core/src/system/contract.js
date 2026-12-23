@@ -8,7 +8,7 @@
  * Contract of the Bottlify module system.
  *
  * The single place where the shapes of a module, a host, and diagnostics are
- * defined. This file contains only JSDoc types — it exports nothing at runtime.
+ * defined. This file contains only JSDoc types - it exports nothing at runtime.
  */
 
 /**

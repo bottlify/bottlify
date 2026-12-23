@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import {
-    ADMINISTRATORS_SID, TOKEN_NATIVES, createTokenFunctions, selfRelativeDescriptor,
+    ADMINISTRATORS_SID, PRIVILEGE_STATE, TOKEN_NATIVES, createTokenFunctions,
+    selfRelativeDescriptor,
 } from './tokens.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -30,7 +31,8 @@ const SID = 0x600;
 
 /**
  * @param {{ currentThread?: () => any, pipeClient?: (handle: number) => any,
- *     pointerSize?: 4 | 8 }} [extra]
+ *     pointerSize?: 4 | 8, windows?: number,
+ *     keySecurity?: () => import('./descriptors.js').KeySecurity }} [extra]
  */
 function setup({ pointerSize = 4, ...extra } = {}){
     const bytes = new Uint8Array(0x1000);
@@ -214,7 +216,7 @@ test('the owner, primary group, type and session of a token', ()=>{
 test('the native token calls open and adjust the same tokens, with statuses', ()=>{
     // An update package opens its token through ntdll to take the shutdown
     // privilege; the last error is not a native call's to touch.
-    const { errors, fns, dword, table } = setup();
+    const { bytes, errors, fns, dword, table } = setup();
     const natives = fns[TOKEN_NATIVES];
     assert.equal(natives.NtOpenProcessToken.handler([CURRENT_PROCESS, TOKEN_QUERY, OUT]), 0);
     const token = dword(OUT);
@@ -227,8 +229,20 @@ test('the native token calls open and adjust the same tokens, with statuses', ()
     assert.equal(natives.NtOpenProcessToken.handler([CURRENT_PROCESS, TOKEN_QUERY, 0]), 0xc0000005,
         'nowhere to put it: STATUS_ACCESS_VIOLATION');
 
+    const view = new DataView(bytes.buffer);
+    [1, 19, 0, 2].forEach((value, at)=>view.setUint32(BUFFER + at * 4, value, true));
     assert.equal(natives.NtAdjustPrivilegesToken.handler([token, 0, BUFFER, 0x10, SID, NEEDED]), 0);
-    assert.deepEqual([dword(SID), dword(NEEDED)], [0, 4], 'nothing was enabled before');
+    assert.deepEqual([dword(SID), dword(SID + 4), dword(SID + 12), dword(NEEDED)], [1, 19, 0, 16],
+        'SeShutdownPrivilege was held and off');
+    assert.equal(natives.NtAdjustPrivilegesToken.handler([token, 0, 0, 0, 0, 0]), 0xc000000d,
+        'nothing to change them to: STATUS_INVALID_PARAMETER');
+    view.setUint32(BUFFER + 4, 7, true);
+    assert.equal(natives.NtAdjustPrivilegesToken.handler([token, 0, BUFFER, 0, 0, 0]), 0x106,
+        'SeTcbPrivilege is not an administrator\'s: STATUS_NOT_ALL_ASSIGNED');
+    view.setUint32(BUFFER + 4, 19, true);
+    view.setUint32(BUFFER + 12, 0, true);
+    assert.equal(natives.NtAdjustPrivilegesToken.handler([token, 0, BUFFER, 4, SID, NEEDED]),
+        0xc0000023, 'no room for what they were: STATUS_BUFFER_TOO_SMALL');
     assert.equal(natives.NtAdjustPrivilegesToken.handler([0x1234, 0, BUFFER, 0, 0, 0]), 0xc0000008);
     assert.deepEqual(errors, [], 'the last error is left alone');
     assert.deepEqual(Object.fromEntries(Object.entries(natives)
@@ -341,6 +355,29 @@ test('the native security calls set, query and check a kernel object, as NTSTATU
         GRANTED, 0]), 0xc0000005, 'nowhere for the status: STATUS_ACCESS_VIOLATION');
 });
 
+test('a registry key\'s security by its handle is the registry\'s to answer and keep', ()=>{
+    /** @type {any[]} */
+    const kept = [];
+    const { bytes, fns, dword } = setup({ keySecurity: ()=>({
+        describe: handle=>(handle === 0x44 ? selfRelativeDescriptor({
+            owner: ADMINISTRATORS_SID }).bytes : null),
+        keep: (handle, given, parts)=>{
+            kept.push([handle, given, parts.owner && [...parts.owner]]);
+            return handle === 0x44;
+        },
+        record: ()=>{},
+    }) });
+    for (const type of [4, 12])
+    {
+        assert.equal(fns.GetSecurityInfo.handler([0x44, type, 1, OUT, 0, 0, 0, NEEDED]), 0);
+        assert.deepEqual(bytes.slice(dword(OUT), dword(OUT) + 16), ADMINISTRATORS_SID);
+        assert.equal(fns.SetSecurityInfo.handler([0x44, type, 1, dword(OUT), 0, 0, 0]), 0);
+        assert.deepEqual(kept.pop(), [0x44, 1, [...ADMINISTRATORS_SID]]);
+        assert.equal(fns.GetSecurityInfo.handler([0x48, type, 1, OUT, 0, 0, 0, NEEDED]), 6);
+        assert.equal(fns.SetSecurityInfo.handler([0x48, type, 1, 0, 0, 0, 0]), 6);
+    }
+});
+
 test('CopySid copies a SID that fits and refuses one that does not', ()=>{
     const { bytes, errors, fns } = setup();
     bytes.set(ADMINISTRATORS_SID, SID);
@@ -381,17 +418,96 @@ test('a privilege is looked up by its fixed number and granted on the process to
 
     assert.equal(fns.OpenProcessToken.handler([0xffffffff, 0x28, TOKEN_OUT]), 1);
     const token = dword(TOKEN_OUT);
+    bytes.set([1, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], STATE);
     assert.equal(fns.AdjustTokenPrivileges.handler([token, 0, STATE, 16, PREVIOUS, LENGTH]), 1);
     assert.equal(errors.at(-1), 0, 'ERROR_SUCCESS: every privilege was assigned');
-    assert.equal(dword(PREVIOUS), 0, 'nothing was enabled before');
-    assert.equal(dword(LENGTH), 4);
+    assert.deepEqual([dword(PREVIOUS), dword(PREVIOUS + 4), dword(PREVIOUS + 12)], [1, 18, 0],
+        'held before, and off');
+    assert.equal(dword(LENGTH), 16);
+    assert.equal(fns.AdjustTokenPrivileges.handler([token, 0, STATE, 16, PREVIOUS, LENGTH]), 1);
+    assert.deepEqual([dword(PREVIOUS), dword(LENGTH)], [0, 4], 'on already: nothing changed');
     assert.equal(fns.AdjustTokenPrivileges.handler([0x7777, 0, STATE, 0, 0, 0]), 0);
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
     assert.equal(argBytesOf(fns.AdjustTokenPrivileges), 24);
     assert.equal(argBytesOf(fns.LookupPrivilegeValueA), 12);
 });
 
-test('PrivilegeCheck finds every privilege held on the token it grants everything on', ()=>{
+/** The bytes of a TOKEN_PRIVILEGES, or of a PRIVILEGE_SET where `control` is given. */
+const privileges = (/** @type {[number, number][]} */ list, /** @type {number[]} */ ...control)=>
+    new Uint8Array(new Uint32Array([list.length, ...control,
+        ...list.flatMap(([number, attributes])=>[number, 0, attributes])]).buffer);
+
+test('a token keeps which of its privileges are on, every handle onto it seeing the same', ()=>{
+    // Wine's advapi32:security and Microsoft's AdjustTokenPrivileges: the ones
+    // that changed come back as they were, handing them back restores them, and
+    // one the token does not hold is a success whose last error says so.
+    const { bytes, errors, fns, dword } = setup();
+    const [STATE, PREVIOUS, LENGTH] = [0x400, 0x500, 0x5f0];
+    const open = ()=>{
+        assert.equal(fns.OpenProcessToken.handler([CURRENT_PROCESS, 0x28, OUT]), 1);
+        return dword(OUT);
+    };
+    /** @param {number} token @returns {Map<number, number>} */
+    const held = token=>{
+        assert.equal(fns.GetTokenInformation.handler([token, 3, 0x700, 0x200, NEEDED]), 1);
+        return new Map(Array.from({ length: dword(0x700) }, (_, at)=>
+            [dword(0x704 + at * 12), dword(0x704 + at * 12 + 8)]));
+    };
+    const adjust = (/** @type {number} */ token, /** @type {Uint8Array} */ state)=>{
+        bytes.set(state, STATE);
+        return fns.AdjustTokenPrivileges.handler([token, 0, STATE, 0x80, PREVIOUS, LENGTH]);
+    };
+    const token = open();
+    assert.equal(held(token).get(20), 0, 'SeDebugPrivilege, held and off');
+    assert.equal(adjust(token, privileges([[20, 2], [7, 2]])), 1);
+    assert.equal(errors.at(-1), 1300, 'ERROR_NOT_ALL_ASSIGNED: SeTcbPrivilege is not held');
+    assert.equal(held(open()).get(20), 2, 'on, through a handle opened later too');
+    assert.equal(held(token).has(7), false);
+
+    assert.equal(fns.DuplicateTokenEx.handler([token, 0, 0, 2, 2, NEEDED]), 1);
+    const copy = dword(NEEDED);
+    assert.equal(fns.AdjustTokenPrivileges.handler([token, 0, PREVIOUS, 0, 0, 0]), 1);
+    assert.equal(errors.at(-1), 0);
+    assert.equal(held(token).get(20), 0, 'what it was, handed back');
+    assert.equal(held(copy).get(20), 2, 'a duplicate is a token of its own');
+
+    bytes.fill(0xee, LENGTH, LENGTH + 4);
+    bytes.set(privileges([[20, 2]]), STATE);
+    assert.equal(fns.AdjustTokenPrivileges.handler([token, 0, STATE, 0, 0, LENGTH]), 1);
+    assert.equal(dword(LENGTH), 0xeeeeeeee, 'with no PreviousState its length is not written');
+    assert.equal(fns.AdjustTokenPrivileges.handler([token, 1, 0, 8, PREVIOUS, LENGTH]), 0);
+    assert.equal(errors.at(-1), ERROR_INSUFFICIENT_BUFFER);
+    assert.equal(held(token).get(20), 2, 'nothing changed');
+    assert.equal(fns.AdjustTokenPrivileges.handler([token, 1, 0, 0, 0, 0]), 1);
+    assert.deepEqual([...held(token).values()].filter(attributes=>(attributes & 2) !== 0), [],
+        'DisableAllPrivileges');
+    assert.equal(adjust(token, privileges([[20, 4]])), 1);
+    assert.equal(held(token).has(20), false, 'SE_PRIVILEGE_REMOVED takes it off the token');
+
+    assert.equal(fns.CreateRestrictedToken.handler([copy, 1, 0, 0, 0, 0, 0, 0, NEEDED]), 1);
+    assert.deepEqual([...held(dword(NEEDED)).keys()], [23], 'DISABLE_MAX_PRIVILEGE');
+    bytes.set(privileges([[20, 0]]).subarray(4), STATE);
+    assert.equal(fns.CreateRestrictedToken.handler([copy, 0, 0, 0, 1, STATE, 0, 0, NEEDED]), 1);
+    assert.equal(held(dword(NEEDED)).has(20), false, 'and one named to be deleted');
+    assert.equal(held(copy).has(20), true);
+});
+
+test('the symbolic link privilege is an administrator\'s from Vista on, off until enabled', ()=>{
+    const LINK = 'SeCreateSymbolicLinkPrivilege';
+    assert.equal(setup().fns[PRIVILEGE_STATE](LINK), 'missing', 'before Vista');
+    const { bytes, fns, dword } = setup({ windows: 6 });
+    assert.equal(fns[PRIVILEGE_STATE](LINK), 'held');
+    assert.equal(fns.OpenProcessToken.handler([CURRENT_PROCESS, 0x28, OUT]), 1);
+    bytes.set(privileges([[35, 2]]), BUFFER);
+    // The calling thread's own token first, once it has one.
+    assert.equal(fns.ImpersonateSelf.handler([2]), 1);
+    assert.equal(fns.AdjustTokenPrivileges.handler([dword(OUT), 0, BUFFER, 0, 0, 0]), 1);
+    assert.equal(fns[PRIVILEGE_STATE](LINK), 'held');
+    assert.equal(fns.RevertToSelf.handler(), 1);
+    assert.equal(fns[PRIVILEGE_STATE](LINK), 'enabled');
+});
+
+test('PrivilegeCheck finds the privileges that are on, all of a set or any one', ()=>{
     // A module that checks a privilege before it reads another process's
     // memory goes on reading through whatever the check left behind when the
     // name does not resolve.
@@ -401,14 +517,21 @@ test('PrivilegeCheck finds every privilege held on the token it grants everythin
     const RESULT = 0x500;
     assert.equal(fns.OpenProcessToken.handler([0xffffffff, 0x8, TOKEN_OUT]), 1);
     const token = dword(TOKEN_OUT);
-    // Two privileges, PRIVILEGE_SET_ALL_NECESSARY: SeDebugPrivilege (20), SeShutdownPrivilege (19).
-    bytes.set([2, 0, 0, 0, 1, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], SET);
-
-    assert.equal(fns.PrivilegeCheck.handler([token, SET, RESULT]), 1);
-    assert.equal(dword(RESULT), 1);
-    assert.equal(dword(SET + 16), 0x80000000, 'SE_PRIVILEGE_USED_FOR_ACCESS');
-    assert.equal(dword(SET + 28), 0x80000000);
+    // SeDebugPrivilege (20) and SeShutdownPrivilege (19), PRIVILEGE_SET_ALL_NECESSARY or not.
+    const check = (/** @type {number} */ control)=>{
+        bytes.set(privileges([[20, 0], [19, 0]], control), SET);
+        assert.equal(fns.PrivilegeCheck.handler([token, SET, RESULT]), 1);
+        return [dword(RESULT), dword(SET + 16), dword(SET + 28)];
+    };
+    const USED = 0x80000000;
+    assert.deepEqual(check(1), [0, 0, 0], 'held, neither on');
+    bytes.set(privileges([[20, 2]]), BUFFER);
+    fns.AdjustTokenPrivileges.handler([token, 0, BUFFER, 0, 0, 0]);
+    assert.deepEqual(check(1), [0, USED, 0], 'one of the two');
+    assert.deepEqual(check(0), [1, USED, 0], 'which is enough for any');
+    bytes.set(privileges([[19, 2]]), BUFFER);
+    fns.AdjustTokenPrivileges.handler([token, 0, BUFFER, 0, 0, 0]);
+    assert.deepEqual(check(1), [1, USED, USED], 'SE_PRIVILEGE_USED_FOR_ACCESS on each');
     assert.equal(fns.PrivilegeCheck.handler([0x7777, SET, RESULT]), 0);
     assert.equal(errors.at(-1), 6, 'ERROR_INVALID_HANDLE');
     assert.equal(argBytesOf(fns.PrivilegeCheck), 12);

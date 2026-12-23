@@ -41,7 +41,7 @@ import {
     defaultEnvironment, machineArchitecture, sessionEnvironment,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
-import { DEBUG_ATTACH, DEBUG_BREAK, serveCall } from './kernel32/cross-process.js';
+import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
 import { reportedVersion, windowsVersion } from './kernel32/versions.js';
@@ -61,7 +61,7 @@ import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
 import { createCrtSeh } from './msvcrt/seh.js';
-import { createCxxExceptions, UNIVERSAL_EH } from './msvcrt/eh.js';
+import { createCxxExceptions, TRANSLATOR_OF, UNIVERSAL_EH } from './msvcrt/eh.js';
 import { createCxxExceptions64 } from './msvcrt/eh64.js';
 import { createApcs } from './kernel32/apc.js';
 import { createResourceFunctions } from './kernel32/resources.js';
@@ -87,10 +87,10 @@ import { createWindowFunctions } from './user32/windows.js';
 import { createWindowDirectory } from './user32/directory.js';
 import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
-import { RECORD_SECURITY } from './advapi32/named-security.js';
+import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed, createTokenFunctions,
-    isTokenMember,
+    ADMINISTRATORS_SID, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed,
+    createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -2758,6 +2758,8 @@ export function createWin32Module(){
                     raise: what=>dispatcher.raise(what),
                     dispatcherContextAt: address=>dispatcher.dispatcherContextAt(address),
                     currentThread: ()=>kernel.currentThread(),
+                    translatorOf: thread=>/** @type {any} */ (libraries['msvcrt.dll'])[
+                        TRANSLATOR_OF](thread),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     abort: why=>abortProcess(why),
                     park: ()=>bridge.park(),
@@ -4195,6 +4197,8 @@ export function createWin32Module(){
                     }),
                     ...createMappingFunctions({
                         guest, run: config?.run,
+                        globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                            PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
                         // A child's views, unmapped where the child runs.
                         processTarget,
                         askChild,
@@ -4526,6 +4530,9 @@ export function createWin32Module(){
                         recordFileSecurity: (path, sd)=>/** @type {any} */ (
                             libraries['ADVAPI32.dll'])?.[RECORD_SECURITY]?.(
                             filesystem.resolve(path).path, sd),
+                        windows: windows.major,
+                        linkPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                            PRIVILEGE_STATE]('SeCreateSymbolicLinkPrivilege'),
                         drives: ()=>filesystem.drives(),
                         volume: (/** @type {string} */ letter)=>filesystem.volume(letter) ?? null,
                         systemLibraries: systemLibraryNames,
@@ -6304,6 +6311,7 @@ export function createWin32Module(){
                     }),
                     ...createTokenFunctions({
                         guest,
+                        windows: windows.major,
                         // Impersonation is the thread's, not the process's.
                         currentThread: ()=>kernel.currentThread(),
                         // A pipe's client is the pipes' to know.
@@ -6314,6 +6322,8 @@ export function createWin32Module(){
                         /** @param {number} handle @param {number} wanted */
                         serviceSecurity: (handle, wanted)=>/** @type {any} */ (
                             libraries['ADVAPI32.dll'])[SERVICE_SECURITY]?.(handle, wanted) ?? null,
+                        keySecurity: ()=>/** @type {any} */ (
+                            libraries['ADVAPI32.dll'])[KEY_SECURITY],
                         setLastError: setError,
                         handles,
                         allocate: bytes=>heap.allocate(bytes),
@@ -7674,6 +7684,7 @@ export function createWin32Module(){
                         [DEBUG_BREAK]: { handler: breakIn },
                         .../** @type {any} */ (libraries['KERNEL32.dll'])?.[VIRTUAL_MEMORY]
                             ?.served }),
+                    modules: ()=>loadedModules(modules.list?.() ?? []),
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>{
                         allocator.free(address);

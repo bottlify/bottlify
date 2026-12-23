@@ -10,7 +10,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
-    describeStoresOnCode, describeWriteWatch, liveWriteWatch,
+    describeStoresOnCode, describeTabMemory, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -27,6 +27,16 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
+});
+
+test('the tab memory line says it is an estimate and what measures the tab', ()=>{
+    const line = describeTabMemory({ limit: null, used: 512 * MIB });
+    for (const part of ['estimate', 'a constant for the browser', '--memory-dump S', 'Pss',
+        `"used":${512 * MIB}`])
+    {
+        assert.ok(line.includes(part), `${part} in ${line}`);
+    }
+    assert.ok(describeTabMemory(null).endsWith(': not measured'));
 });
 
 test('the run cache line weighs each space: its bodies, their blocks, what rounding costs', ()=>{
