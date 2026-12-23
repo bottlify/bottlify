@@ -66,7 +66,6 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/audio/module.js": {
-   "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/audio/output/mixer.js": {
@@ -330,7 +329,7 @@
   "src/layers/graphics/opengl/context-arrays.js": {
    "block into block (.set)": 6,
    "guest -> unverified destination": 4,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/opengl/context-legacy.js": {
    "block copied (.slice)": 1,
@@ -2021,9 +2020,6 @@
   "src/layers/win32/user32/rawinput.js": {
    "host -> guest (writeMemory)": 3
   },
-  "src/layers/win32/user32/structs.js": {
-   "host -> guest (writeMemory)": 1
-  },
   "src/layers/win32/user32/system.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 3,
@@ -2041,7 +2037,7 @@
    "guest -> host (readMemory)": 2,
    "guest -> host, string": 4,
    "guest read use": 2,
-   "host -> guest (writeMemory)": 12
+   "host -> guest (writeMemory)": 10
   },
   "src/layers/win32/user32/wsprintf.js": {
    "guest -> host, string": 2
@@ -2076,7 +2072,6 @@
   },
   "src/layers/win32/winmm/functions.js": {
    "guest -> host, string": 6,
-   "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/winmm/mmio.js": {
