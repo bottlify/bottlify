@@ -2156,3 +2156,20 @@ test('a flood fill is bounded by the clip region and painted with the selected b
 function colorOf(pixel){
     return ((pixel & 0xff) << 16) | (pixel & 0xff00) | ((pixel >>> 16) & 0xff);
 }
+
+test('a dashed pen shows the background colour between its dashes only in OPAQUE mode', ()=>{
+    const { objects, drawing, surface, context } = fixture({ width: 40, height: 4 });
+    context.state.bkColor = BLUE_COLOR;
+    /** @param {any} attributes @param {number} bkMode @param {number} y */
+    const gap = (attributes, bkMode, y)=>{
+        context.state.pen = objects.create('pen', { width: 1, color: RED_COLOR, ...attributes });
+        context.state.bkMode = bkMode;
+        drawing.moveToEx(HDC, 0, y);
+        drawing.lineTo(HDC, 30, y);
+        return [surface.read(17, y), surface.read(20, y), surface.read(24, y)];
+    };
+    assert.deepEqual(gap({ style: 1 }, TRANSPARENT, 0), [RED_PIXEL, BACKGROUND, RED_PIXEL]);
+    assert.deepEqual(gap({ style: 1 }, OPAQUE, 1), [RED_PIXEL, BLUE_PIXEL, RED_PIXEL]);
+    // CreatePen's pen wider than a pixel is whole, whatever style it names.
+    assert.deepEqual(gap({ style: 1, width: 2 }, OPAQUE, 2), [RED_PIXEL, RED_PIXEL, RED_PIXEL]);
+});
