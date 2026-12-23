@@ -212,7 +212,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 [...limit, 0xc7, 0x01, ...u32(7), 0x8b, 0x01]), {}), 7);
         });
 
-    for (const reserve of [0x10000, 0x20000, 0x100000, 0x180000, 0x800000])
+    // 0x170000 is the last that fits, its frame above with it, below the default stack pointer;
+    // 0x180000 goes to the bottom of the stacks' pool.
+    for (const reserve of [0x10000, 0x20000, 0x100000, 0x170000, 0x180000, 0x800000])
     {
         test(`${bits} bits: a stack of ${reserve >> 10} KiB asked for is there below the first`
             + ' thread\'s start', { timeout: 120_000 }, async t=>{
