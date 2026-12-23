@@ -2878,9 +2878,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {import('../internal/guest-span.js').ByteSource} records
          * @param {readonly any[]} [objects]  what the records' object arguments name, in order
          * @returns {number} how many calls were made
+         * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
-        commands(records, objects = []){
-            return runCommands(/** @type {any} */ (device), records, objects, refusedCommand);
+        commands(records, objects = [], from, to){
+            return runCommands(/** @type {any} */ (device), records, objects,
+                refusedCommand, from, to);
         },
 
         BeginScene(){

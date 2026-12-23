@@ -1984,9 +1984,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {import('../internal/guest-span.js').ByteSource} records
          * @param {readonly any[]} [objects]  what the records' object arguments name, in order
          * @returns {number} how many calls were made
+         * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
-        commands(records, objects = []){
-            return D3D8_COMMANDS.runCommands(device, records, objects, refusedCommand);
+        commands(records, objects = [], from, to){
+            return D3D8_COMMANDS.runCommands(device, records, objects,
+                refusedCommand, from, to);
         },
 
         /** What a live view reads once a frame (`figures.js`). Null without a backend. */

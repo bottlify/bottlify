@@ -1379,6 +1379,12 @@ test('a run of the command ring is one call recorded, and the played device make
             read: (/** @type {any} */ buffer, /** @type {any} */ each,
                 /** @type {number} */ length, /** @type {number} */ start)=>played.read(buffer,
                 (/** @type {any} */ call)=>{
+                    if (call.m === 'commands')
+                    {
+                        const [bytes, , from, to] = call.a;
+                        assert.equal(bytes.byteOffset, 0);
+                        assert.equal(to - from, records.byteLength);
+                    }
                     names.push(String(call.m));
                     return each(call);
                 }, length, start) }) });
@@ -1393,7 +1399,7 @@ test('a run of the command ring is one call recorded, and the played device make
             commandSlot('LightEnable'), 16, 3, 1,
         ]);
         names.length = 0;
-        assert.equal(out.device.commands(new Uint8Array(records.buffer)), 2);
+        assert.equal(out.device.commands(new Uint8Array(records.buffer), []), 2);
         out.device.BeginScene();
         /** @type {{ viewport?: any }} */
         const viewport = {};

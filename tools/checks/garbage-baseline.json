@@ -115,7 +115,6 @@
      "lookAsync cellar/src/bell.js": 34.5,
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 4.22,
      "over cellar/src/ring.js": 31.4,
-     "ownViews modules/core/src/layers/graphics/remote/channel.js": 35.1,
      "recordingOf modules/core/src/layers/graphics/opengl/gpu.js": 218,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.38,
      "reserve modules/core/src/layers/graphics/webgpu/internal/bindings.js": 68.2,
@@ -177,7 +176,6 @@
      "lookAsync cellar/src/bell.js": 6.41,
      "make modules/core/src/layers/graphics/d3d8/commands.js": 1.74,
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 1.64,
-     "ownViews modules/core/src/layers/graphics/remote/channel.js": 69.7,
      "present modules/core/src/layers/graphics/d3d8/render.js": 848,
      "record modules/core/src/layers/graphics/d3d8/render.js": 188,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.72,
@@ -186,7 +184,6 @@
      "sleptAsync cellar/src/bell.js": 1.66,
      "stageStatesFor modules/core/src/layers/graphics/d3d8/device.js": 3.63,
      "turn cellar/src/bell.js": 521,
-     "typed modules/core/src/layers/graphics/remote/wire.js": 129,
      "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 1.59
     },
     "numbers": 296
@@ -233,14 +230,12 @@
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 1.6,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 4.66,
      "lookAsync cellar/src/bell.js": 17.7,
-     "ownViews modules/core/src/layers/graphics/remote/channel.js": 53.7,
      "present modules/core/src/layers/graphics/d3d8/render.js": 640,
      "record modules/core/src/layers/graphics/d3d8/render.js": 139,
      "serve modules/core/src/layers/graphics/remote/ring.js": 44.8,
      "sleepOver cellar/src/bell.js": 3.29,
      "sleptAsync cellar/src/bell.js": 11,
      "turn cellar/src/bell.js": 175,
-     "typed modules/core/src/layers/graphics/remote/wire.js": 94.3,
      "woken cellar/src/bell.js": 13.7
     },
     "numbers": 115

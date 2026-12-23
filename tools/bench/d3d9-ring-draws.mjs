@@ -33,8 +33,8 @@
  * strips and fans, points and wireframe, user pointers, one shader without the other, fog under a
  * shader, a further stream, and a texture written between two draws of the frame.
  * `--digest` prints instead a hash of everything each frame asked of
- * the GPU, with the fake GPU keeping its log: a remote run and a direct one of a seed ask
- * the same (`d3d9-garbage.itest.js`).
+ * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
+ * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
  */
 
 import { createHash } from 'node:crypto';
@@ -129,10 +129,11 @@ const marks = createMarks();
 /**
  * What a GPU call log says, as text a hash is taken of: objects by their id, views by
  * their bytes.
- * @param {any} value @param {number} [depth]
+ * @param {any} value @param {{ last: number, start: number }} ids
+ * @param {number} [depth]
  * @returns {any}
  */
-function plain(value, depth = 0){
+function plain(value, ids, depth = 0){
     if (value === null || typeof value !== 'object')
     {
         return value;
@@ -144,6 +145,15 @@ function plain(value, depth = 0){
     }
     if (typeof value.id === 'string' && typeof value.kind === 'string' && depth > 0)
     {
+        const number = Number(value.id.slice(value.kind.length + 1));
+        if (number >= ids.start)
+        {
+            return `${value.kind}+${number - ids.start}`;
+        }
+        if (number > ids.last)
+        {
+            ids.last = number;
+        }
         return value.id;
     }
     if (depth > 6)
@@ -152,7 +162,7 @@ function plain(value, depth = 0){
     }
     if (Array.isArray(value))
     {
-        return value.map(item=>plain(item, depth + 1));
+        return value.map(item=>plain(item, ids, depth + 1));
     }
     /** @type {Record<string, any>} */
     const out = {};
@@ -160,7 +170,7 @@ function plain(value, depth = 0){
     {
         if (typeof value[key] !== 'function')
         {
-            out[key] = plain(value[key], depth + 1);
+            out[key] = plain(value[key], ids, depth + 1);
         }
     }
     return out;
@@ -582,6 +592,7 @@ async function run(profiler = null){
     const workerFrameMs = [];
     /** @type {string[]} */
     const digests = [];
+    const ids = { last: -1, start: Infinity };
     for (let f = 0; f < frames; f++)
     {
         if (f === warm && profiler)
@@ -627,7 +638,14 @@ async function run(profiler = null){
         }
         if (digest)
         {
-            const text = JSON.stringify(plain(gpu.calls), null, 1);
+            const text = JSON.stringify(plain(gpu.calls, ids), null, 1);
+            // On the first upload a partial buffer may need a copy encoder on
+            // just one side. Keep the ids made then. Count all later objects
+            // from that boundary so every frame sees the same id for each one.
+            if (f === 0)
+            {
+                ids.start = ids.last + 1;
+            }
             digests.push(createHash('sha256').update(text).digest('hex').slice(0, 16));
             if (dump)
             {

@@ -494,8 +494,9 @@ export function commandSet(slots, table){
         run.next = 0;
         const call = run.call;
         let made = 0;
-        let at = base + (from >>> 2);
-        const last = base + (Math.min(to, records.length) >>> 2);
+        // A batch can end at or beyond byte 2^32 in the run's memory.
+        let at = base + Math.floor(from / 4);
+        const last = base + Math.floor(Math.min(to, records.length) / 4);
         while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];

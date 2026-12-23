@@ -2914,7 +2914,7 @@ export function createPlayer({ root, lend }){
     const standIn = new Proxy({}, {
         get: (_, key)=>(typeof key === 'string' ? ()=>active?.replies?.[replied++] : undefined),
     });
-    const reader = createReader({ ref: objectAt, service: ()=>standIn });
+    const reader = createReader({ ref: objectAt, service: ()=>standIn, run: RUN });
 
     /** @param {object} object */
     const bind = object=>{

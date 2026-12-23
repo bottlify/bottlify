@@ -1399,9 +1399,11 @@ export function createDirect3D7(ddraw, services = {}){
              * mistake: its routine answered D3D_OK.
              *
              * @param {import('../internal/guest-span.js').ByteSource} records @param {readonly any[]} [objects]
+             * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
              */
-            commands(records, objects = []){
-                return D3D7_COMMANDS.runCommands(device, records, objects, refusedCommand);
+            commands(records, objects = [], from, to){
+                return D3D7_COMMANDS.runCommands(device, records, objects,
+                    refusedCommand, from, to);
             },
 
             /**
