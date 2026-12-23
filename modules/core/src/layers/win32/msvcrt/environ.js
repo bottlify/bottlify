@@ -27,7 +27,6 @@ import { EINVAL, ERANGE } from './globals.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 
 /** A string is read no further than this many bytes. */
 const MAX_STRING = 1 << 20;
@@ -254,11 +253,11 @@ export function createEnvironment(host){
      * heap, the length in characters with the terminator; a variable not set
      * is a null copy and a length of none.
      *
-     * @param {1 | 2} unit
+     * @param {string} sig @param {1 | 2} unit
      */
-    const dupenv = unit=>({
+    const dupenv = (sig, unit)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 12,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, length, name])=>{
             if (wholeAddress(buffer) === 0 || wholeAddress(name) === 0)
@@ -302,11 +301,11 @@ export function createEnvironment(host){
      * The accessor of a variable: its export's own address, or a cell holding
      * the same.
      *
-     * @param {string} name
+     * @param {string} sig @param {string} name
      */
-    const accessor = name=>({
+    const accessor = (sig, name)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 0,
         handler: ()=>{
             start();
             publish();
@@ -426,23 +425,20 @@ export function createEnvironment(host){
          * The value on the heap, for the caller to free; null and a length of
          * none for a variable not set.
          */
-        _dupenv_s: signed(
-            'errno_t _dupenv_s(char **buffer, size_t *length, const char *name)',
-            dupenv(1)),
+        _dupenv_s: dupenv('errno_t _dupenv_s(char **buffer, size_t *length, const char *name)', 1),
 
         /**
          * _dupenv_s in wide characters, the length counted in them (Wine's
          * msvcr80 test_wdupenv_s).
          */
-        _wdupenv_s: signed(
-            'errno_t _wdupenv_s(wchar_t **buffer, size_t *length, '
-                + 'const wchar_t *name)',
-            dupenv(2)),
+        _wdupenv_s: dupenv(
+            'errno_t _wdupenv_s(wchar_t **buffer, size_t *length, const wchar_t *name)',
+            2),
 
-        __p__environ: { sig: 'char *** __p__environ(void)', ...accessor('_environ') },
-        __p__wenviron: { sig: 'wchar_t *** __p__wenviron(void)', ...accessor('_wenviron') },
-        __p___initenv: { sig: 'char *** __p___initenv(void)', ...accessor('__initenv') },
-        __p___winitenv: { sig: 'wchar_t *** __p___winitenv(void)', ...accessor('__winitenv') },
+        __p__environ: accessor('char ***__p__environ(void)', '_environ'),
+        __p__wenviron: accessor('wchar_t ***__p__wenviron(void)', '_wenviron'),
+        __p___initenv: accessor('char ***__p___initenv(void)', '__initenv'),
+        __p___winitenv: accessor('wchar_t ***__p___winitenv(void)', '__winitenv'),
 
         _get_environ: {
             sig: 'void _get_environ(char ***environ)',

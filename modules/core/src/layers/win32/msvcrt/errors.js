@@ -14,7 +14,6 @@
 
 import { EINVAL } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * @typedef {Object} ErrorHost
@@ -64,15 +63,14 @@ export function createErrorFunctions(host){
     let messageBuffer = 0;
 
     /**
-     * errno_t _get_errno(int *value) and _get_doserrno: no pointer is EINVAL,
-     * errno left as it was for the caller to read.
+     * _get_errno and _get_doserrno: no pointer is EINVAL, errno left as it was for
+     * the caller to read.
      *
-     * @param {() => number} read
+     * @param {string} sig @param {() => number} read
      */
-    const getter = read=>({
+    const getter = (sig, read)=>({
+        sig,
         convention: /** @type {'cdecl'} */ ('cdecl'),
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
             if (wholeAddress(pointer) === 0)
@@ -85,13 +83,13 @@ export function createErrorFunctions(host){
     });
 
     /**
-     * errno_t _set_errno(int value) and _set_doserrno.
+     * _set_errno and _set_doserrno.
      *
-     * @param {(code: number) => void} write
+     * @param {string} sig @param {(code: number) => void} write
      */
-    const setter = write=>({
+    const setter = (sig, write)=>({
+        sig,
         convention: /** @type {'cdecl'} */ ('cdecl'),
-        argBytes: 4,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [value])=>{
             write(value | 0);
@@ -100,10 +98,10 @@ export function createErrorFunctions(host){
     });
 
     return {
-        _get_errno: signed('errno_t _get_errno(int *value)', getter(host.errno)),
-        _set_errno: signed('errno_t _set_errno(int value)', setter(host.setErrno)),
-        _get_doserrno: getter(host.doserrno),
-        _set_doserrno: setter(host.setDoserrno),
+        _get_errno: getter('errno_t _get_errno(int *value)', host.errno),
+        _set_errno: setter('errno_t _set_errno(int value)', host.setErrno),
+        _get_doserrno: getter('errno_t _get_doserrno(unsigned long *pValue)', host.doserrno),
+        _set_doserrno: setter('errno_t _set_doserrno(unsigned long error_value)', host.setDoserrno),
 
         strerror: {
             sig: 'char *strerror(int errnum)',

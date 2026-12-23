@@ -24,6 +24,7 @@
  * claims, until it does.
  */
 
+import { ORIGINAL_EXPORT } from './invalid-parameter.js';
 import { argBytesOf, partsOf } from '../../../system/signature.js';
 
 /** @param {string} text */
@@ -247,6 +248,12 @@ export const UCRTBASE_SECOND_NAMES = names(`
     scalbnl tgammal truncl
 `);
 
+/** crtdll.dll's, over msvcrt's table as it is before its own. */
+export const CRTDLL_SECOND_NAMES = names(`
+    _mbscmp_l _mbsnextc_l _memicmp_l _stricmp_l _strnicmp_l _tolower_l _toupper_l _towlower_l
+    _towupper_l _wcsicmp_l _wcsnicmp_l
+`);
+
 /** msvcrt.dll's second names. */
 export const MSVCRT_SECOND_NAMES = names(`
     _atodbl_l _atof_l _atoflt_l _atoi64_l _atoi_l _atol_l _atoldbl_l _isalnum_l _isalpha_l
@@ -312,17 +319,18 @@ function sourceOf(name, table){
  * An entry with the locale a `_l` name takes after its arguments: the same signature with
  * `_locale_t locale` one more, and the bytes a variadic's own count names one more dword.
  *
- * @param {Record<string, any>} entry
+ * @param {Record<string, any>} entry @param {string} name  The `_l` name.
  */
-function withLocale(entry){
-    const spec = { ...entry };
+function withLocale(entry, name){
+    // Of the function itself: a runtime under this one hears its own refusals, not these.
+    const spec = { .../** @type {any} */ (entry)[ORIGINAL_EXPORT] ?? entry };
     if (entry.argBytes !== undefined)
     {
         spec.argBytes = entry.argBytes + 4;
     }
     if (entry.sig !== undefined)
     {
-        const { result, name, params } = partsOf(entry.sig);
+        const { result, params } = partsOf(entry.sig);
         // A variadic's locale is not the last of its arguments: the entry says its own.
         if (params.trim().endsWith('...'))
         {
@@ -359,7 +367,7 @@ export function addSecondNames(table, secondNames){
                 return true;
             }
             const entry = table[found.source];
-            table[name] = found.extra === 0 ? entry : withLocale(entry);
+            table[name] = found.extra === 0 ? entry : withLocale(entry, name);
             added = true;
             return false;
         });

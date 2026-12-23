@@ -9,7 +9,8 @@
  * Counts what is left of the calls declared by a count of bytes, and of the patches that stand
  * in for a declared type, and lets each number only fall:
  *
- *   - `unsigned`: exports a program calls whose spec has no `sig`, by library. The bridge knows
+ *   - `unsigned`: exports a program calls whose spec has no `sig`, nor a C++ name that states one,
+ *     by library. The bridge knows
  *     nothing of their arguments but the bytes, so a 64-bit caller's pointer past 4 GiB arrives
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
@@ -27,7 +28,7 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 import { handlersOf, sourceOf } from './handler-parameters.mjs';
-import { parametersOf, partsOf, resultKindOf } from '../../modules/core/src/system/signature.js';
+import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
 const LAYERS = join(REPO_ROOT, 'modules/core/src/layers');
@@ -61,13 +62,14 @@ export function exportsOf(libraries){
             {
                 continue;
             }
-            if (spec.sig === undefined)
+            const sig = signatureIn(spec, { name, thiscall: spec.convention === 'thiscall' });
+            if (sig === undefined)
             {
                 (found.unsigned[library] ??= []).push(name);
             }
-            else if (untypedOf(spec.sig).length > 0)
+            else if (untypedOf(sig).length > 0)
             {
-                (found.untyped[library] ??= []).push(`${name} (${untypedOf(spec.sig).join('; ')})`);
+                (found.untyped[library] ??= []).push(`${name} (${untypedOf(sig).join('; ')})`);
             }
         }
     }

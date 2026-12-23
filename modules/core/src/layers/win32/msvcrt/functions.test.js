@@ -15,7 +15,7 @@ import { guestThrough, guestWindow } from './guest-window.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import { COMPILED } from './inguest.x86.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, declarationOf } from '../../../system/signature.js';
 
 /**
  * A stand-in for guest memory, with the same contract as the real one.
@@ -1178,6 +1178,29 @@ test('every function the runtime exports is cdecl, a C++ member\'s thiscall asid
         && !(entry.convention === undefined && 'code' in entry && !('handler' in entry))
         && entry.convention !== 'cdecl').map(([name])=>name);
     assert.deepEqual(wrong, []);
+});
+
+test('code in the guest declares the call its signature does', ()=>{
+    const fns = /** @type {Record<string, any>} */ (createMsvcrtFunctions({
+        ...fakeMemory(), guest: guestWindow(new Uint8Array(0x1000), { pointerSize: 8 }),
+        write: ()=>{}, callGuest: async()=>0, setRegisters: ()=>{},
+        fpu: /** @type {any} */ ({ setResult: ()=>{} }),
+    }));
+    // A variadic's own count aside, what the compiled function's types say of its arguments.
+    const coded = Object.entries(fns).filter(([, entry])=>entry.code && entry.sig
+        && !entry.sig.includes('...'));
+    assert.ok(coded.length > 150, `${coded.length} functions`);
+    for (const [name, entry] of coded)
+    {
+        const declared = /** @type {Record<string, any>} */ (declarationOf(entry.sig));
+        for (const field of ['argBytes', 'floats', 'quadwords', 'addresses'])
+        {
+            if (entry[field] !== undefined)
+            {
+                assert.deepEqual(entry[field], declared[field], `${name}'s ${field}`);
+            }
+        }
+    }
 });
 
 test('at 64 bits past 4 GiB: a printer\'s buffer whose low dword is zero is a buffer, and its'

@@ -68,7 +68,11 @@ const DWORD_KINDS = Object.freeze({ u32: ArgumentKind.U32, handle: ArgumentKind.
  *     dwords?: Record<number, keyof typeof DWORD_KINDS> | null }} Declared
  */
 
-/** The kinds whose dwords on a 32-bit stack are the value already: signed, or bits of a wider one. */
+/**
+ * The kinds whose dwords on a 32-bit stack are the value already: signed, or bits of a wider one.
+ *
+ * @type {ReadonlySet<number>}
+ */
 const AS_THEY_STAND = new Set([ArgumentKind.WORD, ArgumentKind.QUAD, ArgumentKind.F32,
     ArgumentKind.F64, ArgumentKind.STRUCT, ArgumentKind.IPTR]);
 

@@ -28,7 +28,7 @@ import {
     bindLong, callocLongCode, freeLongCode, mallocLongCode, msizeLongCode, reallocLongCode,
 } from '../kernel32/guest-heap-long.js';
 import { wholeAddress } from '../common/pointers.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
+import { argBytesOf } from '../../../system/signature.js';
 
 
 /** The key the heap's later functions are carried under in msvcrt's table. */
@@ -266,7 +266,8 @@ export function createHeapFunctions(host){
          */
         const place = (label, entry, code)=>{
             const trap = builder.register(label, {
-                convention: 'cdecl', argBytes: argBytesOf(entry), handler: entry.handler,
+                convention: 'cdecl', ...entry.sig ? { sig: entry.sig } : {},
+                argBytes: argBytesOf(entry), handler: entry.handler,
                 returns: entry.returns, ...entry.sizes ? { sizes: entry.sizes } : {},
             });
             if (placement === null || !guestHeap.isHeap(heap))
@@ -336,10 +337,8 @@ export function createHeapFunctions(host){
         : {});
 
     const allocator = {
-        returns: 'pointer',
+        sig: 'void *malloc(size_t size)',
         convention: 'cdecl',
-        argBytes: 4,
-        sizes: [0],
         handler: mallocHandler,
         ...routine('malloc'),
     };
@@ -359,16 +358,16 @@ export function createHeapFunctions(host){
     };
 
     const deallocator = {
-        sig: 'void operator delete(void *pointer)',
+        sig: 'void free(void *block)',
         convention: 'cdecl',
         handler: freeHandler,
         ...routine('free'),
     };
 
-    /** _PNH _set_new_handler(_PNH handler): the previous handler back. */
+    /** The previous handler back. */
     const setNewHandler = {
+        sig: '_PNH _set_new_handler(_PNH handler)',
         convention: 'cdecl',
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([handler])=>{
             const previous = newHandler;
@@ -378,7 +377,7 @@ export function createHeapFunctions(host){
     };
 
     const table = {
-        malloc: signed('void * malloc(size_t size)', allocator),
+        malloc: allocator,
 
         free: deallocator,
 
@@ -482,13 +481,13 @@ export function createHeapFunctions(host){
          * test_aligned, and the documentation).
          */
         _aligned_malloc: {
-            sig: 'void * _aligned_malloc(size_t size, size_t alignment)',
+            sig: 'void *_aligned_malloc(size_t size, size_t alignment)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([size, alignment])=>alignedAllocate(size >>> 0, alignment >>> 0, 0),
         },
         _aligned_offset_malloc: {
-            sig: 'void * _aligned_offset_malloc(size_t size, size_t alignment, size_t offset)',
+            sig: 'void *_aligned_offset_malloc(size_t size, size_t alignment, size_t offset)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([size, alignment, offset])=>
@@ -503,14 +502,14 @@ export function createHeapFunctions(host){
          * may differ from the ones it was made with.
          */
         _aligned_realloc: {
-            sig: 'void * _aligned_realloc(void *block, size_t size, size_t alignment)',
+            sig: 'void *_aligned_realloc(void *block, size_t size, size_t alignment)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([block, size, alignment])=>
                 alignedResize(wholeAddress(block), size >>> 0, alignment >>> 0, 0),
         },
         _aligned_offset_realloc: {
-            sig: 'void * _aligned_offset_realloc(void *block, size_t size, size_t alignment, '
+            sig: 'void *_aligned_offset_realloc(void *block, size_t size, size_t alignment, '
                 + 'size_t offset)',
             convention: 'cdecl',
             /** @param {number[]} args */
@@ -526,7 +525,7 @@ export function createHeapFunctions(host){
              * before zeroed.
              */
             _aligned_recalloc: {
-                sig: 'void * _aligned_recalloc(void *block, size_t count, size_t size, '
+                sig: 'void *_aligned_recalloc(void *block, size_t count, size_t size, '
                     + 'size_t alignment)',
                 convention: 'cdecl',
                 /** @param {number[]} args */
@@ -535,7 +534,7 @@ export function createHeapFunctions(host){
                         0),
             },
             _aligned_offset_recalloc: {
-                sig: 'void * _aligned_offset_recalloc(void *block, size_t count, size_t size, '
+                sig: 'void *_aligned_offset_recalloc(void *block, size_t count, size_t size, '
                     + 'size_t alignment, size_t offset)',
                 convention: 'cdecl',
                 /** @param {number[]} args */
@@ -622,7 +621,8 @@ export function createHeapFunctions(host){
                 return 1;
             },
         },
-        _get_sbh_threshold: { convention: 'cdecl', argBytes: 0, handler: ()=>sbhThreshold },
+        _get_sbh_threshold: { sig: 'size_t _get_sbh_threshold(void)', convention: 'cdecl',
+            handler: ()=>sbhThreshold },
 
         ...host.heapHandle ? {
             /** The runtime's own heap, not the process's. */
@@ -652,9 +652,7 @@ export function createHeapFunctions(host){
          * _PNH _set_new_handler(_PNH handler), by its C++ name, and
          * _PNH _query_new_handler(void). Zero is no handler.
          */
-        '?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z': signed(
-            '_PNH _set_new_handler(_PNH handler)',
-            setNewHandler),
+        '?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z': setNewHandler,
         '?_query_new_handler@@YAP6AHI@ZXZ': {
             convention: 'cdecl',
             argBytes: 0,

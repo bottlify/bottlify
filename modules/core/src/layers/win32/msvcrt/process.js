@@ -21,7 +21,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
-import { VARIADIC_SLOTS } from './scan.js';
+import { cdecl, variadic, VARIADIC_SLOTS } from './cdecl.js';
 import { EBADF, EINVAL, ENOENT } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -97,8 +97,7 @@ export function createProcessFunctions(host){
 
     const refuse = createRefusals({ setLastError: host.errno, divergence: host.divergence });
 
-    const noInterpreter = refuse('system', {
-        argBytes: 4,
+    const noInterpreter = refuse('int system(const char *command)', {
         answer: 0xffffffff,
         lastError: ENOENT,
         why: 'there is no command interpreter to run a command with',
@@ -108,21 +107,15 @@ export function createProcessFunctions(host){
      * `_popen`'s refusal, cdecl as the runtime's calls are: the caller takes
      * its arguments off the stack.
      *
-     * @param {string} name
+     * @param {string} sig
      */
-    const noPipeTo = name=>({
-        convention: /** @type {'cdecl'} */ ('cdecl'),
-        argBytes: 8,
-        handler: refuse(name, {
-            argBytes: 8,
-            answer: 0,
-            lastError: ENOENT,
-            why: 'there is no command interpreter to run a command with',
-        }).handler,
-    });
+    const noPipeTo = sig=>cdecl(sig, refuse(sig, {
+        lastError: ENOENT,
+        why: 'there is no command interpreter to run a command with',
+    }).handler);
 
-    const noWait = refuse('_spawnl', {
-        argBytes: 8 + VARIADIC_SLOTS * 4,
+    const noWait = refuse('intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, '
+        + '...)', {
         answer: 0xffffffff,
         lastError: ENOENT,
         why: '_P_WAIT: a child\'s exit code is not waited for inside the call',
@@ -223,15 +216,13 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * void (*signal(int sig, void (*func)(int)))(int)
-         *
          * The handler the signal had, and the one given kept for it. A
          * signal the runtime does not know, or one of the actions it keeps
          * for itself, is SIG_ERR and EINVAL.
          */
         signal: {
+            sig: '_crt_signal_t signal(int sig, void (*func)(int))',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([signal, action])=>{
                 const number = signal | 0;
@@ -239,7 +230,8 @@ export function createProcessFunctions(host){
                 if (!SIGNALS.has(number) || given === SIG_SGE || given === SIG_ACK)
                 {
                     host.errno(EINVAL);
-                    return SIG_ERR;
+                    // A pointer of -1, whole at the process's width.
+                    return host.guest?.pointerSize === 8 ? BigInt.asUintN(64, -1n) : SIG_ERR;
                 }
                 const previous = handlers.get(number) ?? 0;
                 handlers.set(number, given);
@@ -318,16 +310,11 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * FILE *_popen(const char *command, const char *mode), and _wpopen
-         *
          * Null with ENOENT, as `system` answers: the command interpreter
          * that would run the command and be piped to is not there.
          */
-        _popen: {
-            sig: 'FILE * _popen(const char *command, const char *mode)',
-            ...noPipeTo('_popen'),
-        },
-        _wpopen: noPipeTo('_wpopen'),
+        _popen: noPipeTo('FILE *_popen(const char *command, const char *mode)'),
+        _wpopen: noPipeTo('FILE *_wpopen(const wchar_t *command, const wchar_t *mode)'),
 
         /**
          * -1 with EBADF for a stream `_popen` did not open, which, with no
@@ -346,20 +333,16 @@ export function createProcessFunctions(host){
          * A mode that is none, or no image named, is -1 and EINVAL, as the
          * runtime checks them; an image that is not there is -1 and ENOENT.
          */
-        _spawnl: {
-            sig: 'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ..., NULL)',
-            convention: 'cdecl',
-            argBytes: 8 + VARIADIC_SLOTS * 4,
-            /** @param {number[]} args */
-            handler: ([mode, name, ...rest])=>{
+        _spawnl: variadic(
+            'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ...)',
+            ([mode, name, ...rest])=>{
                 if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
                 return spawn(mode >>> 0, name, untilNull(index=>rest[index] ?? 0, rest.length));
-            },
-        },
+            }, VARIADIC_SLOTS - 1),
 
         /** _spawnl's answers, the arguments in an array rather than on the stack. */
         _spawnv: {
@@ -381,8 +364,7 @@ export function createProcessFunctions(host){
         },
     };
     /**
-     * intptr_t _execv(const char *cmdname, const char *const *argv): the
-     * image run in the caller's place, as _spawnv's _P_OVERLAY.
+     * The image run in the caller's place, as _spawnv's _P_OVERLAY.
      */
     const execv = {
         sig: 'intptr_t _execv(const char *cmdname, const char *const *argv)',

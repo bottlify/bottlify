@@ -1186,7 +1186,7 @@ export function createIostreamFunctions(host){
      *
      * @param {string} name
      */
-    const vbaseDestructor = name=>thiscall(4, function* (object){
+    const vbaseDestructor = name=>thiscall(function* (object){
         yield* streamFinish();
         yield* iosFinish(object + CLASSES[name].ios);
         return 0;
@@ -1239,24 +1239,20 @@ export function createIostreamFunctions(host){
 
     // --- exports ---
 
-    /**
-     * @param {number} argBytes  Counting `this`.
-     * @param {(...args: number[]) => Generator<any, any, any>} body
-     */
-    function thiscall(argBytes, body){
+    // Each export's decorated name is its declaration (`signatureOfName`).
+    /** @param {(...args: number[]) => Generator<any, any, any>} body */
+    function thiscall(body){
         return {
             convention: /** @type {'thiscall'} */ ('thiscall'),
-            argBytes,
             /** @param {number[]} args */
             handler: args=>run(body(...args.map((value, index)=>
                 (index === 0 ? value >>> 0 : value | 0)))),
         };
     }
 
-    /** @param {number} argBytes @param {(...args: number[]) => Generator<any, any, any>} body */
-    const cdecl = (argBytes, body)=>({
+    /** @param {(...args: number[]) => Generator<any, any, any>} body */
+    const cdecl = body=>({
         convention: /** @type {'cdecl'} */ ('cdecl'),
-        argBytes,
         /** @param {number[]} args */
         handler: args=>run(body(...args.map(value=>value | 0))),
     });
@@ -1417,28 +1413,21 @@ export function createIostreamFunctions(host){
     const table = {};
     // Each slot's code is also an export of its own, which is what a derived
     // class's vtable points at, and what a derived method calls for its base.
-    /** The bytes each virtual method's caller pushes, by what the method is. */
-    const STACK_BYTES = {
-        _E: 4, sync: 0, setbuf: 8, seekoff: 12, seekpos: 8, xsputn: 8, xsgetn: 8,
-        overflow: 4, underflow: 0, pbackfail: 4, doallocate: 0, what: 0,
-    };
     for (const [name, body] of Object.entries(bodies))
     {
-        const method = /** @type {keyof typeof STACK_BYTES} */ (name.startsWith('??_E')
-            ? '_E' : name.slice(1, name.indexOf('@')));
-        table[name] = thiscall(4 + STACK_BYTES[method], body);
+        table[name] = thiscall(body);
     }
 
     Object.assign(table, {
         // --- exception ---
-        '??0exception@@QAE@XZ': thiscall(4, function* (self){
+        '??0exception@@QAE@XZ': thiscall(function* (self){
             yield 0;
             put(self + EXCEPTION.VTABLE, tableOf('exception'));
             put(self + EXCEPTION.NAME, 0);
             put(self + EXCEPTION.DO_FREE, 0);
             return self;
         }),
-        '??0exception@@QAE@ABV0@@Z': thiscall(8, function* (self, other){
+        '??0exception@@QAE@ABV0@@Z': thiscall(function* (self, other){
             yield 0;
             put(self + EXCEPTION.VTABLE, tableOf('exception'));
             const name = u32(other + EXCEPTION.NAME);
@@ -1454,26 +1443,26 @@ export function createIostreamFunctions(host){
             put(self + EXCEPTION.DO_FREE, owned ? 1 : 0);
             return self;
         }),
-        '??1exception@@UAE@XZ': thiscall(4, function* (self){
+        '??1exception@@UAE@XZ': thiscall(function* (self){
             yield* exceptionFinish(self);
             return 0;
         }),
 
         // --- the runtime's lock, and ios's ---
-        _mtlock: cdecl(4, function* (cs){
+        _mtlock: { ...cdecl(function* (cs){
             return yield* wait(host.locks.enter(cs >>> 0, thread));
-        }),
-        _mtunlock: cdecl(4, function* (cs){
+        }), argBytes: 4 },
+        _mtunlock: { ...cdecl(function* (cs){
             return yield* wait(host.locks.leave(cs >>> 0, thread));
-        }),
-        '?lock@ios@@QAAXXZ': cdecl(4, function* (ios){
+        }), argBytes: 4 },
+        '?lock@ios@@QAAXXZ': cdecl(function* (ios){
             if (i32(ios + IOS.DO_LOCK) < 0)
             {
                 yield* wait(host.locks.enter((ios + IOS.LOCK) >>> 0, thread));
             }
             return 0;
         }),
-        '?unlock@ios@@QAAXXZ': cdecl(4, function* (ios){
+        '?unlock@ios@@QAAXXZ': cdecl(function* (ios){
             if (i32(ios + IOS.DO_LOCK) < 0)
             {
                 yield* wait(host.locks.leave((ios + IOS.LOCK) >>> 0, thread));
@@ -1482,11 +1471,11 @@ export function createIostreamFunctions(host){
         }),
 
         // --- ios ---
-        '??1ios@@UAE@XZ': thiscall(4, function* (ios){
+        '??1ios@@UAE@XZ': thiscall(function* (ios){
             yield* iosFinish(ios);
             return 0;
         }),
-        '?clear@ios@@QAEXH@Z': thiscall(8, function* (ios, state){
+        '?clear@ios@@QAEXH@Z': thiscall(function* (ios, state){
             yield 0;
             put(ios + IOS.STATE, state);
             return 0;
@@ -1500,14 +1489,14 @@ export function createIostreamFunctions(host){
         },
 
         // --- strstreambuf ---
-        '??0strstreambuf@@QAE@H@Z': thiscall(8, function* (self, increase){
+        '??0strstreambuf@@QAE@H@Z': thiscall(function* (self, increase){
             return yield* strstreambufDynamic(self, increase);
         }),
-        '??1strstreambuf@@UAE@XZ': thiscall(4, function* (self){
+        '??1strstreambuf@@UAE@XZ': thiscall(function* (self){
             yield* strstreambufFinish(self);
             return 0;
         }),
-        '?str@strstreambuf@@QAEPADXZ': thiscall(4, function* (self){
+        '?str@strstreambuf@@QAEPADXZ': thiscall(function* (self){
             yield 0;
             if (!u32(self + SSB.CONSTANT))
             {
@@ -1515,7 +1504,7 @@ export function createIostreamFunctions(host){
             }
             return u32(self + SB.BASE);
         }),
-        '?freeze@strstreambuf@@QAEXH@Z': thiscall(8, function* (self, frozen){
+        '?freeze@strstreambuf@@QAEXH@Z': thiscall(function* (self, frozen){
             yield 0;
             if (!u32(self + SSB.CONSTANT))
             {
@@ -1526,43 +1515,44 @@ export function createIostreamFunctions(host){
 
         // --- the streams' constructors: `this` at the object, the last word
         // saying whether it is the most derived and builds the ios ---
-        '??0iostream@@QAE@PAVstreambuf@@@Z': thiscall(12, function* (self, sb, virtInit){
+        '??0iostream@@QAE@PAVstreambuf@@@Z': { ...thiscall(function* (self, sb, virtInit){
             const ios = yield* iostreamInit(self, virtInit);
             yield* iosAttach(ios, sb >>> 0);
             return self;
-        }),
-        '??0istrstream@@QAE@PADH@Z': thiscall(16, function* (self, buffer, length, virtInit){
+        }), argBytes: 12 },
+        '??0istrstream@@QAE@PADH@Z': { ...thiscall(function* (self, buffer, length, virtInit){
             const ios = yield* istreamInit(self, virtInit);
             yield* adopt(ios, yield* newStrstreambuf(buffer >>> 0, length, 0), 'istrstream');
             return self;
-        }),
-        '??0ostrstream@@QAE@XZ': thiscall(8, function* (self, virtInit){
+        }), argBytes: 16 },
+        '??0ostrstream@@QAE@XZ': { ...thiscall(function* (self, virtInit){
             const ios = yield* ostreamInit(self, virtInit);
             yield* adopt(ios, yield* newStrstreambuf(0, 0, 0), 'ostrstream');
             return self;
-        }),
-        '??0ostrstream@@QAE@PADHH@Z': thiscall(20, function* (self, buffer, length, mode, virtInit){
-            const ios = yield* ostreamInit(self, virtInit);
-            yield* adopt(ios, yield* newStrstreambuf(buffer >>> 0, length,
-                putStart(buffer >>> 0, mode)), 'ostrstream');
-            return self;
-        }),
-        '??0strstream@@QAE@PADHH@Z': thiscall(20, function* (self, buffer, length, mode, virtInit){
+        }), argBytes: 8 },
+        '??0ostrstream@@QAE@PADHH@Z': { ...thiscall(
+            function* (self, buffer, length, mode, virtInit){
+                const ios = yield* ostreamInit(self, virtInit);
+                yield* adopt(ios, yield* newStrstreambuf(buffer >>> 0, length,
+                    putStart(buffer >>> 0, mode)), 'ostrstream');
+                return self;
+            }), argBytes: 20 },
+        '??0strstream@@QAE@PADHH@Z': { ...thiscall(function* (self, buffer, length, mode, virtInit){
             const ios = yield* iostreamInit(self, virtInit);
             yield* adopt(ios, yield* newStrstreambuf(buffer >>> 0, length,
                 putStart(buffer >>> 0, mode)), 'strstream');
             return self;
-        }),
-        '??0ifstream@@QAE@PBDHH@Z': thiscall(20, function* (self, name, mode, prot, virtInit){
+        }), argBytes: 20 },
+        '??0ifstream@@QAE@PBDHH@Z': { ...thiscall(function* (self, name, mode, prot, virtInit){
             return yield* fileStream('ifstream', self, virtInit, name >>> 0, mode, prot, MODE.IN);
-        }),
-        '??0ofstream@@QAE@PBDHH@Z': thiscall(20, function* (self, name, mode, prot, virtInit){
+        }), argBytes: 20 },
+        '??0ofstream@@QAE@PBDHH@Z': { ...thiscall(function* (self, name, mode, prot, virtInit){
             return yield* fileStream('ofstream', self, virtInit, name >>> 0, mode, prot, MODE.OUT);
-        }),
-        '??0fstream@@QAE@PBDHH@Z': thiscall(20, function* (self, name, mode, prot, virtInit){
+        }), argBytes: 20 },
+        '??0fstream@@QAE@PBDHH@Z': { ...thiscall(function* (self, name, mode, prot, virtInit){
             return yield* fileStream('fstream', self, virtInit, name >>> 0, mode, prot, 0);
-        }),
-        '?close@ifstream@@QAEXXZ': thiscall(4, function* (self){
+        }), argBytes: 20 },
+        '?close@ifstream@@QAEXXZ': thiscall(function* (self){
             const ios = iosOf(self);
             if (yield* filebufClose(u32(ios + IOS.SB)))
             {
@@ -1576,7 +1566,7 @@ export function createIostreamFunctions(host){
         }),
 
         // --- istream ---
-        '?get@istream@@QAEHXZ': thiscall(4, function* (self){
+        '?get@istream@@QAEHXZ': thiscall(function* (self){
             if (!(yield* ipfx(self)))
             {
                 return EOF;
@@ -1593,7 +1583,7 @@ export function createIostreamFunctions(host){
             }
             return c;
         }),
-        '?read@istream@@QAEAAV1@PADH@Z': thiscall(12, function* (self, buffer, count){
+        '?read@istream@@QAEAAV1@PADH@Z': thiscall(function* (self, buffer, count){
             if (yield* ipfx(self))
             {
                 const ios = iosOf(self);
@@ -1607,7 +1597,7 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '?seekg@istream@@QAEAAV1@J@Z': thiscall(8, function* (self, position){
+        '?seekg@istream@@QAEAAV1@J@Z': thiscall(function* (self, position){
             const ios = iosOf(self);
             if ((yield* virtualCall(u32(ios + IOS.SB), SLOT.SEEKPOS, [position, MODE.IN])) === EOF)
             {
@@ -1615,7 +1605,7 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '?seekg@istream@@QAEAAV1@JW4seek_dir@ios@@@Z': thiscall(12, function* (self, offset, dir){
+        '?seekg@istream@@QAEAAV1@JW4seek_dir@ios@@@Z': thiscall(function* (self, offset, dir){
             const ios = iosOf(self);
             const at = yield* virtualCall(u32(ios + IOS.SB), SLOT.SEEKOFF, [offset, dir, MODE.IN]);
             if (at === EOF)
@@ -1624,7 +1614,7 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '?tellg@istream@@QAEJXZ': thiscall(4, function* (self){
+        '?tellg@istream@@QAEJXZ': thiscall(function* (self){
             const ios = iosOf(self);
             const at = yield* virtualCall(u32(ios + IOS.SB), SLOT.SEEKOFF, [0, SEEK.CUR, MODE.IN]);
             if (at === EOF)
@@ -1635,7 +1625,7 @@ export function createIostreamFunctions(host){
         }),
 
         // --- ostream ---
-        '??6ostream@@QAEAAV0@E@Z': thiscall(8, function* (self, c){
+        '??6ostream@@QAEAAV0@E@Z': thiscall(function* (self, c){
             if (yield* opfx(self))
             {
                 yield* writePadded(self, '', String.fromCharCode(c & 0xff));
@@ -1643,22 +1633,22 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '??6ostream@@QAEAAV0@H@Z': thiscall(8, function* (self, value){
+        '??6ostream@@QAEAAV0@H@Z': thiscall(function* (self, value){
             return yield* printInteger(self, value, false);
         }),
-        '??6ostream@@QAEAAV0@J@Z': thiscall(8, function* (self, value){
+        '??6ostream@@QAEAAV0@J@Z': thiscall(function* (self, value){
             return yield* printInteger(self, value, false);
         }),
-        '??6ostream@@QAEAAV0@I@Z': thiscall(8, function* (self, value){
+        '??6ostream@@QAEAAV0@I@Z': thiscall(function* (self, value){
             return yield* printInteger(self, value, true);
         }),
-        '??6ostream@@QAEAAV0@K@Z': thiscall(8, function* (self, value){
+        '??6ostream@@QAEAAV0@K@Z': thiscall(function* (self, value){
             return yield* printInteger(self, value, true);
         }),
-        '??6ostream@@QAEAAV0@N@Z': thiscall(12, function* (self, low, high){
+        '??6ostream@@QAEAAV0@N@Z': thiscall(function* (self, low, high){
             return yield* printDouble(self, low, high);
         }),
-        '??6ostream@@QAEAAV0@PBD@Z': thiscall(8, function* (self, text){
+        '??6ostream@@QAEAAV0@PBD@Z': thiscall(function* (self, text){
             if (yield* opfx(self))
             {
                 yield* writePadded(self, '', text ? guest.cstr(text,
@@ -1667,7 +1657,7 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '??6ostream@@QAEAAV0@PBX@Z': thiscall(8, function* (self, pointer){
+        '??6ostream@@QAEAAV0@PBX@Z': thiscall(function* (self, pointer){
             if (yield* opfx(self))
             {
                 const upper = (u32(iosOf(self) + IOS.FLAGS) & FLAGS.UPPERCASE) !== 0;
@@ -1677,10 +1667,10 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '?put@ostream@@QAEAAV1@E@Z': thiscall(8, function* (self, c){
+        '?put@ostream@@QAEAAV1@E@Z': thiscall(function* (self, c){
             return yield* ostreamPut(self, c);
         }),
-        '?write@ostream@@QAEAAV1@PBDH@Z': thiscall(12, function* (self, data, count){
+        '?write@ostream@@QAEAAV1@PBDH@Z': thiscall(function* (self, data, count){
             if (yield* opfx(self))
             {
                 const ios = iosOf(self);
@@ -1695,7 +1685,7 @@ export function createIostreamFunctions(host){
             }
             return self;
         }),
-        '?ends@@YAAAVostream@@AAV1@@Z': cdecl(4, function* (stream){
+        '?ends@@YAAAVostream@@AAV1@@Z': cdecl(function* (stream){
             return yield* ostreamPut(stream >>> 0, 0);
         }),
     });
@@ -1704,7 +1694,7 @@ export function createIostreamFunctions(host){
     // for the vbase one that also ends the ios ---
     for (const name of Object.keys(CLASSES).filter(each=>each !== 'ios'))
     {
-        table[`??1${name}@@UAE@XZ`] = thiscall(4, function* (){
+        table[`??1${name}@@UAE@XZ`] = thiscall(function* (){
             yield* streamFinish();
             return 0;
         });

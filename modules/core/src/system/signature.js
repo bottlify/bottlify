@@ -15,6 +15,8 @@
  * Plain text in, plain data out: nothing here reads a file.
  */
 
+import { signatureOfName } from './undname.js';
+
 /** Integer types of eight bytes, and the eight-byte structures passed whole in one slot. */
 const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
     'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
@@ -31,7 +33,7 @@ const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclam
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
     ['D3DXVECTOR4', 4], ['D3DXCOLOR', 4], ['D3DCOLORVALUE', 4], ['D2D1_COLOR_F', 4],
-    ['PROPVARIANT', 4], ['MSG', 7], ['Quality', 6]]);
+    ['PROPVARIANT', 4], ['_complex', 4], ['MSG', 7], ['Quality', 6]]);
 
 /**
  * @typedef {Object} Layout
@@ -220,48 +222,50 @@ function parameterLayout(params){
 /** The enumerations passed by value, a C int each: a name with a P or an H first is none. */
 const ENUMS = [
     'ACL_INFORMATION_CLASS', 'APTTYPE', 'ASSOCKEY', 'ASSOCSTR', 'ATOM_INFORMATION_CLASS',
-    'AsyncContentLoadedState', 'CALLCONV', 'COMPUTER_NAME_FORMAT', 'CRED_MARSHAL_TYPE',
-    'ColorAdjustType', 'ColorChannelFlags', 'ColorMatrixFlags', 'CombineMode',
-    'CompositingMode', 'CompositingQuality', 'D3DFORMAT', 'D3DPOOL',
+    'AVRT_PRIORITY', 'AsyncContentLoadedState', 'CALLCONV', 'COMPUTER_NAME_FORMAT',
+    'CRED_MARSHAL_TYPE', 'ColorAdjustType', 'ColorChannelFlags', 'ColorMatrixFlags',
+    'CombineMode', 'CompositingMode', 'CompositingQuality', 'D3DFORMAT', 'D3DPOOL',
     'D3DX10_IMAGE_FILE_FORMAT', 'D3DX11_IMAGE_FILE_FORMAT', 'D3DXCLEANTYPE',
     'D3DXIMAGE_FILEFORMAT', 'DEBUGOBJECTINFOCLASS', 'DEP_SYSTEM_POLICY_TYPE', 'DI_FUNCTION',
     'DPI_AWARENESS', 'DWRITE_FACTORY_TYPE', 'DitherType', 'EAllocationType',
     'EFaultRepRetVal', 'EVENT_INFORMATION_CLASS', 'EVENT_INFO_CLASS', 'EVENT_TYPE',
     'EXCEPTION_DISPOSITION', 'EXTENDED_NAME_FORMAT', 'EmfPlusRecordType', 'EmfType',
     'FILE_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS', 'FINDEX_INFO_LEVELS',
-    'FINDEX_SEARCH_OPS', 'FS_INFORMATION_CLASS', 'FlushIntention', 'GpCoordinateSpace',
-    'GpDashCap', 'GpDashStyle', 'GpFillMode', 'GpHatchStyle', 'GpLineCap', 'GpLineJoin',
-    'GpMatrixOrder', 'GpPenAlignment', 'GpTestControlEnum', 'GpUnit', 'GpWrapMode',
-    'HEAP_INFORMATION_CLASS', 'HTTP_SERVICE_CONFIG_ID', 'HistogramFormat', 'INSTALLMESSAGE',
-    'INSTALLSTATE', 'INSTALLTYPE', 'INSTALLUILEVEL', 'INTERNETFEATURELIST',
-    'IO_COMPLETION_INFORMATION_CLASS', 'InterpolationMode', 'JOBOBJECTINFOCLASS',
-    'KEY_INFORMATION_CLASS', 'KEY_VALUE_INFORMATION_CLASS', 'LOGICAL_PROCESSOR_RELATIONSHIP',
-    'LinearGradientMode', 'LogSeverity', 'MC_COLOR_TEMPERATURE', 'MC_DRIVE_TYPE',
-    'MC_GAIN_TYPE', 'MC_POSITION_TYPE', 'MC_SIZE_TYPE', 'MEMORY_INFORMATION_CLASS',
-    'MEMORY_RESERVE_TYPE', 'MEMORY_RESOURCE_NOTIFICATION_TYPE', 'MF_FILE_ACCESSMODE',
-    'MF_FILE_FLAGS', 'MF_FILE_OPENMODE', 'MIB_IF_TABLE_LEVEL', 'MINIDUMP_TYPE', 'MSICOLINFO',
-    'MSICONDITION', 'MSICOSTTREE', 'MSIDBERROR', 'MSIDBSTATE', 'MSIINSTALLCONTEXT',
-    'MSIMODIFY', 'MSIRUNMODE', 'MUTANT_INFORMATION_CLASS', 'MatrixOrder', 'MediaEventType',
-    'MetafileFrameUnit', 'NotificationKind', 'NotificationProcessing', 'NvAPI_Status',
-    'OBJECT_INFORMATION_CLASS', 'POLICY_INFORMATION_CLASS', 'POWER_DATA_ACCESSOR',
-    'POWER_INFORMATION_LEVEL', 'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE',
-    'PROCESSINFOCLASS', 'PROCESS_INFORMATION_CLASS', 'PROCESS_MITIGATION_POLICY',
-    'PROPERTYID', 'PROPVAR_COMPARE_FLAGS', 'PROPVAR_COMPARE_UNIT', 'PaletteType',
-    'PixelOffsetMode', 'QUEUE_USER_APC_FLAGS', 'REGKIND', 'RotateFlipType', 'SC_ENUM_TYPE',
-    'SC_STATUS_TYPE', 'SECTION_INFORMATION_CLASS', 'SECTION_INHERIT',
-    'SECURITY_IMPERSONATION_LEVEL', 'SEMAPHORE_INFORMATION_CLASS', 'SE_OBJECT_TYPE',
-    'SFBS_FLAGS', 'SHREGDEL_FLAGS', 'SHREGENUM_FLAGS', 'SHSTOCKICONID', 'SHUTDOWN_ACTION',
+    'FINDEX_SEARCH_OPS', 'FS_INFORMATION_CLASS', 'FlushIntention', 'GET_FILEEX_INFO_LEVELS',
+    'GpCoordinateSpace', 'GpDashCap', 'GpDashStyle', 'GpFillMode', 'GpHatchStyle',
+    'GpLineCap', 'GpLineJoin', 'GpMatrixOrder', 'GpPenAlignment', 'GpTestControlEnum',
+    'GpUnit', 'GpWrapMode', 'HEAP_INFORMATION_CLASS', 'HTTP_SERVICE_CONFIG_ID',
+    'HistogramFormat', 'INSTALLMESSAGE', 'INSTALLSTATE', 'INSTALLTYPE', 'INSTALLUILEVEL',
+    'INTERNETFEATURELIST', 'IO_COMPLETION_INFORMATION_CLASS', 'InterpolationMode',
+    'JOBOBJECTINFOCLASS', 'KEY_INFORMATION_CLASS', 'KEY_VALUE_INFORMATION_CLASS',
+    'LOGICAL_PROCESSOR_RELATIONSHIP', 'LinearGradientMode', 'LogSeverity',
+    'MC_COLOR_TEMPERATURE', 'MC_DRIVE_TYPE', 'MC_GAIN_TYPE', 'MC_POSITION_TYPE',
+    'MC_SIZE_TYPE', 'MEMORY_INFORMATION_CLASS', 'MEMORY_RESERVE_TYPE',
+    'MEMORY_RESOURCE_NOTIFICATION_TYPE', 'MF_FILE_ACCESSMODE', 'MF_FILE_FLAGS',
+    'MF_FILE_OPENMODE', 'MIB_IF_TABLE_LEVEL', 'MINIDUMP_TYPE', 'MSICOLINFO', 'MSICONDITION',
+    'MSICOSTTREE', 'MSIDBERROR', 'MSIDBSTATE', 'MSIINSTALLCONTEXT', 'MSIMODIFY', 'MSIRUNMODE',
+    'MUTANT_INFORMATION_CLASS', 'MatrixOrder', 'MediaEventType', 'MetafileFrameUnit',
+    'NotificationKind', 'NotificationProcessing', 'NvAPI_Status', 'OBJECT_INFORMATION_CLASS',
+    'POLICY_INFORMATION_CLASS', 'POWER_DATA_ACCESSOR', 'POWER_INFORMATION_LEVEL',
+    'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'PROCESSINFOCLASS',
+    'PROCESS_INFORMATION_CLASS', 'PROCESS_MITIGATION_POLICY', 'PROPERTYID',
+    'PROPVAR_COMPARE_FLAGS', 'PROPVAR_COMPARE_UNIT', 'PaletteType', 'PixelOffsetMode',
+    'QUEUE_USER_APC_FLAGS', 'REGKIND', 'RotateFlipType', 'SC_ENUM_TYPE', 'SC_STATUS_TYPE',
+    'SECTION_INFORMATION_CLASS', 'SECTION_INHERIT', 'SECURITY_IMPERSONATION_LEVEL',
+    'SECURITY_LOGON_TYPE', 'SEMAPHORE_INFORMATION_CLASS', 'SE_OBJECT_TYPE', 'SFBS_FLAGS',
+    'SHREGDEL_FLAGS', 'SHREGENUM_FLAGS', 'SHSTOCKICONID', 'SHUTDOWN_ACTION',
     'STREAM_INFO_LEVELS', 'SYSDBG_COMMAND', 'SYSKIND', 'SYSTEM_INFORMATION_CLASS',
     'SmoothingMode', 'Status', 'StringAlignment', 'StringDigitSubstitute', 'StringTrimming',
     'StructureChangeType', 'TCPIP_OWNER_MODULE_INFO_CLASS', 'TCP_TABLE_CLASS', 'THEMESIZE',
     'THREADINFOCLASS', 'THREAD_INFORMATION_CLASS', 'TIMER_INFORMATION_CLASS', 'TIMER_TYPE',
-    'TOKEN_INFORMATION_CLASS', 'TOKEN_TYPE', 'TRUSTEE_FORM', 'TextEditChangeType',
-    'TextRenderingHint', 'UDP_TABLE_CLASS', 'URLIS', 'USERINFOSTATE', 'Unit', 'WAIT_TYPE',
-    'WELL_KNOWN_SID_TYPE', 'WER_REGISTER_FILE_TYPE', 'WICBitmapAlphaChannelOption',
-    'WICBitmapCreateCacheOption', 'WICBitmapDitherType', 'WICBitmapEncoderCacheOption',
-    'WICBitmapInterpolationMode', 'WICBitmapPaletteType', 'WICBitmapTransformOptions',
-    'WICDecodeOptions', 'WICSectionAccessLevel', 'WSAESETSERVICEOP', 'WTS_INFO_CLASS',
-    'WarpMode', 'WrapMode', '_FP_OPERATION_CODE', '_crt_app_type', '_crt_argv_mode',
+    'TOKEN_INFORMATION_CLASS', 'TOKEN_TYPE', 'TRUSTEE_FORM', 'TRUSTEE_TYPE',
+    'TextEditChangeType', 'TextRenderingHint', 'UDP_TABLE_CLASS', 'URLIS', 'USERINFOSTATE',
+    'Unit', 'WAIT_TYPE', 'WELL_KNOWN_SID_TYPE', 'WER_REGISTER_FILE_TYPE',
+    'WICBitmapAlphaChannelOption', 'WICBitmapCreateCacheOption', 'WICBitmapDitherType',
+    'WICBitmapEncoderCacheOption', 'WICBitmapInterpolationMode', 'WICBitmapPaletteType',
+    'WICBitmapTransformOptions', 'WICDecodeOptions', 'WICSectionAccessLevel',
+    'WSAESETSERVICEOP', 'WTS_INFO_CLASS', 'WarpMode', 'WrapMode', '_FP_OPERATION_CODE',
+    '_crt_app_type', '_crt_argv_mode',
 ];
 
 /**
@@ -283,7 +287,7 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
     'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE',
     '_locale_t', 'jmp_buf', 'DEVINSTID_A', 'LMSTR', 'RPC_CSTR', 'RPC_WSTR',
     'RPC_IF_HANDLE', 'RPC_BINDING_HANDLE', 'INSTALLUI_HANDLERA', 'INSTALLUI_HANDLERW',
-    'INSTALLUI_HANDLER_RECORD',
+    'INSTALLUI_HANDLER_RECORD', '_crt_signal_t', 'SEC_GET_KEY_FN', 'DEVINSTID_W',
     'RPC_AUTH_IDENTITY_HANDLE', 'SQLPOINTER', 'PVECTORED_EXCEPTION_HANDLER', 'va_list',
     // d3dx9: `typedef const char *D3DXHANDLE`, a name given where a handle is.
     'SNB', 'D3DXHANDLE']);
@@ -292,7 +296,7 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
  * The types of a routine of the program's by how Windows' headers name them: WNDPROC, an
  * ...ENUMPROCA, LOCALE_ENUMPROCEX, WAITORTIMERCALLBACK, ACMDRIVERENUMCB.
  */
-const ROUTINE = new RegExp(String.raw`(?:PROC(?:[AW]|EX|EXEX)?|[a-z]Proc|CALLBACK(?:FUNC)?`
+const ROUTINE = new RegExp(String.raw`(?:PROC(?:EX)*[AW]?|[a-z]Proc|CALLBACK(?:FUNC)?`
     + '|(?:ENUM|FETCH)CB[AW]?|ImageAbort|WMIDPREQUEST|_ENUMERATOR)$');
 
 /** Words a signature's return type may carry that are not its type. */
@@ -496,8 +500,8 @@ const KIND_TYPES = [
         'SRRFLAGS']],
     ['i32', ['INT', 'LONG', 'BOOL', 'int', 'long', 'HRESULT', 'NTSTATUS', 'LSTATUS', 'INT32',
         'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE', 'DISPID', 'MEMBERID',
-        'clock_t', 'socklen_t', 'PixelFormat', 'EVENTID', 'GEOID', 'PDH_STATUS', 'RPC_STATUS',
-        'SECURITY_STATUS', 'SQLINTEGER', 'cef_thread_id_t', ...ENUMS]],
+        '__time32_t', 'clock_t', 'socklen_t', 'PixelFormat', 'EVENTID', 'GEOID', 'PDH_STATUS',
+        'RPC_STATUS', 'SECURITY_STATUS', 'SQLINTEGER', 'cef_thread_id_t', ...ENUMS]],
     ['u64', ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
         'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
         'SteamAPICall_t', 'CSteamID', 'CGameID']],
@@ -517,7 +521,7 @@ const KIND_TYPES = [
         'SQLHWND', 'WSAEVENT']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
     ['struct', ['FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL', 'COORD', 'BLENDFUNCTION',
-        'HTTPAPI_VERSION', 'div_t', ...STRUCT.keys()]],
+        'HTTPAPI_VERSION', 'in_addr', 'div_t', 'ldiv_t', ...STRUCT.keys()]],
 ];
 
 /**
@@ -647,18 +651,6 @@ export function resultKindOf(written){
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
-/**
- * Whether a C++ function's decorated name says it answers an address: a
- * constructor, whose code answers its `this`, or a return type that is a
- * pointer or a reference (`P`, `Q`, `A`) - read after the member's access,
- * `this`'s qualifiers (with the `E` of `__ptr64`) and the convention, as in
- * `UAEPAXI` and `UEAAPEAXI`, or after a static or global function's access.
- *
- * @param {string} name
- */
-export const answersAddress = name=>name.startsWith('??0')
-    || /^\?.*?@@(?:[CDKLSTYZ]|[A-Z]E?[AB])[A-Z](?:\?[AB])?[PQA]/.test(name);
-
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
     'addresses', 'sizes', 'numbers', 'dwords', 'returns']);
@@ -764,8 +756,8 @@ export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
 /**
  * A signature's call, as the 32-bit stack lays it out: what a spec declared
  * once by `sig` needs no field for. A C++ method's `this` (`method`: on the
- * stack, in `argBytes`; `thiscall`: in ECX, not) is dword 0 and moves every
- * parameter one dword on, and is an address as they are.
+ * stack; `thiscall`: in ECX, which the stub counts in `argBytes` as well) is
+ * dword 0 and moves every parameter one dword on, and is an address as they are.
  *
  * @param {string} sig
  * @param {{ method?: boolean, thiscall?: boolean }} [form]
@@ -808,7 +800,7 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
             && at < Number(from) + size));
     /** @type {Shape} */
     const shape = {
-        argBytes: (words + (method ? 1 : 0)) * 4,
+        argBytes: (words + shift) * 4,
         quadwords,
         floats,
         structs,
@@ -839,13 +831,21 @@ function applyFields(derived, spec){
 }
 
 /**
+ * The signature a spec is declared by: its own, or the one its export's decorated name states.
+ *
+ * @param {{ sig?: string }} spec @param {{ thiscall?: boolean, name?: string }} [form]
+ * @returns {string | undefined}
+ */
+export const signatureIn = (spec, form)=>spec.sig ?? (form?.name?.startsWith('?')
+    ? signatureOfName(form.name, form) ?? undefined : undefined);
+
+/**
  * A spec's call: its `sig`'s declaration, each field a spec names beside it
  * taking that field's place (what a signature cannot say, as a variadic's
  * count). A spec with no `sig` has only what it names.
  *
- * A C++ function's decorated name is a declaration too (`name`): it says
- * whether the function answers an address (`answersAddress`). A thiscall's
- * `this`, its first dword, is an address.
+ * A C++ function's decorated name is a declaration too (`name`, read by
+ * `signatureOfName`). A thiscall's `this`, its first dword, is an address.
  *
  * `wholeSizes`: a function whose size may be past 4 GiB (a reservation's, a view's) is handed it
  * whole, as any pointer-sized integer. Any other is handed the largest dword for such a size,
@@ -856,20 +856,13 @@ function applyFields(derived, spec){
  * @returns {Partial<Shape>}
  */
 export function shapeOf(spec, form){
+    const sig = signatureIn(spec, form);
     /** @type {Partial<Shape>} */
-    const derived = {};
-    if (spec.sig !== undefined)
-    {
-        applyFields(derived, declarationOf(spec.sig, form));
-    }
+    const derived = sig === undefined ? {} : { ...declarationOf(sig, form) };
     if (form?.thiscall || form?.method)
     {
         // One with no signature, a decorated name or a count, has its `this` all the same.
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
-    }
-    if (derived.returns === undefined && form?.name !== undefined && answersAddress(form.name))
-    {
-        derived.returns = 'pointer';
     }
     // A spec that says its own bytes, other than its signature's, has arguments the
     // signature does not (a variadic's) or lacks some it has (a comment cut short): what the
@@ -877,7 +870,7 @@ export function shapeOf(spec, form){
     if (spec.argBytes !== undefined && derived.argBytes !== undefined
         && spec.argBytes !== derived.argBytes)
     {
-        const words = (spec.argBytes >>> 2) + (form?.thiscall ? 1 : 0);
+        const words = spec.argBytes >>> 2;
         derived.quadwords = derived.quadwords?.filter(at=>at + 1 < words);
         derived.floats = Object.fromEntries(Object.entries(derived.floats ?? {})
             .filter(([at, kind])=>Number(at) + (kind === 'f64' ? 1 : 0) < words));

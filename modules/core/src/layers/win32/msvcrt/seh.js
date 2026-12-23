@@ -484,9 +484,12 @@ export function createCrtSeh(host){
         localUnwind,
 
         table: {
-            _except_handler3: { sig: 'EXCEPTION_DISPOSITION _except_handler3(record, frame, '
-                                    + 'context, dispatcher)',
-            handler: (/** @type {number[]} */ args)=>exceptHandler3(args) },
+            _except_handler3: {
+                sig: 'int _except_handler3(PEXCEPTION_RECORD exception_record, '
+                    + 'PEXCEPTION_REGISTRATION registration, PCONTEXT context, '
+                    + 'PEXCEPTION_REGISTRATION dispatcher)',
+                handler: (/** @type {number[]} */ args)=>exceptHandler3(args),
+            },
 
             /**
              * Visual C++ 2005's: the image's own _except_handler4 calls it with
@@ -498,7 +501,8 @@ export function createCrtSeh(host){
              */
             _except_handler4_common: {
                 sig: 'EXCEPTION_DISPOSITION _except_handler4_common(PUINT cookie, '
-                    + 'PCOOKIE_CHECK check, record, frame, context, dispatcher)',
+                    + 'PCOOKIE_CHECK check, PEXCEPTION_RECORD record, '
+                    + 'PEXCEPTION_REGISTRATION_RECORD frame, PCONTEXT context, PVOID dispatcher)',
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([cookie, , record, frame, context, dispatcher])=>exceptHandler3(

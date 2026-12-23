@@ -92,7 +92,7 @@
   },
   "core/src/layers/bridge/internal/vtable.js": {
    "JSON.stringify": {
-    "count": 2,
+    "count": 1,
     "repeating": 0,
     "reason": "vtable shape key once per table registration"
    }

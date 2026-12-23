@@ -97,7 +97,7 @@ async function sideOf(root, bits){
             const spec = specOf(library, name);
             const thiscall = spec.convention === 'thiscall';
             const shape = shapeOf(spec, { thiscall, name });
-            const count = ((shape.argBytes ?? 0) >>> 2) + (thiscall ? 1 : 0);
+            const count = (shape.argBytes ?? 0) >>> 2;
             const plan = decode.argumentPlan(count, shape);
             /** @type {any} */
             const args = new Array(count).fill(0);
@@ -172,7 +172,7 @@ async function child(){
             }
             say({ key });
             const shape = now.shape(spec, name);
-            const slots = ((shape.argBytes ?? 0) >>> 2) + 1;
+            const slots = (shape.argBytes ?? 0) >>> 2;
             const next = random(seed ^ [...name].reduce((h, c)=>
                 Math.imul(h, 31) + c.charCodeAt(0), 7));
             for (let n = 0; n < calls; n++)

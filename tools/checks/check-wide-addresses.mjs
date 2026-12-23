@@ -77,7 +77,9 @@ import { testPageFile } from '../../modules/core/src/process/page-file.fixture.j
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 import { standIn } from './check-guest-pointers.mjs';
 import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
-import { argBytesOf, partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
+import {
+    argBytesOf, partsOf, pointersOf, resultOf, shapeOf, signatureIn,
+} from '../../modules/core/src/system/signature.js';
 import {
     argumentPlan, longAnswer, typedArguments, zeroExtendsOf,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
@@ -342,7 +344,7 @@ export async function mixedNumbers(layer, only = null){
                 continue;
             }
             called++;
-            const words = ((declared.argBytes ?? 0) >>> 2) + (thiscall ? 1 : 0);
+            const words = (declared.argBytes ?? 0) >>> 2;
             /** @type {Set<string>} */
             const where = new Set();
             const forms = [[0, false], [1, false], [0, true], [1, true], [2, true]].flatMap(
@@ -497,89 +499,6 @@ export function signatures(){
         pointers: new Map([...places].filter(([, list])=>list !== null)
             .map(([name, list])=>[name, list ? String(list).split(',').map(Number) : []])),
     };
-}
-
-/** MSVC's codes of a type that is a number: `I` unsigned int, `_K` unsigned __int64. */
-const MANGLED_NUMBERS = /^(?:[CDEFGHIJKMNO]|_[JKN])/;
-
-/**
- * The address places of a function by its MSVC name (`??2@YAPAXI@Z`,
- * operator new(unsigned int); `?allocate@?$allocator@D@std@@QEAAPEAD_K@Z`,
- * a member): such a name carries no comment the gate can read, but its
- * parameter types are in it. A pointer or reference (`P`, `Q`, `A`, `E` for
- * __ptr64, a qualifier, the type it points at) is an address, and so is a
- * member's `this`, its first argument; a number is none. Null for a name read
- * otherwise (a class, a back reference, a constructor, which has no return
- * type): every place is then tried.
- *
- * @param {string} name
- * @returns {number[] | null}
- */
-export function mangledPointers(name){
-    const global = /^\?[^@]*@Y[A-Z]/.exec(name);
-    if (global)
-    {
-        return mangledPlaces(name, global[0].length, false);
-    }
-    // A member's scope ends at an `@@` an access, `this`'s qualifiers and a
-    // calling convention follow; one inside a template argument is tried and
-    // fails to read.
-    for (const one of name.matchAll(/@@[ABEFIJMNQRUV]E?[A-D][A-H]/g))
-    {
-        const places = mangledPlaces(name, (one.index ?? 0) + one[0].length, true);
-        if (places)
-        {
-            return places;
-        }
-    }
-    return null;
-}
-
-/**
- * @param {string} name @param {number} at  where the return type starts
- * @param {boolean} member  a `this` first
- * @returns {number[] | null}
- */
-function mangledPlaces(name, at, member){
-    /** @returns {boolean | null} whether the type at `at` is an address; null for one not read */
-    const type = ()=>{
-        const number = MANGLED_NUMBERS.exec(name.slice(at));
-        if (number)
-        {
-            at += number[0].length;
-            return false;
-        }
-        if (name[at] === 'X')
-        {
-            at += 1;
-            return false;
-        }
-        if (/[PQA]/.test(name[at] ?? ''))
-        {
-            at += name[at + 1] === 'E' ? 3 : 2;
-            return type() === null ? null : true;
-        }
-        return null;
-    };
-    if (type() === null)
-    {
-        return null;
-    }
-    const places = member ? [0] : [];
-    for (let place = places.length; name.slice(at) !== '@Z' && name.slice(at) !== 'Z';
-        place += 1)
-    {
-        const pointer = type();
-        if (pointer === null)
-        {
-            return null;
-        }
-        if (pointer)
-        {
-            places.push(place);
-        }
-    }
-    return places;
 }
 
 /**
@@ -821,12 +740,11 @@ export async function compare(low, high, only = null, rebuild = null){
             // flag handed an address differs by the base as its own value, a
             // length of 0x90100000 is negative as an int - no width's doing.
             const own = entry?.[ORIGINAL_EXPORT] ?? entry;
-            // The spec's own signature, else the comment the name is read from, else
-            // the decorated name's.
-            const typed = (own.sig !== undefined
-                ? shapeOf(own, { thiscall: own.convention === 'thiscall' }).addresses
-                : pointers.get(name) ?? mangledPointers(name))
-                ?.filter(place=>place < count);
+            // The spec's own signature or its decorated name's, else the comment the name is
+            // read from.
+            const form = { thiscall: own.convention === 'thiscall', name };
+            const typed = (signatureIn(own, form) !== undefined ? shapeOf(own, form).addresses
+                : pointers.get(name))?.filter(place=>place < count);
             // Without one, a place the spec itself lays out as a float or a
             // quadword's dword holds no address of its own and is not tried.
             const declared = shapeOf(own, { thiscall: own.convention === 'thiscall' });

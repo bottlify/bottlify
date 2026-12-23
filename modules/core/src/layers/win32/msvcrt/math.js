@@ -142,17 +142,6 @@ const UNARY = {
 const NAN_IS_DOMAIN = new Set(['atan', 'tanh', 'exp']);
 
 /**
- * The bridge's `floats` of a function taking one double, or two: where a
- * 64-bit caller passes them, in XMM0 and XMM1.
- */
-const ONE_DOUBLE = Object.freeze({ 0: /** @type {'f64'} */ ('f64') });
-const TWO_DOUBLES = Object.freeze({ 0: /** @type {'f64'} */ ('f64'),
-    2: /** @type {'f64'} */ ('f64') });
-const ONE_FLOAT = Object.freeze({ 0: /** @type {'f32'} */ ('f32') });
-const TWO_FLOATS = Object.freeze({ 0: /** @type {'f32'} */ ('f32'),
-    1: /** @type {'f32'} */ ('f32') });
-
-/**
  * The float forms a 64-bit msvcrt exports beside the double ones, which the
  * 32-bit one has not: their arguments and result are floats, rounded so.
  */
@@ -285,7 +274,7 @@ export function createMathFunctions(host){
      * The handlers the code hands its rare cases to, by export name.
      *
      * @type {Record<string, { convention: string, argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => number }>}
+     *     addresses?: number[], handler: (args: number[]) => number }>}
      */
     const handlers = {};
 
@@ -305,7 +294,8 @@ export function createMathFunctions(host){
     for (const [name, compute] of Object.entries(UNARY))
     {
         const respond = unary(name, compute);
-        handlers[name] = returningDouble(fpu, 8, args=>respond(doubleArg(args, 0)), ONE_DOUBLE);
+        handlers[name] = returningDouble(fpu, `double ${name}(double x)`,
+            args=>respond(doubleArg(args, 0)));
 
         // The FPU-stack form: one argument, consumed, replaced by the result.
         handlers[`_CI${name}`] = {
@@ -322,11 +312,11 @@ export function createMathFunctions(host){
 
     for (const [name, compute] of Object.entries(BINARY))
     {
-        handlers[name] = returningDouble(fpu, 16, args=>{
+        handlers[name] = returningDouble(fpu, `double ${name}(double x, double y)`, args=>{
             const left = doubleArg(args, 0);
             const right = doubleArg(args, 2);
             return answer([left, right], compute(left, right));
-        }, TWO_DOUBLES);
+        });
 
         // ST(1) is the left operand and ST(0) the right, because the left was
         // pushed first. Getting these the wrong way round is undetectable for
@@ -345,50 +335,42 @@ export function createMathFunctions(host){
         };
     }
 
-    /** double ldexp(double value, int exponent): only an overflow comes here. */
-    handlers.ldexp = returningDouble(fpu, 12, args=>{
+    // Only an overflow comes here.
+    handlers.ldexp = returningDouble(fpu, 'double ldexp(double x, int exp)', args=>{
         const value = doubleArg(args, 0);
         return answer([value], value * Math.pow(2, args[2] | 0));
-    }, ONE_DOUBLE);
-
-    /** double _scalb(double value, long exponent): ldexp under another name. */
-    handlers._scalb = handlers.ldexp;
+    });
+    handlers._scalb = signed('double _scalb(double x, long exp)', handlers.ldexp);
 
     /**
-     * double _cabs(struct _complex z): the magnitude, _hypot of the two parts.
-     * The structure is passed by value, its two doubles on the stack where
-     * _hypot's two arguments are, so the one code serves both. At 64 bits a
-     * structure of sixteen bytes is passed by its address.
+     * The magnitude, _hypot of the two parts. The structure is passed by value, its
+     * two doubles on the stack where _hypot's two arguments are, so the one code
+     * serves both. At 64 bits the bridge follows the structure's address, and
+     * no code of _hypot's does.
      */
     const { guest } = host;
     const wide = guest.pointerSize === 8;
-    handlers._cabs = wide
-        ? returningDouble(fpu, 4, ([at])=>{
-            const real = guest.f64(wholeAddress(at));
-            const imaginary = guest.f64(wholeAddress(at) + 8);
-            return answer([real, imaginary], Math.hypot(real, imaginary));
-        })
-        : handlers._hypot;
+    handlers._cabs = { ...handlers._hypot, sig: 'double _cabs(struct _complex z)' };
 
-    /** double _logb(double x): only a zero comes here, -infinity and ERANGE. */
-    handlers._logb = returningDouble(fpu, 8, args=>{
+    // Only a zero comes here, -infinity and ERANGE.
+    handlers._logb = returningDouble(fpu, 'double _logb(double x)', args=>{
         const value = doubleArg(args, 0);
         return answer([value], value === 0 ? -Infinity : value);
-    }, ONE_DOUBLE);
+    });
 
-    /** double _nextafter(double x, double y): only a step to an infinity, ERANGE. */
-    handlers._nextafter = returningDouble(fpu, 16, args=>{
+    // Only a step to an infinity, ERANGE.
+    handlers._nextafter = returningDouble(fpu, 'double _nextafter(double x, double y)', args=>{
         const x = doubleArg(args, 0);
         const y = doubleArg(args, 2);
         return answer([x, y], nextAfter(x, y));
-    }, TWO_DOUBLES);
+    });
 
-    /** double _j0(double x), double _j1(double x) */
-    handlers._j0 = returningDouble(fpu, 8, args=>besselJ(0, doubleArg(args, 0)), ONE_DOUBLE);
-    handlers._j1 = returningDouble(fpu, 8, args=>besselJ(1, doubleArg(args, 0)), ONE_DOUBLE);
-    /** double _jn(int n, double x) */
-    handlers._jn = returningDouble(fpu, 12, args=>besselJ(args[0] | 0, doubleArg(args, 1)),
-        { 1: 'f64' });
+    handlers._j0 = returningDouble(fpu, 'double _j0(double x)',
+        args=>besselJ(0, doubleArg(args, 0)));
+    handlers._j1 = returningDouble(fpu, 'double _j1(double x)',
+        args=>besselJ(1, doubleArg(args, 0)));
+    handlers._jn = returningDouble(fpu, 'double _jn(int n, double x)',
+        args=>besselJ(args[0] | 0, doubleArg(args, 1)));
 
     // sqrtf and the rest: a 64-bit runtime's, computed as the double form
     // is and rounded to a float, errno as it sets it.
@@ -401,17 +383,18 @@ export function createMathFunctions(host){
             if (Object.hasOwn(UNARY, name))
             {
                 const respond = unary(name, UNARY[/** @type {keyof typeof UNARY} */ (name)]);
-                singles[`${name}f`] = returningSingle(fpu, 4,
-                    args=>respond(readSingle(args, 0)), ONE_FLOAT);
+                singles[`${name}f`] = returningSingle(fpu, `float ${name}f(float x)`,
+                    args=>respond(readSingle(args, 0)));
             }
             else
             {
                 const compute = BINARY[name];
-                singles[`${name}f`] = returningSingle(fpu, 8, args=>{
-                    const left = readSingle(args, 0);
-                    const right = readSingle(args, 1);
-                    return answer([left, right], compute(left, right));
-                }, TWO_FLOATS);
+                singles[`${name}f`] = returningSingle(
+                    fpu, `float ${name}f(float x, float y)`, args=>{
+                        const left = readSingle(args, 0);
+                        const right = readSingle(args, 1);
+                        return answer([left, right], compute(left, right));
+                    });
             }
         }
     }
@@ -450,7 +433,7 @@ export function createMathFunctions(host){
 
     /** @type {Record<string, ReturnType<typeof guestEntry>>} */
     const inTheGuest = {};
-    for (const name of [...Object.keys(handlers), 'frexp', 'modf'])
+    for (const name of Object.keys(handlers))
     {
         if (name === '_cabs' && wide)
         {
@@ -480,7 +463,6 @@ export function createMathFunctions(host){
     /** div and ldiv: the code, and a handler where the host can set EDX. */
     const divide = {
         convention: 'cdecl',
-        argBytes: 8,
         code: ()=>DIVIDE_CODE,
         long: ()=>DIVIDE_LONG,
         ...setRegisters ? {
@@ -509,6 +491,12 @@ export function createMathFunctions(host){
         ...handlers,
         ...inTheGuest,
         ...singles,
+        frexp: signed(
+            'double frexp(double x, int *expptr)',
+            guestEntry(inGuestMath.frexp, MATH_CODE.frexp, floatHost)),
+        modf: signed(
+            'double modf(double x, double *intptr)',
+            guestEntry(inGuestMath.modf, MATH_CODE.modf, floatHost)),
 
         /** In the guest */
         floor: signed('double floor(double x)', guestEntry(inGuest.floor, COMPILED.floor, host)),
@@ -524,15 +512,14 @@ export function createMathFunctions(host){
         _ftol2_sse: ftol,
 
         div: signed('div_t div(int numerator, int denominator)', divide),
-        ldiv: divide,
+        ldiv: signed('ldiv_t ldiv(long numerator, long denominator)', divide),
 
         /**
          * In the guest, which reads y's
          * sign bit from its bits (`doubleHigh`); a 64-bit caller passes it in XMM1.
          */
         _copysign: { sig: 'double _copysign(double x, double y)',
-            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign, floatHost),
-            floats: TWO_DOUBLES },
+            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign, floatHost) },
 
         /** In the guest */
         _chgsign: signed(

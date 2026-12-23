@@ -174,7 +174,9 @@ export function createInvalidParameterRuntime(host){
 
 /**
  * What a wrapped export was made from: a runtime over another wraps the
- * original, and a sweep over every library meets the same function once.
+ * original, and a sweep over every library meets the same function once. Not
+ * enumerable: an export made of a wrapped one (`{ ...crt.exit, handler }`) is
+ * a function of its own, not that original.
  */
 export const ORIGINAL_EXPORT = Symbol('original export');
 const ORIGINAL = ORIGINAL_EXPORT;
@@ -220,7 +222,6 @@ export function watchedExports(table, watch, runtime){
         };
         const wrapped = {
             ...original,
-            [ORIGINAL]: original,
             ...typeof original.handler === 'function'
                 ? { handler: watch.within(runtime, name, original.handler) } : {},
             ...typeof original.code === 'function'
@@ -228,6 +229,7 @@ export function watchedExports(table, watch, runtime){
             ...typeof original.long === 'function'
                 ? { long: (/** @type {any} */ builder)=>original.long(placing(builder)) } : {},
         };
+        Object.defineProperty(wrapped, ORIGINAL, { value: original });
         made.set(original, wrapped);
         return wrapped;
     };

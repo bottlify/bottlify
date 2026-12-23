@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { undecorateName, undecorateType } from './undname.js';
+import { signatureOfName, undecorateName, undecorateType } from './undname.js';
 
 test('a type descriptor\'s name undecorates as type_info::name() gives it', ()=>{
     assert.equal(undecorateType('?AVtest1@@'), 'class test1');
@@ -148,4 +148,22 @@ test('the type-only flag reads a type, and what cannot be read comes back as it 
     assert.equal(undecorateName('?AV?$CDB@W4BITS@@$01@@@', 0x2800), '?AV?$CDB@W4BITS@@$01@@@');
     assert.equal(undecorateName('?nothing'), '?nothing');
     assert.equal(undecorateName('??0bad_alloc@std@@QAE@ABV01@'), '??0bad_alloc@std@@QAE@ABV01@');
+});
+
+test('a decorated name states its call: this, the hidden result, each type as a signature', ()=>{
+    for (const [name, sig] of /** @type {[string, string | null][]} */ ([
+        ['??2@YAPAXI@Z', 'void * call(unsigned int)'],
+        ['??2@YAPEAX_K@Z', 'void * call(size_t)'],
+        ['??0exception@@QAE@ABQBDH@Z', 'void * call(void *, void *, int)'],
+        ['??1exception@@UEAA@XZ', 'void call(void *)'],
+        ['??$?DM@std@@YA?AV?$complex@M@0@AEBV10@0@Z', 'void * call(void *, void *, void *)'],
+        ['?max@?$numeric_limits@E@std@@SAEXZ', 'unsigned char call()'],
+        ['?_query_new_handler@@YAP6AHI@ZXZ', 'void * call()'],
+        ['?f@@YAXHZZ', 'void call(int, ...)'],
+        ['??_7exception@@6B@', null], ['strlen', null]]))
+    {
+        assert.equal(signatureOfName(name), sig, name);
+    }
+    assert.equal(signatureOfName('?before@type_info@@QBEHABV1@@Z', { thiscall: true }),
+        'int call(void *)', 'a thiscall\'s this is in ECX');
 });

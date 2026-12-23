@@ -20,7 +20,7 @@
  * and `dynamic_cast` read as they read a compiler's.
  */
 
-import { undecorateName, undecorateType } from './undname.js';
+import { undecorateName, undecorateType } from '../../../system/undname.js';
 import { fnv1aLowBytes } from '../../../system/hash.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -296,11 +296,8 @@ export function createClassFunctions(host){
         return self;
     };
 
-    /**
-     * @param {number} argBytes  Counting `this`, as a thiscall stub does.
-     * @param {(args: number[]) => any} handler
-     */
-    const thiscall = (argBytes, handler)=>({ convention: 'thiscall', argBytes, handler });
+    /** A member: its decorated name is its declaration. @param {(args: number[]) => any} handler */
+    const thiscall = handler=>({ convention: 'thiscall', handler });
 
     /** @type {Record<string, any>} */
     const table = {};
@@ -311,14 +308,14 @@ export function createClassFunctions(host){
      * @param {string} name
      */
     const members = name=>{
-        table[`??0${name}@@QAE@ABV0@@Z`] = thiscall(8, ([self, other])=>{
+        table[`??0${name}@@QAE@ABV0@@Z`] = thiscall(([self, other])=>{
             setPtr(self, vtable(name));
             copyFields(self, other);
             return self;
         });
-        table[`??1${name}@@UAE@XZ`] = thiscall(4, ([self])=>destroy(self));
+        table[`??1${name}@@UAE@XZ`] = thiscall(([self])=>destroy(self));
         // Assignment keeps the object what it was: the vtable stays.
-        table[`??4${name}@@QAEAAV0@ABV0@@Z`] = thiscall(8, ([self, other])=>{
+        table[`??4${name}@@QAEAAV0@ABV0@@Z`] = thiscall(([self, other])=>{
             if (self !== other)
             {
                 destroy(self);
@@ -326,9 +323,9 @@ export function createClassFunctions(host){
             }
             return self;
         });
-        table[`??_E${name}@@UAEPAXI@Z`] = thiscall(8, ([self, flags])=>
+        table[`??_E${name}@@UAEPAXI@Z`] = thiscall(([self, flags])=>
             deleting(self, flags, EXCEPTION_SIZE, destroy));
-        table[`??_G${name}@@UAEPAXI@Z`] = thiscall(8, ([self, flags])=>
+        table[`??_G${name}@@UAEPAXI@Z`] = thiscall(([self, flags])=>
             deleting(self, flags & DELETE, EXCEPTION_SIZE, destroy));
         Object.assign(table, rttiOf(name, pointer));
     };
@@ -340,11 +337,11 @@ export function createClassFunctions(host){
 
     Object.assign(table, {
         /** exception::exception(const char * const &message) */
-        '??0exception@@QAE@ABQBD@Z': thiscall(8, ([self, message])=>
+        '??0exception@@QAE@ABQBD@Z': thiscall(([self, message])=>
             construct(self, ptr(message), 'exception')),
 
         /** exception::exception(const char * const &message, int) -- the message only pointed at */
-        '??0exception@@QAE@ABQBDH@Z': thiscall(12, ([self, message])=>{
+        '??0exception@@QAE@ABQBDH@Z': thiscall(([self, message])=>{
             setPtr(self, vtable('exception'));
             setPtr(self + NAME, ptr(message));
             guest.set32(self + DO_FREE, 0);
@@ -352,10 +349,10 @@ export function createClassFunctions(host){
         }),
 
         /** exception::exception() */
-        '??0exception@@QAE@XZ': thiscall(4, ([self])=>construct(self, 0, 'exception')),
+        '??0exception@@QAE@XZ': thiscall(([self])=>construct(self, 0, 'exception')),
 
         /** const char *exception::what() const */
-        '?what@exception@@UBEPBDXZ': thiscall(4, ([self])=>{
+        '?what@exception@@UBEPBDXZ': thiscall(([self])=>{
             const message = ptr(self + NAME);
             if (message !== 0)
             {
@@ -366,11 +363,11 @@ export function createClassFunctions(host){
         }),
 
         /** bad_typeid::bad_typeid(const char *message) */
-        '??0bad_typeid@@QAE@PBD@Z': thiscall(8, ([self, message])=>
+        '??0bad_typeid@@QAE@PBD@Z': thiscall(([self, message])=>
             construct(self, message, 'bad_typeid')),
 
         /** The default constructor's closure, void: the message "bad typeid". */
-        '??_Fbad_typeid@@QAEXXZ': thiscall(4, ([self])=>{
+        '??_Fbad_typeid@@QAEXXZ': thiscall(([self])=>{
             construct(self, 0, 'bad_typeid');
             const copy = copyString('bad typeid');
             setPtr(self + NAME, copy);
@@ -379,19 +376,19 @@ export function createClassFunctions(host){
         }),
 
         /** bad_cast::bad_cast(const char * const &message) */
-        '??0bad_cast@@QAE@ABQBD@Z': thiscall(8, ([self, message])=>
+        '??0bad_cast@@QAE@ABQBD@Z': thiscall(([self, message])=>
             construct(self, ptr(message), 'bad_cast')),
 
         /** bad_cast::bad_cast(const char * const *message), the older spelling */
-        '??0bad_cast@@AAE@PBQBD@Z': thiscall(8, ([self, message])=>
+        '??0bad_cast@@AAE@PBQBD@Z': thiscall(([self, message])=>
             construct(self, ptr(message), 'bad_cast')),
 
         /** bad_cast::bad_cast(const char *message) */
-        '??0bad_cast@@QAE@PBD@Z': thiscall(8, ([self, message])=>
+        '??0bad_cast@@QAE@PBD@Z': thiscall(([self, message])=>
             construct(self, message, 'bad_cast')),
 
         /** The default constructor's closure, void: the message "bad cast". */
-        '??_Fbad_cast@@QAEXXZ': thiscall(4, ([self])=>{
+        '??_Fbad_cast@@QAEXXZ': thiscall(([self])=>{
             construct(self, 0, 'bad_cast');
             const copy = copyString('bad cast');
             setPtr(self + NAME, copy);
@@ -400,11 +397,11 @@ export function createClassFunctions(host){
         }),
 
         /** __non_rtti_object::__non_rtti_object(const char *message) */
-        '??0__non_rtti_object@@QAE@PBD@Z': thiscall(8, ([self, message])=>
+        '??0__non_rtti_object@@QAE@PBD@Z': thiscall(([self, message])=>
             construct(self, message, '__non_rtti_object')),
 
         /** type_info::~type_info() -- frees the name name() made */
-        '??1type_info@@UAE@XZ': thiscall(4, ([self])=>{
+        '??1type_info@@UAE@XZ': thiscall(([self])=>{
             const undecorated = ptr(self + UNDECORATED);
             if (undecorated !== 0)
             {
@@ -415,7 +412,7 @@ export function createClassFunctions(host){
         }),
 
         /** type_info's deleting destructor, its vtable's one slot. */
-        '??_Etype_info@@UAEPAXI@Z': thiscall(8, ([self, flags])=>
+        '??_Etype_info@@UAEPAXI@Z': thiscall(([self, flags])=>
             deleting(self, flags, DECORATED + 8, object=>{
                 const undecorated = ptr(object + UNDECORATED);
                 if (undecorated !== 0)
@@ -430,7 +427,7 @@ export function createClassFunctions(host){
          * The decorated name undecorated, made once and kept in the object,
          * where the destructor frees it.
          */
-        '?name@type_info@@QBEPBDXZ': thiscall(4, ([self])=>{
+        '?name@type_info@@QBEPBDXZ': thiscall(([self])=>{
             const kept = ptr(self + UNDECORATED);
             if (kept !== 0)
             {
@@ -443,19 +440,19 @@ export function createClassFunctions(host){
         }),
 
         /** int type_info::before(const type_info &other) const -- the names' order, past their first character */
-        '?before@type_info@@QBEHABV1@@Z': thiscall(8, ([self, other])=>
+        '?before@type_info@@QBEHABV1@@Z': thiscall(([self, other])=>
             (cText(self + DECORATED + 1) < cText(other + DECORATED + 1) ? 1 : 0)),
 
         /** int type_info::operator==(const type_info &other) const */
-        '??8type_info@@QBEHABV0@@Z': thiscall(8, ([self, other])=>
+        '??8type_info@@QBEHABV0@@Z': thiscall(([self, other])=>
             (cText(self + DECORATED + 1) === cText(other + DECORATED + 1) ? 1 : 0)),
 
         /** int type_info::operator!=(const type_info &other) const */
-        '??9type_info@@QBEHABV0@@Z': thiscall(8, ([self, other])=>
+        '??9type_info@@QBEHABV0@@Z': thiscall(([self, other])=>
             (cText(self + DECORATED + 1) === cText(other + DECORATED + 1) ? 0 : 1)),
 
         /** type_info &type_info::operator=(const type_info &) -- private, and does nothing */
-        '??4type_info@@AAEAAV0@ABV0@@Z': thiscall(8, ([self])=>self),
+        '??4type_info@@AAEAAV0@ABV0@@Z': thiscall(([self])=>self),
 
         /**
          * Into the caller's buffer when it gives one, else into memory from

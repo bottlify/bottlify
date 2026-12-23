@@ -105,7 +105,7 @@ test('a method has its interface pointer first: on the stack it is a dword of ar
     assert.deepEqual(method.quadwords, [1]);
     assert.deepEqual(method.addresses, [0, 4], 'this and the pointer out');
     const thiscall = declarationOf('void Set(double d, int n)', { thiscall: true });
-    assert.equal(argBytesOf(thiscall), 12, 'this is in ECX');
+    assert.equal(argBytesOf(thiscall), 16, 'this is in ECX, and counted');
     assert.deepEqual(thiscall.floats, { 1: 'f64' });
 });
 
