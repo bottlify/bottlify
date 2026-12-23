@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { stepsThroughPromises } from '../../../system/steps.js';
 import {
     createCrtSeh, SCOPE_FRAME, SCOPE_ENTRY, NO_TRY_LEVEL, JMP_BUF, JMP_COOKIE,
 } from './seh.js';
@@ -57,13 +58,16 @@ function machine(options = {}){
          * @param {{ below?: number }} [how]
          */
         continueAt: (target, how)=>({ continueAt: target, below: how?.below }),
+        /** @param {import('../../../system/steps.js').Steps} steps */
+        run: steps=>stepsThroughPromises(steps, host.callGuest),
         currentThread: ()=>THREAD,
         teb: ()=>TEB,
         /**
          * @param {number} targetFrame @param {number} address
          * @param {any} [how]
          */
-        unwind: async(targetFrame, address, how)=>{
+        // eslint-disable-next-line require-yield -- a stand-in that calls no guest
+        unwindSteps: function*(targetFrame, address, how){
             unwound.push({ targetFrame, address });
             unwoundWith.push(how);
             return { unwound: true };

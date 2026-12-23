@@ -344,7 +344,7 @@ test('a method waiting for a guest step keeps the arguments it was called with',
     const { table, handlers } = interfaces();
     /** @param {number[]} args */
     function* steps(args){
-        yield { entry: 0x400000 };
+        yield { entry: 0x400000, args: [] };
         return args[0];
     }
     const method = { name: 'Step', argBytes: 8,
