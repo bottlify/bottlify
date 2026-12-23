@@ -555,11 +555,12 @@ export function createForming(state){
             // headed there rather than at the function's start.
             const asked = batch.length;
             eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
-                // A callee that never ran is no more than a stop's code (`first-form.js`).
+                // A callee that never ran is no more than a stop's code (`first-form.js`), and
+                // one held for another top is asked for at this once met here often enough.
                 if (batch.length < ceiling && (seen === null || seen(callee))
-                    && entries.entryOf(callee, top) < 0 && translatable(callee)
-                    && bringsIn(eip, callee)
-                    && !batch.some(([queued])=>queued === keyOf(callee, top)))
+                    && entries.entryOf(callee, top) < 0 && !entries.heldAtSomeTop(callee)
+                    && translatable(callee) && bringsIn(eip, callee)
+                    && !batch.some(([, queued])=>queued === callee))
                 {
                     batch.push([keyOf(callee, top), callee]);
                     if (profiling)
