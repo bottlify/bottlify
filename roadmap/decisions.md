@@ -3077,12 +3077,15 @@ runs next is nothing a program can count on, so the later rule breaks none of XP
 **A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
 known routine counts as one where it runs as one.** A processor's counter of retired instructions
 says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: a turn may
-be longer by one `rep`, and a figure of instructions a second taken before is not comparable where
-a program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB held its thread 12 to 17 ms, one of 16 MB about 4 (node 24,
-a busy 4-core VM). A routine told by its code (`helpers.js`) is one instruction translated and its
-own when interpreted. *2026-12-23.*
+code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
+`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
+measured the rate, and a figure of instructions a second taken before is not comparable where a
+program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
+the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+`scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
+(node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
+translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
+(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays

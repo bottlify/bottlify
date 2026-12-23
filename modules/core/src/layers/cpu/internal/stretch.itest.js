@@ -105,13 +105,14 @@ test('a stretch without the pages its program never meets plays as the whole one
     await assert.rejects(played(other, {}), /stretch: /);
 });
 
-for (const still of [false, true])
+for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
 {
     test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
-        + ` the loop where it was cut${still ? ', its registers the same at every one' : ''}`,
+        + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
+            copies: ', a rep in every one' }[turn]}`,
     async()=>{
         await engine.loadInterpreter();
-        const app = await createApp({ executable: spinProgram({ rounds: 4, still }),
+        const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
             exitNotice: false, cpu: { cores: 1, stretch: true },
             cork: { config: { clock: 'virtual' } } });
         const asked = app.debug.stretch({ from: 1000, instructions: 5e7, proof: 1 });
@@ -131,7 +132,7 @@ for (const still of [false, true])
         const bare = openStretch(new Uint8Array(bytes));
         bare.header.cutAt.forEach((/** @type {any} */ cut)=>Object.assign(cut,
             { stores: [], sum: 0 }));
-        if (still)
+        if (turn !== 'draws')
         {
             await assert.rejects(played(bare, {}), /stretch: the memory at/);
         }
