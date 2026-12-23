@@ -3230,6 +3230,7 @@ async function buildApp(options){
         const held = [
             process.peb + fields.LDR,
             process.peb + fields.PROCESS_HEAP,
+            process.peb + fields.LOADER_LOCK,
             // CSDVersion's UNICODE_STRING: its lengths and its buffer.
             process.peb + fields.CSD_VERSION,
             process.peb + fields.CSD_VERSION + 4,

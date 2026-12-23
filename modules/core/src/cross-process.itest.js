@@ -322,6 +322,66 @@ for (const seed of [1, 2, 3, 4, 5, 6])
         });
 }
 
+/** What the loader leaves in the process block as the process starts: Ldr, ProcessHeap, LoaderLock. */
+const LOADER_FIELDS = [0x0c, 0x18, 0xa0];
+/** Which of them the block at ESI has, as bits in EDI. */
+const fieldsSet = [0x31, 0xff, ...LOADER_FIELDS.flatMap((offset, bit)=>
+    // cmp dword [esi + offset], 0; je past; or edi, 1 << bit
+    [0x83, 0xbe, ...u32(offset), 0, 0x74, 0x03, 0x83, 0xcf, 1 << bit])];
+
+test('a child made suspended has nothing of the loader\'s in its process block until it runs',
+    { timeout: 180000 }, async t=>{
+        const CONTEXT_INTEGER = 0x10002;
+        const EBX = 0xa4;
+        const looking = buildExe({
+            imports: { 'KERNEL32.dll': ['ExitProcess'] },
+            // mov esi, fs:[0x30]
+            code: ({ iat })=>[0x64, 0x8b, 0x35, ...u32(0x30), ...fieldsSet, 0x57,
+                0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        const parent = buildExe({
+            imports: { 'KERNEL32.dll': ['CreateProcessA', 'GetThreadContext', 'ReadProcessMemory',
+                'ResumeThread', 'WaitForSingleObject', 'GetExitCodeProcess', 'ExitProcess'] },
+            data: {
+                command: ascii('C:\\App\\child.exe'),
+                startup: [...u32(68), ...new Array(64).fill(0)],
+                info: new Array(16).fill(0),
+                context: [...u32(CONTEXT_INTEGER), ...new Array(CONTEXT_BYTES - 4).fill(0)],
+                block: new Array(0x100).fill(0xff),
+                code: u32(0),
+            },
+            codeSize: 0x100,
+            code: ({ iat, at })=>{
+                /** @param {string} name */
+                const call = name=>[0xff, 0x15, ...u32(iat(name))];
+                return [
+                    0x68, ...u32(at('info')), 0x68, ...u32(at('startup')),
+                    0x6a, 0, 0x6a, 0, 0x6a, CREATE_SUSPENDED, 0x6a, 0, 0x6a, 0, 0x6a, 0,
+                    0x68, ...u32(at('command')), 0x6a, 0, ...call('CreateProcessA'),
+                    0x68, ...u32(at('context')), 0xff, 0x35, ...u32(at('info') + 4),
+                    ...call('GetThreadContext'),
+                    0x6a, 0, 0x68, ...u32(0x100), 0x68, ...u32(at('block')),
+                    0xff, 0x35, ...u32(at('context') + EBX), 0xff, 0x35, ...u32(at('info')),
+                    ...call('ReadProcessMemory'),
+                    0xbe, ...u32(at('block')), ...fieldsSet,
+                    0xff, 0x35, ...u32(at('info') + 4), ...call('ResumeThread'),
+                    0x6a, 0xff, 0xff, 0x35, ...u32(at('info')), ...call('WaitForSingleObject'),
+                    0x68, ...u32(at('code')), 0xff, 0x35, ...u32(at('info')),
+                    ...call('GetExitCodeProcess'),
+                    // The parent's look above the child's own: shl edi, 8; or edi, [code]
+                    0xc1, 0xe7, 8, 0x0b, 0x3d, ...u32(at('code')), 0x57, ...call('ExitProcess'),
+                ];
+            },
+        });
+        for (const [concurrency, through] of /** @type {const} */ ([[1, false], [2, false],
+            [2, true]]))
+        {
+            const { code } = await observed(parent, concurrency, through, t, looking);
+            assert.equal(code >>> 8, 0, `seen suspended (${concurrency}, ${through})`);
+            assert.equal(code & 0xff, 0b111, 'and all of it there once it runs');
+        }
+    });
+
 test('a thread a parent makes in its child runs there, and is waited on and read from here',
     { timeout: 180000 }, async t=>{
         // Wine's kernel32 test_CreateRemoteThread: code written into the
