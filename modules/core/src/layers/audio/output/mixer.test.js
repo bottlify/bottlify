@@ -530,6 +530,43 @@ test('a mixer pumps its own fill, once a mix', ()=>{
     assert.equal(fills, 2);
 });
 
+test('a pump looks at the slots while a voice closed waits for the device, else ten times a second:'
+    + ' the mirror goes back at the pump after it is freed, a thread\'s left behind within 100 ms',
+t=>{
+    let now = 1000;
+    t.mock.method(performance, 'now', ()=>now);
+    const voice = { ...DIRECT, bytes: 4096 };
+    const mixer = createMixer({ made: soundMemory() });
+    const other = createMixer({ memory: mixer.memory, run: soundRun, beside: true });
+    const arena = arenaOf(mixer);
+    const played = playedTable(mixer.table);
+    const before = arena.spans.figures().usedBytes;
+    const used = ()=>arena.spans.figures().usedBytes - before;
+    const mine = /** @type {any} */ (mixer.openVoice(voice));
+    const theirs = /** @type {any} */ (other.openVoice(voice));
+    mine.close();
+    mixer.pump();
+    assert.ok(used() > voice.bytes, 'the device reads it still');
+    playAlone(played, mine.slot);
+    mixer.pump();
+    assert.ok(used() >= voice.bytes && used() < 2 * voice.bytes, 'freed: back at the next pump');
+    // Another mixer's, closed and freed, no pump of its own coming.
+    theirs.close();
+    playAlone(played, theirs.slot);
+    let looks = 0;
+    const load = Atomics.load;
+    t.mock.method(Atomics, 'load', (/** @type {any} */ words, /** @type {number} */ at)=>{
+        looks++;
+        return load(words, at);
+    });
+    mixer.pump();
+    assert.equal(looks, 0, 'nothing waits: no slot looked at');
+    now += 100;
+    mixer.pump();
+    assert.ok(looks >= 64);
+    assert.equal(used(), 0);
+});
+
 test('the open tracks are counted without building the report', async()=>{
     // The run loop asks every turn whether a track is open, to look at the
     // device in time: through diagnostics() that was the whole report,
