@@ -15,8 +15,8 @@
  * - Both operands are pushed as two words each, low half first, so the argument
  *   list is sixteen bytes.
  * - Nothing adjusts the stack pointer after the CALL, so the callee pops all
- *   sixteen. That is stdcall's rule, and it is why these are declared with the
- *   same argBytes a stdcall function would use despite being spelled like C.
+ *   sixteen. That is stdcall's rule, and it is why these are declared as stdcall
+ *   functions despite being spelled like C.
  *
  * The result is a 64-bit value, which on this processor means EDX:EAX; the
  * `dvrm` forms answer the remainder in EBX:ECX as well, EBX not kept. The
@@ -32,6 +32,7 @@
 
 import { assemble } from '../msvcrt/guest-code.js';
 import { guestException } from '../common/raise.js';
+import { partsOf } from '../../../system/signature.js';
 
 const STATUS_INTEGER_DIVIDE_BY_ZERO = 0xc0000094;
 
@@ -237,7 +238,7 @@ export const INTEGER_CODE = Object.freeze({
  */
 
 /**
- * Builds the arithmetic half of the table: name -> { argBytes, handler }.
+ * Builds the arithmetic half of the table: name -> { sig, handler }.
  *
  * @param {IntegerHost} host
  */
@@ -278,14 +279,17 @@ export function createIntegerFunctions(host){
         return divisor;
     };
 
+    /** A helper's own code. @param {string} sig */
+    const codeOf = sig=>()=>INTEGER_CODE[partsOf(sig).name];
+
     /**
-     * @param {string} name
+     * @param {string} sig
      * @param {(a: bigint, b: bigint) => bigint} arithmetic
      * @param {boolean} signed
      */
-    const binary = (name, arithmetic, signed)=>({
-        argBytes: 16,
-        code: ()=>INTEGER_CODE[name],
+    const binary = (sig, arithmetic, signed)=>({
+        sig,
+        code: codeOf(sig),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
             const a = operand(args, 0);
@@ -300,11 +304,11 @@ export function createIntegerFunctions(host){
      * A division answering both: the quotient in EDX:EAX, the remainder in
      * EBX:ECX.
      *
-     * @param {string} name @param {boolean} signed
+     * @param {string} sig @param {boolean} signed
      */
-    const both = (name, signed)=>({
-        argBytes: 16,
-        code: ()=>INTEGER_CODE[name],
+    const both = (sig, signed)=>({
+        sig,
+        code: codeOf(sig),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
             const a = signed ? BigInt.asIntN(64, operand(args, 0)) : operand(args, 0);
@@ -321,50 +325,47 @@ export function createIntegerFunctions(host){
      * is passed -- so the code alone, which reads them where the caller left
      * them, and a handler that says so.
      *
-     * @param {string} name
+     * @param {string} sig
      */
-    const shift = name=>({
+    const shift = sig=>({
+        sig,
         argBytes: 0,
-        code: ()=>INTEGER_CODE[name],
+        code: codeOf(sig),
         handler: ()=>{
-            throw new Error(`${name} shifts EDX:EAX by CL, which only its code reads`);
+            throw new Error(`${partsOf(sig).name} shifts EDX:EAX by CL, which only its code reads`);
         },
     });
 
     return {
         /**
-         * __int64 _allmul(__int64 a, __int64 b)
-         *
          * One multiply for both signednesses, because the low 64 bits of the
          * product are the same either way -- which is why the compiler emits this
          * for a signed and an unsigned multiply alike.
          */
-        _allmul: binary('_allmul', (a, b)=>a * b, false),
+        _allmul: binary('__int64 _allmul(__int64 a, __int64 b)', (a, b)=>a * b, false),
 
         /**
-         * __int64 _alldiv(__int64 a, __int64 b)
-         *
          * BigInt division truncates towards zero and its remainder takes the sign
          * of the dividend, which is what C requires of both.
          */
-        _alldiv: binary('_alldiv', (a, b)=>a / nonZero(b), true),
+        _alldiv: binary('__int64 _alldiv(__int64 a, __int64 b)', (a, b)=>a / nonZero(b), true),
 
-        /** __int64 _allrem(__int64 a, __int64 b) */
-        _allrem: binary('_allrem', (a, b)=>a % nonZero(b), true),
+        _allrem: binary('__int64 _allrem(__int64 a, __int64 b)', (a, b)=>a % nonZero(b), true),
 
-        /** unsigned __int64 _aulldiv(unsigned __int64 a, unsigned __int64 b) */
-        _aulldiv: binary('_aulldiv', (a, b)=>a / nonZero(b), false),
+        _aulldiv: binary('unsigned __int64 _aulldiv(unsigned __int64 a, unsigned __int64 b)',
+            (a, b)=>a / nonZero(b), false),
 
-        /** unsigned __int64 _aullrem(unsigned __int64 a, unsigned __int64 b) */
-        _aullrem: binary('_aullrem', (a, b)=>a % nonZero(b), false),
+        _aullrem: binary('unsigned __int64 _aullrem(unsigned __int64 a, unsigned __int64 b)',
+            (a, b)=>a % nonZero(b), false),
 
         /** _alldvrm and _aulldvrm: the quotient in EDX:EAX, the remainder in EBX:ECX. */
-        _alldvrm: both('_alldvrm', true),
-        _aulldvrm: both('_aulldvrm', false),
+        _alldvrm: both('__int64 _alldvrm(__int64 a, __int64 b)', true),
+        _aulldvrm: both('unsigned __int64 _aulldvrm(unsigned __int64 a, unsigned __int64 b)',
+            false),
 
         /** EDX:EAX shifted left, right with the sign, or right with zeros, by CL. */
-        _allshl: shift('_allshl'),
-        _allshr: shift('_allshr'),
-        _aullshr: shift('_aullshr'),
+        _allshl: shift('__int64 _allshl(__int64 value, unsigned char count)'),
+        _allshr: shift('__int64 _allshr(__int64 value, unsigned char count)'),
+        _aullshr: shift('unsigned __int64 _aullshr(unsigned __int64 value, unsigned char count)'),
     };
 }

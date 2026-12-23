@@ -14,7 +14,6 @@ import { ANSI_PAGE, writeSingleByte } from '../kernel32/locale.js';
 import { verLanguageName } from '../kernel32/languages.js';
 import { DISPLAY_DRIVER } from '../user32/display.js';
 import { utf16, utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 import { find, readNode, aligned } from './block.js';
 
 /**
@@ -523,19 +522,12 @@ export function createVersionFunctions(host){
 
     return {
         /**
-         * DWORD VerLanguageNameA/W(DWORD wLang, LPSTR szLang, DWORD cchLang):
-         * the same answer as kernel32's call of the name, from the same table
+         * The same answer as kernel32's call of the name, from the same table
          * (`kernel32/languages.js`) -- the language a VerQueryValue
          * translation names, spelled for the user.
          */
-        VerLanguageNameA: signed(
-            'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
-                + 'DWORD cchLang)',
-            verLanguageName(guest.setText, false)),
-        VerLanguageNameW: signed(
-            'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
-                + 'DWORD cchLang)',
-            verLanguageName(guest.setText, true)),
+        VerLanguageNameA: verLanguageName(guest.setText, false),
+        VerLanguageNameW: verLanguageName(guest.setText, true),
 
         /**
          * Where a file should go and where it already is. The recommended

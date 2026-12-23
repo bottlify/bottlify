@@ -21,7 +21,6 @@
  * pops what it was pushed.
  */
 
-import { signed } from '../../../system/signature.js';
 
 /** NO_ERROR: the enumeration is open, or closed. */
 const NO_ERROR = 0;
@@ -81,20 +80,14 @@ export function createNetworkFunctions(host){
         return code;
     };
 
-    /**
-     * DWORD WNetGetConnection(LPCTSTR lpLocalName, LPTSTR lpRemoteName, LPDWORD lpnLength)
-     *
-     * Every device is local; the name is not read, in either form.
-     */
+    /** Every device is local; the name is not read, in either form. */
     const getConnection = {
-        argBytes: 12,
+        sig: 'DWORD WNetGetConnection(LPCTSTR lpLocalName, LPTSTR lpRemoteName, '
+            + 'LPDWORD lpnLength)',
         handler: ()=>answer(ERROR_NOT_CONNECTED),
     };
 
     /**
-     * DWORD WNetOpenEnum(DWORD dwScope, DWORD dwType, DWORD dwUsage,
-     *   LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)
-     *
      * The connections and the remembered connections are lists this machine
      * has, and both are empty: the enumeration opens, and its first read runs
      * out. The network and the workgroup's context are only there with a
@@ -103,7 +96,8 @@ export function createNetworkFunctions(host){
      * place the A and W forms differ, and the two share this body.
      */
     const openEnum = {
-        argBytes: 20,
+        sig: 'DWORD WNetOpenEnum(DWORD dwScope, DWORD dwType, DWORD dwUsage, '
+            + 'LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
         /** @param {number[]} args */
         handler: ([scope, type, , , out])=>{
             if (!out)
@@ -134,14 +128,12 @@ export function createNetworkFunctions(host){
     };
 
     /**
-     * DWORD WNetEnumResource(HANDLE hEnum, LPDWORD lpcCount, LPVOID lpBuffer,
-     *   LPDWORD lpBufferSize)
-     *
      * Every list this machine opens is empty, so there is never an entry to
      * write and the count and size are left as the caller set them.
      */
     const enumResource = {
-        argBytes: 16,
+        sig: 'DWORD WNetEnumResource(HANDLE hEnum, LPDWORD lpcCount, LPVOID lpBuffer, '
+            + 'LPDWORD lpBufferSize)',
         /** @param {number[]} args */
         handler: ([handle, count, , size])=>{
             if (!enumerations.has(handle))
@@ -157,15 +149,13 @@ export function createNetworkFunctions(host){
     };
 
     /**
-     * DWORD WNetGetUniversalName(LPCTSTR lpLocalPath, DWORD dwInfoLevel,
-     *   LPVOID lpBuffer, LPDWORD lpBufferSize)
-     *
      * A path on a local drive has no network name, at either level: the size
      * is left alone and nothing is written, which is what Windows' own tests
      * see for every drive that is not a remote one.
      */
     const getUniversalName = {
-        argBytes: 16,
+        sig: 'DWORD WNetGetUniversalName(LPCTSTR lpLocalPath, DWORD dwInfoLevel, '
+            + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
         /** @param {number[]} args */
         handler: ([path, level, , size])=>{
             if ((level >>> 0) !== UNIVERSAL_NAME_INFO_LEVEL
@@ -182,14 +172,8 @@ export function createNetworkFunctions(host){
     };
 
     return {
-        WNetGetConnectionA: signed(
-            'DWORD WNetGetConnectionA(LPCTSTR lpLocalName, '
-                + 'LPTSTR lpRemoteName, LPDWORD lpnLength)',
-            getConnection),
-        WNetGetConnectionW: signed(
-            'DWORD WNetGetConnectionW(LPCTSTR lpLocalName, '
-                + 'LPTSTR lpRemoteName, LPDWORD lpnLength)',
-            getConnection),
+        WNetGetConnectionA: getConnection,
+        WNetGetConnectionW: getConnection,
 
         /** A network user is the provider's to name, and there is none. */
         WNetGetUserA: {
@@ -197,22 +181,10 @@ export function createNetworkFunctions(host){
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
 
-        WNetOpenEnumA: signed(
-            'DWORD WNetOpenEnumA(DWORD dwScope, DWORD dwType, '
-                + 'DWORD dwUsage, LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
-            openEnum),
-        WNetOpenEnumW: signed(
-            'DWORD WNetOpenEnumW(DWORD dwScope, DWORD dwType, '
-                + 'DWORD dwUsage, LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
-            openEnum),
-        WNetEnumResourceA: signed(
-            'DWORD WNetEnumResourceA(HANDLE hEnum, LPDWORD lpcCount, '
-                + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            enumResource),
-        WNetEnumResourceW: signed(
-            'DWORD WNetEnumResourceW(HANDLE hEnum, LPDWORD lpcCount, '
-                + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            enumResource),
+        WNetOpenEnumA: openEnum,
+        WNetOpenEnumW: openEnum,
+        WNetEnumResourceA: enumResource,
+        WNetEnumResourceW: enumResource,
 
         /** Closed once; a second close is a handle that is no longer one. */
         WNetCloseEnum: {
@@ -222,14 +194,8 @@ export function createNetworkFunctions(host){
                 : answer(ERROR_INVALID_HANDLE)),
         },
 
-        WNetGetUniversalNameA: signed(
-            'DWORD WNetGetUniversalNameA(LPCTSTR lpLocalPath, '
-                + 'DWORD dwInfoLevel, LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            getUniversalName),
-        WNetGetUniversalNameW: signed(
-            'DWORD WNetGetUniversalNameW(LPCTSTR lpLocalPath, '
-                + 'DWORD dwInfoLevel, LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            getUniversalName),
+        WNetGetUniversalNameA: getUniversalName,
+        WNetGetUniversalNameW: getUniversalName,
 
         /**
          * Nothing is connected, so whatever is named -- a drive letter or a

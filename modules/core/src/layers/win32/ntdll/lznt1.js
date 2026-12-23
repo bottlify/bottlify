@@ -451,7 +451,10 @@ export function createCompressionFunctions(host){
 
         /** RtlDecompressBuffer with a work space it does not need here. */
         RtlDecompressBufferEx: {
-            argBytes: 28,
+            sig: 'NTSTATUS RtlDecompressBufferEx(USHORT CompressionFormat, '
+                + 'PUCHAR UncompressedBuffer, ULONG UncompressedBufferSize, '
+                + 'PUCHAR CompressedBuffer, ULONG CompressedBufferSize, '
+                + 'PULONG FinalUncompressedSize, PVOID WorkSpace)',
             /** @param {number[]} args */
             handler: args=>decompressInto(args, 0, false, args[5]),
         },

@@ -539,7 +539,9 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
 
         /** HDESK CreateDesktopW(...), with wide names. */
         CreateDesktopW: {
-            argBytes: 24,
+            sig: 'HDESK CreateDesktopW(LPCWSTR lpszDesktop, LPCWSTR lpszDevice, '
+                + 'DEVMODEW *pDevmode, DWORD dwFlags, ACCESS_MASK dwDesiredAccess, '
+                + 'LPSECURITY_ATTRIBUTES lpsa)',
             /** @param {number[]} args */
             handler: args=>createDesktop(args, true),
         },
@@ -824,10 +826,6 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        /**
-         * HWINSTA CreateWindowStationA(LPCSTR lpwinsta, DWORD dwFlags,
-         *     ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa), and the W form
-         */
         CreateWindowStationA: {
             sig: 'HWINSTA CreateWindowStationA(LPCSTR lpwinsta, DWORD dwFlags, '
                 + 'ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)',
@@ -875,7 +873,8 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
 
         /** BOOL GetUserObjectInformationW(...), with wide names. */
         GetUserObjectInformationW: {
-            argBytes: 20,
+            sig: 'BOOL GetUserObjectInformationW(HANDLE hObj, int nIndex, PVOID pvInfo, '
+                + 'DWORD nLength, LPDWORD lpnLengthNeeded)',
             /** @param {number[]} args */
             handler: args=>userObjectInformation(args, true),
         },

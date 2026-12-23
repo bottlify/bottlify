@@ -21,7 +21,6 @@
 import { createRefusals } from '../common/refusal.js';
 import { untagged } from './handle-tags.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -76,7 +75,7 @@ export function createChangeNotifications(host){
     const { kernel } = host;
     const refuse = createRefusals(host);
     const noVolume = refuse('FindFirstChangeNotification', {
-        argBytes: 12, answer: INVALID_HANDLE_VALUE, lastError: ERROR_NOT_SUPPORTED,
+        answer: INVALID_HANDLE_VALUE, lastError: ERROR_NOT_SUPPORTED,
         why: 'no volume was handed to the change notifications',
     });
 
@@ -109,14 +108,10 @@ export function createChangeNotifications(host){
         }
     };
 
-    /**
-     * HANDLE FindFirstChangeNotification(LPCSTR lpPathName, BOOL bWatchSubtree,
-     *     DWORD dwNotifyFilter), either width.
-     *
-     * @param {boolean} wide
-     */
+    /** @param {boolean} wide */
     const findFirst = wide=>({
-        argBytes: 12,
+        sig: 'HANDLE FindFirstChangeNotification(LPCSTR lpPathName, BOOL bWatchSubtree, '
+            + 'DWORD dwNotifyFilter)',
         /** @param {number[]} args */
         handler: ([pointer, subtree, filter])=>{
             if ((pointer >>> 0) === 0)
@@ -165,14 +160,8 @@ export function createChangeNotifications(host){
     });
 
     return {
-        FindFirstChangeNotificationA: signed(
-            'HANDLE FindFirstChangeNotificationA(LPCSTR lpPathName, '
-                + 'BOOL bWatchSubtree, DWORD dwNotifyFilter)',
-            findFirst(false)),
-        FindFirstChangeNotificationW: signed(
-            'HANDLE FindFirstChangeNotificationW(LPCSTR lpPathName, '
-                + 'BOOL bWatchSubtree, DWORD dwNotifyFilter)',
-            findFirst(true)),
+        FindFirstChangeNotificationA: findFirst(false),
+        FindFirstChangeNotificationW: findFirst(true),
 
         /**
          * Waiting for

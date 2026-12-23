@@ -6,7 +6,6 @@
 
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 
 /**
@@ -902,222 +901,157 @@ export function createThreadpoolApi(core){
     };
 
     /**
-     * @param {number} argBytes @param {(args: number[]) => any} handler
+     * @param {string} sig @param {(args: number[]) => any} handler
      * @returns {{ argBytes?: number, sig?: string, handler: (args: number[]) => any }}
      */
-    const fn = (argBytes, handler)=>({ argBytes, handler });
+    const fn = (sig, handler)=>({ sig, handler });
 
     /** kernel32's calls: handles, BOOLs and last errors. */
     const table = {
-        CreateThreadpool: { sig: 'PTP_POOL CreateThreadpool(PVOID reserved)',
-            ...fn(4, ()=>objects.allocPool() || fail(ERROR_NOT_ENOUGH_MEMORY)) },
-        CloseThreadpool: signed(
-            'VOID CloseThreadpool(PTP_POOL)',
-            fn(4, ([pool])=>{
-                objects.releasePool(pool);
-                return 0;
-            })),
-        SetThreadpoolThreadMaximum: signed(
-            'VOID SetThreadpoolThreadMaximum(PTP_POOL, DWORD)',
-            fn(8, ([pool, max])=>{
-                objects.setMax(pool, max);
-                return 0;
-            })),
-        SetThreadpoolThreadMinimum: signed(
-            'BOOL SetThreadpoolThreadMinimum(PTP_POOL, DWORD)',
-            fn(8, ([pool, min])=>
-                (objects.setMin(pool, min) ? 1 : fail(ERROR_NOT_ENOUGH_MEMORY)))),
-        SetThreadpoolStackInformation: signed(
-            'BOOL SetThreadpoolStackInformation(PTP_POOL, '
-                + 'PTP_POOL_STACK_INFORMATION)',
-            fn(8, ([pool, information])=>
-                (objects.setStack(pool, information) ? 1 : fail(ERROR_INVALID_PARAMETER)))),
-        QueryThreadpoolStackInformation: signed(
-            'BOOL QueryThreadpoolStackInformation(PTP_POOL, '
-                + 'PTP_POOL_STACK_INFORMATION)',
-            fn(8, ([pool, information])=>
-                (objects.queryStack(pool, information) ? 1 : fail(ERROR_INVALID_PARAMETER)))),
+        CreateThreadpool: fn('PTP_POOL CreateThreadpool(PVOID reserved)',
+            ()=>objects.allocPool() || fail(ERROR_NOT_ENOUGH_MEMORY)),
+        CloseThreadpool: fn('VOID CloseThreadpool(PTP_POOL)', ([pool])=>{
+            objects.releasePool(pool);
+            return 0;
+        }),
+        SetThreadpoolThreadMaximum: fn('VOID SetThreadpoolThreadMaximum(PTP_POOL, '
+            + 'DWORD)', ([pool, max])=>{
+            objects.setMax(pool, max);
+            return 0;
+        }),
+        SetThreadpoolThreadMinimum: fn('BOOL SetThreadpoolThreadMinimum(PTP_POOL, '
+            + 'DWORD)', ([pool, min])=>
+            (objects.setMin(pool, min) ? 1 : fail(ERROR_NOT_ENOUGH_MEMORY))),
+        SetThreadpoolStackInformation: fn('BOOL SetThreadpoolStackInformation(PTP_POOL, '
+            + 'PTP_POOL_STACK_INFORMATION)', ([pool, information])=>
+            (objects.setStack(pool, information) ? 1 : fail(ERROR_INVALID_PARAMETER))),
+        QueryThreadpoolStackInformation: fn('BOOL QueryThreadpoolStackInformation(PTP_POOL, '
+            + 'PTP_POOL_STACK_INFORMATION)', ([pool, information])=>
+            (objects.queryStack(pool, information) ? 1 : fail(ERROR_INVALID_PARAMETER))),
 
-        CreateThreadpoolCleanupGroup: { sig: 'PTP_CLEANUP_GROUP CreateThreadpoolCleanupGroup(void)',
-            ...fn(0, ()=>
-                objects.allocGroup() || fail(ERROR_NOT_ENOUGH_MEMORY)) },
-        CloseThreadpoolCleanupGroup: signed(
-            'VOID CloseThreadpoolCleanupGroup(PTP_CLEANUP_GROUP)',
-            fn(4, ([group])=>{
+        CreateThreadpoolCleanupGroup: fn('PTP_CLEANUP_GROUP CreateThreadpoolCleanupGroup(void)',
+            ()=>
+                objects.allocGroup() || fail(ERROR_NOT_ENOUGH_MEMORY)),
+        CloseThreadpoolCleanupGroup: fn('VOID CloseThreadpoolCleanupGroup(PTP_CLEANUP_GROUP)',
+            ([group])=>{
                 objects.releaseGroup(group);
                 return 0;
-            })),
-        CloseThreadpoolCleanupGroupMembers: signed(
-            'VOID CloseThreadpoolCleanupGroupMembers(PTP_CLEANUP_GROUP, '
-                + 'BOOL, PVOID)',
-            fn(12, ([group, cancel, userdata])=>
-                objects.releaseMembers(group, cancel, userdata))),
+            }),
+        CloseThreadpoolCleanupGroupMembers: fn('VOID CloseThreadpoolCleanupGroupMembers('
+            + 'PTP_CLEANUP_GROUP, BOOL, PVOID)', ([group, cancel, userdata])=>
+            objects.releaseMembers(group, cancel, userdata)),
 
-        CreateThreadpoolWork: {
-            sig: 'PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK, PVOID, '
-                + 'PTP_CALLBACK_ENVIRON)',
-            ...fn(12, args=>created('work', args)),
-        },
-        SubmitThreadpoolWork: signed(
-            'VOID SubmitThreadpoolWork(PTP_WORK)',
-            fn(4, ([work])=>{
-                objects.post(work);
-                return 0;
-            })),
-        WaitForThreadpoolWorkCallbacks: signed(
-            'VOID WaitForThreadpoolWorkCallbacks(PTP_WORK, '
-                + 'BOOL fCancelPendingCallbacks)',
-            fn(8, ([work, cancel])=>objects.waitFor(work, cancel))),
-        CloseThreadpoolWork: signed(
-            'VOID CloseThreadpoolWork(PTP_WORK)',
-            fn(4, ([work])=>{
-                objects.close(work);
-                return 0;
-            })),
-        TrySubmitThreadpoolCallback: signed(
-            'BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK, '
-                + 'PVOID, PTP_CALLBACK_ENVIRON)',
-            fn(12, ([callback, context, environment])=>{
-                const error = objects.simple(callback, context, environment);
-                return error === 0 ? 1 : fail(error);
-            })),
+        CreateThreadpoolWork: fn('PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK, PVOID, '
+            + 'PTP_CALLBACK_ENVIRON)', args=>created('work', args)),
+        SubmitThreadpoolWork: fn('VOID SubmitThreadpoolWork(PTP_WORK)', ([work])=>{
+            objects.post(work);
+            return 0;
+        }),
+        WaitForThreadpoolWorkCallbacks: fn('VOID WaitForThreadpoolWorkCallbacks(PTP_WORK, '
+            + 'BOOL fCancelPendingCallbacks)', ([work, cancel])=>objects.waitFor(work, cancel)),
+        CloseThreadpoolWork: fn('VOID CloseThreadpoolWork(PTP_WORK)', ([work])=>{
+            objects.close(work);
+            return 0;
+        }),
+        TrySubmitThreadpoolCallback: fn('BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK, '
+            + 'PVOID, PTP_CALLBACK_ENVIRON)', ([callback, context, environment])=>{
+            const error = objects.simple(callback, context, environment);
+            return error === 0 ? 1 : fail(error);
+        }),
 
-        CreateThreadpoolTimer: {
-            sig: 'PTP_TIMER CreateThreadpoolTimer(PTP_TIMER_CALLBACK, '
-                + 'PVOID, PTP_CALLBACK_ENVIRON)',
-            ...fn(12, args=>created('timer', args)),
-        },
-        SetThreadpoolTimer: signed(
-            'VOID SetThreadpoolTimer(PTP_TIMER, '
-                + 'PFILETIME pftDueTime, DWORD msPeriod, DWORD msWindowLength)',
-            fn(16, ([timer, due, period])=>{
-                objects.setTimer(timer, due, period);
-                return 0;
-            })),
+        CreateThreadpoolTimer: fn('PTP_TIMER CreateThreadpoolTimer(PTP_TIMER_CALLBACK, PVOID, '
+            + 'PTP_CALLBACK_ENVIRON)', args=>created('timer', args)),
+        SetThreadpoolTimer: fn('VOID SetThreadpoolTimer(PTP_TIMER, PFILETIME pftDueTime, '
+            + 'DWORD msPeriod, DWORD msWindowLength)', ([timer, due, period])=>{
+            objects.setTimer(timer, due, period);
+            return 0;
+        }),
         /** Whether it was set */
-        SetThreadpoolTimerEx: signed(
-            'BOOL SetThreadpoolTimerEx(PTP_TIMER, PFILETIME, '
-                + 'DWORD, DWORD)',
-            fn(16, ([timer, due, period])=>
-                (objects.setTimer(timer, due, period) ? 1 : 0))),
-        IsThreadpoolTimerSet: signed(
-            'BOOL IsThreadpoolTimerSet(PTP_TIMER)',
-            fn(4, ([timer])=>(objects.isTimerSet(timer) ? 1 : 0))),
-        WaitForThreadpoolTimerCallbacks: signed(
-            'VOID WaitForThreadpoolTimerCallbacks(PTP_TIMER, '
-                + 'BOOL fCancelPendingCallbacks)',
-            fn(8, ([timer, cancel])=>
-                objects.waitFor(timer, cancel))),
-        CloseThreadpoolTimer: signed(
-            'VOID CloseThreadpoolTimer(PTP_TIMER)',
-            fn(4, ([timer])=>{
-                objects.close(timer);
-                return 0;
-            })),
+        SetThreadpoolTimerEx: fn('BOOL SetThreadpoolTimerEx(PTP_TIMER, PFILETIME, DWORD, '
+            + 'DWORD)', ([timer, due, period])=>
+            (objects.setTimer(timer, due, period) ? 1 : 0)),
+        IsThreadpoolTimerSet: fn('BOOL IsThreadpoolTimerSet(PTP_TIMER)',
+            ([timer])=>(objects.isTimerSet(timer) ? 1 : 0)),
+        WaitForThreadpoolTimerCallbacks: fn('VOID WaitForThreadpoolTimerCallbacks(PTP_TIMER, '
+            + 'BOOL fCancelPendingCallbacks)', ([timer, cancel])=>
+            objects.waitFor(timer, cancel)),
+        CloseThreadpoolTimer: fn('VOID CloseThreadpoolTimer(PTP_TIMER)', ([timer])=>{
+            objects.close(timer);
+            return 0;
+        }),
 
-        CreateThreadpoolWait: {
-            sig: 'PTP_WAIT CreateThreadpoolWait(PTP_WAIT_CALLBACK, PVOID, '
-                + 'PTP_CALLBACK_ENVIRON)',
-            ...fn(12, args=>created('wait', args)),
-        },
-        SetThreadpoolWait: signed(
-            'VOID SetThreadpoolWait(PTP_WAIT, HANDLE, '
-                + 'PFILETIME pftTimeout)',
-            fn(12, ([wait, object, timeout])=>{
-                objects.setWait(wait, object, timeout);
-                return 0;
-            })),
+        CreateThreadpoolWait: fn('PTP_WAIT CreateThreadpoolWait(PTP_WAIT_CALLBACK, PVOID, '
+            + 'PTP_CALLBACK_ENVIRON)', args=>created('wait', args)),
+        SetThreadpoolWait: fn('VOID SetThreadpoolWait(PTP_WAIT, HANDLE, '
+            + 'PFILETIME pftTimeout)', ([wait, object, timeout])=>{
+            objects.setWait(wait, object, timeout);
+            return 0;
+        }),
         /** Whether one was under way */
-        SetThreadpoolWaitEx: signed(
-            'BOOL SetThreadpoolWaitEx(PTP_WAIT, HANDLE, PFILETIME, '
-                + 'PVOID)',
-            fn(16, ([wait, object, timeout])=>
-                (objects.setWait(wait, object, timeout) ? 1 : 0))),
-        WaitForThreadpoolWaitCallbacks: signed(
-            'VOID WaitForThreadpoolWaitCallbacks(PTP_WAIT, '
-                + 'BOOL fCancelPendingCallbacks)',
-            fn(8, ([wait, cancel])=>objects.waitFor(wait, cancel))),
-        CloseThreadpoolWait: signed(
-            'VOID CloseThreadpoolWait(PTP_WAIT)',
-            fn(4, ([wait])=>{
-                objects.close(wait);
-                return 0;
-            })),
+        SetThreadpoolWaitEx: fn('BOOL SetThreadpoolWaitEx(PTP_WAIT, HANDLE, PFILETIME, '
+            + 'PVOID)', ([wait, object, timeout])=>
+            (objects.setWait(wait, object, timeout) ? 1 : 0)),
+        WaitForThreadpoolWaitCallbacks: fn('VOID WaitForThreadpoolWaitCallbacks(PTP_WAIT, '
+            + 'BOOL fCancelPendingCallbacks)', ([wait, cancel])=>objects.waitFor(wait, cancel)),
+        CloseThreadpoolWait: fn('VOID CloseThreadpoolWait(PTP_WAIT)', ([wait])=>{
+            objects.close(wait);
+            return 0;
+        }),
 
-        CreateThreadpoolIo: { sig: 'PTP_IO CreateThreadpoolIo(HANDLE, PTP_WIN32_IO_CALLBACK, '
-                                  + 'PVOID, PTP_CALLBACK_ENVIRON)',
-        ...fn(16, ([file, callback, context, environment])=>{
+        CreateThreadpoolIo: fn('PTP_IO CreateThreadpoolIo(HANDLE, PTP_WIN32_IO_CALLBACK, PVOID, '
+            + 'PTP_CALLBACK_ENVIRON)', ([file, callback, context, environment])=>{
             const made = objects.createIo(file, callback, context, environment, false);
             return typeof made === 'number' ? made : fail(made.error);
-        }) },
-        StartThreadpoolIo: signed(
-            'VOID StartThreadpoolIo(PTP_IO)',
-            fn(4, ([io])=>{
-                objects.startIo(io);
-                return 0;
-            })),
-        CancelThreadpoolIo: signed(
-            'VOID CancelThreadpoolIo(PTP_IO)',
-            fn(4, ([io])=>{
-                objects.cancelIo(io);
-                return 0;
-            })),
-        WaitForThreadpoolIoCallbacks: signed(
-            'VOID WaitForThreadpoolIoCallbacks(PTP_IO, '
-                + 'BOOL fCancelPendingCallbacks)',
-            fn(8, ([io, cancel])=>objects.waitFor(io, cancel))),
-        CloseThreadpoolIo: signed(
-            'VOID CloseThreadpoolIo(PTP_IO)',
-            fn(4, ([io])=>{
-                objects.close(io);
-                return 0;
-            })),
+        }),
+        StartThreadpoolIo: fn('VOID StartThreadpoolIo(PTP_IO)', ([io])=>{
+            objects.startIo(io);
+            return 0;
+        }),
+        CancelThreadpoolIo: fn('VOID CancelThreadpoolIo(PTP_IO)', ([io])=>{
+            objects.cancelIo(io);
+            return 0;
+        }),
+        WaitForThreadpoolIoCallbacks: fn('VOID WaitForThreadpoolIoCallbacks(PTP_IO, '
+            + 'BOOL fCancelPendingCallbacks)', ([io, cancel])=>objects.waitFor(io, cancel)),
+        CloseThreadpoolIo: fn('VOID CloseThreadpoolIo(PTP_IO)', ([io])=>{
+            objects.close(io);
+            return 0;
+        }),
 
-        CallbackMayRunLong: signed(
-            'BOOL CallbackMayRunLong(PTP_CALLBACK_INSTANCE)',
-            fn(4, ([instance])=>(objects.mayRunLong(instance) ? 1 : 0))),
-        SetEventWhenCallbackReturns: signed(
-            'VOID SetEventWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
-                + 'HANDLE)',
-            fn(8, ([instance, event])=>{
-                objects.onCompletion(instance, 'SetEvent', [event >>> 0]);
-                return 0;
-            })),
-        ReleaseSemaphoreWhenCallbackReturns: signed(
-            'VOID ReleaseSemaphoreWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
-                + 'HANDLE, DWORD)',
-            fn(12, ([instance, semaphore, count])=>{
-                objects.onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0,
-                    0]);
-                return 0;
-            })),
-        ReleaseMutexWhenCallbackReturns: signed(
-            'VOID ReleaseMutexWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
-                + 'HANDLE)',
-            fn(8, ([instance, mutex])=>{
-                objects.onCompletion(instance, 'ReleaseMutex', [mutex >>> 0]);
-                return 0;
-            })),
-        LeaveCriticalSectionWhenCallbackReturns: signed(
-            'VOID LeaveCriticalSectionWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
-                + 'PCRITICAL_SECTION)',
-            fn(8, ([instance, section])=>{
-                objects.onCompletion(instance, 'LeaveCriticalSection', [wholeAddress(section)]);
-                return 0;
-            })),
-        FreeLibraryWhenCallbackReturns: signed(
-            'VOID FreeLibraryWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
-                + 'HMODULE)',
-            fn(8, ([instance, module])=>{
-                objects.onCompletion(instance, 'FreeLibrary', [wholeAddress(module)]);
-                return 0;
-            })),
-        DisassociateCurrentThreadFromCallback: signed(
-            'VOID DisassociateCurrentThreadFromCallback(PTP_CALLBACK_INSTANCE)',
-            fn(4, ([instance])=>{
-                objects.disassociate(instance);
-                return 0;
-            })),
+        CallbackMayRunLong: fn('BOOL CallbackMayRunLong(PTP_CALLBACK_INSTANCE)',
+            ([instance])=>(objects.mayRunLong(instance) ? 1 : 0)),
+        SetEventWhenCallbackReturns: fn('VOID SetEventWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
+            + 'HANDLE)', ([instance, event])=>{
+            objects.onCompletion(instance, 'SetEvent', [event >>> 0]);
+            return 0;
+        }),
+        ReleaseSemaphoreWhenCallbackReturns: fn('VOID ReleaseSemaphoreWhenCallbackReturns('
+            + 'PTP_CALLBACK_INSTANCE, HANDLE, DWORD)', ([instance, semaphore, count])=>{
+            objects.onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0,
+                0]);
+            return 0;
+        }),
+        ReleaseMutexWhenCallbackReturns: fn('VOID ReleaseMutexWhenCallbackReturns('
+            + 'PTP_CALLBACK_INSTANCE, HANDLE)', ([instance, mutex])=>{
+            objects.onCompletion(instance, 'ReleaseMutex', [mutex >>> 0]);
+            return 0;
+        }),
+        LeaveCriticalSectionWhenCallbackReturns: fn('VOID '
+            + 'LeaveCriticalSectionWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
+            + 'PCRITICAL_SECTION)', ([instance, section])=>{
+            objects.onCompletion(instance, 'LeaveCriticalSection', [wholeAddress(section)]);
+            return 0;
+        }),
+        FreeLibraryWhenCallbackReturns: fn('VOID FreeLibraryWhenCallbackReturns('
+            + 'PTP_CALLBACK_INSTANCE, HMODULE)', ([instance, module])=>{
+            objects.onCompletion(instance, 'FreeLibrary', [wholeAddress(module)]);
+            return 0;
+        }),
+        DisassociateCurrentThreadFromCallback: fn('VOID DisassociateCurrentThreadFromCallback('
+            + 'PTP_CALLBACK_INSTANCE)', ([instance])=>{
+            objects.disassociate(instance);
+            return 0;
+        }),
     };
 
     return {

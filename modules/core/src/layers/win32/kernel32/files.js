@@ -54,7 +54,6 @@ import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
@@ -1048,12 +1047,11 @@ export function withSystemLibraries(real, libraries, where = {}){
 export const CLOSE_HANDLE = Symbol('closeHandle');
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against; all
- * of these are stdcall, the bridge's default, so none of them says so. Note
- * SetFilePointerEx, whose LARGE_INTEGER is passed by value and therefore costs
- * eight of its twenty bytes.
+ * All of these are stdcall, the bridge's default, so none of them says so.
+ * Note SetFilePointerEx, whose LARGE_INTEGER is passed by value and therefore
+ * costs eight of its twenty bytes.
  *
  * @param {FileHost} host
  */
@@ -1843,12 +1841,12 @@ export function createFileFunctions(host){
     /**
      * One operation, both spellings.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[], text: TextForm) => any} body
      */
-    const bothForms = (argBytes, body)=>({
-        ansi: { argBytes, handler: (/** @type {number[]} */ args)=>body(args, ANSI) },
-        wide: { argBytes, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+    const bothForms = (sig, body)=>({
+        ansi: { sig, handler: (/** @type {number[]} */ args)=>body(args, ANSI) },
+        wide: { sig, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
     /** What ANSI_ONE_NAME throws for a name its buffer cannot hold. */
@@ -1880,12 +1878,12 @@ export function createFileFunctions(host){
      * An operation on one name, both spellings: the ANSI one refuses a name
      * too long for the static buffer, failing with what the operation fails with.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[], text: TextForm) => any} body
      * @param {number} [failed]  what the function returns when it fails
      */
-    const oneName = (argBytes, body, failed = 0)=>({
-        ansi: { argBytes, handler: (/** @type {number[]} */ args)=>{
+    const oneName = (sig, body, failed = 0)=>({
+        ansi: { sig, handler: (/** @type {number[]} */ args)=>{
             try
             {
                 return body(args, ANSI_ONE_NAME);
@@ -1898,10 +1896,10 @@ export function createFileFunctions(host){
                 return fail(ERROR_FILENAME_EXCED_RANGE, failed);
             }
         } },
-        wide: { argBytes, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+        wide: { sig, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
-    const deleteFile = oneName(4, ([name], text)=>{
+    const deleteFile = oneName('BOOL DeleteFile(LPCSTR)', ([name], text)=>{
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
@@ -2046,7 +2044,8 @@ export function createFileFunctions(host){
      */
     let nextTempNumber = 1;
 
-    const moveFile = bothForms(8, ([from, to], text)=>
+    const moveFile = bothForms('BOOL MoveFile(LPCSTR lpExistingFileName, '
+        + 'LPCSTR lpNewFileName)', ([from, to], text)=>
         renamePath(text.path(from), text.path(to), false));
 
     /** @param {string} base @param {string} stem @param {number} number */
@@ -2070,7 +2069,9 @@ export function createFileFunctions(host){
         return full.endsWith(SEPARATOR) ? full : full + SEPARATOR;
     };
 
-    const getTempFileName = bothForms(16, ([directory, prefix, unique, out], text)=>{
+    const getTempFileName = bothForms('UINT GetTempFileName(LPCSTR lpPathName, '
+        + 'LPCSTR lpPrefixString, UINT uUnique, '
+        + 'LPSTR lpTempFileName)', ([directory, prefix, unique, out], text)=>{
         const folder = (directory >>> 0) === 0 ? tempPath() : text.path(directory);
         const stem = text.raw(prefix).slice(0, 3);
         const base = folder.endsWith(SEPARATOR) ? folder : folder + SEPARATOR;
@@ -2138,7 +2139,8 @@ export function createFileFunctions(host){
      * than accepted and forgotten -- a caller told it succeeded would
      * believe a file it still needs has been scheduled.
      */
-    const moveFileEx = bothForms(12, ([from, to, flags], text)=>{
+    const moveFileEx = bothForms('BOOL MoveFileEx(LPCSTR lpExistingFileName, '
+        + 'LPCSTR lpNewFileName, DWORD dwFlags)', ([from, to, flags], text)=>{
         if ((flags >>> 0 & MOVEFILE_DELAY_UNTIL_REBOOT) !== 0)
         {
             return fail(ERROR_NOT_SUPPORTED);
@@ -2153,7 +2155,9 @@ export function createFileFunctions(host){
      * called -- as on Windows, where it is called only when the move copies
      * across volumes (MOVEFILE_COPY_ALLOWED).
      */
-    const moveFileWithProgress = bothForms(20, ([from, to, , , flags], text)=>
+    const moveFileWithProgress = bothForms('BOOL MoveFileWithProgress(LPCSTR lpExistingFileName, '
+        + 'LPCSTR lpNewFileName, LPPROGRESS_ROUTINE lpProgressRoutine, LPVOID lpData, '
+        + 'DWORD dwFlags)', ([from, to, , , flags], text)=>
         moveFileEx[text === ANSI ? 'ansi' : 'wide'].handler([from, to, flags]));
 
     /** How the volume says a link could not be made, as CreateHardLink answers it. */
@@ -2198,15 +2202,13 @@ export function createFileFunctions(host){
     };
 
     /**
-     * BOOL CreateHardLink(LPCTSTR lpFileName, LPCTSTR lpExistingFileName,
-     *     LPSECURITY_ATTRIBUTES)
-     *
      * One file under one more name, on its own drive: what is written
      * through either is read through both, and the bytes go with the last
      * name. A directory has none (ACCESS_DENIED), nor has a name already
      * taken (ALREADY_EXISTS), whatever case it is spelt in.
      */
-    const createHardLink = bothForms(12, ([name, existing], text)=>{
+    const createHardLink = bothForms('BOOL CreateHardLink(LPCTSTR lpFileName, '
+        + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)', ([name, existing], text)=>{
         const path = text.path(name);
         const target = text.path(existing);
         if (!files.link)
@@ -2228,7 +2230,8 @@ export function createFileFunctions(host){
      * The volume has no reparse points to make a link of; the caller is
      * answered as a user without the privilege to create one is.
      */
-    const createSymbolicLink = bothForms(12, ([name], text)=>{
+    const createSymbolicLink = bothForms('BOOLEAN CreateSymbolicLink(LPCSTR lpSymlinkFileName, '
+        + 'LPCSTR lpTargetFileName, DWORD dwFlags)', ([name], text)=>{
         host.divergence?.('CreateSymbolicLink', `no symbolic links; ${text.path(name)} not made`);
         return fail(ERROR_PRIVILEGE_NOT_HELD);
     });
@@ -2238,7 +2241,9 @@ export function createFileFunctions(host){
      * replaced file goes to the backup name when one is given. Either file
      * read-only refuses the whole replacement before anything moves.
      */
-    const replaceFile = bothForms(24, ([replaced, replacement, backup], text)=>{
+    const replaceFile = bothForms('BOOL ReplaceFile(LPCSTR lpReplacedFileName, '
+        + 'LPCSTR lpReplacementFileName, LPCSTR lpBackupFileName, DWORD dwReplaceFlags, '
+        + 'LPVOID lpExclude, LPVOID lpReserved)', ([replaced, replacement, backup], text)=>{
         const target = text.path(replaced);
         const source = text.path(replacement);
         const old = files.stat(target);
@@ -2633,10 +2638,13 @@ export function createFileFunctions(host){
         return after(told(0, CALLBACK_STREAM_SWITCH), 0, false);
     };
 
-    const copyFile = bothForms(12, ([from, to, failIfExists], text)=>
+    const copyFile = bothForms('BOOL CopyFile(LPCSTR, LPCSTR, '
+        + 'BOOL bFailIfExists)', ([from, to, failIfExists], text)=>
         copyPath(text.path(from), text.path(to), failIfExists !== 0));
 
-    const copyFileEx = bothForms(24, ([from, to, routine, data, cancel, flags], text)=>
+    const copyFileEx = bothForms('BOOL CopyFileEx(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
+        + 'LPVOID lpData, LPBOOL pbCancel, '
+        + 'DWORD dwCopyFlags)', ([from, to, routine, data, cancel, flags], text)=>
         copyPath(text.path(from), text.path(to),
             ((flags >>> 0) & COPY_FILE_FAIL_IF_EXISTS) !== 0, { routine, data, cancel }));
 
@@ -2685,7 +2693,9 @@ export function createFileFunctions(host){
         }
         return fail(ERROR_FILE_NOT_FOUND);
     };
-    const searchPath = bothForms(24, searchPathBody);
+    const searchPath = bothForms('DWORD SearchPath(LPCSTR lpPath, LPCSTR lpFileName, '
+        + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, '
+        + 'LPSTR *lpFilePart)', searchPathBody);
 
     /**
      * A SECURITY_ATTRIBUTES, or null for none.
@@ -2700,7 +2710,8 @@ export function createFileFunctions(host){
      * @param {number} attributes
      */
     const securityDescriptorOf = attributes=>securityOf(attributes)?.descriptor ?? 0;
-    const createDirectory = oneName(8, ([name, attributes], text)=>{
+    const createDirectory = oneName('BOOL CreateDirectory(LPCSTR, '
+        + 'LPSECURITY_ATTRIBUTES)', ([name, attributes], text)=>{
         const path = text.path(name);
         if (wildcardName(path))
         {
@@ -2721,7 +2732,7 @@ export function createFileFunctions(host){
         return 1;
     });
 
-    const removeDirectory = oneName(4, ([name], text)=>{
+    const removeDirectory = oneName('BOOL RemoveDirectory(LPCSTR)', ([name], text)=>{
         const path = text.path(name);
         if (wildcardName(path))
         {
@@ -2757,7 +2768,7 @@ export function createFileFunctions(host){
     const pipeQuery = (name, text)=>(name !== 0 && host.pipes && isPipeName(text.raw(name))
         ? host.pipes.query(text.raw(name)) : null);
 
-    const getFileAttributes = oneName(4, ([name], text)=>{
+    const getFileAttributes = oneName('DWORD GetFileAttributes(LPCSTR)', ([name], text)=>{
         const piped = pipeQuery(name, text);
         if (piped !== null)
         {
@@ -2773,7 +2784,9 @@ export function createFileFunctions(host){
     }, INVALID_FILE_ATTRIBUTES);
 
     /** WIN32_FILE_ATTRIBUTE_DATA is the head of a WIN32_FIND_DATA. */
-    const getFileAttributesEx = oneName(12, ([name, level, out], text)=>{
+    const getFileAttributesEx = oneName('BOOL GetFileAttributesEx(LPCSTR lpFileName, '
+        + 'GET_FILEEX_INFO_LEVELS fInfoLevelId, '
+        + 'LPVOID lpFileInformation)', ([name, level, out], text)=>{
         if ((level >>> 0) !== GET_FILE_EX_INFO_STANDARD)
         {
             return fail(ERROR_INVALID_PARAMETER);
@@ -2800,7 +2813,8 @@ export function createFileFunctions(host){
     });
 
     /** What a file takes on the volume: its size, as nothing here is compressed or sparse. */
-    const getCompressedFileSize = oneName(8, ([name, highPointer], text)=>{
+    const getCompressedFileSize = oneName('DWORD GetCompressedFileSize(LPCSTR, '
+        + 'LPDWORD)', ([name, highPointer], text)=>{
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry?.exists)
@@ -2817,7 +2831,8 @@ export function createFileFunctions(host){
      * A search of a file's streams: its data, the one stream a file has here; a folder has
      * none.
      */
-    const findFirstStream = oneName(16, ([name, level, data, flags], text)=>{
+    const findFirstStream = oneName('HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, '
+        + 'DWORD dwFlags)', ([name, level, data, flags], text)=>{
         if ((level >>> 0) !== FIND_STREAM_INFO_STANDARD || (flags >>> 0) !== 0
             || wholeAddress(data) === 0)
         {
@@ -2841,7 +2856,8 @@ export function createFileFunctions(host){
         return host.handles.open('find', { entries: [], index: 0 });
     }, INVALID_HANDLE_VALUE);
 
-    const setFileAttributes = oneName(8, ([name, attributes], text)=>{
+    const setFileAttributes = oneName('BOOL SetFileAttributes(LPCSTR, '
+        + 'DWORD dwFileAttributes)', ([name, attributes], text)=>{
         const path = text.path(name);
         if (!files.stat(path)?.exists)
         {
@@ -2855,7 +2871,7 @@ export function createFileFunctions(host){
         return 1;
     });
 
-    const setCurrentDirectory = oneName(4, ([name], text)=>{
+    const setCurrentDirectory = oneName('BOOL SetCurrentDirectory(LPCSTR)', ([name], text)=>{
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
@@ -2870,10 +2886,12 @@ export function createFileFunctions(host){
         return 1;
     });
 
-    const getCurrentDirectory = bothForms(8, ([size, buffer], text)=>
+    const getCurrentDirectory = bothForms('DWORD GetCurrentDirectory(DWORD nBufferLength, '
+        + 'LPSTR lpBuffer)', ([size, buffer], text)=>
         text.write(buffer >>> 0, size, files.currentDirectory()));
 
-    const getFullPathName = oneName(16, ([name, size, buffer, filePart], text)=>{
+    const getFullPathName = oneName('DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
+        + 'LPSTR *lpFilePart)', ([name, size, buffer, filePart], text)=>{
         const asked = text.raw(name);
         // No name, NULL or empty, is no name at all, as Windows from 7 says.
         if (asked === '')
@@ -2952,9 +2970,9 @@ export function createFileFunctions(host){
      * the component; the long form has the case the volume keeps it in. The
      * path must exist: a caller uses the failure to test exactly that.
      *
-     * @param {boolean} long
+     * @param {string} sig @param {boolean} long
      */
-    const pathForm = long=>oneName(12, ([name, buffer, size], text)=>{
+    const pathForm = (sig, long)=>oneName(sig, ([name, buffer, size], text)=>{
         if ((name >>> 0) === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
@@ -2971,10 +2989,13 @@ export function createFileFunctions(host){
         const given = text.raw(name);
         return text.write(buffer >>> 0, size, long ? longCase(given) : given);
     });
-    const getLongPathName = pathForm(true);
-    const getShortPathName = pathForm(false);
+    const getLongPathName = pathForm('DWORD GetLongPathName(LPCSTR lpszShortPath, '
+        + 'LPSTR lpszLongPath, DWORD cchBuffer)', true);
+    const getShortPathName = pathForm('DWORD GetShortPathName(LPCSTR lpszLongPath, '
+        + 'LPSTR lpszShortPath, DWORD cchBuffer)', false);
 
-    const findFirstFile = oneName(8, ([name, data], text)=>{
+    const findFirstFile = oneName('HANDLE FindFirstFile(LPCSTR, '
+        + 'LPWIN32_FIND_DATA)', ([name, data], text)=>{
         const path = text.path(name);
         if (path === '')
         {
@@ -3031,7 +3052,9 @@ export function createFileFunctions(host){
      * flags ask for case-sensitive matching or larger reads, neither of which
      * changes what is found. Anything else is refused.
      */
-    const findFirstFileEx = oneName(24, ([name, level, data, operation, filter, flags], text)=>{
+    const findFirstFileEx = oneName('HANDLE FindFirstFileEx(LPCSTR, FINDEX_INFO_LEVELS, LPVOID, '
+        + 'FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, '
+        + 'DWORD dwAdditionalFlags)', ([name, level, data, operation, filter, flags], text)=>{
         if ((level >>> 0) > FIND_EX_INFO_BASIC
             || (operation >>> 0) > FIND_EX_SEARCH_LIMIT_TO_DIRECTORIES
             || filter !== 0
@@ -3289,7 +3312,10 @@ export function createFileFunctions(host){
      * open agreed to share with gets in; reading is always shared, so an open
      * Windows would refuse for want of FILE_SHARE_READ still succeeds here.
      */
-    const createFile = oneName(28, ([name, access, share, attributes, disposition, flags], text)=>{
+    const createFile = oneName('HANDLE CreateFile(LPCSTR, DWORD dwDesiredAccess, '
+        + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
+        + 'DWORD dwFlagsAndAttributes, '
+        + 'HANDLE hTemplateFile)', ([name, access, share, attributes, disposition, flags], text)=>{
         // The one device opened by name: the mount manager, whatever was asked of it.
         if (name !== 0 && text.raw(name).toLowerCase() === MOUNT_MANAGER.toLowerCase())
         {
@@ -4209,7 +4235,10 @@ export function createFileFunctions(host){
      * to the calling thread with the event left alone.
      */
     const readDirectoryChanges = {
-        argBytes: 32,
+        sig: 'BOOL ReadDirectoryChangesW(HANDLE hDirectory, LPVOID lpBuffer, '
+            + 'DWORD nBufferLength, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
+            + 'LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped, '
+            + 'LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
         /** @param {number[]} args */
         handler: ([handle, buffer, length, subtree, filter, returned, overlapped, routine])=>{
             const asked = wholeAddress(filter);
@@ -4356,10 +4385,11 @@ export function createFileFunctions(host){
      * unless it is FILE_USE_FILE_POINTER_POSITION, or for a write
      * FILE_WRITE_TO_END_OF_FILE.
      *
+     * @param {string} sig
      * @param {boolean} writing
      */
-    const ntTransfer = writing=>({
-        argBytes: 36,
+    const ntTransfer = (sig, writing)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([handle, event, apc, context, block, buffer, length, offset])=>{
             const status = (/** @type {number} */ answer)=>{
@@ -4510,16 +4540,12 @@ export function createFileFunctions(host){
             handler: ([handle])=>release(handle >>> 0),
         },
 
-        NtReadFile: signed(
-            'NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
-                + 'PVOID ApcContext, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, '
-                + 'PLARGE_INTEGER ByteOffset, PULONG Key)',
-            ntTransfer(false)),
-        NtWriteFile: signed(
-            'NTSTATUS NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
-                + 'PVOID ApcContext, PIO_STATUS_BLOCK, const void *Buffer, ULONG Length, '
-                + 'PLARGE_INTEGER ByteOffset, PULONG Key)',
-            ntTransfer(true)),
+        NtReadFile: ntTransfer('NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+            + 'PVOID ApcContext, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, '
+            + 'PLARGE_INTEGER ByteOffset, PULONG Key)', false),
+        NtWriteFile: ntTransfer('NTSTATUS NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+            + 'PVOID ApcContext, PIO_STATUS_BLOCK, const void *Buffer, ULONG Length, '
+            + 'PLARGE_INTEGER ByteOffset, PULONG Key)', true),
         /** LockFileEx's lock; one that would wait is not granted, as there. */
         NtLockFile: {
             sig: 'NTSTATUS NtLockFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext, '
@@ -5097,7 +5123,8 @@ export function createFileFunctions(host){
         },
     };
 
-    const findNextFile = bothForms(8, ([handle, data], text)=>{
+    const findNextFile = bothForms('BOOL FindNextFile(HANDLE, '
+        + 'LPWIN32_FIND_DATA)', ([handle, data], text)=>{
         const search = object(handle, 'find');
         if (!search)
         {
@@ -5139,7 +5166,8 @@ export function createFileFunctions(host){
      * @param {TextForm} text
      */
     const finalPathName = text=>({
-        argBytes: 16,
+        sig: 'DWORD GetFinalPathNameByHandle(HANDLE hFile, LPTSTR lpszFilePath, '
+            + 'DWORD cchFilePath, DWORD dwFlags)',
         /** @param {number[]} args */
         handler: ([handle, buffer, room, flags])=>{
             const opened = handlePath(handle);
@@ -5779,16 +5807,8 @@ export function createFileFunctions(host){
 
     const table = {
         /** One body, both spellings. */
-        CreateFileA: signed(
-            'HANDLE CreateFile(LPCSTR, DWORD dwDesiredAccess, '
-                + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
-                + 'DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)',
-            inheritable(createFile.ansi)),
+        CreateFileA: inheritable(createFile.ansi),
         CreateFileW: {
-            sig: 'HANDLE CreateFileW(LPCSTR, DWORD dwDesiredAccess, '
-                + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, '
-                + 'DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, '
-                + 'HANDLE hTemplateFile)',
             ...inheritable(createFile.wide), natives,
         },
 
@@ -6417,56 +6437,38 @@ export function createFileFunctions(host){
         },
 
         /** One body, both spellings. */
-        DeleteFileA: signed('BOOL DeleteFile(LPCSTR)', deleteFile.ansi),
-        DeleteFileW: signed('BOOL DeleteFileW(LPCSTR)', deleteFile.wide),
+        DeleteFileA: deleteFile.ansi,
+        DeleteFileW: deleteFile.wide,
 
         /** One body, both spellings. */
-        MoveFileA: signed(
-            'BOOL MoveFile(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)',
-            moveFile.ansi),
-        MoveFileW: signed(
-            'BOOL MoveFileW(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)',
-            moveFile.wide),
+        MoveFileA: moveFile.ansi,
+        MoveFileW: moveFile.wide,
 
         /** One body, both spellings. */
-        CopyFileA: signed('BOOL CopyFile(LPCSTR, LPCSTR, BOOL bFailIfExists)', copyFile.ansi),
-        CopyFileW: signed('BOOL CopyFileW(LPCSTR, LPCSTR, BOOL bFailIfExists)', copyFile.wide),
+        CopyFileA: copyFile.ansi,
+        CopyFileW: copyFile.wide,
 
         /** Both spellings. */
-        CopyFileExA: signed(
-            'BOOL CopyFileEx(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
-                + 'LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags)',
-            copyFileEx.ansi),
-        CopyFileExW: signed(
-            'BOOL CopyFileExW(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
-                + 'LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags)',
-            copyFileEx.wide),
+        CopyFileExA: copyFileEx.ansi,
+        CopyFileExW: copyFileEx.wide,
 
         /** One body, both spellings. */
-        CreateDirectoryA: signed(
-            'BOOL CreateDirectory(LPCSTR, LPSECURITY_ATTRIBUTES)',
-            createDirectory.ansi),
-        CreateDirectoryW: signed(
-            'BOOL CreateDirectoryW(LPCSTR, LPSECURITY_ATTRIBUTES)',
-            createDirectory.wide),
+        CreateDirectoryA: createDirectory.ansi,
+        CreateDirectoryW: createDirectory.wide,
 
         /** One body, both spellings. */
-        RemoveDirectoryA: signed('BOOL RemoveDirectory(LPCSTR)', removeDirectory.ansi),
-        RemoveDirectoryW: signed('BOOL RemoveDirectoryW(LPCSTR)', removeDirectory.wide),
+        RemoveDirectoryA: removeDirectory.ansi,
+        RemoveDirectoryW: removeDirectory.wide,
 
         /** One body, both spellings. */
-        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi),
-        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide),
+        GetFileAttributesA: getFileAttributes.ansi,
+        GetFileAttributesW: getFileAttributes.wide,
         GetFileAttributesExA: getFileAttributesEx.ansi,
         GetFileAttributesExW: getFileAttributesEx.wide,
 
         /** One body, both spellings. */
-        SetFileAttributesA: signed(
-            'BOOL SetFileAttributes(LPCSTR, DWORD dwFileAttributes)',
-            setFileAttributes.ansi),
-        SetFileAttributesW: signed(
-            'BOOL SetFileAttributesW(LPCSTR, DWORD dwFileAttributes)',
-            setFileAttributes.wide),
+        SetFileAttributesA: setFileAttributes.ansi,
+        SetFileAttributesW: setFileAttributes.wide,
 
         /**
          * A path list given is searched, separated by semicolons; none given
@@ -6478,38 +6480,20 @@ export function createFileFunctions(host){
          * needed when the buffer is short, zero and ERROR_FILE_NOT_FOUND when
          * nothing is there.
          */
-        SearchPathA: signed(
-            'DWORD SearchPathA(LPCSTR lpPath, LPCSTR lpFileName, '
-                + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)',
-            searchPath.ansi),
-        SearchPathW: signed(
-            'DWORD SearchPathW(LPCSTR lpPath, LPCSTR lpFileName, '
-                + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)',
-            searchPath.wide),
+        SearchPathA: searchPath.ansi,
+        SearchPathW: searchPath.wide,
 
         /** One body, both spellings. */
-        GetFullPathNameA: signed(
-            'DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
-                + 'LPSTR *lpFilePart)',
-            getFullPathName.ansi),
-        GetFullPathNameW: signed(
-            'DWORD GetFullPathNameW(LPCSTR, DWORD, LPSTR, '
-                + 'LPSTR *lpFilePart)',
-            getFullPathName.wide),
+        GetFullPathNameA: getFullPathName.ansi,
+        GetFullPathNameW: getFullPathName.wide,
 
         /** One body, both spellings. */
-        GetCurrentDirectoryA: signed(
-            'DWORD GetCurrentDirectory(DWORD nBufferLength, '
-                + 'LPSTR lpBuffer)',
-            getCurrentDirectory.ansi),
-        GetCurrentDirectoryW: signed(
-            'DWORD GetCurrentDirectoryW(DWORD nBufferLength, '
-                + 'LPSTR lpBuffer)',
-            getCurrentDirectory.wide),
+        GetCurrentDirectoryA: getCurrentDirectory.ansi,
+        GetCurrentDirectoryW: getCurrentDirectory.wide,
 
         /** One body, both spellings. */
-        SetCurrentDirectoryA: signed('BOOL SetCurrentDirectory(LPCSTR)', setCurrentDirectory.ansi),
-        SetCurrentDirectoryW: signed('BOOL SetCurrentDirectoryW(LPCSTR)', setCurrentDirectory.wide),
+        SetCurrentDirectoryA: setCurrentDirectory.ansi,
+        SetCurrentDirectoryW: setCurrentDirectory.wide,
 
         GetTempPathA: {
             sig: 'DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer)',
@@ -6554,25 +6538,13 @@ export function createFileFunctions(host){
          * kernel32's file tests compare byte for byte. One body, both
          * spellings.
          */
-        GetTempFileNameA: signed(
-            'UINT GetTempFileName(LPCSTR lpPathName, '
-                + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
-            getTempFileName.ansi),
-        GetTempFileNameW: signed(
-            'UINT GetTempFileNameW(LPCSTR lpPathName, '
-                + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
-            getTempFileName.wide),
+        GetTempFileNameA: getTempFileName.ansi,
+        GetTempFileNameW: getTempFileName.wide,
 
         CreateSymbolicLinkA: createSymbolicLink.ansi,
         CreateSymbolicLinkW: createSymbolicLink.wide,
-        CreateHardLinkA: signed(
-            'BOOL CreateHardLinkA(LPCTSTR lpFileName, '
-                + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
-            createHardLink.ansi),
-        CreateHardLinkW: signed(
-            'BOOL CreateHardLinkW(LPCTSTR lpFileName, '
-                + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
-            createHardLink.wide),
+        CreateHardLinkA: createHardLink.ansi,
+        CreateHardLinkW: createHardLink.wide,
         ReplaceFileA: replaceFile.ansi,
         ReplaceFileW: replaceFile.wide,
         // kernel32's export of the name with neither suffix, which is the
@@ -6580,14 +6552,8 @@ export function createFileFunctions(host){
         // looks up.
         ReplaceFile: replaceFile.wide,
         /** One body, both spellings. */
-        MoveFileExA: signed(
-            'BOOL MoveFileEx(LPCSTR lpExistingFileName, '
-                + 'LPCSTR lpNewFileName, DWORD dwFlags)',
-            moveFileEx.ansi),
-        MoveFileExW: signed(
-            'BOOL MoveFileExW(LPCSTR lpExistingFileName, '
-                + 'LPCSTR lpNewFileName, DWORD dwFlags)',
-            moveFileEx.wide),
+        MoveFileExA: moveFileEx.ansi,
+        MoveFileExW: moveFileEx.wide,
         MoveFileWithProgressA: moveFileWithProgress.ansi,
         MoveFileWithProgressW: moveFileWithProgress.wide,
 
@@ -6618,34 +6584,20 @@ export function createFileFunctions(host){
         },
 
         /** One body, both spellings. */
-        FindFirstFileA: signed(
-            'HANDLE FindFirstFile(LPCSTR, LPWIN32_FIND_DATA)',
-            findFirstFile.ansi),
-        FindFirstFileW: signed(
-            'HANDLE FindFirstFileW(LPCSTR, LPWIN32_FIND_DATA)',
-            findFirstFile.wide),
+        FindFirstFileA: findFirstFile.ansi,
+        FindFirstFileW: findFirstFile.wide,
 
-        FindFirstFileExA: signed(
-            'HANDLE FindFirstFileEx(LPCSTR, FINDEX_INFO_LEVELS, '
-                + 'LPVOID, FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)',
-            findFirstFileEx.ansi),
-        FindFirstFileExW: signed(
-            'HANDLE FindFirstFileExW(LPCSTR, FINDEX_INFO_LEVELS, '
-                + 'LPVOID, FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)',
-            findFirstFileEx.wide),
+        FindFirstFileExA: findFirstFileEx.ansi,
+        FindFirstFileExW: findFirstFileEx.wide,
 
         /** One body, both spellings. */
-        FindNextFileA: signed('BOOL FindNextFile(HANDLE, LPWIN32_FIND_DATA)', findNextFile.ansi),
-        FindNextFileW: signed('BOOL FindNextFileW(HANDLE, LPWIN32_FIND_DATA)', findNextFile.wide),
+        FindNextFileA: findNextFile.ansi,
+        FindNextFileW: findNextFile.wide,
 
-        GetCompressedFileSizeA: signed('DWORD GetCompressedFileSizeA(LPCSTR, LPDWORD)',
-            getCompressedFileSize.ansi),
-        GetCompressedFileSizeW: signed('DWORD GetCompressedFileSizeW(LPCWSTR, LPDWORD)',
-            getCompressedFileSize.wide),
+        GetCompressedFileSizeA: getCompressedFileSize.ansi,
+        GetCompressedFileSizeW: getCompressedFileSize.wide,
 
-        FindFirstStreamW: signed(
-            'HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, DWORD dwFlags)',
-            findFirstStream.wide),
+        FindFirstStreamW: findFirstStream.wide,
         FindNextStreamW: {
             sig: 'BOOL FindNextStreamW(HANDLE, LPVOID lpFindStreamData)',
             /** @param {number[]} args */
@@ -6671,27 +6623,17 @@ export function createFileFunctions(host){
         },
 
         /** One body, both spellings. */
-        GetLongPathNameA: signed(
-            'DWORD GetLongPathName(LPCSTR, LPSTR, DWORD)',
-            getLongPathName.ansi),
-        GetLongPathNameW: signed(
-            'DWORD GetLongPathNameW(LPCSTR, LPSTR, DWORD)',
-            getLongPathName.wide),
+        GetLongPathNameA: getLongPathName.ansi,
+        GetLongPathNameW: getLongPathName.wide,
 
         /**
-         * DWORD GetShortPathNameA(LPCSTR, LPSTR, DWORD), and GetShortPathNameW
-         *
          * This volume keeps no 8.3 aliases, so a name's short form is the name
          * itself: a program that reopens the file by what it is handed finds
          * it, and only one that counts on the dotted-eight shape sees a
          * difference.
          */
-        GetShortPathNameA: signed(
-            'DWORD GetShortPathNameA(LPCSTR, LPSTR, DWORD)',
-            getShortPathName.ansi),
-        GetShortPathNameW: signed(
-            'DWORD GetShortPathNameW(LPCSTR, LPSTR, DWORD)',
-            getShortPathName.wide),
+        GetShortPathNameA: getShortPathName.ansi,
+        GetShortPathNameW: getShortPathName.wide,
 
         /**
          * The 16-bit call that predates CreateFile, still linked against by
@@ -6999,24 +6941,15 @@ export function createFileFunctions(host){
             },
         },
 
+        ReadDirectoryChangesW: readDirectoryChanges,
+
         /**
-         * BOOL DeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer,
-         *     DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize,
-         *     LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped)
-         *
          * The mount manager answers its own codes, as NtDeviceIoControlFile
          * does. Nothing else here is a driver: the volume is a file store,
          * and ERROR_INVALID_FUNCTION is what a driver says of a code it does
          * not handle, so a program asking a disk or a VxD for something
          * takes the documented no.
          */
-        ReadDirectoryChangesW: signed(
-            'BOOL ReadDirectoryChangesW(HANDLE hDirectory, '
-                + 'LPVOID lpBuffer, DWORD nBufferLength, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
-                + 'LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped, '
-                + 'LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
-            readDirectoryChanges),
-
         DeviceIoControl: {
             sig: 'BOOL DeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer, '
                 + 'DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize, '
@@ -7109,14 +7042,8 @@ export function createFileFunctions(host){
          * The length written, its terminator not counted; with too little
          * room, the room it needs, its terminator counted.
          */
-        GetFinalPathNameByHandleA: signed(
-            'DWORD GetFinalPathNameByHandleA(HANDLE hFile, '
-                + 'LPTSTR lpszFilePath, DWORD cchFilePath, DWORD dwFlags)',
-            finalPathName(ANSI)),
-        GetFinalPathNameByHandleW: signed(
-            'DWORD GetFinalPathNameByHandleW(HANDLE hFile, '
-                + 'LPTSTR lpszFilePath, DWORD cchFilePath, DWORD dwFlags)',
-            finalPathName(WIDE)),
+        GetFinalPathNameByHandleA: finalPathName(ANSI),
+        GetFinalPathNameByHandleW: finalPathName(WIDE),
 
         SetFileInformationByHandle: {
             sig: 'BOOL SetFileInformationByHandle(HANDLE hFile, '

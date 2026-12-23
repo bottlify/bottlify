@@ -74,7 +74,6 @@ import {
     forwarded, halvesOf, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
 } from '../common/pointers.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 /** GetSystemMetrics indices this build has a real answer for. */
 /** How many argument slots a `va_list` is read for, since it carries no count. */
@@ -1831,9 +1830,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         return 0;
     };
 
-    /** @param {boolean} upper */
-    const caseOfString = upper=>({
-        argBytes: 4,
+    /** @param {string} sig @param {boolean} upper */
+    const caseOfString = (sig, upper)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text])=>{
             const at = wholeAddress(text);
@@ -1850,9 +1849,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
     });
 
-    /** @param {boolean} upper */
-    const caseOfBuffer = upper=>({
-        argBytes: 8,
+    /** @param {string} sig @param {boolean} upper */
+    const caseOfBuffer = (sig, upper)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text, count])=>{
             const at = wholeAddress(text);
@@ -1870,10 +1869,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * CharUpperW and CharLowerW: CharUpperA's two meanings of the one
      * argument, over UTF-16 units, through Windows' one-to-one case table.
      *
+     * @param {string} sig
      * @param {boolean} upper
      */
-    const caseOfWideString = upper=>({
-        argBytes: 4,
+    const caseOfWideString = (sig, upper)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text])=>{
             const at = wholeAddress(text);
@@ -1896,10 +1896,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * CharUpperBuffW and CharLowerBuffW: cchLength units, a NUL among them
      * included, and the count is the answer.
      *
+     * @param {string} sig
      * @param {boolean} upper
      */
-    const caseOfWideBuffer = upper=>({
-        argBytes: 8,
+    const caseOfWideBuffer = (sig, upper)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text, count])=>{
             const at = wholeAddress(text);
@@ -1927,10 +1928,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * and CharLower already work from, so the two never disagree about a
      * letter.
      *
+     * @param {string} sig
      * @param {RegExp} category @param {boolean} wide
      */
-    const isCharacter = (category, wide)=>({
-        argBytes: 4,
+    const isCharacter = (sig, category, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([code])=>(category.test(wide
             ? String.fromCharCode(code & 0xffff)
@@ -2119,7 +2121,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
     /** GetKeyNameTextA/W at one width. @param {boolean} wide */
     const keyNameText = wide=>({
-        argBytes: 12,
+        sig: 'int GetKeyNameText(LONG lParam, LPTSTR lpString, int cchSize)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [lParam, buffer, size])=>{
             if ((buffer >>> 0) === 0 || (size | 0) <= 0)
@@ -4789,7 +4791,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 SWP_NOZORDER | SWP_NOACTIVATE | ((repaint | 0) === 0 ? SWP_NOREDRAW : 0)]),
         },
 
-        /** HWND BringWindowToTop(HWND hWnd) */
         /** SetWindowPos to HWND_TOP, as Windows does it. */
         BringWindowToTop: {
             sig: 'BOOL BringWindowToTop(HWND hWnd)',
@@ -5044,30 +5045,24 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * converted and handed back as a value; anything else is a pointer to
          * a string converted in place, and the pointer is the answer.
          */
-        CharLowerA: { sig: 'LPSTR CharLowerA(LPSTR lpsz)', ...caseOfString(false) },
-        CharUpperA: caseOfString(true),
+        CharLowerA: caseOfString('LPSTR CharLowerA(LPSTR lpsz)', false),
+        CharUpperA: caseOfString('LPSTR CharUpperA(LPSTR lpsz)', true),
 
         /**
          * A counted buffer rather than a terminated string: every one of the
          * cchLength bytes is converted, a NUL among them included, and the
          * count is the answer.
          */
-        CharLowerBuffA: signed(
-            'DWORD CharLowerBuffA(LPSTR lpsz, DWORD cchLength)',
-            caseOfBuffer(false)),
-        CharUpperBuffA: signed(
-            'DWORD CharUpperBuffA(LPSTR lpsz, DWORD cchLength)',
-            caseOfBuffer(true)),
+        CharLowerBuffA: caseOfBuffer('DWORD CharLowerBuffA(LPSTR lpsz, DWORD cchLength)', false),
+        CharUpperBuffA: caseOfBuffer('DWORD CharUpperBuffA(LPSTR lpsz, DWORD cchLength)', true),
 
         /** The same, a character being a UTF-16 unit. */
-        CharLowerW: { sig: 'LPWSTR CharLowerW(LPWSTR lpsz)', ...caseOfWideString(false) },
-        CharUpperW: caseOfWideString(true),
-        CharLowerBuffW: signed(
-            'DWORD CharLowerBuffW(LPWSTR lpsz, DWORD cchLength)',
-            caseOfWideBuffer(false)),
-        CharUpperBuffW: signed(
-            'DWORD CharUpperBuffW(LPWSTR lpsz, DWORD cchLength)',
-            caseOfWideBuffer(true)),
+        CharLowerW: caseOfWideString('LPWSTR CharLowerW(LPWSTR lpsz)', false),
+        CharUpperW: caseOfWideString('LPWSTR CharUpperW(LPWSTR lpsz)', true),
+        CharLowerBuffW: caseOfWideBuffer('DWORD CharLowerBuffW(LPWSTR lpsz, '
+            + 'DWORD cchLength)', false),
+        CharUpperBuffW: caseOfWideBuffer('DWORD CharUpperBuffW(LPWSTR lpsz, '
+            + 'DWORD cchLength)', true),
 
         /**
          * BOOL IsCharAlphaA(CHAR ch) / IsCharAlphaNumericA / IsCharLowerA /
@@ -5076,14 +5071,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * A letter, a letter or a digit, a lowercase letter, an uppercase one:
          * an accented letter of the page counts, as it does to CharUpper.
          */
-        IsCharAlphaA: signed('BOOL IsCharAlphaA(CHAR ch)', isCharacter(/\p{L}/u, false)),
-        IsCharAlphaNumericA: isCharacter(/[\p{L}\p{Nd}]/u, false),
-        IsCharLowerA: isCharacter(/\p{Ll}/u, false),
-        IsCharUpperA: isCharacter(/\p{Lu}/u, false),
-        IsCharAlphaW: isCharacter(/\p{L}/u, true),
-        IsCharAlphaNumericW: isCharacter(/[\p{L}\p{Nd}]/u, true),
-        IsCharLowerW: isCharacter(/\p{Ll}/u, true),
-        IsCharUpperW: isCharacter(/\p{Lu}/u, true),
+        IsCharAlphaA: isCharacter('BOOL IsCharAlphaA(CHAR ch)', /\p{L}/u, false),
+        IsCharAlphaNumericA: isCharacter('BOOL IsCharAlphaNumericA(CHAR ch)',
+            /[\p{L}\p{Nd}]/u, false),
+        IsCharLowerA: isCharacter('BOOL IsCharLowerA(CHAR ch)', /\p{Ll}/u, false),
+        IsCharUpperA: isCharacter('BOOL IsCharUpperA(CHAR ch)', /\p{Lu}/u, false),
+        IsCharAlphaW: isCharacter('BOOL IsCharAlphaW(WCHAR ch)', /\p{L}/u, true),
+        IsCharAlphaNumericW: isCharacter('BOOL IsCharAlphaNumericW(WCHAR ch)',
+            /[\p{L}\p{Nd}]/u, true),
+        IsCharLowerW: isCharacter('BOOL IsCharLowerW(WCHAR ch)', /\p{Ll}/u, true),
+        IsCharUpperW: isCharacter('BOOL IsCharUpperW(WCHAR ch)', /\p{Lu}/u, true),
 
         /**
          * The previous character in the process's page, never before the
@@ -5633,24 +5630,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * so each answers the failure it documents for one it does not
          * know: FALSE, or no bytes copied.
          */
-        DdeFreeDataHandle: signed(
-            'BOOL DdeFreeDataHandle(HDDEDATA hData)',
-            refuse('DdeFreeDataHandle', { argBytes: 4, why: NO_DDE })),
-        DdeAbandonTransaction: signed(
-            'BOOL DdeAbandonTransaction(DWORD idInst, '
-                + 'HCONV hConv, DWORD idTransaction)',
-            refuse('DdeAbandonTransaction', { argBytes: 12, why: NO_DDE })),
-        DdePostAdvise: signed(
-            'BOOL DdePostAdvise(DWORD idInst, HSZ hszTopic, HSZ hszItem)',
-            refuse('DdePostAdvise', { argBytes: 12, why: NO_DDE })),
-        DdeQueryConvInfo: signed(
-            'UINT DdeQueryConvInfo(HCONV hConv, DWORD idTransaction, '
-                + 'PCONVINFO pConvInfo)',
-            refuse('DdeQueryConvInfo', { argBytes: 12, why: NO_DDE })),
-        DdeSetUserHandle: signed(
-            'BOOL DdeSetUserHandle(HCONV hConv, DWORD id, '
-                + 'DWORD_PTR hUser)',
-            refuse('DdeSetUserHandle', { argBytes: 12, why: NO_DDE })),
+        DdeFreeDataHandle: refuse('BOOL DdeFreeDataHandle(HDDEDATA hData)', { why: NO_DDE }),
+        DdeAbandonTransaction: refuse('BOOL DdeAbandonTransaction(DWORD idInst, HCONV hConv, '
+            + 'DWORD idTransaction)', { why: NO_DDE }),
+        DdePostAdvise: refuse('BOOL DdePostAdvise(DWORD idInst, HSZ hszTopic, '
+            + 'HSZ hszItem)', { why: NO_DDE }),
+        DdeQueryConvInfo: refuse('UINT DdeQueryConvInfo(HCONV hConv, DWORD idTransaction, '
+            + 'PCONVINFO pConvInfo)', { why: NO_DDE }),
+        DdeSetUserHandle: refuse('BOOL DdeSetUserHandle(HCONV hConv, DWORD id, '
+            + 'DWORD_PTR hUser)', { why: NO_DDE }),
 
         /**
          * The handles' values compared, which is all the call compares: the
@@ -5671,12 +5659,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * The Windows 3.1 input method interface, which answers zero when no
          * input method is there to take the request.
          */
-        SendIMEMessageExA: signed(
-            'LRESULT SendIMEMessageExA(HWND hWnd, LPARAM lParam)',
-            refuse('SendIMEMessageExA', { argBytes: 8, why: 'no IME' })),
-        SendIMEMessageExW: signed(
-            'LRESULT SendIMEMessageExW(HWND hWnd, LPARAM lParam)',
-            refuse('SendIMEMessageExW', { argBytes: 8, why: 'no IME' })),
+        SendIMEMessageExA: refuse('LRESULT SendIMEMessageExA(HWND hWnd, '
+            + 'LPARAM lParam)', { why: 'no IME' }),
+        SendIMEMessageExW: refuse('LRESULT SendIMEMessageExW(HWND hWnd, '
+            + 'LPARAM lParam)', { why: 'no IME' }),
 
         /**
          * A cursor or an icon out of a module's resources, as LoadCursor and
@@ -5708,8 +5694,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         /** The same, the name wide. */
         PrivateExtractIconsW: {
-            sig: 'UINT PrivateExtractIconsW(LPCWSTR szFileName, ...)',
-            argBytes: 32,
+            sig: 'UINT PrivateExtractIconsW(LPCWSTR szFileName, int nIconIndex, int cxIcon, '
+                + 'int cyIcon, HICON *phicon, UINT *piconid, UINT nIcons, UINT flags)',
             /** @param {number[]} args */
             handler: args=>extractIcons(args, true),
         },
@@ -6092,8 +6078,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 + 'UINT32 *numModeInfoArrayElements)',
             handler: ()=>ERROR_NOT_SUPPORTED,
         },
-        QueryDisplayConfig: { argBytes: 24, handler: ()=>ERROR_NOT_SUPPORTED },
-        DisplayConfigGetDeviceInfo: { argBytes: 4, handler: ()=>ERROR_NOT_SUPPORTED },
+        QueryDisplayConfig: {
+            sig: 'LONG QueryDisplayConfig(UINT32 flags, UINT32 *numPathArrayElements, '
+                + 'DISPLAYCONFIG_PATH_INFO *pathArray, UINT32 *numModeInfoArrayElements, '
+                + 'DISPLAYCONFIG_MODE_INFO *modeInfoArray, '
+                + 'DISPLAYCONFIG_TOPOLOGY_ID *currentTopologyId)',
+            handler: ()=>ERROR_NOT_SUPPORTED,
+        },
+        DisplayConfigGetDeviceInfo: {
+            sig: 'LONG DisplayConfigGetDeviceInfo('
+                + 'DISPLAYCONFIG_DEVICE_INFO_HEADER *requestPacket)',
+            handler: ()=>ERROR_NOT_SUPPORTED,
+        },
 
         /**
          * HPOWERNOTIFY RegisterPowerSettingNotification(HANDLE hRecipient,
@@ -6119,7 +6115,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
         RegisterSuspendResumeNotification: {
-            argBytes: 8,
+            sig: 'HPOWERNOTIFY RegisterSuspendResumeNotification(HANDLE hRecipient, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([recipient])=>{
                 if ((recipient >>> 0) === 0)
@@ -6131,14 +6127,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL UnregisterPowerSettingNotification(HPOWERNOTIFY), UnregisterSuspendResumeNotification alike */
+        /** UnregisterPowerSettingNotification, UnregisterSuspendResumeNotification alike */
         UnregisterPowerSettingNotification: {
             sig: 'BOOL UnregisterPowerSettingNotification(HPOWERNOTIFY)',
             /** @param {number[]} args */
             handler: ([handle])=>unregisterPower(handle),
         },
         UnregisterSuspendResumeNotification: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterSuspendResumeNotification(HPOWERNOTIFY Handle)',
             /** @param {number[]} args */
             handler: ([handle])=>unregisterPower(handle),
         },
@@ -6308,14 +6304,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          *
          * @param {boolean} wide
          */
-        GetKeyNameTextA: signed(
-            'int GetKeyNameTextA(LONG lParam, LPTSTR lpString, '
-                + 'int cchSize)',
-            keyNameText(false)),
-        GetKeyNameTextW: signed(
-            'int GetKeyNameTextW(LONG lParam, LPTSTR lpString, '
-                + 'int cchSize)',
-            keyNameText(true)),
+        GetKeyNameTextA: keyNameText(false),
+        GetKeyNameTextW: keyNameText(true),
 
         /**
          * The input locale of a thread -- always the same one, this build
@@ -6738,7 +6728,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         /** LRESULT SendMessageTimeoutW(...), with wide text in the message. */
         SendMessageTimeoutW: {
-            argBytes: 28,
+            sig: 'LRESULT SendMessageTimeoutW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, '
+                + 'UINT fuFlags, UINT uTimeout, PDWORD_PTR lpdwResult)',
             /** @param {number[]} args */
             handler: args=>sendMessageTimeout(args, true),
         },
@@ -6899,7 +6890,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
         SetClassWord: {
-            argBytes: 12,
+            sig: 'WORD SetClassWord(HWND hWnd, int nIndex, WORD wNewWord)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const cls = classOfWindow(hwnd);
@@ -7106,7 +7097,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int LookupIconIdFromDirectory(PBYTE presbits, BOOL fIcon) and
          * The id of the image an RT_GROUP_ICON or RT_GROUP_CURSOR directory
          * offers at the size asked for (the system's icon or cursor size for
          * zero), the deepest of those; its first image where none is that
@@ -7444,7 +7434,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         GetMessagePos: {
-            argBytes: 0,
+            sig: 'DWORD GetMessagePos(void)',
             handler: ()=>{
                 const at = host.queue.last?.();
                 return at ? (at.x & 0xffff) | (at.y & 0xffff) << 16 : 0;

@@ -5,7 +5,6 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * Interlocked singly linked lists: a LIFO of entries the program owns, each
@@ -141,7 +140,8 @@ export function createSListFunctions(host){
      *     pop eax; push edx; push ecx; push eax; jmp <slist-push-list>
      */
     const pushListFast = {
-        argBytes: 16,
+        sig: 'PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER ListHead, '
+            + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
         /** @param {TrapBuilder} builder */
         guest: builder=>{
             if (fastPush === 0)
@@ -187,10 +187,7 @@ export function createSListFunctions(host){
             handler: ([header, entry])=>pushList(wholeAddress(header), wholeAddress(entry),
                 wholeAddress(entry), 1),
             natives: {
-                RtlInterlockedPushListSList: signed(
-                    'PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER, '
-                        + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
-                    pushListFast),
+                RtlInterlockedPushListSList: pushListFast,
                 /** The same push, as an ordinary stdcall. */
                 RtlInterlockedPushListSListEx: {
                     sig: 'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '

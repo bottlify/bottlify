@@ -210,7 +210,7 @@ const domainSidOf = sid=>{
 };
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {LsaHost} host
  */

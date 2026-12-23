@@ -29,7 +29,6 @@
 import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
 import { imm32 } from '../../../system/x86.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
@@ -209,32 +208,31 @@ export function createWin9xFunctions(host){
     };
 
     /** The stdcall mapping calls; small pointers pass, the rest find no selector. */
-    const mapLS = refuse('MapLS', { argBytes: 4, why: NO_16_BIT });
-    const mapSL = refuse('MapSL', { argBytes: 4, why: NO_16_BIT });
-    const mapSLFix = refuse('MapSLFix', { argBytes: 4, why: NO_16_BIT });
+    const mapLS = refuse('SEGPTR MapLS(LPCVOID ptr)', { why: NO_16_BIT });
+    const mapSL = refuse('LPVOID MapSL(SEGPTR sptr)', { why: NO_16_BIT });
+    const mapSLFix = refuse('LPVOID MapSLFix(SEGPTR sptr)', { why: NO_16_BIT });
 
     /** @type {Record<string, any>} */
     const table = {
         /**
-         * SEGPTR MapLS(LPCVOID ptr), LPVOID MapSL(SEGPTR sptr) and
          * A pointer with nothing above its low
          * word is the same in both forms; any other has no selector to be
          * made or read, and the answer is null.
          */
         MapLS: {
-            sig: 'SEGPTR MapLS(LPCVOID ptr)',
+            ...mapLS,
             /** @param {number[]} args */
             handler: ([pointer])=>((wholeAddress(pointer) & SELECTOR_MASK) === 0
                 ? wholeAddress(pointer) : mapLS.handler()),
         },
         MapSL: {
-            argBytes: 4,
+            ...mapSL,
             /** @param {number[]} args */
             handler: ([pointer])=>(((pointer >>> 0) & SELECTOR_MASK) === 0
                 ? pointer >>> 0 : mapSL.handler()),
         },
         MapSLFix: {
-            sig: 'LPVOID MapSLFix(SEGPTR sptr)',
+            ...mapSLFix,
             /** @param {number[]} args */
             handler: ([pointer])=>(((pointer >>> 0) & SELECTOR_MASK) === 0
                 ? pointer >>> 0 : mapSLFix.handler()),
@@ -247,49 +245,38 @@ export function createWin9xFunctions(host){
          * connect to. A thunk library's DllMain fails its load on the zero,
          * which is how its program learns the 16-bit half is not there.
          */
-        ThunkConnect32: signed(
-            'DWORD ThunkConnect32(PVOID pThunkData, LPSTR pszDll16, '
-                + 'LPSTR pszDll32, HINSTANCE hInst32, DWORD dwReason, ...)',
-            refuse('ThunkConnect32', {
-                argBytes: 24, lastError: ERROR_CALL_NOT_IMPLEMENTED, why: NO_16_BIT,
-            })),
+        ThunkConnect32: refuse('ThunkConnect32', {
+            argBytes: 24, lastError: ERROR_CALL_NOT_IMPLEMENTED, why: NO_16_BIT,
+        }),
 
         /**
          * The
          * Windows 95 way to stay alive past a logoff and out of the task
          * list. There is neither here, and the call is refused.
          */
-        RegisterServiceProcess: signed(
-            'DWORD RegisterServiceProcess(DWORD dwProcessId, '
-                + 'DWORD dwType)',
-            refuse('RegisterServiceProcess', {
-                argBytes: 8, lastError: ERROR_CALL_NOT_IMPLEMENTED,
-                why: 'there are no Windows 95 services to register as',
-            })),
+        RegisterServiceProcess: refuse('DWORD RegisterServiceProcess(DWORD dwProcessId, '
+            + 'DWORD dwType)', {
+            lastError: ERROR_CALL_NOT_IMPLEMENTED,
+            why: 'there are no Windows 95 services to register as',
+        }),
 
         /** There is no ring 0 to hand a VxD. */
-        OpenVxDHandle: signed(
-            'HANDLE OpenVxDHandle(HANDLE hSource)',
-            refuse('OpenVxDHandle', {
-                argBytes: 4, lastError: ERROR_CALL_NOT_IMPLEMENTED,
-                why: 'there is no VxD to hand a ring-0 handle to',
-            })),
+        OpenVxDHandle: refuse('HANDLE OpenVxDHandle(HANDLE hSource)', {
+            lastError: ERROR_CALL_NOT_IMPLEMENTED,
+            why: 'there is no VxD to hand a ring-0 handle to',
+        }),
 
         /** Windows 95's socket provider's own. */
-        CreateSocketHandle: signed(
-            'HANDLE CreateSocketHandle(void)',
-            refuse('CreateSocketHandle', {
-                argBytes: 0, lastError: ERROR_CALL_NOT_IMPLEMENTED,
-                why: 'socket handles are not made by kernel32 here',
-            })),
+        CreateSocketHandle: refuse('HANDLE CreateSocketHandle(void)', {
+            lastError: ERROR_CALL_NOT_IMPLEMENTED,
+            why: 'socket handles are not made by kernel32 here',
+        }),
 
         /** The same provider's. */
-        SetHandleContext: signed(
-            'BOOL SetHandleContext(HANDLE hnd, DWORD context)',
-            refuse('SetHandleContext', {
-                argBytes: 8, lastError: ERROR_CALL_NOT_IMPLEMENTED,
-                why: 'socket handles are not made by kernel32 here',
-            })),
+        SetHandleContext: refuse('BOOL SetHandleContext(HANDLE hnd, DWORD context)', {
+            lastError: ERROR_CALL_NOT_IMPLEMENTED,
+            why: 'socket handles are not made by kernel32 here',
+        }),
 
         /**
          * On Windows 95 a handle belonged to the process that made it, and

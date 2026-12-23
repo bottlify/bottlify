@@ -5,7 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 /**
  * The Rtl forms of the SID, ACL and security descriptor calls, over advapi32's.
@@ -63,16 +63,29 @@ const SAME = {
     RtlValidAcl: 'IsValidAcl',
 };
 
-/** The Rtl names that answer a status where advapi32's answers a BOOL, the arguments the same. */
+/**
+ * The Rtl calls that answer a status where advapi32's, by its name, answers a BOOL, the
+ * arguments the same.
+ */
 const AS_STATUS = {
-    RtlInitializeSid: 'InitializeSid',
-    RtlCopySid: 'CopySid',
-    RtlCreateSecurityDescriptor: 'InitializeSecurityDescriptor',
-    RtlMakeSelfRelativeSD: 'MakeSelfRelativeSD',
-    RtlAbsoluteToSelfRelativeSD: 'MakeSelfRelativeSD',
-    RtlCreateAcl: 'InitializeAcl',
-    RtlAddAccessAllowedAce: 'AddAccessAllowedAce',
-    RtlGetAce: 'GetAce',
+    InitializeSid:
+        'NTSTATUS RtlInitializeSid(PSID Sid, PSID_IDENTIFIER_AUTHORITY IdentifierAuthority, '
+            + 'UCHAR SubAuthorityCount)',
+    CopySid:
+        'NTSTATUS RtlCopySid(ULONG DestinationSidLength, PSID DestinationSid, PSID SourceSid)',
+    InitializeSecurityDescriptor:
+        'NTSTATUS RtlCreateSecurityDescriptor(PSECURITY_DESCRIPTOR SecurityDescriptor, '
+            + 'ULONG Revision)',
+    MakeSelfRelativeSD:
+        'NTSTATUS RtlAbsoluteToSelfRelativeSD(PSECURITY_DESCRIPTOR AbsoluteSecurityDescriptor, '
+            + 'PSECURITY_DESCRIPTOR SelfRelativeSecurityDescriptor, PULONG BufferLength)',
+    InitializeAcl:
+        'NTSTATUS RtlCreateAcl(PACL Acl, ULONG AclLength, ULONG AclRevision)',
+    AddAccessAllowedAce:
+        'NTSTATUS RtlAddAccessAllowedAce(PACL Acl, ULONG AceRevision, ACCESS_MASK AccessMask, '
+            + 'PSID Sid)',
+    GetAce:
+        'NTSTATUS RtlGetAce(PACL Acl, ULONG AceIndex, PVOID *Ace)',
 };
 
 /**
@@ -120,30 +133,37 @@ export function createSecurityFunctions(host){
             guest.set32(slot, kept);
         }
     };
-    for (const [rtl, name] of Object.entries(AS_STATUS))
+    for (const [name, sig] of Object.entries(AS_STATUS))
     {
         const entry = advapi32[name];
         if (entry)
         {
-            table[rtl] = {
-                argBytes: argBytesOf(entry),
+            table[partsOf(sig).name] = {
+                sig,
                 /** @param {number[]} args */
                 handler: args=>status(entry, args),
             };
         }
     }
+    if (table.RtlAbsoluteToSelfRelativeSD)
+    {
+        // The same call by a name no public header declares.
+        table.RtlMakeSelfRelativeSD = {
+            argBytes: 12, handler: table.RtlAbsoluteToSelfRelativeSD.handler,
+        };
+    }
 
     /**
-     * NTSTATUS RtlGetOwnerSecurityDescriptor(PSECURITY_DESCRIPTOR, PSID *Owner,
-     *   PBOOLEAN OwnerDefaulted) and the group's twin: the SID where the
+     * RtlGetOwnerSecurityDescriptor and the group's twin: the SID where the
      * descriptor keeps it (a pointer, or an offset in a self-relative one) and
      * its defaulted bit as a BOOLEAN - one byte where advapi32's is a BOOL.
      *
+     * @param {string} sig
      * @param {number} slot  the field's offset in the absolute layout
      * @param {number} defaultedBit  SE_OWNER_DEFAULTED or SE_GROUP_DEFAULTED
      */
-    const sidOf = (slot, defaultedBit)=>({
-        argBytes: 12,
+    const sidOf = (sig, slot, defaultedBit)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([descriptor, out, defaulted])=>{
             if ((descriptor >>> 0) === 0)
@@ -164,15 +184,13 @@ export function createSecurityFunctions(host){
             return STATUS_SUCCESS;
         },
     });
-    table.RtlGetOwnerSecurityDescriptor = signed(
-        'NTSTATUS RtlGetOwnerSecurityDescriptor(PSECURITY_DESCRIPTOR, '
-            + 'PSID *Owner, PBOOLEAN OwnerDefaulted)',
-        sidOf(4, SE_OWNER_DEFAULTED));
-    table.RtlGetGroupSecurityDescriptor = sidOf(8, SE_GROUP_DEFAULTED);
+    table.RtlGetOwnerSecurityDescriptor = sidOf('NTSTATUS RtlGetOwnerSecurityDescriptor('
+        + 'PSECURITY_DESCRIPTOR, PSID *Owner, PBOOLEAN OwnerDefaulted)', 4, SE_OWNER_DEFAULTED);
+    table.RtlGetGroupSecurityDescriptor = sidOf('NTSTATUS RtlGetGroupSecurityDescriptor('
+        + 'PSECURITY_DESCRIPTOR SecurityDescriptor, PSID *Group, '
+        + 'PBOOLEAN GroupDefaulted)', 8, SE_GROUP_DEFAULTED);
 
     /**
-     * BOOLEAN RtlFirstFreeAce(PACL Acl, PVOID *FirstFree)
-     *
      * Where the next ACE would go, after the ACL's last: NULL with TRUE when
      * the ACL is full, FALSE for a revision no ACL has or ACEs that run past
      * its size.
@@ -210,15 +228,14 @@ export function createSecurityFunctions(host){
     {
         const entry = advapi32.AllocateAndInitializeSid;
         /**
-         * NTSTATUS RtlAllocateAndInitializeSid(PSID_IDENTIFIER_AUTHORITY, BYTE Count,
-         *   DWORD Sub0..Sub7, PSID *Sid)
-         *
          * More than eight subauthorities is no SID: STATUS_INVALID_SID.
          */
         table.RtlAllocateAndInitializeSid = {
-            sig: 'NTSTATUS RtlAllocateAndInitializeSid(PSID_IDENTIFIER_AUTHORITY, BYTE Count, '
-                + 'DWORD Sub0..Sub7, PSID *Sid)',
-            argBytes: argBytesOf(entry),
+            sig: 'NTSTATUS RtlAllocateAndInitializeSid('
+                + 'PSID_IDENTIFIER_AUTHORITY IdentifierAuthority, UCHAR SubAuthorityCount, '
+                + 'ULONG SubAuthority0, ULONG SubAuthority1, ULONG SubAuthority2, '
+                + 'ULONG SubAuthority3, ULONG SubAuthority4, ULONG SubAuthority5, '
+                + 'ULONG SubAuthority6, ULONG SubAuthority7, PSID *Sid)',
             /** @param {number[]} args */
             handler: args=>((args[1] & 0xff) > 8 ? STATUS_INVALID_SID : status(entry, args)),
         };

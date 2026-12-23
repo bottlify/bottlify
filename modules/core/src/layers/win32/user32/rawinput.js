@@ -16,7 +16,6 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 import { bufferPort } from '../../../system/port.js';
 import { RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, structIn } from './structs.js';
 
@@ -150,7 +149,8 @@ export function createRawInput({ host, isWindow, focus, foreground }){
      * @param {boolean} wide
      */
     const deviceInfo = wide=>({
-        argBytes: 16,
+        sig: 'UINT GetRawInputDeviceInfo(HANDLE hDevice, UINT uiCommand, LPVOID pData, '
+            + 'PUINT pcbSize)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, command, data, sizeAt])=>{
             const device = DEVICES.find(one=>one.handle === (handle >>> 0));
@@ -462,22 +462,13 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         },
 
         /**
-         * UINT GetRawInputDeviceInfoA(HANDLE hDevice, UINT uiCommand, LPVOID pData,
-         *   PUINT pcbSize), and the W form
-         *
          * The device's interface name (its size in characters), its
          * RID_DEVICE_INFO, or its preparsed data, which a mouse or a
          * keyboard has none of. A null buffer is told the size; one too
          * small is told it and answered -1.
          */
-        GetRawInputDeviceInfoA: signed(
-            'UINT GetRawInputDeviceInfoA(HANDLE hDevice, '
-                + 'UINT uiCommand, LPVOID pData, PUINT pcbSize)',
-            deviceInfo(false)),
-        GetRawInputDeviceInfoW: signed(
-            'UINT GetRawInputDeviceInfoW(HANDLE hDevice, '
-                + 'UINT uiCommand, LPVOID pData, PUINT pcbSize)',
-            deviceInfo(true)),
+        GetRawInputDeviceInfoA: deviceInfo(false),
+        GetRawInputDeviceInfoW: deviceInfo(true),
 
         /**
          * Nothing to do with the reports: 0, or -1 for a header size that is

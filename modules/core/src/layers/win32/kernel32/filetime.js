@@ -901,7 +901,6 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL SetLocalTime(const SYSTEMTIME *lpSystemTime) and
          * Refused as Windows refuses a process without SE_SYSTEMTIME_NAME
          * enabled, which no program here has: ERROR_PRIVILEGE_NOT_HELD. The
          * clock is what every timestamp and elapsed time in the run is taken

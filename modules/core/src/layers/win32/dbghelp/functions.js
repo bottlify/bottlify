@@ -508,13 +508,14 @@ export function createDbghelpFunctions(host){
             handler: loadedAt,
         },
         SymLoadModuleEx: {
-            argBytes: 36,
-            quadwords: [4],
+            sig: 'DWORD64 SymLoadModuleEx(HANDLE hProcess, HANDLE hFile, PCSTR ImageName, '
+                + 'PCSTR ModuleName, DWORD64 BaseOfDll, DWORD DllSize, PMODLOAD_DATA Data, '
+                + 'DWORD Flags)',
             handler: loadedAt,
         },
         SymLoadModule64: {
-            argBytes: 28,
-            quadwords: [4],
+            sig: 'DWORD64 SymLoadModule64(HANDLE hProcess, HANDLE hFile, PCSTR ImageName, '
+                + 'PCSTR ModuleName, DWORD64 BaseOfDll, DWORD SizeOfDll)',
             handler: loadedAt,
         },
         SymUnloadModule64: {
@@ -526,15 +527,15 @@ export function createDbghelpFunctions(host){
             return 1;
         } },
 
-        /**
-         * BOOL SymFromAddrW(HANDLE, DWORD64 Address, PDWORD64 Displacement,
-         *     PSYMBOL_INFOW Symbol) and SymGetLineFromAddrW64: no symbol, no line.
-         */
+        /** SymFromAddrW and SymGetLineFromAddrW64: no symbol, no line. */
         SymFromAddrW: { sig: 'BOOL SymFromAddr(HANDLE hProcess, DWORD64 Address, '
                             + 'PDWORD64 Displacement, PSYMBOL_INFO Symbol)',
         handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
-        SymGetLineFromAddrW64: { argBytes: 20, quadwords: [1],
-            handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
+        SymGetLineFromAddrW64: {
+            sig: 'BOOL SymGetLineFromAddrW64(HANDLE hProcess, DWORD64 dwAddr, '
+                + 'PDWORD pdwDisplacement, PIMAGEHLP_LINEW64 Line)',
+            handler: ()=>fail(0, ERROR_INVALID_ADDRESS),
+        },
 
         SymCleanup: { sig: 'BOOL SymCleanup(HANDLE hProcess)', handler: ()=>1 },
 
@@ -624,7 +625,15 @@ export function createDbghelpFunctions(host){
         },
 
         /** BOOL StackWalk64(...), StackWalk's arguments with an LPSTACKFRAME64. */
-        StackWalk64: { argBytes: 36, handler: walk(STACKFRAME64) },
+        StackWalk64: {
+            sig: 'BOOL StackWalk64(DWORD MachineType, HANDLE hProcess, HANDLE hThread, '
+                + 'LPSTACKFRAME64 StackFrame, PVOID ContextRecord, '
+                + 'PREAD_PROCESS_MEMORY_ROUTINE64 ReadMemoryRoutine, '
+                + 'PFUNCTION_TABLE_ACCESS_ROUTINE64 FunctionTableAccessRoutine, '
+                + 'PGET_MODULE_BASE_ROUTINE64 GetModuleBaseRoutine, '
+                + 'PTRANSLATE_ADDRESS_ROUTINE64 TranslateAddress)',
+            handler: walk(STACKFRAME64),
+        },
 
         SymGetModuleBase64: {
             sig: 'DWORD64 SymGetModuleBase64(HANDLE hProcess, DWORD64 qwAddr)',

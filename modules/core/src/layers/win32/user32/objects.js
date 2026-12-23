@@ -43,7 +43,6 @@ import { readText, writeText } from './unicode.js';
 import { charactersOf } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
 import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
-import { signed } from '../../../system/signature.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
 function appendCharacters(text, offset, part){
@@ -892,7 +891,8 @@ export function createObjectFunctions(options){
 
     /** @param {boolean} wide */
     const menuString = wide=>({
-        argBytes: 20,
+        sig: 'int GetMenuString(HMENU hMenu, UINT uIDItem, LPSTR lpString, int cchMax, '
+            + 'UINT flags)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, id, buffer, room, flags])=>{
             const menu = menuOf(handle);
@@ -914,10 +914,11 @@ export function createObjectFunctions(options){
      * SetMenuInfo and GetMenuInfo, the structure's layout told by its cbSize:
      * the pointer-wide brush and menu data at their places for each width.
      *
+     * @param {string} sig
      * @param {boolean} set
      */
-    const menuInfo = set=>({
-        argBytes: 8,
+    const menuInfo = (sig, set)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, info])=>{
             const menu = menuOf(handle);
@@ -1311,7 +1312,7 @@ export function createObjectFunctions(options){
 
     /** AppendMenuA or AppendMenuW. @param {boolean} wide */
     const appendMenu = wide=>({
-        argBytes: 16,
+        sig: 'BOOL AppendMenu(HMENU hMenu, UINT uFlags, UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, flags, id, newItem])=>{
             const menu = menuOf(handle);
@@ -1466,7 +1467,8 @@ export function createObjectFunctions(options){
 
     /** ModifyMenuA or ModifyMenuW. @param {boolean} wide */
     const modifyMenu = wide=>({
-        argBytes: 20,
+        sig: 'BOOL ModifyMenu(HMENU, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem, '
+            + 'LPCSTR lpNewItem)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, position, flags, id, newItem])=>{
             const menu = menuOf(handle);
@@ -1488,7 +1490,8 @@ export function createObjectFunctions(options){
 
     /** InsertMenuA or InsertMenuW. @param {boolean} wide */
     const insertMenu = wide=>({
-        argBytes: 20,
+        sig: 'BOOL InsertMenu(HMENU hMenu, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem, '
+            + 'LPCSTR lpNewItem)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, position, flags, id, newItem])=>{
             const menu = menuOf(handle);
@@ -1517,7 +1520,8 @@ export function createObjectFunctions(options){
      * @param {boolean} wide
      */
     const insertMenuItem = wide=>({
-        argBytes: 16,
+        sig: 'BOOL InsertMenuItem(HMENU hmenu, UINT item, BOOL fByPosition, '
+            + 'LPCMENUITEMINFOA lpmi)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, position, byPosition, info])=>{
             const menu = menuOf(handle);
@@ -1582,7 +1586,7 @@ export function createObjectFunctions(options){
      * @param {boolean} wide
      */
     const getMenuItemInfo = wide=>({
-        argBytes: 16,
+        sig: 'BOOL GetMenuItemInfo(HMENU, UINT, BOOL, LPMENUITEMINFOA)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, item, byPosition, info])=>{
             const found = itemNamed(handle, item, byPosition);
@@ -1658,7 +1662,7 @@ export function createObjectFunctions(options){
 
     /** SetMenuItemInfoA or SetMenuItemInfoW. @param {boolean} wide */
     const setMenuItemInfo = wide=>({
-        argBytes: 16,
+        sig: 'BOOL SetMenuItemInfo(HMENU, UINT, BOOL, LPCMENUITEMINFOA)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, item, byPosition, info])=>{
             if ((info >>> 0) === 0)
@@ -1726,7 +1730,7 @@ export function createObjectFunctions(options){
 
     /** LoadAcceleratorsA or LoadAcceleratorsW. @param {boolean} wide */
     const loadAccelerators = wide=>({
-        argBytes: 8,
+        sig: 'HACCEL LoadAccelerators(HINSTANCE hInstance, LPCSTR lpTableName)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [instance, name])=>{
             const module = wholeAddress(instance);
@@ -2090,16 +2094,10 @@ export function createObjectFunctions(options){
          * count of characters copied; a null buffer asks for the length.
          * An item that is not there answers 0, as a separator does.
          */
-        GetMenuStringA: signed(
-            'int GetMenuStringA(HMENU hMenu, UINT uIDItem, '
-                + 'LPSTR lpString, int cchMax, UINT flags)',
-            menuString(false)),
+        GetMenuStringA: menuString(false),
 
         /** int GetMenuStringW: the same, in UTF-16 and counted in characters. */
-        GetMenuStringW: signed(
-            'int GetMenuStringW(HMENU hMenu, UINT uIDItem, '
-                + 'LPSTR lpString, int cchMax, UINT flags)',
-            menuString(true)),
+        GetMenuStringW: menuString(true),
 
         /**
          * -1 for an item that opens a submenu, as documented: a submenu has no
@@ -2182,20 +2180,12 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL ModifyMenuW(...)
-         *
          * The item named by command or by place made over as AppendMenu
          * would describe it, its check-mark pictures kept; no such item is
          * FALSE (Wine's menu test_system_menu).
          */
-        ModifyMenuA: signed(
-            'BOOL ModifyMenuA(HMENU, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            modifyMenu(false)),
-        ModifyMenuW: signed(
-            'BOOL ModifyMenuW(HMENU, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            modifyMenu(true)),
+        ModifyMenuA: modifyMenu(false),
+        ModifyMenuW: modifyMenu(true),
 
         /**
          * The pictures an item shows unchecked and checked, which
@@ -2312,8 +2302,8 @@ export function createObjectFunctions(options){
          * neither width's MENUINFO is refused with ERROR_INVALID_PARAMETER,
          * a handle that names no menu with ERROR_INVALID_MENU_HANDLE.
          */
-        SetMenuInfo: signed('BOOL SetMenuInfo(HMENU, LPCMENUINFO)', menuInfo(true)),
-        GetMenuInfo: menuInfo(false),
+        SetMenuInfo: menuInfo('BOOL SetMenuInfo(HMENU, LPCMENUINFO)', true),
+        GetMenuInfo: menuInfo('BOOL GetMenuInfo(HMENU hMenu, LPMENUINFO lpcmi)', false),
 
         GetMenuItemCount: {
             sig: 'int GetMenuItemCount(HMENU hMenu)',
@@ -2321,27 +2311,15 @@ export function createObjectFunctions(options){
             handler: ([handle])=>menuOf(handle)?.items.length ?? -1,
         },
 
-        InsertMenuItemA: signed(
-            'BOOL InsertMenuItemA(HMENU hmenu, UINT item, '
-                + 'BOOL fByPosition, LPCMENUITEMINFOA lpmi)',
-            insertMenuItem(false)),
-        InsertMenuItemW: signed(
-            'BOOL InsertMenuItemW(HMENU hmenu, UINT item, '
-                + 'BOOL fByPosition, LPCMENUITEMINFOW lpmi)',
-            insertMenuItem(true)),
+        InsertMenuItemA: insertMenuItem(false),
+        InsertMenuItemW: insertMenuItem(true),
 
         /**
          * The older spelling of an insertion at the end, the item described
          * by flags rather than by a MENUITEMINFO (`flaggedItem`).
          */
-        AppendMenuA: signed(
-            'BOOL AppendMenuA(HMENU hMenu, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            appendMenu(false)),
-        AppendMenuW: signed(
-            'BOOL AppendMenuW(HMENU hMenu, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCWSTR lpNewItem)',
-            appendMenu(true)),
+        AppendMenuA: appendMenu(false),
+        AppendMenuW: appendMenu(true),
 
         /**
          * The new item goes before the one uPosition names. MF_BYPOSITION
@@ -2351,28 +2329,14 @@ export function createObjectFunctions(options){
          * holds it. A command no item has puts the new one at the end of the
          * menu named, as a position past the last does.
          */
-        InsertMenuA: signed(
-            'BOOL InsertMenuA(HMENU hMenu, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            insertMenu(false)),
-        InsertMenuW: signed(
-            'BOOL InsertMenuW(HMENU hMenu, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCWSTR lpNewItem)',
-            insertMenu(true)),
+        InsertMenuA: insertMenu(false),
+        InsertMenuW: insertMenu(true),
 
-        GetMenuItemInfoA: signed(
-            'BOOL GetMenuItemInfoA(HMENU, UINT, BOOL, LPMENUITEMINFOA)',
-            getMenuItemInfo(false)),
-        GetMenuItemInfoW: signed(
-            'BOOL GetMenuItemInfoW(HMENU, UINT, BOOL, LPMENUITEMINFOW)',
-            getMenuItemInfo(true)),
+        GetMenuItemInfoA: getMenuItemInfo(false),
+        GetMenuItemInfoW: getMenuItemInfo(true),
 
-        SetMenuItemInfoA: signed(
-            'BOOL SetMenuItemInfoA(HMENU, UINT, BOOL, LPCMENUITEMINFOA)',
-            setMenuItemInfo(false)),
-        SetMenuItemInfoW: signed(
-            'BOOL SetMenuItemInfoW(HMENU, UINT, BOOL, LPCMENUITEMINFOW)',
-            setMenuItemInfo(true)),
+        SetMenuItemInfoA: setMenuItemInfo(false),
+        SetMenuItemInfoW: setMenuItemInfo(true),
 
         GetMenu: {
             sig: 'HMENU GetMenu(HWND hWnd)',
@@ -2766,14 +2730,8 @@ export function createObjectFunctions(options){
          * why a program never destroys what it loaded. Null for a module
          * that does not carry the resource.
          */
-        LoadAcceleratorsA: signed(
-            'HACCEL LoadAcceleratorsA(HINSTANCE hInstance, '
-                + 'LPCSTR lpTableName)',
-            loadAccelerators(false)),
-        LoadAcceleratorsW: signed(
-            'HACCEL LoadAcceleratorsW(HINSTANCE hInstance, '
-                + 'LPCWSTR lpTableName)',
-            loadAccelerators(true)),
+        LoadAcceleratorsA: loadAccelerators(false),
+        LoadAcceleratorsW: loadAccelerators(true),
 
         /**
          * A null destination asks how many entries there are, whatever the

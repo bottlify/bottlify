@@ -1095,10 +1095,9 @@ class WindowTable extends Map {
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. All
- * of user32 is stdcall, the bridge's default, so none of them says so.
+ * All of user32 is stdcall, the bridge's default, so none of them says so.
  *
  * @param {WindowHost} host
  */
@@ -9433,7 +9432,7 @@ export function createWindowFunctions(host){
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
         UnregisterTouchWindow: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterTouchWindow(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([hwnd])=>(live(hwnd) ? 1 : 0),
         },
@@ -9443,14 +9442,15 @@ export function createWindowFunctions(host){
             handler: ()=>0,
         },
         GetTouchInputInfo: {
-            argBytes: 16,
+            sig: 'BOOL GetTouchInputInfo(HTOUCHINPUT hTouchInput, UINT cInputs, '
+                + 'PTOUCHINPUT pInputs, int cbSize)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return 0;
             },
         },
         CloseTouchInputHandle: {
-            argBytes: 4,
+            sig: 'BOOL CloseTouchInputHandle(HTOUCHINPUT hTouchInput)',
             handler: ()=>{
                 host.setLastError?.(ERROR_INVALID_HANDLE);
                 return 0;
@@ -9478,7 +9478,7 @@ export function createWindowFunctions(host){
             },
         },
         GetWindowDisplayAffinity: {
-            argBytes: 8,
+            sig: 'BOOL GetWindowDisplayAffinity(HWND hWnd, DWORD *pdwAffinity)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
@@ -9729,7 +9729,7 @@ export function createWindowFunctions(host){
         },
         /** HHOOK SetWindowsHookW(...), as the ANSI form. */
         SetWindowsHookW: {
-            argBytes: 8,
+            sig: 'HHOOK SetWindowsHookW(int nFilterType, HOOKPROC pfnFilterProc)',
             /** @param {number[]} args */
             handler: args=>table.SetWindowsHookA.handler(args),
         },
@@ -9849,7 +9849,8 @@ export function createWindowFunctions(host){
             handler: args=>broadcastSystem(args, false),
         },
         BroadcastSystemMessage: {
-            argBytes: 20,
+            sig: 'long BroadcastSystemMessage(DWORD flags, LPDWORD lpInfo, UINT Msg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>broadcastSystem(args, false),
         },
@@ -9921,7 +9922,8 @@ export function createWindowFunctions(host){
 
         /** BOOL SendMessageCallbackW(...), with wide text in the message. */
         SendMessageCallbackW: {
-            argBytes: 24,
+            sig: 'BOOL SendMessageCallbackW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, '
+                + 'SENDASYNCPROC lpResultCallBack, ULONG_PTR dwData)',
             /** @param {number[]} args */
             handler: args=>sendWithCallback(args, true),
         },

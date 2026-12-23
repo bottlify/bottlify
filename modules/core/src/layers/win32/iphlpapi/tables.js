@@ -22,6 +22,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { struct } from '../../../system/layout.js';
 import { bufferPort, verifyGuestRange } from '../../../system/port.js';
+import { partsOf } from '../../../system/signature.js';
 
 const NO_ERROR = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -516,11 +517,12 @@ export function createIphlpapiTables(host, model){
     /**
      * A Notify*Change2 call: a handle, and no callback.
      *
-     * @param {string} api
+     * @param {string} sig
      */
-    function notifier(api){
+    function notifier(sig){
+        const api = partsOf(sig).name;
         return {
-            argBytes: 20,
+            sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [family, callback, , initial, handle])=>{
                 if (callback === 0 || handle === 0
@@ -636,12 +638,12 @@ export function createIphlpapiTables(host, model){
          * table - a count of zero.
          */
         GetTcp6Table: {
-            argBytes: 12,
+            sig: 'ULONG GetTcp6Table(PMIB_TCP6TABLE TcpTable, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size])=>sized(out, size, new Uint8Array(4)),
         },
         GetUdp6Table: {
-            argBytes: 12,
+            sig: 'ULONG GetUdp6Table(PMIB_UDP6TABLE Udp6Table, PULONG SizePointer, BOOL Order)',
             /** @param {number[]} args */
             handler: ([out, size])=>sized(out, size, new Uint8Array(4)),
         },
@@ -737,9 +739,18 @@ export function createIphlpapiTables(host, model){
          * initial notification Windows makes from a thread of its own is not
          * made, and said once.
          */
-        NotifyUnicastIpAddressChange: notifier('NotifyUnicastIpAddressChange'),
-        NotifyIpInterfaceChange: notifier('NotifyIpInterfaceChange'),
-        NotifyRouteChange2: notifier('NotifyRouteChange2'),
+        NotifyUnicastIpAddressChange: notifier('NETIOAPI_API NotifyUnicastIpAddressChange('
+            + 'ADDRESS_FAMILY Family, PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback, '
+            + 'PVOID CallerContext, BOOLEAN InitialNotification, '
+            + 'HANDLE *NotificationHandle)'),
+        NotifyIpInterfaceChange: notifier('NETIOAPI_API NotifyIpInterfaceChange('
+            + 'ADDRESS_FAMILY Family, PIPINTERFACE_CHANGE_CALLBACK Callback, PVOID CallerContext, '
+            + 'BOOLEAN InitialNotification, '
+            + 'HANDLE *NotificationHandle)'),
+        NotifyRouteChange2: notifier('NETIOAPI_API NotifyRouteChange2('
+            + 'ADDRESS_FAMILY AddressFamily, PIPFORWARD_CHANGE_CALLBACK Callback, '
+            + 'PVOID CallerContext, BOOLEAN InitialNotification, '
+            + 'HANDLE *NotificationHandle)'),
 
         CancelMibChangeNotify2: {
             sig: 'NETIOAPI_API CancelMibChangeNotify2(HANDLE NotificationHandle)',
@@ -955,55 +966,54 @@ export function createIphlpapiTables(host, model){
         },
 
         GetIpStatistics: {
-            argBytes: 4,
+            sig: 'ULONG GetIpStatistics(PMIB_IPSTATS Statistics)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
                 : (guest.setBytes(wholeAddress(out), ipStats()), NO_ERROR)),
         },
         GetIpStatisticsEx: {
-            argBytes: 8,
+            sig: 'ULONG GetIpStatisticsEx(PMIB_IPSTATS Statistics, ULONG Family)',
             /** @param {number[]} args */
             handler: ([out, family])=>statsEx(out, family, ipStats),
         },
         GetTcpStatistics: {
-            argBytes: 4,
+            sig: 'ULONG GetTcpStatistics(PMIB_TCPSTATS Statistics)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
                 : (guest.setBytes(wholeAddress(out), tcpStats()), NO_ERROR)),
         },
         GetTcpStatisticsEx: {
-            argBytes: 8,
+            sig: 'ULONG GetTcpStatisticsEx(PMIB_TCPSTATS Statistics, ULONG Family)',
             /** @param {number[]} args */
             handler: ([out, family])=>statsEx(out, family, tcpStats),
         },
         GetUdpStatistics: {
-            argBytes: 4,
+            sig: 'ULONG GetUdpStatistics(PMIB_UDPSTATS Stats)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
                 : (guest.setBytes(wholeAddress(out), udpStats()), NO_ERROR)),
         },
         GetUdpStatisticsEx: {
-            argBytes: 8,
+            sig: 'ULONG GetUdpStatisticsEx(PMIB_UDPSTATS Statistics, ULONG Family)',
             /** @param {number[]} args */
             handler: ([out, family])=>statsEx(out, family, udpStats),
         },
         /** MIB_ICMP: the in and out MIBICMPSTATS, thirteen DWORDs each, all zero. */
         GetIcmpStatistics: {
-            argBytes: 4,
+            sig: 'ULONG GetIcmpStatistics(PMIB_ICMP Statistics)',
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
                 : (guest.fill(wholeAddress(out), 0, 2 * 13 * 4), NO_ERROR)),
         },
         /** MIB_ICMP_EX: messages, errors and 256 type counts, in then out. */
         GetIcmpStatisticsEx: {
-            argBytes: 8,
+            sig: 'ULONG GetIcmpStatisticsEx(PMIB_ICMP_EX Statistics, ULONG Family)',
             /** @param {number[]} args */
             handler: ([out, family])=>statsEx(out, family, ()=>new Uint8Array(2 * 258 * 4)),
         },
 
         /**
-         * DWORD GetNetworkParams(PFIXED_INFO pFixedInfo, PULONG pOutBufLen):
-         * the machine's name, no domain, and no DNS server - names resolve
+         * The machine's name, no domain, and no DNS server - names resolve
          * through the transport, not through a server this machine knows.
          */
         GetNetworkParams: {
@@ -1278,33 +1288,39 @@ export function createIphlpapiTables(host, model){
         },
 
         ConvertInterfaceLuidToNameA: {
-            argBytes: 12,
+            sig: 'NETIO_STATUS ConvertInterfaceLuidToNameA(const NET_LUID *InterfaceLuid, '
+                + 'PSTR InterfaceName, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([luid, name, length])=>luidToText(luid, name, length, false, nameOf),
         },
         ConvertInterfaceLuidToNameW: {
-            argBytes: 12,
+            sig: 'NETIO_STATUS ConvertInterfaceLuidToNameW(const NET_LUID *InterfaceLuid, '
+                + 'PWSTR InterfaceName, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([luid, name, length])=>luidToText(luid, name, length, true, nameOf),
         },
         ConvertInterfaceLuidToAlias: {
-            argBytes: 12,
+            sig: 'NETIO_STATUS ConvertInterfaceLuidToAlias(const NET_LUID *InterfaceLuid, '
+                + 'PWSTR InterfaceAlias, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([luid, alias, length])=>luidToText(luid, alias, length, true,
                 one=>one.alias),
         },
         ConvertInterfaceNameToLuidA: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceNameToLuidA(const CHAR *InterfaceName, '
+                + 'NET_LUID *InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([name, luid])=>textToLuid(name, luid, false, nameOf),
         },
         ConvertInterfaceNameToLuidW: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceNameToLuidW(const WCHAR *InterfaceName, '
+                + 'NET_LUID *InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([name, luid])=>textToLuid(name, luid, true, nameOf),
         },
         ConvertInterfaceAliasToLuid: {
-            argBytes: 8,
+            sig: 'NETIO_STATUS ConvertInterfaceAliasToLuid(const WCHAR *InterfaceAlias, '
+                + 'PNET_LUID InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([alias, luid])=>textToLuid(alias, luid, true, one=>one.alias),
         },
@@ -1440,7 +1456,10 @@ export function createIphlpapiTables(host, model){
 
         /** IcmpSendEcho2, with an event and an APC routine this machine never needs to wait for. */
         IcmpSendEcho2: {
-            argBytes: 44,
+            sig: 'DWORD IcmpSendEcho2(HANDLE IcmpHandle, HANDLE Event, '
+                + 'PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, IPAddr DestinationAddress, '
+                + 'LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, '
+                + 'LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)',
             /** @param {number[]} args */
             handler: ([handle, event, , , destination, data, size, , reply, replySize])=>(
                 echoHandles.has(handle >>> 0)
@@ -1451,7 +1470,11 @@ export function createIphlpapiTables(host, model){
 
         /** IcmpSendEcho2Ex, with a source address. */
         IcmpSendEcho2Ex: {
-            argBytes: 48,
+            sig: 'DWORD IcmpSendEcho2Ex(HANDLE IcmpHandle, HANDLE Event, '
+                + 'PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, IPAddr SourceAddress, '
+                + 'IPAddr DestinationAddress, LPVOID RequestData, WORD RequestSize, '
+                + 'PIP_OPTION_INFORMATION RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, '
+                + 'DWORD Timeout)',
             /** @param {number[]} args */
             handler: ([handle, event, , , , destination, data, size, , reply, replySize])=>(
                 echoHandles.has(handle >>> 0)
@@ -1462,7 +1485,11 @@ export function createIphlpapiTables(host, model){
 
         /** Icmp6SendEcho2: no handle from Icmp6CreateFile is ever valid. */
         Icmp6SendEcho2: {
-            argBytes: 48,
+            sig: 'DWORD Icmp6SendEcho2(HANDLE IcmpHandle, HANDLE Event, '
+                + 'PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, '
+                + 'struct sockaddr_in6 *SourceAddress, struct sockaddr_in6 *DestinationAddress, '
+                + 'LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, '
+                + 'LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)',
             handler: badHandle,
         },
 
@@ -1480,7 +1507,7 @@ export function createIphlpapiTables(host, model){
         },
 
         Icmp6ParseReplies: {
-            argBytes: 8,
+            sig: 'DWORD Icmp6ParseReplies(LPVOID ReplyBuffer, DWORD ReplySize)',
             handler: ()=>0,
         },
 
@@ -1498,7 +1525,8 @@ export function createIphlpapiTables(host, model){
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_FOUND),
         },
         GetOwnerModuleFromTcp6Entry: {
-            argBytes: 16,
+            sig: 'DWORD GetOwnerModuleFromTcp6Entry(PMIB_TCP6ROW_OWNER_MODULE pTcpEntry, '
+                + 'TCPIP_OWNER_MODULE_INFO_CLASS Class, PVOID pBuffer, PDWORD pdwSize)',
             /** @param {number[]} args */
             handler: ([entry, , , size])=>(entry === 0 || size === 0
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_FOUND),

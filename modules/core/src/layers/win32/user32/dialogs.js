@@ -661,9 +661,9 @@ export function createDialogFunctions(options){
         const param = long ? lParamOf(initParam) : { lParam: lowDword(initParam), wide: undefined };
         const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : param.lParam;
         const thread = caller ?? host.callerThread?.();
-        const described = (template >>> 0) === 0
+        const described = template === 0
             ? null
-            : parseTemplate(template >>> 0);
+            : parseTemplate(wholeAddress(template));
         if (!described)
         {
             return 0;
@@ -1383,7 +1383,9 @@ export function createDialogFunctions(options){
 
         /** HWND CreateDialogIndirectParamW(...), a Unicode dialog. */
         CreateDialogIndirectParamW: {
-            argBytes: 20,
+            sig: 'HWND CreateDialogIndirectParamW(HINSTANCE hInstance, '
+                + 'LPCDLGTEMPLATEW lpTemplate, HWND hWndParent, DLGPROC lpDialogFunc, '
+                + 'LPARAM dwInitParam)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam])=>
                 createDialog(instance, template, parent, dialogFunc, initParam, true),
@@ -1400,7 +1402,9 @@ export function createDialogFunctions(options){
 
         /** INT_PTR DialogBoxIndirectParamW(...), modal and Unicode. */
         DialogBoxIndirectParamW: {
-            argBytes: 20,
+            sig: 'INT_PTR DialogBoxIndirectParamW(HINSTANCE hInstance, '
+                + 'LPCDLGTEMPLATEW hDialogTemplate, HWND hWndParent, DLGPROC lpDialogFunc, '
+                + 'LPARAM dwInitParam)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam])=>
                 dialogBox(instance, template, parent, dialogFunc, initParam, true),
