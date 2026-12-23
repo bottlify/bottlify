@@ -52,7 +52,7 @@ import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
-import { addSlowCall, emitInstruction, profileCall } from './integer.js';
+import { addSlowCall, emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
@@ -325,7 +325,8 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31 };
+    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
+    switchIndex: 32 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1901,7 +1902,7 @@ export class RegionEmitter {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.runTop + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -6841,6 +6842,7 @@ export class RegionEmitter {
                 this.payBytes();
                 this.owedBytes = 0;
             }
+            keepSwitchIndex(this, instruction);
             const done = emitInstruction(this, instruction, flagsLive);
             if (this.owing)
             {
