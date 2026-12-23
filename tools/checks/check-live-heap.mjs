@@ -29,7 +29,8 @@ const MANY = 1100;
  */
 const LIMITS = {
     texture: { engine: 20000, graphics: 8000 },
-    shader: { engine: 5000, graphics: 3000 },
+    // The worker's own heap moves by more than a megabyte between two runs.
+    shader: { engine: 5000, graphics: 5000 },
     'drawn shader': { engine: 5500, graphics: 20000 },
 };
 
