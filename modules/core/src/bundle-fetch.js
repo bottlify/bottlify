@@ -25,13 +25,20 @@ import { openSync } from './system/opfs-file.js';
  */
 
 /**
+ * How a fetch is watched: it calls `arrived` as bytes come, and once `signal` is aborted
+ * lets go of its request and fails; it writes into no place after it settled.
+ *
+ * @typedef {{ signal?: AbortSignal, arrived?: () => void }} FetchWatch
+ */
+
+/**
  * Brings the range at `offset` that `places` cover into them; settles once
  * every view is filled, and fails where the bytes came short or long. A file
  * read on this thread at once also answers `now`: the bytes read into `into`
  * before it returns, false where it cannot read into that (growable) memory,
  * so a program's read comes from the device as on Windows, nothing kept.
  *
- * @typedef {((offset: number, places: Places) => Promise<void>)
+ * @typedef {((offset: number, places: Places, watch?: FetchWatch) => Promise<void>)
  *     & { now?: (offset: number, into: Uint8Array) => boolean }} BundleFetch
  */
 
@@ -46,8 +53,9 @@ export const placesLength = places=>places.reduce(
  * not the places: a read takes its view's buffer, which shared memory cannot give.
  *
  * @param {ReadableStream<Uint8Array>} stream @param {Places} places
+ * @param {FetchWatch} [watch]
  */
-export async function pour(stream, places){
+export async function pour(stream, places, { signal, arrived } = {}){
     /** @type {ReadableStreamBYOBReader | null} */
     let byob = null;
     try
@@ -79,11 +87,17 @@ export async function pour(stream, places){
             at++;
         }
     };
+    // A read waiting for bytes ends with the stream, and the pour as one stopped.
+    const stop = ()=>void reader.cancel(signal?.reason).catch(()=>{});
+    signal?.addEventListener('abort', stop);
     try
     {
+        signal?.throwIfAborted();
         skipEmpty();
         for (let read = await next(); !read.done; read = await next())
         {
+            signal?.throwIfAborted();
+            arrived?.();
             const chunk = /** @type {Uint8Array} */ (read.value);
             for (let from = 0; from < chunk.length;)
             {
@@ -112,11 +126,16 @@ export async function pour(stream, places){
         reader.cancel().catch(()=>{});
         throw e;
     }
+    finally
+    {
+        signal?.removeEventListener('abort', stop);
+    }
+    signal?.throwIfAborted();
     if (at < places.length)
     {
-        const arrived = places.slice(0, at).reduce(
+        const count = places.slice(0, at).reduce(
             (/** @type {number} */ sum, place)=>sum + sizeOf(place), filled);
-        throw new Error(`short read: ${arrived} of ${placesLength(places)} bytes`);
+        throw new Error(`short read: ${count} of ${placesLength(places)} bytes`);
     }
 }
 
@@ -132,9 +151,10 @@ export async function pour(stream, places){
  * @returns {BundleFetch}
  */
 export function rangeFetcher(url){
-    return async(offset, places)=>{
+    return async(offset, places, watch)=>{
         const length = placesLength(places);
         const response = await fetch(url, {
+            signal: watch?.signal,
             headers: { Range: `bytes=${offset}-${offset + length - 1}` },
         });
         if (response.status !== 206 || response.body === null)
@@ -142,7 +162,8 @@ export function rangeFetcher(url){
             response.body?.cancel().catch(()=>{});
             throw new Error(`range ${offset}+${length} answered ${response.status}, not 206`);
         }
-        await pour(response.body, places);
+        watch?.arrived?.();
+        await pour(response.body, places, watch);
     };
 }
 
@@ -155,13 +176,13 @@ export function rangeFetcher(url){
  * @returns {BundleFetch}
  */
 export function blobFetcher(file){
-    return async(offset, places)=>{
+    return async(offset, places, watch)=>{
         const length = placesLength(places);
         if (offset + length > file.size)
         {
             throw new Error(`range ${offset}+${length} is past the bundle's end at ${file.size}`);
         }
-        await pour(file.slice(offset, offset + length).stream(), places);
+        await pour(file.slice(offset, offset + length).stream(), places, watch);
     };
 }
 
@@ -198,7 +219,7 @@ function readAccess(access, file){
     const fixed = place=>!(/** @type {any} */ (place.buffer).growable
         || /** @type {any} */ (place.buffer).resizable);
     /** @type {BundleFetch} */
-    const fetch = async(offset, places)=>{
+    const fetch = async(offset, places, watch)=>{
         const size = access.getSize();
         const length = placesLength(places);
         if (offset + length > size)
@@ -216,7 +237,7 @@ function readAccess(access, file){
             // Keep the stream fallback local to this one destination.
             if (!fixed(place))
             {
-                await blobFetcher(await file.getFile())(at, [place]);
+                await blobFetcher(await file.getFile())(at, [place], watch);
             }
             else
             {

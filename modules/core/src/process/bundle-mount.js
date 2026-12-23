@@ -46,6 +46,45 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  */
 
 /**
+ * One attempt at a range, aborted once nothing of it arrived for `stallMs`. Its own end is
+ * waited for even then: it may still write into the places, which the next attempt or the
+ * run's cache has after it.
+ *
+ * @param {import('../bundle-fetch.js').BundleFetch} fetch @param {number} offset
+ * @param {import('../bundle-fetch.js').Places} places @param {number} stallMs
+ */
+async function unlessStalled(fetch, offset, places, stallMs){
+    const stopped = new AbortController();
+    let last = performance.now();
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const look = ()=>{
+        const left = last + stallMs - performance.now();
+        if (left <= 0)
+        {
+            stopped.abort(new Error(`nothing arrived for ${stallMs} ms`));
+            return;
+        }
+        timer = setTimeout(look, left);
+    };
+    look();
+    try
+    {
+        await fetch(offset, places, { signal: stopped.signal,
+            arrived: ()=>{
+                last = performance.now();
+            } });
+    }
+    catch (e){
+        throw stopped.signal.aborted ? stopped.signal.reason : e;
+    }
+    finally
+    {
+        clearTimeout(timer);
+    }
+}
+
+/**
  * A range fetch that survives the network going away for a moment.
  *
  * This belongs to the engine rather than to whoever supplies `fetch`, and the
@@ -66,6 +105,9 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  * The bytes go into the places a caller gives (`bundle-fetch.js`), and an
  * attempt that fails leaves them to the next, which fills them whole again.
  *
+ * An attempt no byte came from for `retry.stallMs` is stopped, a failure like any other: a
+ * connection lost without a word would be waited for for ever.
+ *
  * @param {any} deps
  * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
  *            verify?: () => string | null) => Promise<void>}
@@ -74,6 +116,7 @@ export function retryingFetch({ fetch, events, retry }){
     const attempts = retry?.attempts ?? 6;
     const baseDelayMs = retry?.baseDelayMs ?? 250;
     const maxDelayMs = retry?.maxDelayMs ?? 10000;
+    const stallMs = retry?.stallMs ?? 20000;
 
     return async(offset, places, verify)=>{
         const length = placesLength(places);
@@ -83,7 +126,7 @@ export function retryingFetch({ fetch, events, retry }){
         {
             try
             {
-                await fetch(offset, places);
+                await unlessStalled(fetch, offset, places, stallMs);
                 // Checked here rather than by the caller so that bytes which
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
