@@ -24,9 +24,10 @@
  * judges an arm by the rest (`work`).
  */
 
-import { existsSync, fdatasyncSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
-    statSync } from 'node:fs';
+import { existsSync, fdatasyncSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync }
+    from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,8 +77,8 @@ const WASM_PAST = 1 << 24;
 /**
  * The plugin's counts by address, told by V8's list of what it put where, mark by mark.
  *
- * @param {string} counted  the plugin's file: a mark, a block's address, its instructions so far
- *     and how many it has
+ * @param {string} counted  the plugin's file: a mark, a block's address, its instructions since
+ *     the mark before and how many it has; `end` and the mark after each mark's blocks
  * @param {string} listed   V8's (`perf-PID.map`): an address, a size, a name
  * @param {number} marks
  * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
@@ -113,12 +114,19 @@ export function namedCounts(counted, listed, marks){
     };
     /** @type {Map<string, keyof Kinds>} */
     const known = new Map();
-    for (const line of counted.split('\n'))
+    let ended = 0;
+    for (const line of counted.trimEnd().split('\n'))
     {
         const [mark, at, count, size] = line.split(' ');
-        if (size === undefined)
+        if (mark === 'end' && Number(at) === ended)
         {
+            ended++;
             continue;
+        }
+        if (size === undefined || Number(mark) !== ended)
+        {
+            throw new Error(`not measured: the plugin wrote '${line}' for a block of mark ${
+                ended}`);
         }
         const place = parseInt(at, 16);
         const listedAs = known.get(at) ?? kindAt(place);
@@ -129,6 +137,17 @@ export function namedCounts(counted, listed, marks){
         const slot = lost && size === '1';
         sums[Number(mark)][slot ? 'helpers' : listedAs] += Number(count);
         sums[Number(mark)].unlisted += lost && !slot ? Number(count) : 0;
+    }
+    if (ended !== marks)
+    {
+        throw new Error(`not measured: the plugin wrote the blocks of ${ended} marks of ${marks}`);
+    }
+    for (let mark = 1; mark < marks; mark++)
+    {
+        for (const kind of /** @type {const} */ ([...KINDS, 'unlisted']))
+        {
+            sums[mark][kind] += sums[mark - 1][kind];
+        }
     }
     return sums;
 }
@@ -185,7 +204,8 @@ export const work = kinds=>KINDS.reduce((sum, kind)=>sum + (kind === 'compile' ?
 
 /**
  * What a stand judges the translated code by: the guest's own, in both tiers. Refused where the
- * run has wasm code V8 never listed (`keepModules`): it would be missing from the figure.
+ * run has wasm code V8 never listed (`keepModules`), which would be missing from the figure, and
+ * where none of it is there at all: two such would read as level.
  * @param {Kinds & { unlisted?: number }} kinds
  */
 export function guestCode({ optimised, baseline, unlisted = 0 }){
@@ -193,6 +213,10 @@ export function guestCode({ optimised, baseline, unlisted = 0 }){
     {
         throw new Error(`not measured: ${unlisted} instructions of wasm code V8 listed nowhere,`
             + ` beside ${optimised + baseline} of the guest's`);
+    }
+    if (optimised + baseline === 0)
+    {
+        throw new Error('not measured: no translated code of the guest\'s ran, or none was named');
     }
     return optimised + baseline;
 }
@@ -238,9 +262,9 @@ export function takeTarget(target, argv, i){
 }
 
 /**
- * The plugin, built beside the qemu binary the first time, or again when its
- * source is newer; refused, said, when the directory holds no qemu to count
- * with.
+ * The plugin, built beside the qemu binary the first time and named by its source, so that one
+ * built of another version, however new, is never taken for it; refused, said, when the directory
+ * holds no qemu to count with.
  *
  * @param {string} dir  holds the qemu (`qemu-x86_64`, or `qemu-aarch64` for an arm64 count)
  *     and `qemu-plugin.h`
@@ -248,13 +272,14 @@ export function takeTarget(target, argv, i){
  */
 function countPlugin(dir, machine = 'x86_64'){
     const source = fileURLToPath(new URL('qemu-count.c', import.meta.url));
-    const built = `${dir}/qemu-count${machine === 'x86_64' ? '' : `-${machine}`}.so`;
+    const version = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12);
+    const built = `${dir}/qemu-count-${machine}-${version}.so`;
     if (!existsSync(`${dir}/qemu-${machine}`) || !existsSync(`${dir}/qemu-plugin.h`))
     {
         throw new Error(`not measured: --qemu ${dir || '(none)'} holds no qemu-${machine} and `
             + 'qemu-plugin.h (a qemu built with --enable-plugins)');
     }
-    if (!existsSync(built) || statSync(built).mtimeMs < statSync(source).mtimeMs)
+    if (!existsSync(built))
     {
         const glib = execFileSync('pkg-config', ['--cflags', 'glib-2.0'], { encoding: 'utf8' })
             .trim().split(/\s+/);
@@ -275,9 +300,11 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {string[]} args  the script and its arguments
  * @param {Record<string, string>} [env]
  * @param {Target} [target]  the counted machine, this node's own unless given
+ * @param {{ named?: boolean }} [how]  named: code V8 made is told by its names, else all of it
+ *     counts as `other`: a run of hundreds of marks would write every block at each
  * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string }>}
  */
-export function runCounted(dir, args, env = {}, target = {}){
+export function runCounted(dir, args, env = {}, target = {}, { named = false } = {}){
     const machine = target.arm64 === undefined ? 'x86_64' : 'aarch64';
     const plugin = countPlugin(dir, machine);
     if (target.arm64 !== undefined && !existsSync(target.arm64))
@@ -289,12 +316,14 @@ export function runCounted(dir, args, env = {}, target = {}){
             ...target.lib === undefined ? [] : ['-E', `LD_LIBRARY_PATH=${target.lib}`]];
     const dirOfRun = mkdtempSync(join(tmpdir(), 'qemu-count-'));
     const blocks = join(dirOfRun, 'blocks');
-    const counting = new Promise((resolve, reject)=>{
+    /** @type {Promise<{ told: number[][], out: string }>} */
+    const counted = new Promise((resolve, reject)=>{
         const run = spawn(`${dir}/qemu-${machine}`, [...emulated, '-plugin', plugin,
-            target.arm64 ?? process.execPath, ...COUNT_NODE_FLAGS, '--perf-basic-prof',
-            `--perf-basic-prof-path=${dirOfRun}`, ...target.flags ?? [], ...args],
+            target.arm64 ?? process.execPath, ...COUNT_NODE_FLAGS, ...named
+                ? ['--perf-basic-prof', `--perf-basic-prof-path=${dirOfRun}`] : [],
+            ...target.flags ?? [], ...args],
         { stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, ...env, COUNT_BLOCKS: blocks } });
+            env: { ...process.env, ...env, ...named ? { COUNT_BLOCKS: blocks } : {} } });
         let out = '';
         let err = '';
         run.stdout.on('data', chunk=>{
@@ -311,21 +340,27 @@ export function runCounted(dir, args, env = {}, target = {}){
                     + `${err.slice(-2000)}`));
                 return;
             }
-            const told = [...err.matchAll(
-                /^Mark : \d+ builtins (\d+) compile (\d+) gc (\d+) other (\d+)$/gm)];
-            const list = readdirSync(dirOfRun).find(name=>/^perf-\d+\.map$/.test(name));
-            if (list === undefined)
-            {
-                reject(new Error('not measured: V8 listed no code (--perf-basic-prof)'));
-                return;
-            }
-            const marks = namedCounts(readFileSync(blocks, 'latin1'),
-                readFileSync(join(dirOfRun, list), 'latin1'), told.length);
-            told.forEach(([, ...counts], at)=>SYMBOLS.forEach((kind, k)=>{
-                marks[at][kind] += Number(counts[k]);
-            }));
-            resolve({ marks, out });
+            const told = [...err.matchAll(new RegExp('^Mark : \\d+ builtins (\\d+) compile (\\d+)'
+                + ' gc (\\d+) other (\\d+) unnamed (\\d+)$', 'gm'))].map(([, ...counts])=>
+                counts.map(Number));
+            resolve({ told, out });
         });
+    });
+    const counting = counted.then(({ told, out })=>{
+        const list = readdirSync(dirOfRun).find(name=>/^perf-\d+\.map$/.test(name));
+        if (named && list === undefined)
+        {
+            throw new Error('not measured: V8 listed no code (--perf-basic-prof)');
+        }
+        const marks = list === undefined
+            ? told.map(counts=>/** @type {Kinds & { unlisted: number }} */ (Object.fromEntries(
+                [...KINDS, 'unlisted'].map(kind=>[kind, kind === 'other' ? counts[4] : 0]))))
+            : namedCounts(readFileSync(blocks, 'latin1'),
+                readFileSync(join(dirOfRun, list), 'latin1'), told.length);
+        told.forEach((counts, at)=>SYMBOLS.forEach((kind, k)=>{
+            marks[at][kind] += counts[k];
+        }));
+        return { marks, out };
     });
     return counting.finally(()=>rmSync(dirOfRun, { recursive: true, force: true }));
 }

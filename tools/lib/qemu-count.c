@@ -12,8 +12,9 @@
  * split is by where the code is, not by who called it. Code with no symbol - what V8 made at run
  * time, its builtins where it copied them, a stripped library - is counted by its address, for
  * qemu-count.mjs to name by V8's own list. At every fdatasync the guest makes (the measured
- * program's mark) the totals are printed, and to the file COUNT_BLOCKS names one line a block:
- * the mark, its address, its instructions so far and how many it has.
+ * program's mark) the totals are printed, and to the file COUNT_BLOCKS names, if it is given, a
+ * line a block that ran since the mark before - the mark, its address, its instructions since and
+ * how many it has - and a line `end` with the mark, so that a file cut short is seen.
  *
  *     gcc -shared -fPIC -O2 $(pkg-config --cflags glib-2.0) -I<qemu>/include/qemu count.c -o count.so
  */
@@ -29,8 +30,8 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 enum { BUILTINS, COMPILE, GC, OTHER, KINDS };
 static uint64_t totals[KINDS];
 
-/* A block with no symbol: where it is, its instructions, and how often it ran. */
-typedef struct { uint64_t at; uint64_t size; uint64_t runs; } Unnamed;
+/* A block with no symbol: where it is, its instructions, how often it ran and by the last mark. */
+typedef struct { uint64_t at; uint64_t size; uint64_t runs; uint64_t told; } Unnamed;
 static GPtrArray *unnamed;
 static GMutex lock;
 static FILE *blocks;
@@ -104,14 +105,23 @@ static void say(const char *what)
 {
     uint64_t now[KINDS];
     uint64_t all = 0;
+    uint64_t rest = 0;
+    g_mutex_lock(&lock);
+    for (guint i = 0; i < unnamed->len; i++)
+    {
+        Unnamed *block = g_ptr_array_index(unnamed, i);
+        rest += __atomic_load_n(&block->runs, __ATOMIC_RELAXED) * block->size;
+    }
+    g_mutex_unlock(&lock);
+    all = rest;
     for (int i = 0; i < KINDS; i++)
     {
         now[i] = __atomic_load_n(&totals[i], __ATOMIC_RELAXED);
         all += now[i];
     }
-    fprintf(stderr, "%s : %llu builtins %llu compile %llu gc %llu other %llu\n", what,
+    fprintf(stderr, "%s : %llu builtins %llu compile %llu gc %llu other %llu unnamed %llu\n", what,
         (unsigned long long)all, (unsigned long long)now[BUILTINS], (unsigned long long)now[COMPILE], (unsigned long long)now[GC],
-        (unsigned long long)now[OTHER]);
+        (unsigned long long)now[OTHER], (unsigned long long)rest);
 }
 
 /* fdatasync: nothing in node calls it, so the measured program does to mark. Its number is the
@@ -130,17 +140,20 @@ static void on_syscall(qemu_plugin_id_t id, unsigned int cpu, int64_t number, ui
         {
             Unnamed *block = g_ptr_array_index(unnamed, i);
             uint64_t runs = __atomic_load_n(&block->runs, __ATOMIC_RELAXED);
-            if (runs)
+            if (runs != block->told)
             {
                 fprintf(blocks, "%d %llx %llu %llu\n", marks, (unsigned long long)block->at,
-                    (unsigned long long)(runs * block->size), (unsigned long long)block->size);
+                    (unsigned long long)((runs - block->told) * block->size),
+                    (unsigned long long)block->size);
+                block->told = runs;
             }
         }
-        marks++;
         if (blocks)
         {
+            fprintf(blocks, "end %d\n", marks);
             fflush(blocks);
         }
+        marks++;
         g_mutex_unlock(&lock);
     }
 }

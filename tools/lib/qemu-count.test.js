@@ -66,21 +66,42 @@ test('what V8 lists of a region, of a wasm function beside it, of our JavaScript
     }
 });
 
+/** @param {string[]} lines */
+const file = (...lines)=>[...lines, ''].join('\n');
+const LISTED = file('1000 100 JS:r00401e80-22-liftoff', '1100 80 JS:r00401e80-22-turbofan',
+    '1200 80 JS:r00401e80-copies-23-turbofan', '2000 40 JS:*emit file:///cork/src/emit/region.js:1:1',
+    '3000 10 Builtin:LoadIC');
+
 test('counts by address land in the kind listed there, mark by mark, and what is listed nowhere'
     + ' is the rest', ()=>{
-    const listed = ['1000 100 JS:r00401e80-22-liftoff', '1100 80 JS:r00401e80-22-turbofan',
-        '2000 40 JS:*emit file:///cork/src/emit/region.js:1:1', '3000 10 Builtin:LoadIC',
-        ''].join('\n');
-    const [first, last] = namedCounts(['0 1000 5 5', '0 2010 7 7', '1 1000 50 5',
-        '1 10ff 3 3', '1 1100 100 4', '1 2010 70 7', '1 2040 2 2', '1 2050 9 1', '1 3000 11 11',
-        '1 9000 12 3', ''].join('\n'), listed, 2);
+    const [first, last] = namedCounts(file('0 1000 5 5', '0 2010 7 7', 'end 0', '1 1000 45 5',
+        '1 10ff 3 3', '1 1100 60 4', '1 1210 40 4', '1 2010 63 7', '1 2040 2 2', '1 2050 9 1',
+        '1 3000 11 11', '1 9000 12 3', 'end 1'), LISTED, 2);
     assert.deepEqual(first, { optimised: 0, baseline: 5, helpers: 0, js: 7, builtins: 0,
         compile: 0, gc: 0, other: 0, unlisted: 0 });
     assert.deepEqual(last, { optimised: 100, baseline: 53, helpers: 9, js: 70, builtins: 11,
         compile: 0, gc: 0, other: 14, unlisted: 14 });
     assert.throws(()=>guestCode(last), /not measured: 14 instructions/);
     assert.equal(guestCode({ ...last, unlisted: 0 }), 153);
+    assert.throws(()=>guestCode(first.baseline ? { ...first, baseline: 0 } : first),
+        /not measured: no translated code/);
     assert.equal(work({ ...last, compile: 1000 }), 257);
+});
+
+test('code is found under what was listed inside it and let go', ()=>{
+    // Six pieces listed once within a function that lies there now, and end before the block.
+    const [only] = namedCounts(file('0 1090 6 6', 'end 0'), file('1000 100 JS:r00401e80-22-liftoff',
+        ...Array.from({ length: 6 }, (_, k)=>`10${k + 1}0 8 JS:~old${k} file:///a.js:1:1`)), 1);
+    assert.equal(only.baseline, 6);
+});
+
+test('a file of the plugin\'s that is cut short or of another version is no count', ()=>{
+    for (const [counted, marks] of /** @type {[string, number][]} */ ([
+        [file('0 1000 5', 'end 0'), 1], [file('0 1000 5 5'), 1],
+        [file('0 1000 5 5', 'end 0', '1 1000 5 5'), 2], ['', 1]]))
+    {
+        assert.throws(()=>namedCounts(counted, LISTED, marks), /not measured/);
+    }
 });
 
 test('code V8\'s second compiler made in place is listed once the modules are made again', ()=>{

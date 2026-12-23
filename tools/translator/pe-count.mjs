@@ -326,7 +326,7 @@ else
             const { marks, out } = await runCounted(options.qemu, [fileURLToPath(import.meta.url),
                 '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
                     /** @type {any} */ (options)[text.slice(2)]]),
-                root, name], {}, options.target);
+                root, name], {}, options.target, { named: true });
             const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
             if (marks.length !== told.at.length || options.windows !== WHOLE
                 && marks.length !== 2 * windows)
