@@ -90,7 +90,8 @@ async function run(config, interpret = false){
 
 test('a callee many callers reach and a loop found hot first are translated once', async()=>{
     const held = await run({});
-    const copied = await run({ translateOnce: false });
+    // Neither rule: a region held whole by a later one would go.
+    const copied = await run({ translateOnce: false, absorb: false });
     const interpreted = await run({ hotThreshold: 1e9 }, true);
     for (const got of [held, copied])
     {
