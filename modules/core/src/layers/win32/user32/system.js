@@ -83,6 +83,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 
 /** The list box message GetListBoxInfo is. */
+const GUI_INMENUMODE = 0x04;
+const GUI_POPUPMENUMODE = 0x10;
 const LB_GETLISTBOXINFO = 0x01b2;
 
 /** The longest path a file name argument is read to. */
@@ -6583,11 +6585,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * The captured window lives beside ReleaseCapture rather than inside
          * this entry, because the two are a pair: a release that does not clear
          * what was set leaves a program believing it still has the mouse.
+         * A menu open keeps the mouse: neither changes anything then.
          */
         SetCapture: {
             sig: 'HWND SetCapture(HWND hWnd)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>host.setCapture(hwnd >>> 0),
+            handler: ([hwnd])=>(host.menuTracked?.() ? 0 : host.setCapture(hwnd >>> 0)),
         },
 
         GetCapture: {
@@ -6597,10 +6600,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         ReleaseCapture: {
             sig: 'BOOL ReleaseCapture(void)',
-            handler: ()=>{
-                host.releaseCapture();
-                return 1;
-            },
+            handler: ()=>(host.menuTracked?.() ? 0 : andThen(host.releaseCapture(), ()=>1)),
         },
 
         /**
@@ -6627,8 +6627,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const thread = threadIdOf(host.callerThread?.());
                 const across = metric(SM_CXDRAG);
                 const down = metric(SM_CYDRAG);
-                host.setCapture(record.hwnd);
                 return (async()=>{
+                    await host.setCapture(record.hwnd);
                     for (;;)
                     {
                         const entry = host.queue.peek({ hwnd: ANY_WINDOW, first: WM_MOUSEMOVE,
@@ -6645,7 +6645,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                                 || py < (y | 0) - down || py >= (y | 0) + down);
                         if (out || entry.message === WM_LBUTTONUP)
                         {
-                            host.releaseCapture();
+                            await host.releaseCapture();
                             return out ? 1 : 0;
                         }
                     }
@@ -6765,9 +6765,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         /**
          * The GUITHREADINFO of the thread with the input: cbSize, flags, then
          * the active, focus, capture, menu-owner, move-size and caret windows
-         * (each a pointer wide) and the caret's rectangle. No menu is tracked
-         * and no window moved here, and the caret is not reported, so those
-         * stay zero. A structure whose cbSize is not its size is refused.
+         * (each a pointer wide) and the caret's rectangle. The window being moved
+         * and the caret are not reported, and stay zero. A structure whose cbSize is
+         * not its size is refused.
          */
         GetGUIThreadInfo: {
             sig: 'BOOL GetGUIThreadInfo(DWORD idThread, PGUITHREADINFO pgui)',
@@ -6783,7 +6783,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const bytes = new Uint8Array(size);
                 const view = new DataView(bytes.buffer);
                 view.setUint32(0, size, true);
-                const held = [host.active?.() ?? 0, host.focus?.() ?? 0, host.capture()];
+                const menu = host.menuTracked?.();
+                view.setUint32(4, !menu ? 0
+                    : menu.popup ? GUI_INMENUMODE | GUI_POPUPMENUMODE : GUI_INMENUMODE, true);
+                const held = [host.active?.() ?? 0, host.focus?.() ?? 0, host.capture(),
+                    menu?.owner ?? 0];
                 held.forEach((hwnd, index)=>
                     view.setUint32(8 + index * pointer, hwnd >>> 0, true));
                 guest.setBytes(wholeAddress(out), bytes);

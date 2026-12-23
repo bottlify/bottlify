@@ -442,9 +442,14 @@ test('AddDllDirectory\'s directories are searched for a bare name until removed'
         return name === 'E:\\Plugins\\fx.dll' ? 0x30000000 : 0;
     };
     const { host, say, lastError } = hostFor({ load: /** @type {any} */ (loader) });
-    const fns = createModuleFunctions(/** @type {any} */ (host));
+    const fns = createModuleFunctions(/** @type {any} */ ({ ...host,
+        pathThere: (/** @type {string} */ path)=>(/^(E:)?\\Plugins$/.test(path)
+            ? 'E:\\Plugins' : null) }));
     say(0x100, 'fx.dll');
-    say(0x200, 'E:\\Plugins');
+    say(0x200, '\\Plugins');
+    say(0x340, 'E:\\None');
+    assert.equal(fns.AddDllDirectory.handler([0x340]), 0);
+    assert.equal(lastError(), 2, 'nothing there: ERROR_FILE_NOT_FOUND');
     say(0x300, 'relative\\dir');
     assert.equal(fns.AddDllDirectory.handler([0x300]), 0, 'a relative path is refused');
     assert.equal(lastError(), 87);

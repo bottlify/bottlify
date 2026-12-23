@@ -1250,6 +1250,13 @@ test('GetModuleHandleEx takes a reference unless told not to, and finds a module
         assert.equal(held.length, 1, 'and no reference taken');
         assert.equal(fns.GetModuleHandleExW.handler([4 | 1, IMAGE_BASE + 4, OUT]), 1);
         assert.deepEqual(held[1], [IMAGE_BASE, true], 'pinned');
+        for (const flags of [8, 3])
+        {
+            host.view.setUint32(OUT, 0xdeadbeef, true);
+            assert.equal(fns.GetModuleHandleExA.handler([flags, 0, OUT]), 0);
+            assert.equal(fns.GetLastError.handler(), 87, `flags ${flags}`);
+            assert.equal(host.view.getUint32(OUT, true), 0, 'and says no module');
+        }
         assert.equal(fns.GetModuleHandleExA.handler([4, 0x123, OUT]), 0, 'an address in no module');
         assert.equal(host.view.getUint32(OUT, true), 0);
         assert.equal(fns.GetLastError.handler(), ERROR_MOD_NOT_FOUND);

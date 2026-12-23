@@ -54,6 +54,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'OLEACC.dll': [[1, 0, 3], [1, 0, 3]],
     'CFGMGR32.dll': [[1, 0, 12], [1, 0, 12]],
     'MSVFW32.dll': [[1, 0, 29], [1, 0, 29]],
+    'authz.dll': [[1, 0, 6], [1, 0, 6]],
     'AVIFIL32.dll': [[1, 0, 22], [1, 0, 22]],
     'msdmo.dll': [[1, 0, 11], [1, 0, 11]],
     'DPLAYX.dll': [[1, 0, 6], [1, 0, 6]],
