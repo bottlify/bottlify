@@ -20,7 +20,7 @@ import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { writerOverRing } from './wire.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
-import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { commandSlot } from '../d3d9/commands.js';
@@ -1138,6 +1138,42 @@ test('a texture written after its unlock, before a draw samples it, is drawn as 
     played.forEach((frame, index)=>assert.ok(frame === direct[index],
         `frame ${index} asked the same`));
 });
+
+for (const factory of [createDirect3D8, createDirect3D9])
+{
+    test(`${factory.name} lends a buffer's writable span only on its last valid unlock`, async()=>{
+        const { d3d, sender } = await carried(factory);
+        /** @type {any} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        /** @type {{ buffer?: any }} */
+        const made = {};
+        assert.equal(out.device.CreateVertexBuffer(4096, 0x200, 0, D3DPOOL.DEFAULT, made),
+            D3D_OK);
+        const { buffer } = made;
+        const lent = ()=>sender.lentBy().unlocked ?? 0;
+        const before = lent();
+        const bits = {};
+        assert.equal(buffer.Lock(0, 0, bits, D3DLOCK.READONLY), D3D_OK);
+        assert.equal(buffer.Lock(11, 3, bits, 0), D3D_OK);
+        assert.equal(buffer.Lock(19, 2, bits, D3DLOCK.NOOVERWRITE), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent(), before);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'words covering bytes 11 through 20');
+        assert.equal(buffer.Lock(1, 0, bits, D3DLOCK.READONLY), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'no bytes written');
+        assert.notEqual(buffer.Lock(5000, 2, bits, 0), D3D_OK);
+        assert.notEqual(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'the failed lock left old bits in its out argument');
+        assert.notEqual(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'no lock to release');
+    });
+}
 
 test('a buffer locked a few bytes at a time lends those bytes at each unlock, not the rest of it',
     async()=>{

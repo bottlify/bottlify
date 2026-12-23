@@ -939,8 +939,6 @@ export function createRecording(options){
 
     /** @type {Locked[]} */
     const unlocked = [];
-    /** What an unlock with locks still held sends. @type {Locked[]} */
-    const NO_RANGES = [];
     /** @param {Locked} range */
     const noteWritable = range=>{
         if (!range.readOnly)
@@ -1442,14 +1440,13 @@ export function createRecording(options){
      * process's executor spent posting it. Only with the engine's watch: a
      * buffer's copy to compare against is not kept for this.
      *
-     * @param {any} target @param {Locked[]} ranges
+     * @param {any} target @param {number} address @param {number} extent
      */
-    const sentWhole = (target, ranges)=>{
+    const sentWhole = (target, address, extent)=>{
         const base = target.base;
         const length = target.length;
         if (watchWrites && typeof base === 'number' && typeof length === 'number' && length > 0
-            && ranges.some(range=>range.address === base
-                && extentOf(base, range.length) >= length))
+            && address === base && extent >= length)
         {
             const watch = watchWrites(base, length);
             if (watch)
@@ -1464,9 +1461,9 @@ export function createRecording(options){
      * A buffer's unlocked ranges as the one its device reads: from the first to the last of
      * them, in the whole words the GPU's queue takes.
      *
-     * @param {Locked[]} ranges  one at least, made one in place
+     * @param {any} target @param {Locked[]} ranges
      */
-    const spanning = ranges=>{
+    const sendRanges = (target, ranges)=>{
         let from = Infinity;
         let to = 0;
         for (const { address, length } of ranges)
@@ -1474,39 +1471,37 @@ export function createRecording(options){
             from = Math.min(from, address);
             to = Math.max(to, address + extentOf(address, length));
         }
-        from -= from % 4;
-        ranges.length = 1;
-        ranges[0] = { address: from, length: Math.ceil((to - from) / 4) * 4 };
-        return ranges;
+        if (to > from)
+        {
+            handOver(target, from, to);
+        }
     };
 
-    /** @param {any} target @param {Locked[]} ranges */
-    const handOver = (target, ranges)=>{
+    /** @param {any} target @param {number} start @param {number} end */
+    const handOver = (target, start, end)=>{
+        const address = start - start % 4;
+        const extent = extentOf(address, Math.ceil((end - address) / 4) * 4);
+        if (extent <= 0)
+        {
+            return;
+        }
         const sent = sentTo(target);
         if (!sent)
         {
-            sentWhole(target, ranges);
+            sentWhole(target, address, extent);
         }
-        for (const range of ranges)
+        else
         {
-            const extent = extentOf(range.address, range.length);
-            if (extent <= 0)
+            const from = address - sent.base;
+            const to = Math.min(from + extent, sent.length);
+            if (from >= 0 && to > from)
             {
-                continue;
+                changedIn(sent, from, to, handed);
+                return;
             }
-            if (sent)
-            {
-                const from = range.address - sent.base;
-                const to = Math.min(from + extent, sent.length);
-                if (from >= 0 && to > from)
-                {
-                    changedIn(sent, from, to, handed);
-                    continue;
-                }
-            }
-            handed.push(range.address);
-            handed.push(extent);
         }
+        handed.push(address);
+        handed.push(extent);
     };
 
     /**
@@ -1854,6 +1849,10 @@ export function createRecording(options){
         const deferring = unlocking && name !== 'Unlock';
         const quiet = readsNothing(name);
         const locking = name.startsWith('Lock');
+        // A D3D8 or D3D9 buffer already holds the union of its writes.
+        // Part names cannot say which nested locks the renderer will read.
+        const bufferLocks = name === 'Lock' || name === 'Unlock'
+            ? /** @type {any} */ (target).locks : null;
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
@@ -1993,16 +1992,21 @@ export function createRecording(options){
                 applied = unwrapInto(applied, args, index);
             }
             handed.clear();
-            if (unlocking)
+            if (unlocking && bufferLocks)
+            {
+                if (bufferLocks.writtenTo > 0)
+                {
+                    const base = /** @type {any} */ (target).base;
+                    handOver(target, base + bufferLocks.writtenFrom, base + bufferLocks.writtenTo);
+                }
+            }
+            else if (unlocking)
             {
                 // What a lock taken to read let the program see is the device's
                 // own, and goes nowhere: a program that reads its back buffer
                 // every frame would otherwise send the whole frame back.
                 const part = name === 'ReleaseDC' ? '' : partOf(args);
-                // A buffer's locks nest, and its device reads what they wrote at the last
-                // unlock: the ones before it send nothing.
-                const nested = !deferring && /** @type {any} */ (target).locks?.count > 1;
-                const ranges = nested ? NO_RANGES : lockedRanges(target, part);
+                const ranges = lockedRanges(target, part);
                 if (deferring)
                 {
                     const on = namedKey(keyOf(target));
@@ -2023,10 +2027,7 @@ export function createRecording(options){
                     // side, so its unlock sends only what differs: a program
                     // that unlocks all of a large one every frame sends what
                     // it wrote, not the buffer.
-                    if (ranges.length > 0)
-                    {
-                        handOver(target, spanning(ranges));
-                    }
+                    sendRanges(target, ranges);
                 }
                 unlocked.length = 0;
             }
@@ -2145,7 +2146,7 @@ export function createRecording(options){
             const readOnly = locking && readOnlyLock(args)
                 && (name === 'Lock' || sentParts.get(target)?.has(partOf(args)) === true
                     || typeof (/** @type {any} */ (result))?.then === 'function');
-            if (readOnly)
+            if (readOnly && !bufferLocks)
             {
                 const locks = lockedAt.get(target) ?? new Map();
                 // Inside a lock to write of the same part, that one's bytes are still owed.
@@ -2155,7 +2156,8 @@ export function createRecording(options){
                 }
                 lockedAt.set(target, locks);
             }
-            if (making || (locking && !readOnly))
+            // A refused buffer lock leaves the caller's old pointer untouched.
+            if (making || (locking && !readOnly && (!bufferLocks || result === 0)))
             {
                 for (let index = 0; index < count; index++)
                 {
@@ -2172,9 +2174,12 @@ export function createRecording(options){
                     if (locking && typeof bits === 'number')
                     {
                         const length = lockedLength(name, args, arg);
-                        const locks = lockedAt.get(target) ?? new Map();
-                        locks.set(partOf(args), { address: bits, length });
-                        lockedAt.set(target, locks);
+                        if (!bufferLocks)
+                        {
+                            const locks = lockedAt.get(target) ?? new Map();
+                            locks.set(partOf(args), { address: bits, length });
+                            lockedAt.set(target, locks);
+                        }
                         if (name === 'Lock' && ((args[3] ?? 0)
                             & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
                         {
