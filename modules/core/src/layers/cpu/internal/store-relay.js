@@ -61,9 +61,9 @@ export function answerStoreAsks({ store, space, failed }){
     };
     /** How the records asked for crossed, by way. */
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
-    /** @param {string} key */
-    const noRoom = key=>failed(`the translation store did not write ${key}: no room in the`
-        + ' run\'s cache');
+    /** @param {string} key @param {number} length */
+    const noRoom = (key, length)=>failed(`the translation store did not write ${key}: no room for`
+        + ` its ${length} bytes in the run's cache`);
     /**
      * The rooms an executor was given and has not finished, until it does or is gone.
      * @param {import('../engine.js').TranslationStore['roomFor']} reserve
@@ -81,7 +81,7 @@ export function answerStoreAsks({ store, space, failed }){
                 }
                 if (room === null)
                 {
-                    noRoom(key);
+                    noRoom(key, length);
                     return -1;
                 }
                 rooms.set(key, room);
@@ -89,12 +89,9 @@ export function answerStoreAsks({ store, space, failed }){
             },
             /** @param {string} key @param {boolean} written */
             recorded(key, written){
-                const room = rooms.get(key);
+                // Not kept though written: another writer's of the name is, no loss.
+                rooms.get(key)?.done(written);
                 rooms.delete(key);
-                if (room !== undefined && !room.done(written) && written)
-                {
-                    noRoom(key);
-                }
             },
             end(){
                 for (const room of rooms.values())

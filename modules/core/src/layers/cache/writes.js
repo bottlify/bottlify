@@ -32,6 +32,7 @@ export function cacheWrites(reader, flags){
     /**
      * @param {string} body @param {number} length @param {boolean} held
      * @param {{ urgent?: boolean }} [options]
+     * @returns {Uint8Array | null | false}  null for no room, false for a name being written here
      */
     const reserve = (body, length, held, options)=>{
         if (!begin(body))
@@ -93,12 +94,18 @@ export function cacheWrites(reader, flags){
         };
     };
     return {
-        /** @param {string} body @param {number} length @param {(view: Uint8Array) => void} write */
+        /**
+         * True once the body is there to read; null where the cache had no room for it; false
+         * where another writer of the name is at it, or was given it meanwhile.
+         *
+         * @param {string} body @param {number} length @param {(view: Uint8Array) => void} write
+         * @returns {boolean | null}
+         */
         write(body, length, write){
             const view = reserve(body, length, false);
             if (!view)
             {
-                return false;
+                return view;
             }
             try
             {

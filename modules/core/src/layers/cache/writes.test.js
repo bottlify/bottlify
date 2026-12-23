@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cacheSpace, joinedSpace } from './module.js';
+import { cacheWrites } from './writes.js';
 import { testCache } from './testing.fixture.js';
 
 test('a hold cannot replace the room an executor is writing', async()=>{
@@ -296,4 +297,20 @@ test('a failed commit abandons the reservation before another writer starts', as
     assert.ok(abandoned);
     assert.equal(space.look('x'), null);
     assert.ok(space.put('x', Uint8Array.of(1)));
+});
+
+test('a write tells no room from another writer of the name, under way or come first', ()=>{
+    let view = /** @type {Uint8Array | null} */ (null);
+    let committed = true;
+    const reader = /** @type {any} */ ({ reserve: ()=>view, commit: ()=>committed, abandon(){} });
+    const writes = cacheWrites(reader, 0);
+    assert.equal(writes.write('x', 4, ()=>assert.fail('no room to write')), null);
+    view = new Uint8Array(4);
+    let inner;
+    assert.equal(writes.write('x', 4, ()=>{
+        inner = writes.write('x', 4, ()=>assert.fail('being written'));
+    }), true);
+    assert.equal(inner, false);
+    committed = false;
+    assert.equal(writes.write('x', 4, ()=>{}), false);
 });
