@@ -762,15 +762,14 @@ class Reader {
 }
 
 /**
- * Plays a record on a bare host made as its `header.config` says, and holds it to the record:
- * a crossing met elsewhere than it was recorded is an error, and no measurement.
+ * Plays a record on a bare host made as its `header.config` says: a crossing met elsewhere than
+ * it was recorded is an error, and no measurement. `sums`: how many of the memory the record has.
  *
  * @param {any} host @param {Stretch} record
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
  *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
  *     not looked at, 'anew', made anew; touched: filled with the image's pages the program meets
- * @returns {{ instructions: number, crossings: number, sums: number, frames: number[] }}  as
- *     recorded; sums: how many of the memory it has, none where it was recorded without
+ * @returns {{ instructions: number, crossings: number, sums: number, frames: number[] }}
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true, touched } = {})
