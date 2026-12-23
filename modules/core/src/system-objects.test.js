@@ -688,6 +688,28 @@ test('a name whose last handle closes as a create finds it is made anew, and an 
         assert.equal(table.size, 0);
     });
 
+test('a thread that ends abandons a mutex another process made, and keeps those it let go', ()=>{
+    const table = new RunNames(run);
+    const { objects, dispose } = service(table);
+    const [held, freed, last] = ['held', 'freed', 'last'].map(name=>{
+        objects.create('mutex', name, {});
+        return entryOf(table, name);
+    });
+    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    /** @type {any} */
+    const thread = { id: 50 };
+    for (const { object } of [held, freed, last])
+    {
+        assert.equal(sync.wait(object, thread), OBJECT_0);
+    }
+    assert.equal(sync.releaseMutex(freed.object, thread), true);
+    sync.abandonMutexesOwnedBy(thread);
+    assert.deepEqual([held, freed, last].map(({ id })=>objects.poll(id, 51)),
+        [0x80, OBJECT_0, 0x80]);
+    assert.equal(thread.held, null);
+    dispose();
+});
+
 test('a thread ending on a live link abandons only its own recursive mutex', ()=>{
     const { objects, one } = twoOnOneLink();
     const parent = one();

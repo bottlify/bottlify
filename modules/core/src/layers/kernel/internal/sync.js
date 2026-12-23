@@ -278,6 +278,11 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 object.owner = thread;
                 object.recursion = 1;
                 object.abandoned = false;
+                if (!objects.has(object) || (thread.scheduler ?? scheduler) !== scheduler)
+                {
+                    object.heldBefore = thread.held ?? null;
+                    thread.held = object;
+                }
                 // A mutex whose owner died still hands over ownership, but says so:
                 // whatever it was protecting was left in an unknown state.
                 return abandoned ? WaitResult.ABANDONED : WaitResult.OBJECT_0;
@@ -296,6 +301,42 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
             default:
                 throw new Error(`Unknown sync object: ${object.kind}`);
         }
+    };
+
+    /**
+     * A mutex nobody owns any more. One another process made is in its
+     * owner's chain (`thread.held`, on through `heldBefore`): no table of the
+     * owner's process has it, and the owner's end has to find it.
+     *
+     * @param {any} object
+     */
+    const disown = object=>{
+        const { owner } = object;
+        object.owner = null;
+        object.recursion = 0;
+        for (let one = owner.held, after = null; one; after = one, one = one.heldBefore)
+        {
+            if (one === object)
+            {
+                if (after)
+                {
+                    after.heldBefore = object.heldBefore;
+                }
+                else
+                {
+                    owner.held = object.heldBefore;
+                }
+                object.heldBefore = null;
+                return;
+            }
+        }
+    };
+
+    /** Its owner ended: the next to take it is told. @param {any} object */
+    const abandon = object=>{
+        disown(object);
+        object.abandoned = true;
+        releaseTo(object);
     };
 
     /** @param {any} object @param {any} thread */
@@ -330,10 +371,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
         }
         if (object.kind === SyncKind.MUTEX && object.owner && ours(object.owner))
         {
-            object.owner = null;
-            object.recursion = 0;
-            object.abandoned = true;
-            releaseTo(object);
+            abandon(object);
         }
     };
 
@@ -1148,7 +1186,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
             {
                 return true;
             }
-            object.owner = null;
+            disown(object);
             releaseTo(object);
             return true;
         },
@@ -1165,11 +1203,12 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
             {
                 if (object.kind === SyncKind.MUTEX && object.owner === thread)
                 {
-                    object.owner = null;
-                    object.recursion = 0;
-                    object.abandoned = true;
-                    releaseTo(object);
+                    abandon(object);
                 }
+            }
+            while (thread.held)
+            {
+                abandon(thread.held);
             }
         },
 
@@ -1226,6 +1265,13 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 }
                 thread.queuedOn = null;
                 thread.waitSet = null;
+            }
+            for (const thread of threads)
+            {
+                while (thread.held)
+                {
+                    abandon(thread.held);
+                }
             }
             for (const object of objects)
             {
