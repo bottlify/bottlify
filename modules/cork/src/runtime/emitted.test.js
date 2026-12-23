@@ -284,6 +284,8 @@ const EMITTED = {
     246: '4ba3de46c4c4c705',
     // An rdtsc's count is read from the state page, not given back by the host's import.
     247: 'fc6780efa43fa15e',
+    // Flat code over a run names its region as it leaves: no module here is made over one.
+    248: 'fc6780efa43fa15e',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
