@@ -8494,11 +8494,14 @@ export function createWindowFunctions(host){
      */
     const peekQueued = (out, filter, thread, unicode)=>{
         const entry = filter.remove ? takeThrough(filter, thread) : lookThrough(filter, thread);
-        if (entry === null && filter.hwnd === ANY_WINDOW && filter.first === 0
-            && filter.last === 0 && host.queue.restful?.())
+        const whole = filter.hwnd === ANY_WINDOW && filter.first === 0 && filter.last === 0;
+        const restful = host.queue.restful?.() === true;
+        if (entry === null && whole && restful)
         {
             userWords.queueEmpty(thread);
         }
+        host.queue.looked?.(entry !== null ? 'found' : !whole ? 'filtered'
+            : restful ? 'emptied' : 'timed');
         return promised(entry) ? answerLater(entry, out, filter, thread, unicode)
             : answerPeek(out, entry, filter.remove, thread, unicode);
     };

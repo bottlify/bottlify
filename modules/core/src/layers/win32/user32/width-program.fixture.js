@@ -202,7 +202,8 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
 
 /**
  * A run's exit code, how many of its calls to the functions `crossed` names
- * reached the host, and what the page was told of the cursor.
+ * reached the host, what the page was told of the cursor, and why looks at a queue
+ * reached it.
  *
  * @param {Uint8Array} executable @param {RegExp} crossed
  * @param {Record<string, any>} [options]
@@ -227,7 +228,9 @@ export async function run(executable, crossed, options = {}, during = undefined)
             .filter((/** @type {string[]} */ [name])=>crossed.test(name))
             .reduce((/** @type {number} */ sum, /** @type {string[]} */ parts)=>
                 sum + Number(parts[1]), 0);
-        return { code, calls, shown };
+        const { looks } = /** @type {any[]} */ (app.diagnostics())
+            .find(layer=>layer.name === 'win32').metrics;
+        return { code, calls, shown, looks };
     }
     finally
     {

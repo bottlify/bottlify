@@ -275,6 +275,13 @@ export function createMessageQueue(options = {}){
     const quits = new Map();
     let posted = 0;
     let retrieved = 0;
+    /**
+     * PeekMessage's looks that reached the host, by what the guest could not
+     * answer: something `found`; nothing, to a look that `filtered`, while a
+     * timer or a delayed post was set (`timed`), or the first since the queue
+     * was stirred (`emptied`), after which the guest answers.
+     */
+    const looksHere = { found: 0, filtered: 0, timed: 0, emptied: 0 };
     /** @type {((thread: number | null, classes: number) => void)[]} */
     const newsListeners = [];
     // The keys held as of the last key message taken, which is what
@@ -1715,6 +1722,11 @@ export function createMessageQueue(options = {}){
          */
         restful: ()=>timers.size === 0 && later.size === 0,
 
+        /** Counts a look the host answered. @param {keyof typeof looksHere} how */
+        looked(how){
+            looksHere[how]++;
+        },
+
         /**
          * Tells `listener` of every arrival as it comes: the thread it is for
          * (null for every thread) and its QS_* classes -- for a wait the queue
@@ -1779,6 +1791,7 @@ export function createMessageQueue(options = {}){
             depth: pending.length,
             posted,
             retrieved,
+            looks: { ...looksHere },
             quitPending: quits.size > 0,
             // The dozen a program pumps most, by message, newest count first.
             // Written as hexadecimal because that is how every reference lists

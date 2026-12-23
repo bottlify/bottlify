@@ -238,7 +238,7 @@ test('a look that filters by window or by message is the host\'s, the queue rest
         const looks = 50;
         for (const bits of /** @type {const} */ ([32, 64]))
         {
-            const { calls } = await run(program(bits, w=>{
+            const { calls, looks: why } = await run(program(bits, w=>{
                 for (let i = 0; i < looks; i++)
                 {
                     w.call('PeekMessageA', [at('msg'), held('window'), 0, 0, 1]);
@@ -248,6 +248,10 @@ test('a look that filters by window or by message is the host\'s, the queue rest
             }), PEEKS);
             assert.ok(calls >= looks * 2 && calls < looks * 2 + 20, `${bits} bits: ${calls} of`
                 + ` ${looks * 3} looks crossed`);
+            // Why each look crossed, none missed (`win32.looks` in a game's report).
+            assert.equal(why.filtered, looks * 2);
+            assert.equal(why.timed, 0);
+            assert.equal(why.found + why.filtered + why.emptied, calls);
         }
     });
 
