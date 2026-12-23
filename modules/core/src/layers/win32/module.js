@@ -89,8 +89,8 @@ import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
 import { RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed, createTokenFunctions,
-    isTokenMember,
+    ADMINISTRATORS_SID, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed,
+    createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -4528,6 +4528,9 @@ export function createWin32Module(){
                         recordFileSecurity: (path, sd)=>/** @type {any} */ (
                             libraries['ADVAPI32.dll'])?.[RECORD_SECURITY]?.(
                             filesystem.resolve(path).path, sd),
+                        windows: windows.major,
+                        linkPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                            PRIVILEGE_STATE]('SeCreateSymbolicLinkPrivilege'),
                         drives: ()=>filesystem.drives(),
                         volume: (/** @type {string} */ letter)=>filesystem.volume(letter) ?? null,
                         systemLibraries: systemLibraryNames,
@@ -6306,6 +6309,7 @@ export function createWin32Module(){
                     }),
                     ...createTokenFunctions({
                         guest,
+                        windows: windows.major,
                         // Impersonation is the thread's, not the process's.
                         currentThread: ()=>kernel.currentThread(),
                         // A pipe's client is the pipes' to know.
