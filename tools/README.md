@@ -679,13 +679,13 @@ From `stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/f
 
 ### How is a recorded stretch of a game's run made small enough to keep?
 
-[`translator/stretch-trim.mjs`](translator/stretch-trim.mjs): `node tools/translator/stretch-trim.mjs FILE OUT.zst (FILE from game.mjs --stretch)`
+[`translator/stretch-trim.mjs`](translator/stretch-trim.mjs): `node tools/translator/stretch-trim.mjs FILE OUT.zst (FILE from game.mjs --stretch, with --stretch-proof)`
 
 ```
 7250 pages of the image met (29.7 MB), 5459 crossings met as recorded; cod4.zst: 9.9 MB
 ```
 
-From `stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23`. The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of three plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.
+From `stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23`. The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of four plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.
 
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
@@ -1276,6 +1276,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)
+- [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies]`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program

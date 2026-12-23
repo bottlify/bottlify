@@ -44,7 +44,7 @@ import { createBridgeModule } from './module.js';
 /**
  * @typedef {Object} ReplayThread
  * @property {string} name
- * @property {number} stackTop
+ * @property {number} stackBase
  * @property {number} stackLimit
  */
 
@@ -80,7 +80,7 @@ function threadsOf(session){
             continue;
         }
         const top = 0x10000000 + issued * 0x00200000;
-        known.set(name, { name, stackTop: top, stackLimit: top - 0x00100000 });
+        known.set(name, { name, stackBase: top, stackLimit: top - 0x00100000 });
         issued++;
     }
     return known;
@@ -245,7 +245,7 @@ export async function replaySession(session, log){
                 }
                 // The stack the recording saw, when it saw one; otherwise a
                 // point well inside this thread's own stack.
-                regs.esp = event.freeStack ?? (on.stackTop - 0x1000);
+                regs.esp = event.freeStack ?? (on.stackBase - 0x1000);
                 cells.set(regs.esp, 0x00401000);
                 /** @type {any} */ (onTrap)(trapFor(event.name ?? 'unknown'));
                 // A handler that parks is what the recording says happened, and
