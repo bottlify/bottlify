@@ -768,7 +768,8 @@ class Reader {
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
  *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
  *     not looked at, 'anew', made anew; touched: filled with the image's pages the program meets
- * @returns {{ instructions: number, crossings: number, frames: number[] }}  as recorded
+ * @returns {{ instructions: number, crossings: number, sums: number, frames: number[] }}  as
+ *     recorded; sums: how many of the memory it has, none where it was recorded without
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true, touched } = {})
@@ -816,6 +817,7 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     /** @type {number[]} */
     const frames = [];
     let crossings = 0;
+    let sums = 0;
     /** The entry the guest is on its way to. */
     const next = { how: 0, value: 0, count: 0, eip: 0 };
     /** Where the play stands. over: past the last crossing; left: the host had the guest
@@ -924,6 +926,7 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
                 }
                 case Did.SUM:
                 {
+                    sums++;
                     const said = deeds.word();
                     const found = proof ? sumOf(host, stacks) : said;
                     if (proof === 'anew')
@@ -1016,5 +1019,5 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         }
         host.runSlice(next.how === Stop.CUT ? Math.min(TURN, ahead() - near) : TURN);
     }
-    return { instructions: header.instructions, crossings, frames };
+    return { instructions: header.instructions, crossings, sums, frames };
 }

@@ -30,7 +30,13 @@ if (out === undefined)
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const whole = readStretch(file);
 // The new sums are of the memory as played: a play that went wrong would agree with itself.
-(await stretchHost(root, whole)).play({});
+const { sums } = (await stretchHost(root, whole)).play({});
+if (sums === 0)
+{
+    console.error(`not trimmed: ${file} has no sums of the memory (game.mjs --stretch-proof N),`
+        + ' and a play of it proves nothing of what the kept file would hold');
+    process.exit(1);
+}
 /** @type {Set<number>} */
 const touched = new Set();
 (await stretchHost(root, whole)).play({ proof: false, touched });
