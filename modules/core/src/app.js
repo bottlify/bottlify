@@ -4656,7 +4656,6 @@ async function startApp(options, onFailure){
      *
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
      *     diagnostics: () => Promise<any>,
-     *     frames: (count: number) => Promise<any[] | null>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,

@@ -52,6 +52,7 @@ import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+import { journalPlaces } from './journal-places.js';
 
 haveMachine(machine);
 
@@ -321,13 +322,6 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     ], final);
     handlers.report = {
         diagnostics: ()=>(app ? plainTables() : null),
-        // The last frames its process presented, each with its phases: what a
-        // tool reads of a slow frame, from the worker that made it.
-        frames: (/** @type {number} */ count)=>(app ? plainOf(()=>app.log.frames(count),
-            ()=>null) : null),
-        // Its phase profile over those frames, read the same way.
-        profile: (/** @type {number} */ worst)=>(app ? plainOf(()=>app.log.profile(worst),
-            ()=>null) : null),
         // Bytes of its memory: what a tool reads of a loop a profile named.
         read: (/** @type {number} */ address, /** @type {number} */ length)=>
             (app ? app.debug.read(address, length) : null),
@@ -376,6 +370,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         watchBuffers(`process worker of process ${options.processId}`,
             listedFrom(options.watchBuffers));
     }
+    // Where its figures lie, for the page to read them there with nothing asked of it.
+    const publish = ()=>tell('process', 'tables', [journalPlaces(app.log.memory())]);
     const client = graphics === null || graphics === undefined ? null
         : joinGraphicsClient(here, graphics,
             detail=>tell('events', 'emit', ['loss', { api: 'graphics', detail }]));
@@ -450,6 +446,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         // Its machine stands: what only a process answers (a report) can now be asked.
         built?.();
         tell('process', 'built', []);
+        publish();
+        // Another machine in its place, or beside it here: its tables are the ones to read.
+        app.on('process-started', publish);
     }
     catch (e){
         madeNow();
@@ -489,6 +488,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     }
     finally
     {
+        // Before their places are the run's again.
+        tell('process', 'tables', [null]);
         await app.dispose();
         await closeFrames();
         await client?.close();

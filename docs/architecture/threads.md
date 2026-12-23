@@ -101,7 +101,9 @@ flowchart LR
   page reads the keeper's history over a Cellar link the engine places in the run's memory beside
   the page's. The keeper receives only its link end when it joins. Each journal, including
   the first, travels as offsets over both links. Readers use the run's current buffer and
-  retain the dictionary's WebAssembly.Memory across growth. Startup waits until the keeper
+  retain the dictionary's WebAssembly.Memory across growth. A process in a worker of its own hands
+  over where its tables lie the same way as its machine is built, and takes them back before it
+  goes, so a view that follows a run asks nothing of the program's thread. Startup waits until the keeper
   accepts the first journal. Subsequent reads follow replacements on the same link.
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are

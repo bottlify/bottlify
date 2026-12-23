@@ -15,6 +15,18 @@ import { readFile } from 'node:fs/promises';
 import { createApp } from '../index.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
 
+/** Works and sleeps by turns until it is stopped. */
+const BUSY = ()=>buildExe({
+    imports: { 'KERNEL32.dll': ['Sleep'] },
+    code: ({ iat })=>[
+        0xb9, 0x00, 0x00, 0x02, 0x00, // mov ecx, 0x20000
+        0x49, 0x75, 0xfd, // dec ecx; jnz
+        0x6a, 0x01, 0xff, 0x15, // Sleep(1)
+        ...[0, 8, 16, 24].map(at=>(iat('Sleep') >>> at) & 0xff),
+        0xeb, 0xee, // jmp back to mov
+    ],
+});
+
 const FIXTURE = new URL('../../test/fixtures/hello.exe', import.meta.url);
 
 test('a local start borrows the executable unless its owner requests transfer',
@@ -167,3 +179,32 @@ test('with concurrency a program parked in a message box is sent the page\'s key
         assert.equal(await app.run({ timeoutMs: 60000 }), 6,
             'the box answered its default, Yes (IDYES)');
     });
+
+test('a view that follows a run reads the program\'s figures where they lie, however many'
+    + ' processes run at once', { timeout: 120000 }, async t=>{
+    for (const concurrency of /** @type {const} */ ([1, 2]))
+    {
+        const app = await createApp({ host: 'thread', executable: BUSY(), concurrency });
+        t.after(()=>app.dispose());
+        const running = app.run({ timeoutMs: 60000 }).catch(()=>null);
+        /** @type {any} */
+        let live = null;
+        while (!(live?.instructions > 0))
+        {
+            await new Promise(resolve=>setTimeout(resolve, 20));
+            live = await app.log.live();
+        }
+        const before = app.traffic().request;
+        const [later, zones, cpu, modules] = await Promise.all([app.log.live(), app.log.zones(),
+            app.log.counters('cpu'), app.log.guestByModule(), app.log.frames(8)]);
+        assert.ok(later.instructions >= live.instructions && cpu.instructions > 0);
+        assert.ok(later.regions.length > 0 && later.phases.length > 0, 'its regions and phases');
+        assert.ok(zones.guest.bytes > 0 && zones.translation.bytes > 0,
+            `concurrency ${concurrency}: ${JSON.stringify(zones)}`);
+        assert.ok(Object.keys(zones.heaps.pools).length > 0);
+        assert.ok(Object.keys(modules).length > 0);
+        assert.equal(app.traffic().request, before, 'nothing was asked of the engine');
+        await app.dispose();
+        await running;
+    }
+});

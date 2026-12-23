@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
-import { journalPlaces } from './keeper.js';
+import { journalPlaces } from './journal-places.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createLogModule } from '../layers/log/module.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
@@ -74,7 +74,11 @@ function openKeeper(options = {}){
      */
     const poll = ()=>link.call('keeper', 'poll', []);
 
-    return { attach, ask, poll, stop: ()=>{
+    /** @param {number} id @param {any} block  null as it goes */
+    const process = (id, block)=>
+        link.call('keeper', 'process', [id, block && journalPlaces(block)]);
+
+    return { attach, ask, poll, process, stop: ()=>{
         link.close();
         return worker.terminate();
     } };
@@ -318,4 +322,36 @@ test('a read waiting on the link when its block arrives is answered from it', as
     port.onmessage({ data: { type: 'join', link: memory.b } });
     await ready;
     assert.deepEqual((await asked).map(/** @param {any} r */ r=>r.text), ['one']);
+});
+
+test('the zones are summed over the processes, and one whose memory is another\'s now is let go'
+    + ' of', async t=>{
+    const keeper = openKeeper({ follow: false });
+    t.after(()=>keeper.stop());
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
+    await keeper.attach({ journal: journal.memory() }, 0);
+    /** @param {number} bytes @param {number} instructions */
+    const processOf = (bytes, instructions)=>{
+        const own = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
+        const registry = createMetrics(testRun);
+        registry.counters('cpu', ['instructions']).set(0, 0, instructions);
+        const held = registry.held('cpu', 'heaps', ['store', 'other']);
+        held.set('store', bytes);
+        return { registry, block: { journal: own.memory(), tables: registry.describe() } };
+    };
+    const [one, two] = [processOf(100, 5), processOf(20, 7)];
+    await keeper.process(8, one.block);
+    await keeper.process(16, two.block);
+    const { heaps } = await keeper.ask('zones');
+    assert.deepEqual(heaps, { bytes: 120, pools: { 'cpu.store': 120, 'cpu.other': 'not measured' },
+        notMeasured: ['cpu.other'] });
+    assert.equal((await keeper.ask('live')).instructions, 7, 'the one started last');
+
+    // Its worker crashed: the run has its places back before anyone could say so.
+    const { at = 0 } = two.block.tables.cpu.counters;
+    two.registry.dispose();
+    new Uint8Array(/** @type {any} */ (testRun.memory.buffer)).fill(0x5a, at, at + 64);
+    assert.equal((await keeper.ask('live')).instructions, 5);
+    assert.equal((await keeper.ask('zones')).heaps.bytes, 100);
+    one.registry.dispose();
 });

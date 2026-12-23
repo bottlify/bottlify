@@ -11,4 +11,4 @@
  * over the module.
  */
 
-export { createLogReader } from './internal/reader.js';
+export { createLogReader, sumZones } from './internal/reader.js';
