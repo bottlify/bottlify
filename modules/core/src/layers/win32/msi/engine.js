@@ -83,6 +83,8 @@
  * @property {EngineHost} host
  * @property {Set<string>} ran   Custom actions that ran, for the once-only kinds.
  * @property {boolean} executing  In the execute sequence rather than the UI one.
+ * @property {import('./rollback.js').Rollback | null} [rollback]  What is changed, to be
+ *     undone, from InstallInitialize until InstallFinalize.
  * @property {{ run: () => Promise<number> }[]} commit  Commit custom actions, after the script.
  * @property {{ name: string, wait: boolean, over: boolean, done: Promise<number | null>,
  *     stop: () => void, finish?: () => Promise<unknown>,
