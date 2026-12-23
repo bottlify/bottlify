@@ -80,6 +80,30 @@ test('a file changed, gone, or there where none was compiles again at the next s
     third.end();
 });
 
+test('a compile that broke off is not the answer the next time, at this start or another',
+    async()=>{
+        const opfs = fakeOpfs();
+        /** @type {CompileOptions} */
+        const broken = { profile: 'ps_2_0', include: ()=>{
+            throw new RangeError('Array buffer allocation failed');
+        } };
+        const working = withFiles({ 'k.h': '#define K 0.25' });
+        const first = await start(opfs);
+        assert.match((await first.compile(SOURCE, broken)).messages, /X0000/);
+        assert.match((await first.compile(SOURCE, broken)).messages, /X0000/);
+        assert.equal(first.made.count, 0);
+        first.end();
+
+        const second = await start(opfs);
+        const answer = await second.compile(SOURCE, working);
+        assert.equal(answer.ok, true);
+        // The files of one kept are asked for again, which may break off too.
+        assert.match((await second.compile(SOURCE, broken)).messages, /X0000/);
+        assert.deepEqual(await second.compile(SOURCE, working), answer);
+        assert.equal(second.made.count, 1);
+        second.end();
+    });
+
 test('what another compiler made, or a body damaged, is compiled again and written over', async()=>{
     const opfs = fakeOpfs();
     const options = { profile: 'ps_2_0' };

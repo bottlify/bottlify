@@ -167,22 +167,32 @@ export const createCompile = space=>async(source, options)=>{
     };
     const known = space.with(name, body=>decodeCompile(body, key), WAIT) ?? null;
     let same = known !== null;
-    for (const file of known?.included ?? [])
+    try
     {
-        same &&= await asked(file.name, file.system, file.parent) === file.text;
-        if (!same)
+        for (const file of known?.included ?? [])
         {
-            break;
+            same &&= await asked(file.name, file.system, file.parent) === file.text;
+            if (!same)
+            {
+                break;
+            }
         }
+    }
+    catch {
+        // The compile asks for the file again, and says what is wrong with it.
+        same = false;
     }
     if (known && same)
     {
         return { ...known.result, included };
     }
     included.length = 0;
-    const { ok, messages, tokens, constantTable } = await compileShader(source,
+    const { ok, messages, tokens, constantTable, brokeOff } = await compileShader(source,
         { ...options, include: include && asked });
-    // Kept where the cache has room; one it has none for is done again when asked for again.
-    space.put(name, encodeCompile(key, included, { ok, messages, tokens, constantTable }));
+    if (!brokeOff)
+    {
+        // Kept where the cache has room; one it has none for is done again when asked for again.
+        space.put(name, encodeCompile(key, included, { ok, messages, tokens, constantTable }));
+    }
     return { ok, messages, tokens, constantTable, included };
 };

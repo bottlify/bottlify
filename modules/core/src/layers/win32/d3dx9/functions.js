@@ -608,9 +608,9 @@ export function createD3dxFunctions(host, options = {}){
         const result = await compile(text, { entry: entryName, profile, flags, defines: macros,
             include: source.include });
         host.shaderCompiled?.({ api, profile, entry: entryName, defines: macros, flags,
-            source: text, included: Object.fromEntries(result.included.map(file=>
-                [file.name, file.text ?? ''])), messages: result.messages,
-            tokens: result.tokens });
+            source: text, included: Object.fromEntries(result.included.flatMap(file=>
+                (file.text === null ? [] : [[file.name, file.text]]))),
+            messages: result.messages, tokens: result.tokens });
         if ((errorsOut >>> 0) !== 0 && result.messages !== '')
         {
             giveBuffer(errorsOut, encode(result.messages));
