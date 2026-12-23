@@ -242,7 +242,9 @@ export async function afterMerge(say, where = {}){
     }
     /** @type {Record<string, any>} */
     const allowed = {};
-    for (const file of Object.keys(baselines))
+    // One a side retired is not there to be made.
+    const files = Object.keys(baselines).filter(file=>existsSync(join(root, file)));
+    for (const file of files)
     {
         allowed[file] = mergeAllowed(readAt(base, file), readAt(mine, file), readAt(other, file));
         const text = readFileSync(join(root, file), 'utf8');
@@ -250,7 +252,6 @@ export async function afterMerge(say, where = {}){
         // Some checks' --write lowers what lies there rather than writing what it found.
         writeFileSync(join(root, file), `${JSON.stringify(allowed[file], null, indent)}\n`);
     }
-    const files = Object.keys(baselines);
     const outcomes = await runChecks(files.map(file=>`${baselines[file]} --write`), jobs,
         ()=>{}, root);
     for (const [at, file] of files.entries())

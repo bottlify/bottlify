@@ -86,7 +86,7 @@ function conflicted(t, merged){
     const said = [];
     const run = ()=>afterMerge(line=>said.push(line), { root,
         derived: [{ files: /^page\.md$/, make: 'page.mjs' }],
-        baselines: { 'base.json': 'count.mjs' }, judged: {} });
+        baselines: { 'base.json': 'count.mjs', 'retired.json': 'gone.mjs' }, judged: {} });
     return { root, git, run, said };
 }
 
