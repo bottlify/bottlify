@@ -41,8 +41,6 @@
   "ADVAPI32.dll!LsaQueryInformationPolicy 3",
   "ADVAPI32.dll!LsaRetrievePrivateData 3",
   "ADVAPI32.dll!OpenThreadToken 4",
-  "ADVAPI32.dll!RegLoadAppKeyA 2",
-  "ADVAPI32.dll!RegLoadAppKeyW 2",
   "ADVAPI32.dll!ReportEventA 8",
   "ADVAPI32.dll!ReportEventW 8",
   "ADVAPI32.dll!SaferCreateLevel 4",

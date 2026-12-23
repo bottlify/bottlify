@@ -15,12 +15,22 @@ import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { installerVersion } from './version.js';
 
 /**
+ * The machine the installer describes in its properties; `tempFolder` ends in a backslash.
+ *
+ * @typedef {{ windows: import('../kernel32/versions.js').WindowsVersion, computerName: string,
+ *     userName: string, userSid: string, language: number, screenWidth: number,
+ *     screenHeight: number, colorBits: number, memoryMegabytes: number, tempFolder: string,
+ *     environment: (name: string) => string | null, now: () => Date,
+ *     amd64?: boolean }} Machine
+ */
+
+/**
  * The machine a run of this engine is, as the installer describes it: its
  * names, its user, its screen where the run says no other.
  *
  * @param {import('../kernel32/versions.js').WindowsVersion} windows
  * @param {boolean} amd64
- * @returns {import('./session.js').Machine}
+ * @returns {Machine}
  */
 export const engineMachine = (windows, amd64)=>({
     windows, amd64, computerName: COMPUTER_NAME, userName: USER_NAME, userSid: USER_SID_TEXT,
@@ -35,7 +45,7 @@ export const slashed = path=>(path.endsWith('\\') ? path : `${path}\\`);
 /**
  * The properties the installer sets about the machine before the package's.
  *
- * @param {import('./session.js').Machine} machine
+ * @param {Machine} machine
  * @returns {Map<string, string>}
  */
 export function machineProperties(machine){

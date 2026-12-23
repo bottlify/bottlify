@@ -19,14 +19,6 @@ import { createRegistration, removeKeyTree } from './registration.js';
 const KEPT_FOLDER = 'Config.Msi';
 
 /**
- * @typedef {Object} Rollback
- * @property {(undo: () => unknown) => void} step  Work an undoing does, last first.
- * @property {(path: string) => void} created  A file made past the recorder.
- * @property {() => Promise<void>} undo  Everything back as it was.
- * @property {() => void} settle  The changes stay: what was kept to undo them goes.
- */
-
-/**
  * The volume as a recorder: every change through it adds the step that undoes it.
  *
  * @param {any} files @param {(undo: () => unknown) => void} step
@@ -245,7 +237,7 @@ function recordHive(hive, step){
  * registration are the recorders until the changes are undone or settled.
  *
  * @param {import('./engine.js').EngineHost} host
- * @returns {Rollback}
+ * @returns {import('./engine.js').Rollback}
  */
 export function beginRollback(host){
     const { files, hive, registration } = host;

@@ -537,10 +537,8 @@ export function createMsiFunctions(host){
      * The engine a session runs its actions in.
      *
      * @param {import('./session.js').Session} session
-     * @param {unknown} thread  Whose call the installation answers: what it
-     *     loads, frees and calls is that thread's, read once at the call --
-     *     past an await, the thread on the processor is any other, which may
-     *     be in the middle of its own code.
+     * @param {unknown} thread  Whose call the installation answers, read once
+     *     at the call: past an await the processor's thread is any other.
      * @param {import('./engine.js').EngineHost} [within]  The installation this one is
      *     part of, whose undoing undoes this one's changes too.
      */
@@ -1477,9 +1475,8 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * MsiInstallProduct's work: the UI sequence when the interface is full or
-     * reduced, which starts the execute sequence through ExecuteAction; the
-     * execute sequence alone otherwise.
+     * MsiInstallProduct's work: the UI sequence, which starts the execute one
+     * by ExecuteAction, when the interface is full or reduced; else that alone.
      *
      * @param {string} path @param {string} commandLine
      * @param {unknown} [thread]  Whose call the installation answers.

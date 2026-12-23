@@ -109,8 +109,8 @@ const DESCRIPTOR = (()=>{
     return bytes;
 })();
 
-/** A key's path as ntdll names it. */
-const NT_NAME = '\\Registry\\Machine\\Software\\Out';
+/** A key's path as ntdll names it, right under a root: the calls before may have removed any other. */
+const NT_NAME = '\\Registry\\Machine\\Out';
 
 /**
  * An OBJECT_ATTRIBUTES of a 64-bit process, the UNICODE_STRING it names and that string's units
