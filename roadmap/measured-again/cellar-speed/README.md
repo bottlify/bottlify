@@ -23,6 +23,7 @@ operation. Weigh a file with `gunzip -k` and `node by-row.mjs weigh FILE NEW/BAS
 | `spaced-commits` | 10 | four rows over nine commits from 2.0.0 on |
 | `past-budget`, `lend`, `full-cache`, `full-cache-2` | 7, 25, 25, 30 | which commit |
 | `lend-copy-limit`, `lend-commit-parts` | 25 | what in cdc1e5b |
+| `lend-a4d94c3` | 40 | the lend row at a4d94c3 (`a4d`, `a4dB`), by `by-row.mjs` itself |
 | `to-2.0.0`, `since-1.4.2` | 20, 30 | which release |
 | `frames`, `frames-spaced` | 15, 18 | faults and the rest of the frames' costs |
 
