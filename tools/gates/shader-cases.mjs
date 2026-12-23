@@ -23,7 +23,7 @@ import { translateShader } from '../../modules/core/src/layers/graphics/d3d9/wgs
 import {
     D3DFMT, FORMAT_INFO, sampledOnes,
 } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
-import { fromHalf, toHalf } from '../../modules/core/src/layers/graphics/d3d9/half.js';
+import { fromHalf, toHalf } from '../../modules/core/src/system/floats.js';
 import {
     D3DTADDRESS, D3DTEXF, D3DTSS,
 } from '../../modules/core/src/layers/graphics/d3d8/constants.js';
