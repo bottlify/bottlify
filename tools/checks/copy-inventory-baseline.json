@@ -808,7 +808,7 @@
   },
   "src/layers/win32/common/guest.js": {
    "guest -> supplied destination": 1,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/common/image-work.js": {
    "guest -> unverified destination": 1
@@ -832,6 +832,9 @@
    "block copied (.slice)": 7,
    "block into a JS array ([...])": 3,
    "block into block (.set)": 14
+  },
+  "src/layers/win32/common/text.js": {
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/crypt32/certificates.js": {
    "block copied (.slice)": 2,
