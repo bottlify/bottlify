@@ -611,6 +611,9 @@ export function createShader(options){
  * @property {(start: number, count: number, out: { values?: Uint32Array }) => number} getB
  * @property {() => ConstantFile} copy
  * @property {(other: ConstantFile) => void} assign
+ * @property {() => void} clear  every register zero, as a new device has them
+ * @property {number} sets  raised by each of the above that writes: the files hold what they
+ *           held while it stands. Whoever writes them writes them so.
  */
 
 /**
@@ -644,9 +647,9 @@ export function createConstantFile(sizes){
 
     /**
      * @template {Float32Array | Int32Array | Uint32Array} T
-     * @param {T} file @param {number} width @param {number} limit
+     * @param {T} registers @param {number} width @param {number} limit
      */
-    const accessors = (file, width, limit)=>({
+    const accessors = (registers, width, limit)=>({
         /**
          * @param {number} start @param {ArrayLike<number>} values @param {number} count
          */
@@ -655,9 +658,10 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
+            file.sets++;
             for (let index = 0; index < count * width; index++)
             {
-                file[start * width + index] = values[index];
+                registers[start * width + index] = values[index];
             }
             return D3D_OK;
         },
@@ -669,7 +673,7 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.values = file.slice(start * width, (start + count) * width);
+            out.values = registers.slice(start * width, (start + count) * width);
             return D3D_OK;
         },
     });
@@ -684,6 +688,7 @@ export function createConstantFile(sizes){
         bools,
         intBits: new Float32Array(ints.buffer),
         boolBits: new Float32Array(bools.buffer),
+        sets: 0,
         setF: f.set,
         getF: f.get,
         setI: i.set,
@@ -700,6 +705,13 @@ export function createConstantFile(sizes){
             floats.set(other.floats);
             ints.set(other.ints);
             bools.set(other.bools);
+            file.sets++;
+        },
+        clear(){
+            file.sets++;
+            floats.fill(0);
+            ints.fill(0);
+            bools.fill(0);
         },
     };
     return file;

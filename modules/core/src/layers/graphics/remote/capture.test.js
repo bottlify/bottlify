@@ -61,3 +61,49 @@ test('a capture keeps every batch whole: the arguments, and where the guest memo
     assert.deepEqual(calls[1], { op: OP.LENT, m: undefined, a: undefined,
         lent: [0x30000, 64 << 10, 8] });
 });
+
+/** @param {Uint8Array} bytes */
+const rootsOf = async bytes=>{
+    const roots = [];
+    for await (const record of captureRecords([bytes]))
+    {
+        if (record.kind === CAPTURE.ROOT)
+        {
+            roots.push(record.json);
+        }
+    }
+    return roots;
+};
+
+test('a root is captured without its link to the run\'s cache, and read without one an older'
+    + ' capture has', async()=>{
+    const made = { api: 'd3d9', options: { compressedTextures: true,
+        cacheLink: { bytes: new Uint8Array(1 << 16) } }, lending: true, memory: 4096 };
+    const wanted = { ...made, options: { compressedTextures: true } };
+    const capture = createCapture();
+    capture.root(made);
+    const bytes = gunzipSync(await capture.finish());
+    assert.ok(bytes.length < 1024, `${bytes.length} bytes: none of the link's`);
+    assert.deepEqual(await rootsOf(bytes), [wanted]);
+    assert.ok('cacheLink' in made.options, 'the root itself keeps its own');
+
+    const json = new TextEncoder().encode(JSON.stringify({ ...made, options: { ...made.options,
+        cacheLink: { bytes: { 0: 7 } } } }));
+    const older = new Uint8Array(9 + json.length);
+    const head = new DataView(older.buffer);
+    head.setUint8(0, CAPTURE.ROOT);
+    head.setUint32(1, 1, true);
+    head.setUint32(5, json.length, true);
+    older.set(json, 9);
+    assert.deepEqual(await rootsOf(older), [wanted]);
+});
+
+test('a capture asked for twice is answered whole both times', async()=>{
+    const capture = createCapture();
+    capture.root({ api: 'd3d9', options: {}, lending: false, memory: 0 });
+    const [first, meanwhile] = await Promise.all([capture.finish(), capture.finish()]);
+    const after = await capture.finish();
+    assert.ok(first.length > 0);
+    assert.deepEqual([meanwhile, after], [first, first]);
+    assert.equal((await rootsOf(gunzipSync(after))).length, 1);
+});

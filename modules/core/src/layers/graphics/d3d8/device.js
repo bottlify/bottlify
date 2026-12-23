@@ -309,6 +309,7 @@ function isTransformType(type){
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]  The
  *     renderer's (`createRenderer`).
  * @property {boolean} [nanProbe]
+ * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
@@ -458,7 +459,8 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, keepConstantBlocks,
+        texelCache,
         scratches, holds,
         ...caps
     } = options;
@@ -470,7 +472,8 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, keepConstantBlocks,
+        texelCache,
         scratches, holds,
     };
     if (backend && !guest)
@@ -738,6 +741,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * The share of `drawStateVersion` that texture bindings raised. The
      * difference is a version of every other piece of that state, which is
      * what a program that binds a new texture before most draws leaves still.
+     * What changes other state too raises `drawStateVersion` alone: both
+     * raised, the difference would say that nothing changed.
      */
     let textureBindingVersion = 0;
 
@@ -756,7 +761,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     /** Every stream's record in the order made, as a draw hands them on (`drawn.js`). */
     /** @type {{ buffer: any, stride: number }[]} */
     const streamRecords = [];
-    /** Each held while a stage binds it (`HeldBindings`). @type {Map<number, any>} */
+    /** Each held while a stage binds it. @type {HeldBindings} */
     const textures = new HeldBindings();
     /** @type {any} */
     let indices = null;
@@ -907,6 +912,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             mips: services.mips,
             nanProbe: services.nanProbe === true,
             verifyDynamic: services.verifyDynamic === true,
+            keepConstantBlocks: services.keepConstantBlocks,
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
@@ -1309,8 +1315,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         set pixelShader(value){
             boundPixelShader = value;
         },
-        vertexConstants: vertexConstants.floats,
-        pixelConstants: pixelConstants.floats,
+        vertexConstants,
+        pixelConstants,
     };
 
     /**
@@ -1658,6 +1664,19 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         indices = null;
         baseVertexIndex = 0;
     };
+    /** Nothing bound, as on a new device: every texture, stream, index buffer and shader. */
+    const unbindAll = ()=>{
+        textures.clear();
+        for (const record of streamRecords)
+        {
+            record.buffer?.letGo?.();
+        }
+        streams.clear();
+        streamRecords.length = 0;
+        unbindIndices();
+        boundVertexShader = 0;
+        boundPixelShader = 0;
+    };
 
     /** @type {(() => void) | undefined} */
     let stopWatchingLoss;
@@ -1987,8 +2006,16 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects = [], from, to){
-            return D3D8_COMMANDS.runCommands(device, records, objects,
-                refusedCommand, from, to);
+            textures.begin();
+            try
+            {
+                return D3D8_COMMANDS.runCommands(device, records, objects,
+                    refusedCommand, from, to);
+            }
+            finally
+            {
+                textures.settle();
+            }
         },
 
         /** What a live view reads once a frame (`figures.js`). Null without a backend. */
@@ -2152,6 +2179,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             drawStateVersion++;
             clipPlanes = new Map();
             clipStatus = { ClipUnion: 0, ClipIntersection: 0 };
+            vertexConstants.clear();
+            pixelConstants.clear();
+            unbindAll();
             buildImplicitResources();
             // The ramp outlasts the reset; whether it is shown follows the mode.
             showGamma();
@@ -2655,7 +2685,18 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            (recording?.clipPlanes ?? clipPlanes).set(index, Float32Array.from(plane));
+            if (recording)
+            {
+                recording.clipPlanes.set(index, Float32Array.from(plane));
+                return D3D_OK;
+            }
+            const held = clipPlanes.get(index);
+            if (held === undefined || held.some((value, at)=>
+                !Object.is(value, Math.fround(plane[at]))))
+            {
+                clipPlanes.set(index, Float32Array.from(plane));
+                drawStateVersion++;
+            }
             return D3D_OK;
         },
 
@@ -2758,7 +2799,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             applyBlock(block, stateView);
             drawStateVersion++;
-            textureBindingVersion++;
             lightsVersion++;
             return D3D_OK;
         },

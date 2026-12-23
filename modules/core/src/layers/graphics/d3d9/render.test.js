@@ -1205,7 +1205,7 @@ test('a state block applied between two draws is a new preparation for the secon
     assert.equal(device.diagnostics().prepared.built, 2);
     const refs = device.diagnostics().lastFrame
         .filter((/** @type {any} */ command)=>command.kind === 'draw')
-        .map((/** @type {any} */ command)=>Math.round(command.uniforms[UNIFORM_AT.alphaRef] * 255));
+        .map((/** @type {any} */ command)=>Math.round(command.uniforms.floats[UNIFORM_AT.alphaRef] * 255));
     assert.deepEqual(refs, [0, 5]);
 });
 

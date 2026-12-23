@@ -63,6 +63,7 @@ import {
 } from './block.js';
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
+import { ringTally } from './ring-tally.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
 
@@ -510,18 +511,21 @@ export function createCommandReader(deps){
  *     storage, the ring's `Buffer.Rename` made
  */
 
+/** What plays a ring where the caller names nothing. */
+const UNNAMED = 'another host call';
+
 /**
- * Play the guest's commands before the host call. Refresh the mirror
- * when its answer arrives, before reporting any failure.
+ * Plays the guest's commands, then the host call; its answer refreshes the mirror first.
  * @template T
- * @param {{ sync: () => void, settled: () => void } | null | undefined} shadow
+ * @param {{ sync: (why?: string) => void, settled: () => void } | null | undefined} shadow
  * @param {(...args: any[]) => T} call
  * @param {any} [device] @param {number[]} [args]  a device method and its arguments
  * @param {(value: any, args: number[]) => void} [report]  the answer, after the mirror is current
+ * @param {string} [why]  the call's name, for the tally of what plays the ring
  * @returns {T}
  */
-export function settledAfter(shadow, call, device, args, report){
-    shadow?.sync();
+export function settledAfter(shadow, call, device, args, report, why){
+    shadow?.sync(why);
     const answer = args ? call(device, args) : call();
     if (!shadow && !report)
     {
@@ -558,7 +562,8 @@ export function settledAfter(shadow, call, device, args, report){
  * can then rely on the same state as the guest's.
  *
  * @param {Record<string, (device: any, args: number[]) => any>} methods
- * @param {(device: any) => { sync: () => void, settled: () => void } | null | undefined} shadowOf
+ * @param {(device: any) => { sync: (why?: string) => void,
+ *     settled: () => void } | null | undefined} shadowOf
  * @param {(name: string, value: any, args: number[]) => void} refused
  */
 export function syncedMethods(methods, shadowOf, refused){
@@ -566,7 +571,8 @@ export function syncedMethods(methods, shadowOf, refused){
         /** @param {any} value @param {number[]} args */
         const report = (value, args)=>refused(name, value, args);
         /** @param {any} device @param {number[]} args */
-        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report);
+        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report,
+            name);
         return [name, call];
     }));
 }
@@ -1655,11 +1661,21 @@ export function createShadow(deps){
 
     /** `sync`'s work, once the block is made. */
     const syncAll = ()=>{
-        if (address !== 0)
+        if (address === 0)
         {
-            syncNow();
+            return;
         }
+        const why = asking;
+        asking = UNNAMED;
+        if (ringTally.on && commandReader !== null && !taking && commandReader.waiting() > 0)
+        {
+            ringTally.played(why, syncNow, commandReader.taken);
+            return;
+        }
+        syncNow();
     };
+    /** What asks for the next play of the ring, for the tally. */
+    let asking = UNNAMED;
     /**
      * Before the host writes a mirror from what the device holds: the calls
      * other threads' routines recorded meanwhile made first, so the mirror is
@@ -1881,9 +1897,10 @@ export function createShadow(deps){
          * buffers it let go of first, then the calls in the command ring that
          * may read them.
          */
-        sync(){
+        sync(why = UNNAMED){
             if (address !== 0)
             {
+                asking = why;
                 holding(syncAll);
             }
         },
@@ -1903,7 +1920,10 @@ export function createShadow(deps){
             {
                 return false;
             }
-            return lock.whenFree(syncAll);
+            asking = 'the drain between turns';
+            const played = lock.whenFree(syncAll);
+            asking = UNNAMED;
+            return played;
         },
 
         /**
@@ -1929,6 +1949,7 @@ export function createShadow(deps){
                 && !(commandReader?.holds(word=>pointers.has(word)) ?? false);
             if (!free)
             {
+                asking = 'a reference given back';
                 holding(syncAll);
             }
         },

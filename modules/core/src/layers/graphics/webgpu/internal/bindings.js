@@ -24,6 +24,7 @@
  */
 
 import { fnv1aKey } from '../../../../system/hash.js';
+import { UniformBlock } from './kept-block.js';
 import { ObjectCache, generationOf } from './object-cache.js';
 
 /** @type {WeakMap<object, number>} */
@@ -397,17 +398,9 @@ export function createUniformPool(options){
     /** Ring bytes the frame being recorded has used, a wrap's skipped tail included. */
     let frameUsed = 0;
     /**
-     * The last blocks laid and where, by the frame and ring they were laid
-     * in (`laying`): the same block handed again in that frame -- a stage's
-     * integer and boolean registers, kept while they hold still -- binds the
-     * slot it already has, with nothing copied or written again.
+     * Raised at each frame's end and each new ring: a block says the one it was laid in, and
+     * handed again in that one binds the slot it has, with nothing copied or written again.
      */
-    const RECENT = 8;
-    const recentBlocks = /** @type {(ArrayBufferView | null)[]} */ (new Array(RECENT).fill(null));
-    const recentAt = new Int32Array(RECENT);
-    const recentLaying = new Int32Array(RECENT);
-    let recentNext = 0;
-    /** Raised at each frame's end and each new ring: a slot kept from before is not reused. */
     let laying = 1;
 
     const flush = ()=>{
@@ -630,32 +623,31 @@ export function createUniformPool(options){
         },
 
         /**
-         * @param {ArrayBufferView | UniformSlot} block
+         * @param {ArrayBufferView | UniformSlot | UniformBlock} given
          * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
          *     Where the slot is written, rather than an object made for it: a
          *     caller that binds it at once and keeps nothing.
          * @returns {{ buffer: any, offset: number, size: number, dynamicOffset: number }}
          */
-        allocate(block, into){
-            if (block instanceof UniformSlot)
+        allocate(given, into){
+            if (given instanceof UniformSlot)
             {
                 if (!into)
                 {
-                    return block;
+                    return given;
                 }
-                into.buffer = block.buffer;
+                into.buffer = given.buffer;
                 into.offset = 0;
-                into.size = block.size;
-                into.dynamicOffset = block.dynamicOffset;
+                into.size = given.size;
+                into.dynamicOffset = given.dynamicOffset;
                 return into;
             }
-            for (let index = 0; index < RECENT; index++)
+            const kept = given instanceof UniformBlock ? given : null;
+            const block = kept ? kept.floats : /** @type {ArrayBufferView} */ (given);
+            if (kept !== null && kept.laying === laying)
             {
-                if (recentBlocks[index] === block && recentLaying[index] === laying)
-                {
-                    counts.shared++;
-                    return slotOf(block, recentAt[index], into);
-                }
+                counts.shared++;
+                return slotOf(block, kept.at, into);
             }
             const at = reserve(block.byteLength);
             page.busy = true;
@@ -671,10 +663,11 @@ export function createUniformPool(options){
                     ? block
                     : new Uint8Array(block.buffer, block.byteOffset, block.byteLength), at);
             }
-            recentBlocks[recentNext] = block;
-            recentAt[recentNext] = at;
-            recentLaying[recentNext] = laying;
-            recentNext = (recentNext + 1) % RECENT;
+            if (kept !== null)
+            {
+                kept.laying = laying;
+                kept.at = at;
+            }
             return slotOf(block, at, into);
         },
 
