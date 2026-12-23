@@ -11,8 +11,8 @@ import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
 import {
-    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_ROWS,
-    ThreadState, createScheduler,
+    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SCHEDULER_COUNTING, SLOW_SLICE_COLUMNS,
+    THREAD_COLUMNS, THREAD_ROWS, ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
@@ -21,8 +21,21 @@ import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
 
-/** Host ms a turn among ready threads lasts at least (`createScheduler`'s `turnMs`). */
+/** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
+
+/**
+ * Host ms of the processor a thread is owed before its equals, whatever number of turns that
+ * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
+ * long, a renderer beside a thread that computes misses frames.
+ */
+const QUANTUM_MS = 5;
+
+/**
+ * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
+ * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
+ */
+const BOOST_MS = 62.5;
 
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
@@ -124,7 +137,7 @@ function published(cpu, log){
     return {
         pages: metrics.table('kernel', 'pages', { rows: pageRows, columns: ['instructions'],
             counting: ['instructions'] }),
-        counters: metrics.counters('kernel', SCHEDULER_COUNTERS),
+        counters: metrics.counters('kernel', SCHEDULER_COUNTERS, SCHEDULER_COUNTING),
         threadTable: metrics.table('kernel', 'threads',
             { rows: THREAD_ROWS, columns: THREAD_COLUMNS }),
         slowSliceTable: metrics.table('kernel', 'slowSlices',
@@ -372,6 +385,8 @@ export function createKernelModule(){
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
+                quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
@@ -1381,11 +1396,14 @@ export function createKernelModule(){
                     return mirror.attached();
                 },
 
+                /** How many ready threads a Sleep(0) could give its turn to. */
+                readyNow: ()=>(live() ? state.scheduler.readyNow() : 0),
+
                 /**
                  * Keeps the word at `address` in guest memory saying how many
-                 * threads are ready to run with no executor running them
-                 * (the scheduler's `readyCount`): the guest's Sleep(0) returns
-                 * at once while it is zero.
+                 * ready threads a Sleep(0) could give its turn to (the
+                 * scheduler's `readyCount`): the guest's returns at once while
+                 * it is zero.
                  *
                  * @param {number} address
                  */

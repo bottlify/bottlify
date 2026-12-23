@@ -27,6 +27,11 @@ import v8 from 'node:v8';
 import vm from 'node:vm';
 import { heapSites } from '../lib/heap-sites.mjs';
 
+// Compiled on this thread: a call is measured once V8 has optimised it, and on a busy machine
+// its compiling threads were done in the middle of the rounds, or after them - a path that
+// makes nothing read 32 to 100 bytes a call in a full suite, and none alone.
+v8.setFlagsFromString('--no-concurrent-recompilation');
+
 /** Bytes between two samples: small, so a few bytes a call still show. */
 const INTERVAL = 64;
 
