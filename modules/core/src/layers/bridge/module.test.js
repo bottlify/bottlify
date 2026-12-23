@@ -87,8 +87,10 @@ async function bridge(record = 0){
             threads: ()=>[main, worker],
             holdThread: ()=>{},
             parkThread: ()=>{},
-            /** @param {any} which @param {any} where */
-            scheduleResume: (which, where)=>resumed.push({ thread: which.name, ...where }),
+            /** @param {any} which @param {number} eip @param {number} esp
+             * @param {number} [returnValue] @param {any} [registers] */
+            scheduleResume: (which, eip, esp, returnValue, registers)=>
+                resumed.push({ thread: which.name, eip, esp, returnValue, registers }),
         },
         memory: withPointers({
             /** @param {number} at */
@@ -175,6 +177,74 @@ test('each suspended thread keeps its own call frame through the answer', async(
     assert.deepEqual(machine.resumed.map(where=>where.esp), [MAIN.top - 0xf8, WORKER.top - 0xf8]);
     assert.deepEqual(machine.api.recorded().map((/** @type {any} */ event)=>event.t),
         ['call', 'park', 'finish', 'finish']);
+});
+
+test('a known answer waits on its own thread without keeping the dispatch arguments', async()=>{
+    const m = await bridge();
+    const calls = /** @type {any[]} */ ([]);
+    const order = /** @type {number[]} */ ([]);
+    assert.equal(m.api.holdAnswer(1), null, 'outside a trap the caller needs its own promise');
+    m.api.register('TEST.dll!Present', {
+        argBytes: 4,
+        /** @param {number[]} args @param {any} frame */
+        handler: (args, frame)=>{
+            const value = calls.length + 1;
+            const wait = m.api.holdAnswer(value);
+            wait.beforeResume = ()=>order.push(value);
+            calls.push({ frame, args, wait });
+            return wait;
+        },
+    });
+    const id = m.lastTrap();
+    m.trap(id, m.main, MAIN.top - 0x100);
+    m.trap(id, m.worker, WORKER.top - 0x100);
+    assert.equal(m.api.waitingOnHost(), 2);
+    assert.equal(m.api.microtasksPending(), false);
+    assert.equal(calls[0].args, calls[1].args);
+    assert.equal(calls[0].frame, calls[1].frame);
+    const answered = m.api.answered();
+    calls[1].wait.release();
+    assert.equal(m.api.microtasksPending(), true);
+    await answered;
+    assert.equal(m.api.microtasksPending(), false);
+    assert.equal(m.api.waitingOnHost(), 1);
+    assert.deepEqual(order, [2]);
+    assert.deepEqual(m.resumed, [{ thread: 'thread-3', eip: 0x00401000,
+        esp: WORKER.top - 0xf8, returnValue: 2, registers: undefined }]);
+    calls[0].wait.release();
+    await settle();
+    assert.equal(m.api.waitingOnHost(), 0);
+    assert.equal(m.resumed[1].esp, MAIN.top - 0xf8);
+    assert.deepEqual(order, [2, 1]);
+    m.trap(id, m.main, MAIN.top - 0x200);
+    calls[2].wait.release();
+    await settle();
+    assert.equal(m.resumed[2].esp, MAIN.top - 0x1f8);
+    assert.deepEqual(order, [2, 1, 3]);
+});
+
+test('a reply in the handler waits for it to leave and reports a late failure', async()=>{
+    const m = await bridge();
+    let inside = false;
+    m.api.register('TEST.dll!Wait', {
+        argBytes: 0,
+        handler: ()=>{
+            const wait = m.api.holdAnswer(1);
+            inside = true;
+            wait.beforeResume = ()=>{
+                assert.equal(inside, false);
+                throw new Error('device state missing');
+            };
+            wait.release();
+            inside = false;
+            return wait;
+        },
+    });
+    m.trap(m.lastTrap(), m.main, MAIN.top - 0x100);
+    assert.equal(m.api.microtasksPending(), true);
+    await settle();
+    assert.match(m.api.failure().message, /TEST.dll!Wait: device state missing/);
+    assert.deepEqual(m.resumed, []);
 });
 
 test('a handler holding the processor calls back onto its own thread', async()=>{
@@ -495,7 +565,8 @@ test('a handler that answers with a continuation sends the thread there, not bac
     await settle();
 
     assert.deepEqual(machine.resumed.at(-1), {
-        thread: 'main', eip: 0x00402200, esp: 0x002ff500, registers: { ebp: 0x002ff5a0 },
+        thread: 'main', eip: 0x00402200, esp: 0x002ff500, returnValue: undefined,
+        registers: { ebp: 0x002ff5a0 },
     });
     assert.equal(machine.api.suspended(), 0, 'and the call it abandoned is no longer waiting');
 });
@@ -522,7 +593,8 @@ test('a thread holding for its fault waits in the park loop and goes where it is
     await settle();
 
     assert.deepEqual(machine.resumed.at(-1),
-        { thread: 'main', eip: 0x00401800, esp: 0x002ff100 });
+        { thread: 'main', eip: 0x00401800, esp: 0x002ff100,
+            returnValue: undefined, registers: undefined });
     assert.equal(machine.api.suspended(), 0);
 });
 

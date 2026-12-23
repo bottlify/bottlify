@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { HostWait } from '../../system/host-wait.js';
 import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
 import { createDispatcher } from './internal/dispatch.js';
@@ -215,10 +216,7 @@ export function createBridgeModule(){
                 : zeroExtends ? BigInt(unsignedAddress(value)) : value | 0);
 
             /**
-             * A handler that has not finished: the thread is stopped, and told where
-             * to pick up its own code once the answer arrives.
-             *
-             * @param {Promise<number> | import('./internal/drive.js').Driven} answer
+             * @param {Promise<number> | HostWait | import('./internal/drive.js').Driven} answer
              * @param {any} frame
              */
             const suspend = (answer, frame)=>{
@@ -228,13 +226,33 @@ export function createBridgeModule(){
                     return;
                 }
                 const thread = kernel.currentThread();
-                const { name, zeroExtends } = frame;
-                record?.({ t: 'park', name, thread: thread?.name });
-                // Where it returns to was read before the handler ran: a handler
-                // that called the guest back has since written over that part of
-                // the stack, so reading it now would find an argument.
+                record?.({ t: 'park', name: frame.name, thread: thread?.name });
                 kernel.holdThread();
+                if (answer instanceof HostWait)
+                {
+                    // Neither the arguments nor the dispatch frame outlive
+                    // this crossing. The thread knows where to return.
+                    answer.suspended = true;
+                    if (!answer.released)
+                    {
+                        awaitingEvent++;
+                    }
+                    answer.name = frame.name;
+                    answer.hostReturn = frame.hostReturn;
+                    answer.restingStack = frame.restingStack;
+                    answer.zeroExtends = frame.zeroExtends;
+                    state.callbacks.suspended(thread, answer);
+                    return;
+                }
                 state.callbacks.suspended(thread, frame);
+                finishLater(answer, thread, frame.name, frame.zeroExtends);
+            };
+
+            /**
+             * @param {Promise<number>} answer @param {any} thread
+             * @param {string} name @param {boolean} zeroExtends
+             */
+            const finishLater = (answer, thread, name, zeroExtends)=>{
                 answer.then(
                     value=>{
                         record?.({ t: 'finish', name, thread: thread?.name });
@@ -258,6 +276,53 @@ export function createBridgeModule(){
                     (/** @type {Error} */ error)=>{
                         state.failure ??= named(error, name);
                     });
+            };
+
+            let awaitingEvent = 0;
+            /** @param {any} thread */
+            const waitFor = thread=>{
+                const resume = ()=>{
+                    if (!wait.suspended || state.disposed)
+                    {
+                        wait.active = false;
+                        wait.beforeResume = wait.onDone = null;
+                        return;
+                    }
+                    wait.suspended = false;
+                    const before = wait.beforeResume;
+                    const done = wait.onDone;
+                    wait.beforeResume = wait.onDone = null;
+                    wait.active = false;
+                    try
+                    {
+                        before?.();
+                    }
+                    catch (e){
+                        // Raising may call back into the guest. The
+                        // suspended frame stays with this answer.
+                        thread.hostWait = null;
+                        const raise = state.dispatcher.guestFault;
+                        const answer = raise ? state.dispatcher.lateRaise(wait.name)(e)
+                            : Promise.reject(e);
+                        finishLater(answer, thread, wait.name, wait.zeroExtends);
+                        return;
+                    }
+                    record?.({ t: 'finish', name: wait.name, thread: thread.name });
+                    done?.(wait.value);
+                    state.callbacks.finish(thread, lateAnswer(wait.value, wait.zeroExtends));
+                };
+                const wait = new HostWait(()=>{
+                    // A fence can read a reply inside another guest call.
+                    // Refresh guest state only after that call and the ring
+                    // reader have both given up their locks.
+                    wait.released = true;
+                    if (wait.suspended)
+                    {
+                        awaitingEvent--;
+                    }
+                    queueMicrotask(resume);
+                });
+                return wait;
             };
 
             /**
@@ -819,6 +884,26 @@ export function createBridgeModule(){
                 park: thread=>live() ? state.parking.park(thread) : undefined,
 
                 /**
+                 * A device knows its answer but must let the caller go only
+                 * on a later event. Return this wait straight from the handler.
+                 * Outside a guest call the device must answer its JS caller.
+                 * @param {number} value
+                 * @returns {HostWait | null}
+                 */
+                holdAnswer(value){
+                    const thread = live() && state.parking.current()?.thread;
+                    if (!thread || thread.hostWait?.active)
+                    {
+                        return null;
+                    }
+                    const wait = thread.hostWait ??= waitFor(thread);
+                    wait.value = value;
+                    wait.active = true;
+                    wait.released = false;
+                    return wait;
+                },
+
+                /**
                  * Calls a guest routine and resolves with what it returned.
                  *
                  * Only legal while a guest call is in flight: a thread has to be
@@ -1091,6 +1176,9 @@ export function createBridgeModule(){
                  * flush microtasks.
                  */
                 suspended: ()=>live() ? state.callbacks.pendingCalls() : 0,
+
+                /** A promise, a callback or a device that just released a caller. */
+                microtasksPending: ()=>live() && state.callbacks.pendingCalls() > awaitingEvent,
 
                 /**
                  * How many threads wait on a suspended call's answer from the

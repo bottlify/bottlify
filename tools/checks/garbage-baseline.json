@@ -77,12 +77,8 @@
     "sites": {
      "(no JS caller)": 510,
      "answered modules/core/src/layers/bridge/internal/callback.js": 36.8,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 56,
-     "called modules/core/src/layers/graphics/remote/channel.js": 231,
      "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 12.3,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 206,
      "fill modules/core/src/layers/memory/internal/accessors.js": 2.86,
-     "finish modules/core/src/layers/bridge/internal/callback.js": 50.6,
      "listenedOf cellar/src/wake.js": 4.08,
      "lookAsync cellar/src/bell.js": 225,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 3.28,
@@ -93,7 +89,6 @@
      "serveLoop cellar/src/link.js": 35.1,
      "sleepOver cellar/src/bell.js": 62.8,
      "sleptAsync cellar/src/bell.js": 151,
-     "suspend modules/core/src/layers/bridge/module.js": 270,
      "tell cellar/src/wake.js": 6.72,
      "turn cellar/src/bell.js": 763,
      "woken cellar/src/bell.js": 13.6
@@ -130,20 +125,14 @@
    "engine": {
     "sites": {
      "(no JS caller)": 1340,
-     "answered modules/core/src/layers/bridge/internal/callback.js": 203,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 215,
-     "called modules/core/src/layers/graphics/remote/channel.js": 273,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 228,
-     "finish modules/core/src/layers/bridge/internal/callback.js": 52.8,
-     "listenedOf cellar/src/wake.js": 106,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 32.8,
+     "listenedOf cellar/src/wake.js": 11.8,
      "lookAsync cellar/src/bell.js": 465,
      "run modules/core/src/process/controller.js": 4280,
      "serve modules/core/src/layers/graphics/remote/ring.js": 260,
-     "serveLoop cellar/src/link.js": 196,
-     "settledAfter modules/core/src/layers/graphics/seam/shadow.js": 238,
+     "serveLoop cellar/src/link.js": 22.8,
      "sleepOver cellar/src/bell.js": 138,
      "sleptAsync cellar/src/bell.js": 328,
-     "suspend modules/core/src/layers/bridge/module.js": 323,
      "timedSync modules/core/src/layers/graphics/seam/shadow.js": 3.28,
      "turn cellar/src/bell.js": 2090,
      "woken cellar/src/bell.js": 8.08
@@ -185,25 +174,20 @@
    "engine": {
     "sites": {
      "(no JS caller)": 1170,
-     "answered modules/core/src/layers/bridge/internal/callback.js": 169,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 205,
-     "called modules/core/src/layers/graphics/remote/channel.js": 263,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 235,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 21.5,
      "fill modules/core/src/layers/memory/internal/accessors.js": 1.96,
      "finish modules/core/src/layers/bridge/internal/callback.js": 56.9,
      "listenedOf cellar/src/wake.js": 17.2,
      "lookAsync cellar/src/bell.js": 439,
      "missAt modules/cork/src/runtime/runtime.js": 2.58,
-     "run modules/core/src/process/controller.js": 3870,
+     "run modules/core/src/process/controller.js": 895,
      "serve modules/core/src/layers/graphics/remote/ring.js": 263,
      "serveLoop cellar/src/link.js": 39,
-     "settledAfter modules/core/src/layers/graphics/seam/shadow.js": 241,
      "sleepOver cellar/src/bell.js": 127,
      "sleptAsync cellar/src/bell.js": 284,
-     "suspend modules/core/src/layers/bridge/module.js": 318,
      "timedSync modules/core/src/layers/graphics/seam/shadow.js": 3.62,
      "turn cellar/src/bell.js": 1730,
-     "woken cellar/src/bell.js": 14.4
+     "woken cellar/src/bell.js": 1.84
     },
     "numbers": 764
    },

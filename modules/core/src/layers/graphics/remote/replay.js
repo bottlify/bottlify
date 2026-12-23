@@ -23,6 +23,7 @@
  * its frames are done -- is asked of the second device (`answered`).
  */
 
+import { HostWait } from '../../../system/host-wait.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
     from './wire.js';
@@ -405,7 +406,7 @@ function visit(value, bind){
  * @property {(wait: number, name: string, result?: any) => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
- *     promise of one), and for a paced call a promise when the caller is held
+ *     promise of one), and for a paced call the guest wait or a promise
  * @property {() => void} recorded  a record that is not a call was written
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
@@ -587,7 +588,7 @@ export function createRecording(options){
      * be lent.
      *
      * @param {number} wait @param {string} name
-     * @param {any} [result]  what a paced call's promise settles with
+     * @param {any} [result]  what a paced call answers when let through
      */
     const called = (wait, name, result = undefined)=>{
         const answer = transport.called(wait, name, result);
@@ -2218,7 +2219,7 @@ export function createRecording(options){
             if (paced)
             {
                 const held = called(WAIT.PACED, name, result);
-                return held instanceof Promise ? held : result;
+                return held instanceof Promise || held instanceof HostWait ? held : result;
             }
             if (name === 'Issue')
             {

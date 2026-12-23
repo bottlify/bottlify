@@ -96,7 +96,9 @@ test('engine allocation of an executor\'s own stores into code, none of which it
     });
 
 /** A run loop over layers that answer nothing, for so many turns a run. @param {any} parts */
-function idleController({ runOnce, suspended = ()=>0 }){
+function idleController({ runOnce, suspended = ()=>0, waitingOnHost = ()=>0, yieldTurn = ()=>null,
+    wait = ()=>{}, microtasksPending = suspended })
+{
     const zero = ()=>0;
     const none = ()=>null;
     const loop = { left: 0, retired: 0 };
@@ -111,9 +113,11 @@ function idleController({ runOnce, suspended = ()=>0 }){
                     loop.retired += data.instructions;
                 }
             } },
-        bridge: { waitingOnHost: zero, suspended, failure: none }, idlers: { value: [] },
+        bridge: { waitingOnHost, suspended, microtasksPending, failure: none },
+        idlers: { value: [] },
         clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
-        pacing: { yield: none, now: zero }, showVideoFrame: nothing,
+        pacing: { yield: yieldTurn, wait, now: zero }, nextDeadlineMs: none,
+        showVideoFrame: nothing,
     });
     return { loop, drive: (/** @type {number} */ turns)=>{
         loop.left = turns;
@@ -142,6 +146,23 @@ test('a suspended host call goes on between two turns', async()=>{
     } });
     await drive(2);
     assert.deepEqual(order.slice(0, 3), ['turn', 'call', 'turn']);
+});
+
+test('an answer delivered in the yield needs no second trip to the event loop', async()=>{
+    let waiting = 1;
+    let turns = 0;
+    const { drive } = idleController({ suspended: ()=>waiting, waitingOnHost: ()=>waiting,
+        microtasksPending: ()=>false, yieldTurn: ()=>waiting ? Promise.resolve().then(()=>{
+            waiting = 0;
+        }) : null,
+        wait: ()=>assert.fail('the yield delivered the answer'),
+        runOnce: ()=>{
+            assert.equal(waiting, 0);
+            turns++;
+            return { ran: true, instructions: 1 };
+        } });
+    await drive(1);
+    assert.equal(turns, 1);
 });
 
 test('engine allocation parsing the pointer arguments of an export', async t=>{

@@ -702,6 +702,7 @@ function join(worker, connection, run, link){
  * @param {() => void} [options.framePlayed]  where this thread shows no frames (no
  *     `presentTo`): told each time the worker has played one of its presents, where
  *     its frame ends for the journal
+ * @param {import('./channel.js').HoldAnswer} [options.holdAnswer]
  * @param {4 | 8} [options.pointerSize]  the process's, which its roots' twins read its
  *     memory at
  * @param {number} [options.source]  the process this connection's roots draw for: its
@@ -903,6 +904,10 @@ export function connectGraphicsWorker(options){
             const sender = createSender({
                 rings,
                 run,
+                // These methods return the hold straight through to the guest trap.
+                // A method that does more work afterwards needs its promise.
+                holdAnswer: api === 'opengl' || api === 'd3d8' || api === 'd3d9'
+                    ? options.holdAnswer : undefined,
                 on: {
                     ...openWrite ? { openWrite } : {},
                     shared: bytes=>{ readBack.shared += bytes; },

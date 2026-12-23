@@ -648,8 +648,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             };
             const frameBase = enter({ thread, entry, args, stackAtRest, by, settle, now: false });
             const start = startOf(entry, registers);
-            kernel.scheduleResume(thread, { eip: start.eip, esp: frameBase,
-                registers: start.registers });
+            kernel.scheduleResume(thread, start.eip, frameBase, undefined, start.registers);
             return answer;
         },
 
@@ -751,18 +750,17 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             const call = finishCall(thread);
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
-            /** @type {{ eip: number, esp: number, returnValue: number | bigint,
-             *     registers?: Record<string, number> }} */
-            const where = { eip: call.hostReturn, esp: call.restingStack, returnValue };
+            /** @type {Record<string, number> | undefined} */
+            let other;
             for (const name in registers)
             {
                 if (name !== 'eip' && name !== 'esp' && name !== 'eax')
                 {
-                    where.registers ??= {};
-                    where.registers[name] = registers[name];
+                    other ??= {};
+                    other[name] = registers[name];
                 }
             }
-            kernel.scheduleResume(thread, where);
+            kernel.scheduleResume(thread, call.hostReturn, call.restingStack, returnValue, other);
         },
 
         /**
@@ -851,9 +849,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             answered(thread);
             const { eip, esp, ...rest } = registers;
-            kernel.scheduleResume(thread, {
-                eip, esp, ...Object.keys(rest).length > 0 ? { registers: rest } : {},
-            });
+            kernel.scheduleResume(thread, eip, esp, undefined,
+                Object.keys(rest).length > 0 ? rest : undefined);
         },
 
         /**

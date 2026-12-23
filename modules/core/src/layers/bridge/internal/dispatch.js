@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { HostWait } from '../../../system/host-wait.js';
 import { calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
     ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
@@ -431,7 +432,7 @@ const NO_ERROR = ()=>0;
  * @param {any} deps.cpu       For the registers a call frame is read from.
  * @param {any} deps.memory    For the stack itself, so a wild ESP is caught here.
  * @param {any} deps.parking   Brackets each handler and issues the parked token.
- * @param {(answer: Promise<number> | import('./drive.js').Driven, frame: any) => void}
+ * @param {(answer: Promise<number> | HostWait | import('./drive.js').Driven, frame: any) => void}
  *     [deps.suspend]
  * @param {() => number} [deps.now]  The dispatcher's clock: call rates and each
  *        timed call's host time; performance.now unless a test keeps its own.
@@ -1298,10 +1299,13 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // The handler can still read its arguments and frame after another
-        // thread has entered the same function.
-        entry.args = argumentArray(args.length);
-        this.frames[this.depth] = undefined;
+        // A host wait already has its answer. Other handlers may still
+        // read their arguments after another thread enters the function.
+        if (!(result instanceof HostWait))
+        {
+            entry.args = argumentArray(args.length);
+            this.frames[this.depth] = undefined;
+        }
         // A parked call's EAX belongs to whatever wakes the thread, and it
         // carries the wait's own result. Writing a placeholder here would
         // overwrite the answer before the guest ever sees it.
@@ -1335,7 +1339,7 @@ class Dispatcher {
             asked.result = `${answerText(value)} (was waiting)`;
             onCall(asked);
         };
-        if (isDriven(result))
+        if (isDriven(result) || result instanceof HostWait)
         {
             result.onDone = answered;
             return;
@@ -1626,6 +1630,11 @@ class Dispatcher {
                     kinds[at] = WAITING;
                     late = true;
                 }
+            }
+            else if (result instanceof HostWait)
+            {
+                kinds[at] = WAITING;
+                late = true;
             }
             else if (typeof (/** @type {any} */ (result))?.then === 'function')
             {

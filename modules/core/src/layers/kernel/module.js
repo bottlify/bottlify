@@ -734,15 +734,14 @@ export function createKernelModule(){
                  * that is still on the CPU.
                  *
                  * @param {any} thread
-                 * @param {Object} where
-                 * @param {number} where.eip
-                 * @param {number} [where.esp]           For a thread being sent somewhere new.
-                 * @param {number} [where.returnValue]
-                 * @param {Record<string, number>} [where.registers]
+                 * @param {number} eip
+                 * @param {number} [esp]  For a thread being sent somewhere new.
+                 * @param {number | bigint} [returnValue]
+                 * @param {Record<string, number>} [registers]
                  *        The others it continues with, for code that reads them
                  *        before it sets them. EAX here wins over `returnValue`.
                  */
-                scheduleResume(thread, { eip, esp, returnValue = 0, registers }){
+                scheduleResume(thread, eip, esp, returnValue = 0, registers){
                     state.resumeLog.note('schedule', thread.name, eip);
                     thread.parkedReturn = eip;
                     thread.parkedInStub = false;

@@ -200,7 +200,7 @@ export function processController(deps){
                     // yield, a few milliseconds off. A phase of its own, as what the
                     // resumed call does is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    if (bridge.microtasksPending() || idlers.value.length > 0)
                     {
                         await SETTLED;
                     }
@@ -328,11 +328,12 @@ export function processController(deps){
                     // together. The timer is kept for the case it is right for,
                     // which is a machine that really can do nothing until the
                     // host answers.
-                    // A host answer can land during the yield. Only the fetch count is
-                    // sampled again here, after the queued callers have had their look.
+                    // A host answer can land during the yield. Sleeping
+                    // for it again can cost the whole timer interval.
                     idle.fetching = fetching();
                     idle.idlers = queued;
-                    idle.suspended = onHost;
+                    idle.suspended = onHost && turnYield && !queued
+                        ? bridge.waitingOnHost() : onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
                     const wait = idleWait(idle);

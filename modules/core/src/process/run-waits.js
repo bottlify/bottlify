@@ -31,12 +31,19 @@ const SHORT_LOOK_TICKS = 4;
  *
  * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
  *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
- * @returns {(thread: { awaitingHost?: boolean }, ticks: number) => boolean}
+ * @returns {(thread: { awaitingHost?: boolean, hostWait?: { suspended: boolean } },
+ *     ticks: number) => boolean}
  */
 export function lookingForAnswer(bridge){
     let call = '';
     let limit = 0;
     return (thread, ticks)=>{
+        // A known answer needs an external event. No chain of
+        // promises can enter a guest callback while it waits.
+        if (thread.hostWait?.suspended)
+        {
+            return false;
+        }
         if (ticks === 0)
         {
             call = bridge.hostCallOf(thread);
