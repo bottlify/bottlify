@@ -74,6 +74,42 @@ export const CACHE_CALLS = Object.freeze({ words: 256, slots: 8 });
  */
 const SAVE_MS = 2000;
 
+/**
+ * Between two parts of a save or a sweep: the keeper's thread makes the program's frames too,
+ * and a save whole held it for 31 to 63 ms with a level just loaded, a part for a tenth.
+ */
+const PART_GAP_MS = 4;
+
+/**
+ * Work done a part at a time, each at a turn of the host's loop of its own.
+ *
+ * @param {() => boolean} part  true while more is left
+ */
+function inParts(part){
+    /** @type {any} */
+    let next = null;
+    const go = ()=>{
+        next = null;
+        if (part())
+        {
+            next = setTimeout(go, PART_GAP_MS);
+            // A run's timer is not what keeps a host's process alive.
+            next.unref?.();
+        }
+    };
+    return {
+        /** Begins, unless it is under way. */
+        begin(){
+            if (next === null)
+            {
+                go();
+            }
+        },
+        underWay: ()=>next !== null,
+        stop: ()=>clearTimeout(next),
+    };
+}
+
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
 
@@ -504,17 +540,31 @@ export async function openRunCache(opened = {}){
     const persistent = storeLost === null && store !== null;
     /** The saves asked for and those the keeper said were not whole. */
     const saves = { made: 0, partial: 0 };
-    /** Writes every hot body with no copy on the disk, and the index naming the kept ones. */
-    const save = ()=>{
+    /** Whether anything was kept since the save under way began: the next one's. */
+    let keptSince = false;
+    let savedAt = -Infinity;
+    /** @param {boolean} whole  what the keeper answered */
+    const saved = whole=>{
         saves.made++;
-        const whole = keeper.save();
-        if (!whole)
-        {
-            saves.partial++;
-        }
+        saves.partial += whole ? 0 : 1;
+        savedAt = performance.now();
         return whole;
     };
-    let savedAt = -Infinity;
+    /** Writes every hot body with no copy on the disk, and the index naming the kept ones. */
+    const saving = inParts(()=>{
+        const whole = keeper.savePart();
+        if (whole === null)
+        {
+            return true;
+        }
+        saved(whole);
+        if (keptSince)
+        {
+            keptSince = false;
+            persist();
+        }
+        return false;
+    });
     /** A save put off for the last one's sake, to come at its time. @type {any} */
     let later = null;
     let closed = false;
@@ -528,6 +578,11 @@ export async function openRunCache(opened = {}){
         {
             return;
         }
+        if (saving.underWay())
+        {
+            keptSince = true;
+            return;
+        }
         const wait = savedAt + SAVE_MS - performance.now();
         if (wait > 0)
         {
@@ -538,13 +593,13 @@ export async function openRunCache(opened = {}){
             later.unref?.();
             return;
         }
-        savedAt = performance.now();
-        save();
+        saving.begin();
     };
+    const sweep = inParts(()=>keeper.sweepPart());
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         peak.sweep();
-        keeper.sweep();
+        sweep.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
     /** @type {any} */ (sweeping)?.unref?.();
@@ -616,7 +671,7 @@ export async function openRunCache(opened = {}){
          * Writes every hot body with no copy on the disk and saves the index
          * of the kept ones now: false where some stayed in memory alone.
          */
-        save,
+        save: ()=>saved(keeper.save()),
 
         persist,
 
@@ -693,6 +748,8 @@ export async function openRunCache(opened = {}){
             closing = true;
             closed = true;
             clearTimeout(later);
+            saving.stop();
+            sweep.stop();
             runRooms?.rooms.releaseAll();
             runRooms?.owner.close();
             runRooms = null;
