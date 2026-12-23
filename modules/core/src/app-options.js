@@ -250,6 +250,7 @@
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           executorIdleMs?: number,
+ *           stretch?: boolean,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -267,6 +268,8 @@
  *           Either way an executor that runs no thread for `executorIdleMs` (10 s) is
  *           closed, and opened again when a thread wants it; the processors the
  *           program is told of stay `cores`.
+ *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
+ *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.

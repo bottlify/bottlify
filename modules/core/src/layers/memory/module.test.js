@@ -830,6 +830,7 @@ test('ordered words renew a short shared view up to the placed end before a swap
     const bytes = new Uint8Array(new SharedArrayBuffer(0x40000));
     let offset = 0;
     const memory = await open(await testLog(), {
+        wordsLent: ()=>{},
         placed: (/** @type {number} */ address)=>address + offset,
         ramView: (end = 0)=>bytes.subarray(0, Math.max(0x20000, Math.ceil(end / 65536) * 65536)),
         readU32: ()=>assert.fail('an ordered read fell back to an ordinary read'),
@@ -1080,6 +1081,7 @@ test('engine words pin their frame before translation and refuse a failed pin', 
             pinned = room;
             return room;
         },
+        wordsLent: ()=>{},
         placed: (/** @type {number} */ at)=>pinned ? at + 0x10000 : at,
         ramView: ()=>bytes,
     });

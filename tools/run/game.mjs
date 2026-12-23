@@ -662,6 +662,14 @@ function parse(argv){
         graphicsCapture: argv.includes('--graphics-capture')
             ? argv[argv.indexOf('--graphics-capture') + 1]
             : null,
+        // A stretch of the run to run again without the engine: `--stretch FILE`, begun
+        // `--stretch-after` seconds in, of `--stretch-millions` million instructions.
+        stretch: argv.includes('--stretch') ? {
+            file: argv[argv.indexOf('--stretch') + 1],
+            afterSeconds: number('--stretch-after', 90),
+            instructions: number('--stretch-millions', 1000) * 1e6,
+            proof: number('--stretch-proof', 0),
+        } : null,
         // The graphics a bottle chooses in the launcher -- `directx8` leaves the
         // machine DirectDraw and Direct3D 8 and reports DirectX 8.1 -- as
         // `createApp`'s `graphicsApi` takes it.
@@ -803,6 +811,8 @@ const RESULT_CHUNK = 1 << 19;
 
 /** Where the page posts the graphics worker's capture (`--graphics-capture`). */
 const GRAPHICS_CAPTURE_PATH = '/__receive/graphics-capture';
+/** Where it posts a stretch of the run (`--stretch`). */
+const STRETCH_PATH = '/__receive/stretch';
 
 /**
  * How long past the run the page has to answer, at most: the wait counts from
@@ -2385,8 +2395,9 @@ export async function game(options){
         coi: options.coi,
         port: options.port,
         // What the page hands back that no answer over the protocol carries.
-        receive: options.graphicsCapture
+        receive: [...options.graphicsCapture
             ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture }] : [],
+        ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
     const browser = await launchWithGpu({ profileDir: options.userDataDir ?? undefined,
         headed: options.headed,
@@ -2494,7 +2505,9 @@ export async function game(options){
             maxMs: options.runSeconds > 0 ? options.runSeconds * 1000 : null,
             // A harness run is a diagnostic one: the translator's timings and its
             // record of long holds are on unless the run turns them off.
-            cork: { config: { timings: true, ...options.corkConfig } },
+            cork: { config: { timings: true, ...options.corkConfig,
+                // A stretch is of a run on the guest's own clock.
+                ...options.stretch ? { clock: 'virtual' } : {} } },
             steamClientUrls: steamClient ? Object.fromEntries(Object.keys(steamClient.files)
                 .map(name=>[name, `http://127.0.0.1:${server.port}/steam-client/${name}`])) : undefined,
             steamTickets: Object.fromEntries(Object.entries(tickets)
@@ -2505,9 +2518,12 @@ export async function game(options){
                 : options.win32Config,
             screen: options.screen,
             quantum: options.quantum,
-            cores: options.executors,
+            cores: options.stretch ? 1 : options.executors,
             placement: options.placement,
-            cpu: options.cpuConfig,
+            cpu: options.stretch ? { ...options.cpuConfig, stretch: true } : options.cpuConfig,
+            stretch: options.stretch ? { afterSeconds: options.stretch.afterSeconds,
+                instructions: options.stretch.instructions, proof: options.stretch.proof,
+                to: STRETCH_PATH } : undefined,
             graphicsWorker: options.graphicsWorker,
             fakeGpu: options.fakeGpu,
             fakePipelineMs: options.fakePipelineMs,
@@ -3017,6 +3033,16 @@ export async function game(options){
                 returnByValue: true, awaitPromise: true }, sessionId).catch(()=>null);
             result.storage = estimate?.result?.value ? JSON.parse(estimate.result.value)
                 : 'not measured';
+            if (options.stretch)
+            {
+                const { failed = 'the page did not say', bytes, instructions, presents, ms }
+                    = result.stretch ?? {};
+                console.log(bytes === undefined ? `stretch: not measured, ${failed}`
+                    : `stretch: ${options.stretch.file} (${(bytes / 2 ** 20).toFixed(1)} MB;`
+                        + ` ${(instructions / 1e6).toFixed(0)} M instructions, ${presents} frames,`
+                        + ` ${ms.all.toFixed(0)} ms of which the program's code ${
+                            ms.guest.toFixed(0)})`);
+            }
             if (options.graphicsCapture && result.graphicsCapture)
             {
                 const capture = result.graphicsCapture;

@@ -913,6 +913,13 @@ export function processController(deps){
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
             /**
+             * A stretch of the run recorded, to be run again with nothing of the engine
+             * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
+             *
+             * @param {{ instructions: number, from?: number, proof?: number, post?: string }} asked
+             */
+            stretch: asked=>core.api('cpu').stretch(asked),
+            /**
              * The draw check (`graphics.checkDraws`) switched on or off as the
              * program runs: from the moment it is on, each draw recorded for
              * the graphics worker from a buffer compares the bytes it reads

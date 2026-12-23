@@ -531,6 +531,8 @@ export async function buildSystemHost(deps){
             start: commandLine=>ask('debug.start', [commandLine]),
             /** @param {number} [count] */
             ringTrace: count=>ask('debug.ringTrace', count === undefined ? [] : [count]),
+            /** @param {{ instructions: number, from?: number, proof?: number, post?: string }} asked */
+            stretch: asked=>ask('debug.stretch', [asked]),
             /** @param {boolean} on */
             checkDraws: on=>ask('debug.checkDraws', [on === true]),
             /** @param {boolean} on */

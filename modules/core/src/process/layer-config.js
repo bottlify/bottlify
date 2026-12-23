@@ -189,6 +189,7 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
             cork: {
@@ -429,6 +430,8 @@ export async function layerConfig(deps){
             // build composes below -- the device, the presenter, the screen --
             // is the run's and wins over a caller's value of the same name.
             ...options.graphics,
+            // A stretch holds what this thread writes: no other writes the program's memory.
+            ...options.cpu?.stretch ? { countsInGuest: false } : {},
             // A 64-bit process's structures, and none of the layer's i386 code.
             ...long ? {
                 pointerSize: 8,
@@ -482,6 +485,10 @@ export async function layerConfig(deps){
             // draws through it without making one of its own, so a replacement
             // does not reconfigure the canvas or clear the last frame.
             presenter: runPresenter,
+            // The program showed a frame, at whichever API it did.
+            presented: ()=>{
+                core().api('cpu').presented();
+            },
             // Where the graphics worker played a present of a process whose frames
             // another thread shows: its frame ends there.
             framePlayed: ()=>{

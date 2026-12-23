@@ -867,6 +867,7 @@ export const ID3D10DEVICE1_SLOTS = [
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [callGuest]   Into the program, for the ID3DInclude a compile is given.
  * @property {() => any} [currentThread]  The thread a compile's include calls run on.
+ * @property {() => void} [presented]  Told of every frame a swap chain presents.
  * @property {(window: number, fullscreen: boolean) => void} [shownIn]  Hears each frame a
  *     swap chain shows, with its window: the seam's one record across the APIs.
  * @property {{ create: (options: { manualReset: boolean, signalled: boolean }) => number,
@@ -898,7 +899,7 @@ export function updateSpan(packed, depth, rowPitch, depthPitch){
 export function createDirect3D10Seam({ publisher, memory, allocate, free, root: makeRoot,
     divergence, factoryOptions: given, screen, identity, videoMemory, resolution, gdi,
     ringAllocate, allocateCode, traps = new Set(), ringBytes, floatResult, events,
-    sharedHandles, callGuest, currentThread, shownIn, pointerSize = 4 })
+    sharedHandles, callGuest, currentThread, shownIn, presented: framePresented, pointerSize = 4 })
 {
     const setEvent = events?.set;
     const fields = createFields(memory);
@@ -2242,6 +2243,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @returns {T}
      */
     const presented = (swapChain, answer, flags)=>{
+        if ((flags & DXGI_PRESENT_TEST) === 0 && (typeof answer !== 'number' || answer >= 0))
+        {
+            framePresented?.();
+        }
         /** @param {number} hr */
         const shown = hr=>{
             /** @type {{ desc?: any }} */

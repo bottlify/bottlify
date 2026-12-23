@@ -441,7 +441,7 @@
    "category": "translator",
    "browser": false,
    "question": "What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?",
-   "command": "node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE]",
+   "command": "node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE",
    "tests": [],
    "sample": "machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>\n  sqlite64         arm 1  25.7979 27.8828 10.9 exits  17.8480 18.6724 4.1 exits  14.4487 14.7498 1.8 exits  13.9100 14.1102 0.8 exits  14.0583 14.4616 1.9 exits  17.1032 17.5770 3.6 exits  [308 regions, 16 formed again, 1 callees]\n  sqlite64         arm 2  25.0049 26.7551 (0.9596) 11.0 exits  17.6071 18.3895 (0.9849) 4.3 exits  14.0926 14.4316 (0.9784) 2.0 exits  13.4342 13.5956 (0.9635) 1.0 exits  13.4639 13.8786 (0.9597) 2.0 exits  17.2614 17.7553 (1.0101) 3.7 exits  [314 regions, 16 formed again, 1 callees]",
    "source": "pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args \"--verify --size 50 t.db\" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22",
@@ -454,16 +454,28 @@
    "browser": false,
    "kind": "instrument",
    "question": "Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?",
-   "command": "node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE]",
+   "command": "node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE] [--stretch FILE]...",
    "tests": [
     "tools/translator/translator-bench.test.js"
    ],
    "parts": [
     "tools/translator/programs/frame.lua"
    ],
-   "sample": "program                     code new/base        process new/base     compiles new/base       exits    regions      wasm KB\nvm-sse               6.689 6.689    1.000    7.233 7.233    1.000    1.24 1.24    1.000     0.9 0.9      10 10      156 156  level\nentities-sse         9.845 9.845    1.000  10.859 10.859    1.000    5.00 5.00    1.000     2.0 2.0    122 122    1464 1464  level\nspread-sse         10.493 10.493    1.000  12.248 12.248    1.000    7.98 7.98    1.000     0.6 0.6    636 636    3225 3225  level\nlz-x64             16.749 16.749    1.000  17.570 17.570    1.000    2.12 2.12    1.000     1.0 1.0      17 17      218 218  level\nsqlite32           37.944 37.944    1.000  44.378 44.378    1.000  23.90 23.90    1.000   51.6 51.6  1426 1426  13689 13689  level\nlua-frame64        32.865 32.865    1.000  36.316 36.316    1.000  17.54 17.54    1.000   12.8 12.8    333 333    3885 3885  level\n32-bit, geomean                                           1.000\n64-bit, geomean                                           1.000\n28 level",
-   "source": "translator-bench.mjs of one tree against itself (cork 241, the merge of 4e6ad52b6 into cloud/cork-flat-run), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; six of its 28 rows",
-   "read": "A row is a program from its start to its end, about a thousand million of its own instructions. `code` is what V8's code (the translated code, cork's runtime, the app) took over them, `process` the whole process but V8's optimising compiles, `compiles` those; a processor running the program itself takes 1. Each pair is base and new, then new over base. The verdict is by `process`: under 0.0005 a row is level. This sample is how that was found: one tree in both columns, run apart, parted by 0.000026 at most, whatever else the machine did. The start is in each row, so a row with much code (sqlite, spread, lua-frame) is also the way to good code, and a small loop (lz, path) the code itself. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error."
+   "sample": "program                   all   n/b         start   n/b          rest   n/b  code     compiles   n/b       exits    regions      wasm KB\nframes9           13.76 13.76 1.000   14.48 14.48 1.000   11.60 11.60 1.000 1.000    1.33 1.33 1.000     1.1 1.1        9 9        33 33  level\nvm-x87              7.23 7.23 1.000   10.72 10.72 1.000     5.89 5.89 1.000 1.000    1.24 1.24 1.000     0.9 0.9      10 10      155 155  level\nmath-sse            3.90 3.90 1.000     7.15 7.15 1.000     2.49 2.49 1.000 1.000    1.08 1.08 1.000     0.4 0.4      13 13        86 86  level\nlua-frame32       39.90 39.90 1.000   94.39 94.39 1.000   19.37 19.37 1.000 1.000  29.75 29.75 1.000   12.0 12.0    336 336    5752 5752  level\n32-bit, geomean               1.000\n4 level",
+   "source": "translator-bench.mjs --stretch frames9.stretch of one tree against itself (cork 241), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; a recorded stretch and three of its 28 rows",
+   "read": "A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch (frames9 here): a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `all`, `start` and `rest` are the process but V8's optimising compiles over all of it, its first 300 million instructions - the way to good code - and what follows, each base and new, then new over base; `code` is new over base in V8's code alone (the translated code, cork's runtime, the app); `compiles` those compiles. The verdict is by `all`: under 0.0005 a row is level. This sample is one tree in both columns, run apart, which parts by 0.000026 at most, whatever else the machine did. A change that makes more code shows in `start` and in the KB of wasm before it pays in `rest`: read the two apart. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded."
+  },
+  {
+   "path": "tools/translator/stretch-play.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?",
+   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch)",
+   "tests": [],
+   "sample": "frames9.stretch: 400 M instructions, 40 frames, 120 of the guest's 64 KB frames backed at its start\nmet as recorded: 56759 crossings\nthe program's code alone: 426 ms, 939 M instructions a second\na frame: 10.00 M instructions, the most 10.00; 9.35 ms, the longest 28.20\nnot in it: the engine's work at the crossings and between turns, 5456 of the recorded run's 5815 ms, and the graphics",
+   "source": "stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-23",
+   "read": "The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics.",
+   "kind": "instrument"
   },
   {
    "path": "tools/translator/translator-bench-setup.mjs",
@@ -1746,6 +1758,15 @@
    "kind": "library",
    "browser": false,
    "question": "a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/lib/stretch-host.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A tree's bare cpu host, made to play a recorded stretch of a run.",
    "command": "",
    "tests": []
   },

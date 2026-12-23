@@ -605,7 +605,7 @@ From `run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/q
 
 ### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?
 
-[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE]`
+[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
 
 ```
 machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>
@@ -617,22 +617,33 @@ From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --
 
 ### Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?
 
-[`translator/translator-bench.mjs`](translator/translator-bench.mjs): `node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE]`
+[`translator/translator-bench.mjs`](translator/translator-bench.mjs): `node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE] [--stretch FILE]...`
 
 ```
-program                     code new/base        process new/base     compiles new/base       exits    regions      wasm KB
-vm-sse               6.689 6.689    1.000    7.233 7.233    1.000    1.24 1.24    1.000     0.9 0.9      10 10      156 156  level
-entities-sse         9.845 9.845    1.000  10.859 10.859    1.000    5.00 5.00    1.000     2.0 2.0    122 122    1464 1464  level
-spread-sse         10.493 10.493    1.000  12.248 12.248    1.000    7.98 7.98    1.000     0.6 0.6    636 636    3225 3225  level
-lz-x64             16.749 16.749    1.000  17.570 17.570    1.000    2.12 2.12    1.000     1.0 1.0      17 17      218 218  level
-sqlite32           37.944 37.944    1.000  44.378 44.378    1.000  23.90 23.90    1.000   51.6 51.6  1426 1426  13689 13689  level
-lua-frame64        32.865 32.865    1.000  36.316 36.316    1.000  17.54 17.54    1.000   12.8 12.8    333 333    3885 3885  level
-32-bit, geomean                                           1.000
-64-bit, geomean                                           1.000
-28 level
+program                   all   n/b         start   n/b          rest   n/b  code     compiles   n/b       exits    regions      wasm KB
+frames9           13.76 13.76 1.000   14.48 14.48 1.000   11.60 11.60 1.000 1.000    1.33 1.33 1.000     1.1 1.1        9 9        33 33  level
+vm-x87              7.23 7.23 1.000   10.72 10.72 1.000     5.89 5.89 1.000 1.000    1.24 1.24 1.000     0.9 0.9      10 10      155 155  level
+math-sse            3.90 3.90 1.000     7.15 7.15 1.000     2.49 2.49 1.000 1.000    1.08 1.08 1.000     0.4 0.4      13 13        86 86  level
+lua-frame32       39.90 39.90 1.000   94.39 94.39 1.000   19.37 19.37 1.000 1.000  29.75 29.75 1.000   12.0 12.0    336 336    5752 5752  level
+32-bit, geomean               1.000
+4 level
 ```
 
-From `translator-bench.mjs of one tree against itself (cork 241, the merge of 4e6ad52b6 into cloud/cork-flat-run), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; six of its 28 rows`. A row is a program from its start to its end, about a thousand million of its own instructions. `code` is what V8's code (the translated code, cork's runtime, the app) took over them, `process` the whole process but V8's optimising compiles, `compiles` those; a processor running the program itself takes 1. Each pair is base and new, then new over base. The verdict is by `process`: under 0.0005 a row is level. This sample is how that was found: one tree in both columns, run apart, parted by 0.000026 at most, whatever else the machine did. The start is in each row, so a row with much code (sqlite, spread, lua-frame) is also the way to good code, and a small loop (lz, path) the code itself. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error.
+From `translator-bench.mjs --stretch frames9.stretch of one tree against itself (cork 241), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; a recorded stretch and three of its 28 rows`. A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch (frames9 here): a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `all`, `start` and `rest` are the process but V8's optimising compiles over all of it, its first 300 million instructions - the way to good code - and what follows, each base and new, then new over base; `code` is new over base in V8's code alone (the translated code, cork's runtime, the app); `compiles` those compiles. The verdict is by `all`: under 0.0005 a row is level. This sample is one tree in both columns, run apart, which parts by 0.000026 at most, whatever else the machine did. A change that makes more code shows in `start` and in the KB of wasm before it pays in `rest`: read the two apart. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded.
+
+### Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?
+
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch)`
+
+```
+frames9.stretch: 400 M instructions, 40 frames, 120 of the guest's 64 KB frames backed at its start
+met as recorded: 56759 crossings
+the program's code alone: 426 ms, 939 M instructions a second
+a frame: 10.00 M instructions, the most 10.00; 9.35 ms, the longest 28.20
+not in it: the engine's work at the crossings and between turns, 5456 of the recorded run's 5815 ms, and the graphics
+```
+
+From `stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-23`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics.
 
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
@@ -1181,6 +1192,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
+- [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code, the plugin built
 - [`lib/btl.mjs`](lib/btl.mjs) - The tools' path to core's bundle reader and writer

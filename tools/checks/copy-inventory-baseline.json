@@ -104,6 +104,10 @@
   "src/layers/cpu/internal/store-writes.js": {
    "block copied (.slice)": 1
   },
+  "src/layers/cpu/internal/stretch.js": {
+   "block into a JS array ([...])": 4,
+   "block into block (.set)": 1
+  },
   "src/layers/cpu/internal/translation-store.js": {
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 1,

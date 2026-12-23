@@ -5,6 +5,7 @@
  */
 
 import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
+import { packStretch, stretchRecorder } from './internal/stretch.js';
 import { DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE,
     DEFAULT_THUNK_CAPACITY, MAX_EXECUTORS, processorsFor } from './machine.js';
 import { placeTsc } from './internal/tsc.js';
@@ -522,11 +523,12 @@ export function createCpuModule(){
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
              *          closedIdle: number,
              *          idleWatch: any,
+             *          stretches: ReturnType<typeof stretchRecorder> | null,
              *          store: any, engine: any
              *          figures: import('@bottlify/cellar').Table | null }}
              */
             const state = {
-                host: null, thunks: null, running: false, tableWritten: false,
+                host: null, stretches: null, thunks: null, running: false, tableWritten: false,
                 // Its counters in the run's memory (`CPU_COUNTERS`), once registered.
                 figures: null,
                 // The engine module once loaded: its `writeStackBounds` names a thread's stack.
@@ -1186,6 +1188,18 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody });
+                    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
+                    {
+                        // What a bare host is made as to play it (`playStretch`).
+                        const { memorySize, space, trapPort, entryVector, initialStack, thunkBase,
+                            closedBelow, noExecuteBelow, bits, codeBase } = hostConfig;
+                        state.stretches = stretchRecorder(state.host, engineModule, {
+                            memorySize, space, trapPort, entryVector, initialStack, thunkBase,
+                            closedBelow, noExecuteBelow, bits, codeBase,
+                            // The routines the translator knows count as one instruction.
+                            routines: hostConfig.cork.helpersAlso?.map(routine=>({ ...routine,
+                                code: Array.from(routine.code) })) });
+                    }
                     for (const listener of growListeners)
                     {
                         state.host.onGrow?.(listener);
@@ -1568,6 +1582,42 @@ export function createCpuModule(){
                  * @returns {Uint8Array | null}
                  */
                 ramView: (end = 0, byPlace = false)=>started().ramView?.(end, byPlace) ?? null,
+                /**
+                 * Words of the RAM lent to the engine to store in at any time, past every
+                 * write this layer is told of (the memory layer's `wordsOver`).
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                wordsLent: (address, length)=>state.host?.wordsLent?.(address, length),
+                /** A frame was presented: marked in a stretch being recorded. */
+                presented: ()=>state.host?.presented?.(),
+                /**
+                 * Records a stretch of the run (`internal/stretch.js`), for a run begun with
+                 * `cpu.stretch`, on one executor and the guest's own clock. `post`: where the
+                 * record goes as one body, of which this then answers the size alone.
+                 *
+                 * @param {{ instructions: number, from?: number, proof?: number,
+                 *     post?: string }} asked
+                 */
+                stretch: async({ post, ...asked })=>{
+                    if (state.stretches === null)
+                    {
+                        throw new Error('stretch: this run began without cpu.stretch');
+                    }
+                    const record = await state.stretches.record(asked);
+                    const { instructions, presents, ms } = record.header;
+                    if (post === undefined)
+                    {
+                        return { instructions, presents, ms, record };
+                    }
+                    const body = new Blob(/** @type {BlobPart[]} */ (packStretch(record)));
+                    const answer = await fetch(post, { method: 'POST', body });
+                    if (!answer.ok)
+                    {
+                        throw new Error(`stretch: the record was not taken: ${answer.status}`);
+                    }
+                    return { instructions, presents, ms, bytes: body.size };
+                },
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
@@ -2609,6 +2659,7 @@ export function createCpuModule(){
                 current.host = null;
                 current.thunks = null;
                 current.running = false;
+                current.stretches?.end();
                 current.tableWritten = false;
                 current.worstInterpreted = 0;
                 current.worstInterpretedAt = 0;

@@ -2698,8 +2698,13 @@ export function createCorkHost(config){
             moved[TSC_SAMPLE] = Math.floor((at - tscBase) * TICKS_PER_MS);
         }
     };
+    /** @type {((read: () => number) => number) | null} */
+    let tscAnswered = null;
+    /** @param {number} [budget] */
+    const readTsc = budget=>(tscAnswered === null ? countTsc(budget)
+        : tscAnswered(()=>countTsc(budget)));
     /** @param {number} [budget]  From the interpreter every read takes a fresh sample. */
-    const readTsc = budget=>{
+    const countTsc = budget=>{
         const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
         if (tscLooks++ % TSC_LOOK_EVERY === 0 || ran < 0 || ran >= TSC_LOOK_WORK)
         {
@@ -3702,9 +3707,11 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
+     * @param {boolean} [exact]  by the interpreter alone, which ends at the very instruction
+     *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (/** @type {number} */ maxInstructions)=>{
+    const runSlice = (maxInstructions, exact = false)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3714,15 +3721,15 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions);
+            return runSliceInside(maxInstructions, exact);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions */
-    const runSliceInside = maxInstructions=>{
+    /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
+    const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
         const wallAt = now();
         if (sharedAt >= 0)
@@ -3811,7 +3818,7 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
-            const entry = runtime.entryOf(at, x87Top());
+            const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0)
             {
                 // With `timings`: what the tier ran in place of the run's misses,
@@ -3936,7 +3943,7 @@ export function createCorkHost(config){
                 continue;
             }
             const interpretAt = clock();
-            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), false,
+            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
                 jumpedIn);
             interpretMs += clock() - interpretAt;
             interpreted += stepped;
@@ -4981,6 +4988,8 @@ export function createCorkHost(config){
         },
         /** Whether the memory is a space whose frames are backed as the guest is given them. */
         backsByFrame: ()=>mapped,
+        /** Whether a frame of the space has a page. @param {number} frame */
+        backed: frame=>!mapped || isBacked(frame),
         /**
          * Gives every frame of the RAM back to the run's account once the process is
          * gone (`giveBackAll`), and its own range (`giveSlotBack`): how many frames of
@@ -5321,6 +5330,15 @@ export function createCorkHost(config){
         guestClock = readMs;
         creditGuest = credit;
         host.publishGuestClock();
+    };
+    /**
+     * What an `rdtsc` answers from now on, `read` being the counter's own answer: a run
+     * recorded keeps each, and one played gives them again.
+     *
+     * @param {(read: () => number) => number} answer
+     */
+    host.answerTsc = answer=>{
+        tscAnswered = answer;
     };
     /**
      * Where the guest's memory counts the milliseconds of that clock, for every executor.
