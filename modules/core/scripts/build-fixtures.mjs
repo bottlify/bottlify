@@ -282,6 +282,8 @@ const PROGRAMS = [
     // One a MIDL proxy and stub carry, its format strings written by hand (proxied_ps.h).
     { name: 'proxied', source: 'proxied.c', cxx: false },
     { name: 'proxied64', source: 'proxied.c', cxx: false, x64: true },
+    { name: 'rpcraise', source: 'rpcraise.c', cxx: false },
+    { name: 'rpcraise64', source: 'rpcraise.c', cxx: false, x64: true },
     { name: 'unwound', source: 'unwound.cpp', cxx: true },
     { name: 'unwound64', source: 'unwound.cpp', cxx: true, x64: true },
     { name: 'excost', source: 'excost.cpp', cxx: true },
