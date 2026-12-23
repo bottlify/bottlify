@@ -93,7 +93,9 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
 
 test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
     const origin = fakeOpfs();
-    const cache = await open(origin.root, { blocksHot: 3 * BLOCK });
+    // A read's time is a number of milliseconds: each use one of its own.
+    let ms = 0;
+    const cache = await open(origin.root, { blocksHot: 3 * BLOCK, now: ()=>ms++ });
     const hot = ()=>Array.from({ length: 10 }, (_, index)=>index).filter(index=>cache.hot(index));
     for (let index = 0; index < 10; index++)
     {
