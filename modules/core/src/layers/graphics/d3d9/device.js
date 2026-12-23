@@ -1053,6 +1053,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * its stream already had, and the shaders and the declaration, which a
      * renderer keys its preparations by apart from the rest -- a program that
      * switches shaders between draws has changed no render state.
+     * What changes other state too raises `drawStateVersion` alone, or the
+     * difference would say that nothing changed.
      */
     let drawStateVersion = 1;
     let bindingVersion = 0;

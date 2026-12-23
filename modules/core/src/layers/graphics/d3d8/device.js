@@ -741,6 +741,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * The share of `drawStateVersion` that texture bindings raised. The
      * difference is a version of every other piece of that state, which is
      * what a program that binds a new texture before most draws leaves still.
+     * What changes other state too raises `drawStateVersion` alone: both
+     * raised, the difference would say that nothing changed.
      */
     let textureBindingVersion = 0;
 
