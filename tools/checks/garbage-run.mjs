@@ -147,9 +147,10 @@ for (let window = 0; window < WINDOWS; window++)
     const sites = {};
     for (const { name: thread, profile } of profiles)
     {
-        // The fake GPU, the programs' fixtures and this script are no thread of the engine's.
+        // The fake GPU, the programs' fixtures, the audio thread's bundler and this script are no
+    // thread of the engine's.
         const found = heapSites(profile, { interval: INTERVAL, host: false,
-            without: /\/fake-device\.js$|\/tools\/(checks|fixtures|lib)\// });
+            without: /\/fake-device\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\// });
         (sites[kindOf(thread)] ??= []).push(...found.sites.map(one=>{
             const numbers = one.numbers ?? 0;
             const bytes = what === 'numbers' ? numbers : one.bytes - numbers;
