@@ -20,7 +20,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FRAME, at, held, random, run, widthProgram } from './width-program.fixture.js';
+import { FRAME, at, held, random, run, widthProgram } from '../common/width-program.fixture.js';
 
 const CROSSED = /!(GetCursorPos|ShowCursor)$/;
 const OPS = ['count', 'count', 'count', 'count', 'put', 'put', 'read', 'read', 'read', 'null',

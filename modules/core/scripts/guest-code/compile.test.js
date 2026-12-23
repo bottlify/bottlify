@@ -1399,6 +1399,12 @@ test('everything outside the subset is refused where it is written', ()=>{
     refused(one(q, 'return host(a);'), /host\(\) takes no arguments/);
     refused(one(q, 'const v = host();\n    return v;'), /only returned: return host\(\)/);
     refused(one(q, 'host();\n    return 0;'), /only returned: return host\(\)/);
+    for (const store of ['setU32', 'setU8', 'setPtr'])
+    {
+        refused(one(`{ compareExchange, ${store} }, a, c, x`, 'compareExchange(c + 4, 0, 1);\n'
+            + `    if (a)\n    {\n        ${store}(c  + 4, 0);\n    }\n    return 0;`),
+        /c\+4 is taken with compareExchange: a plain store/);
+    }
 });
 
 test('compareExchange: lock cmpxchg of a dword, answering what it held, the value stored only'

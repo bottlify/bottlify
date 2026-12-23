@@ -23,8 +23,8 @@
  *   semaphore  bits 0..30 the count, bit 31 HOST; a second word, the maximum,
  *              which never changes
  *
- * The guest changes a word it has with `lock cmpxchg` (`wait-one.js`,
- * `semaphore-guest.js`); everything else -- an object the host keeps, a wait
+ * The guest changes a word it has with `lock cmpxchg` (`sync-guest.js`);
+ * everything else -- an object the host keeps, a wait
  * that has to queue, a lost race -- crosses. One ownership protocol serves
  * every kind: the host, as soon as it touches an object, takes the word for
  * itself by setting HOST with a compare-exchange, so a guest mid-way through

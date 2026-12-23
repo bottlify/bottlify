@@ -1280,8 +1280,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/threading.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 1
+   "guest -> host, string": 2
   },
   "src/layers/win32/kernel32/timezones.js": {
    "block copied (.slice)": 2

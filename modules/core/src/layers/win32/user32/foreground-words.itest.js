@@ -19,7 +19,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
-import { at, held, random, run, widthProgram } from './width-program.fixture.js';
+import { at, held, random, run, widthProgram } from '../common/width-program.fixture.js';
 
 const ASKS = /!GetForegroundWindow$/;
 const IN_HOST = { win32: { userWords: false } };
@@ -118,7 +118,7 @@ const other = widthProgram(32, {
     w.exit();
 });
 
-/** @typedef {import('./width-program.fixture.js').Writer} Writer */
+/** @typedef {import('../common/width-program.fixture.js').Writer} Writer */
 /** @param {Writer} w */
 const letGo = w=>{
     w.call('SetEvent', [held('leave')]);

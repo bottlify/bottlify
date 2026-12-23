@@ -1088,8 +1088,51 @@ class FunctionCompiler {
         return fail(this.scope, node, message);
     }
 
+    /**
+     * Refuses a plain store to a word the function takes with
+     * `compareExchange`: on a host that reorders stores another executor may
+     * see the word let go before what was written under it.
+     */
+    checkExchanged(){
+        const { text } = this.scope;
+        /** @type {Set<string>} */
+        const taken = new Set();
+        /** @type {{ to: string, node: any }[]} */
+        const stores = [];
+        const visit = (/** @type {any} */ node)=>{
+            if (node === null || typeof node !== 'object')
+            {
+                return;
+            }
+            if (node.type === 'CallExpression' && node.arguments.length > 0)
+            {
+                const to = text.slice(...node.arguments[0].range).replace(/\s+/g, '');
+                if (node.callee.name === 'compareExchange')
+                {
+                    taken.add(to);
+                }
+                else if (Object.hasOwn(STORES, node.callee.name)
+                    || node.callee.name === POINTER_STORE)
+                {
+                    stores.push({ to, node });
+                }
+            }
+            Object.values(node).forEach(visit);
+        };
+        visit(this.node.body);
+        for (const { to, node } of stores)
+        {
+            if (taken.has(to))
+            {
+                this.fail(node, `${to} is taken with compareExchange: a plain store to it may be `
+                    + 'seen before the stores made ahead of it');
+            }
+        }
+    }
+
     /** @returns {CompiledFunction} */
     compile(){
+        this.checkExchanged();
         const { node, doc } = this;
         const name = node.id.name;
         const convention = /@guestCode\s+(cdecl|stdcall|thiscall)\b/.exec(doc)?.[1];

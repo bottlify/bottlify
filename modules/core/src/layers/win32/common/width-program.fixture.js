@@ -6,7 +6,7 @@
 
 /**
  * A program written once and built for either width, for the gates of
- * user32's guest code: calls by name with numbers, data and values kept,
+ * guest code: calls by name with numbers, data and values kept,
  * each answer in EAX, folded into EDI, which neither convention gives away
  * and the program exits with. For tests alone.
  */
