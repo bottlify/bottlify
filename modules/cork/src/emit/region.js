@@ -1445,7 +1445,8 @@ const INDEXED_NAMES = new Map();
 
 /**
  * The control name of `prefix` and `index` (`b` a block, `c` its copy, `p` and `q` past
- * their entry tests, `d` a pair's second turn, `L` a loop, `self` a block's own loop...).
+ * their entry tests, `d` and `e` those of a pair's second turn, `L` a loop, `self` a block's
+ * own loop...).
  *
  * @param {string} prefix @param {number} index
  * @returns {string}
@@ -5280,15 +5281,16 @@ export class RegionEmitter {
 
     /**
      * Whether the loop of blocks `lo` to `hi` runs two turns a wasm turn
-     * (`emitPairedRange`): a loop of plain blocks -- none a loop of its own,
-     * none with an entry test, each leaving by a jump, a branch or falling
-     * through, none jumping back but to the head -- of no more than
-     * `PAIRED_MAX` instructions, in the region's own function.
+     * (`emitPairedRange`): a loop of plain blocks - none a loop of its own,
+     * each leaving by a jump, a branch or falling through, none jumping back
+     * but to the head, which has no entry test - of no more than `PAIRED_MAX`
+     * instructions, in the region's own function.
      *
      * @param {number} lo @param {number} hi
      */
     pairs(lo, hi){
-        if (this.copyFunction || this.copying || hi <= lo || this.copyIndex[lo] === ENTERED)
+        if (this.copyFunction || this.copying || hi <= lo || this.copyIndex[lo] === ENTERED
+            || this.entryTested(lo))
         {
             return false;
         }
@@ -5297,7 +5299,7 @@ export class RegionEmitter {
         {
             const block = this.region.blocks[i];
             instructions += block.instructions.length;
-            if (i > lo && this.loopEnds.has(i) || this.entryTested(i)
+            if (i > lo && this.loopEnds.has(i)
                 || !PAIRED_EXITS.has(block.exit.kind) || this.loopsOntoItself(i))
             {
                 return false;
@@ -5345,28 +5347,51 @@ export class RegionEmitter {
         this.ranges.push(range);
         for (let i = hi; i >= lo; i--)
         {
-            this.open(controlName('d', i), EMPTY);
+            this.openPaired('d', 'e', i);
         }
         for (let i = hi; i > lo; i--)
         {
-            this.open(controlName('b', i), EMPTY);
+            this.openPaired('b', 'p', i);
         }
         this.pairing = { lo, hi, turn: 1 };
         this.emitBlock(blocks[lo], lo);
         for (let i = lo + 1; i <= hi; i++)
         {
-            this.close();
-            this.emitBlock(blocks[i], i);
+            this.emitPaired(blocks[i], i);
         }
         this.pairing.turn = 2;
         range.items = second;
         for (let i = lo; i <= hi; i++)
         {
-            this.close();
-            this.emitBlock(blocks[i], i);
+            this.emitPaired(blocks[i], i);
         }
         this.pairing = null;
         this.ranges.pop();
+    }
+
+    /**
+     * The labels of a block of a paired loop's turn: `past` its entry test, and before it
+     * where it has one (`emitRange`).
+     *
+     * @param {string} past @param {string} before @param {number} index
+     */
+    openPaired(past, before, index){
+        this.open(controlName(past, index), EMPTY);
+        if (this.entryTested(index))
+        {
+            this.open(controlName(before, index), EMPTY);
+        }
+    }
+
+    /** That block, at its labels. @param {import('../region.js').Block} block @param {number} index */
+    emitPaired(block, index){
+        this.close();
+        if (this.entryTested(index))
+        {
+            this.emitEntryTests(index);
+            this.close();
+        }
+        this.emitBlock(block, index);
     }
 
     /**
@@ -5893,7 +5918,8 @@ export class RegionEmitter {
     fallInto(index){
         if (this.takesFrom(index))
         {
-            this.b.br(this.depthOf(controlName(this.copying ? 'c' : 'b', index)));
+            this.b.br(this.depthOf(controlName(this.copying ? 'c'
+                : this.pairing?.turn === 2 && index <= this.pairing.hi ? 'd' : 'b', index)));
         }
         else if (this.entryTested(index))
         {
@@ -7301,9 +7327,10 @@ export class RegionEmitter {
                     {
                         this.passTested(label);
                     }
-                    b.br(this.depthOf(kind === ITEM_PAIR ? controlName('d', start)
-                        : kind === ITEM_LOOP || this.takesFrom(label) || !this.entryTested(label)
-                            ? controlName('b', start) : controlName('p', label)));
+                    const past = kind === ITEM_LOOP || this.takesFrom(label)
+                        || !this.entryTested(label);
+                    b.br(this.depthOf(kind === ITEM_PAIR ? controlName(past ? 'd' : 'e', start)
+                        : past ? controlName('b', start) : controlName('p', label)));
                     return;
                 }
             }

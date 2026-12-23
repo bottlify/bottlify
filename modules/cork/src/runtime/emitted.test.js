@@ -271,6 +271,8 @@ const EMITTED = {
     240: '6498a879e6ae2951',
     // And reads off a loose stack at none.
     241: '6498a879e6ae2951',
+    // A loop with an entry test in it goes two turns a wasm turn as any other.
+    242: '4a692567d6edda63',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
