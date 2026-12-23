@@ -2130,8 +2130,8 @@ export function createObjectFunctions(options){
 
         /**
          * The item's state and type flags together, which is the shape of the
-         * old MF_ bits; for a submenu the low byte is the number of items in
-         * it. -1 when there is no such item.
+         * old MF_ bits; for a submenu the low byte alone, MF_POPUP in it, under
+         * the number of its items. -1 when there is no such item.
          */
         GetMenuState: {
             sig: 'UINT GetMenuState(HMENU hMenu, UINT uId, UINT uFlags)',
@@ -2146,7 +2146,7 @@ export function createObjectFunctions(options){
                 const item = found.menu.items[found.at];
                 const child = menuOf(item.submenu);
                 const bits = (item.state | item.type) >>> 0;
-                return child ? (bits & 0xffffff00) | (child.items.length & 0xff) : bits;
+                return child ? (child.items.length & 0xff) << 8 | MF_POPUP | bits & 0xff : bits;
             },
         },
 
