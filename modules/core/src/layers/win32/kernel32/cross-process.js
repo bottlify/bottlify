@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { utf8 } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -34,7 +33,8 @@ import { wholeAddress } from '../common/pointers.js';
  * set none, as a call that succeeds mostly does, and the caller's stays -- and
  * for each argument the bytes it wrote there (null for one that is no buffer).
  *
- * @typedef {{ result: number, error: number | null, outs: (Uint8Array | null)[] }} CrossAnswer
+ * @typedef {{ result: number, error: number | null, outs: (Uint8Array | null)[],
+ *     modules?: LoadedModule[] }} CrossAnswer
  */
 
 /** What a call that cannot be made in the child answers. */
@@ -69,7 +69,7 @@ export const VIRTUAL_READ = '<read virtual memory>';
 export const VIRTUAL_WRITE = '<write virtual memory>';
 /**
  * The modules a child has loaded, for its parent's snapshot of them: no call
- * of any library's, and answered in `outs` as `encodeModules` writes them.
+ * of any library's, and answered as `modules`.
  */
 export const LIST_MODULES = '<list modules>';
 
@@ -95,11 +95,6 @@ export const loadedModules = modules=>modules.map(module=>({
     base: module.base, size: (module.size ?? 0) >>> 0,
     path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}` }));
 
-/** @param {LoadedModule[]} modules @returns {Uint8Array} */
-const encodeModules = modules=>utf8.encode(JSON.stringify(modules));
-/** @param {Uint8Array} bytes @returns {LoadedModule[]} */
-export const decodeModules = bytes=>JSON.parse(utf8.decode(bytes));
-
 /**
  * @typedef {Object} ServeHost
  * @property {Record<string, { handler?: Function }>} table  The child's kernel32, and
@@ -123,7 +118,7 @@ export const decodeModules = bytes=>JSON.parse(utf8.decode(bytes));
 export function serveCall(request, host){
     if (request.call === LIST_MODULES)
     {
-        return { result: 1, error: null, outs: [encodeModules(host.modules?.() ?? [])] };
+        return { result: 1, error: null, outs: [], modules: host.modules?.() ?? [] };
     }
     const entry = CROSS_CALLS.has(request.call) ? host.table[request.call] : undefined;
     /** @type {(Uint8Array | null)[]} */

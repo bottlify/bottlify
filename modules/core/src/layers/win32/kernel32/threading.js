@@ -7,7 +7,7 @@
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
 import {
-    LIST_MODULES, askChild, childThread, decodeModules, loadedModules, threadEnd,
+    LIST_MODULES, askChild, childThread, loadedModules, threadEnd,
 } from './cross-process.js';
 import { MODIFY_STATE, SYNCHRONIZE, allows, duplicateAccess, grantedAccess } from './access.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
@@ -1993,8 +1993,8 @@ export function createThreadingFunctions(host){
                 const asked = host.setLastErrorFor ? askChild({ askChild: host.askChild,
                     guest, currentThread: host.currentThread,
                     setLastErrorFor: host.setLastErrorFor }, child,
-                { call: LIST_MODULES, args: [] }, [], ({ outs })=>(outs[0]
-                    ? taken(decodeModules(outs[0])) : INVALID_HANDLE)) : null;
+                { call: LIST_MODULES, args: [] }, [], ({ modules })=>(modules
+                    ? taken(modules) : INVALID_HANDLE)) : null;
                 if (asked === null)
                 {
                     host.setLastError(ERROR_ACCESS_DENIED);
