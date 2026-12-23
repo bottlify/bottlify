@@ -328,8 +328,8 @@ test('a slice that interprets ends once it has taken its time, and the next goes
         assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
     });
 
-test('a slice of translated code that runs slowly ends once it has taken its time, or sooner'
-    + ' where its caller has less, and loses no instruction', ()=>{
+test('a slice of translated code that runs slowly is over near a deadline that comes, and loses'
+    + ' no instruction; one with none due has its budget in one run', ()=>{
     // mov ecx, 1500000; dec ecx; jnz -3; hlt, translated once it is met again.
     const total = 1 + 1_500_000 * 2 + 1;
     const h = host({ cork: { hotThreshold: 2, worker: false, sliceMs: undefined } });
@@ -351,11 +351,7 @@ test('a slice of translated code that runs slowly ends once it has taken its tim
         assert.ok(h.cork().entryOf(0x12005, 0) >= 0, 'the loop is translated');
         // As code at its first run takes, 60 ns an instruction: 180 ms the whole of it.
         msEach = 0.00006;
-        slices.push(h.runSlice(total), h.runSlice(total, 2));
-        // And a nanosecond, no new code for half a second: the whole budget, in one run.
-        msEach = 0.000001;
-        const now = performance.now();
-        performance.now = ()=>now + 500 + h.instructionCount() * msEach;
+        slices.push(h.runSlice(total, 40), h.runSlice(total, 2));
         const runtime = h.cork();
         const { run } = runtime;
         runtime.run = (/** @type {number} */ entry, /** @type {number} */ budget)=>{
@@ -363,6 +359,7 @@ test('a slice of translated code that runs slowly ends once it has taken its tim
             return run.call(runtime, entry, budget);
         };
         slices.push(h.runSlice(1_000_000));
+        slices.push(h.runSlice(1_000_000, 100));
         runtime.run = run;
         while (!h.halted())
         {
@@ -377,8 +374,8 @@ test('a slice of translated code that runs slowly ends once it has taken its tim
         `8 ms and a part: ${slices[0]}`);
     assert.ok(slices[1] * 0.00006 >= 2 && slices[1] * 0.00006 < 4,
         `2 ms and a part: ${slices[1]}`);
-    assert.ok(slices[2] >= 1_000_000, `code that runs fast has its budget: ${slices[2]}`);
-    assert.equal(runs, 1, 'and is not left between: an exit unwinds the calls under it');
+    assert.ok(slices[2] >= 1_000_000 && slices[3] >= 1_000_000, 'the budget, no deadline near');
+    assert.equal(runs, 2, 'and not left between: an exit unwinds the calls under it');
     assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
 });
 

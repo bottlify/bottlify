@@ -137,17 +137,18 @@ const INTERPRET_CHUNK = 8192;
 const SLICE_MS = 8;
 /**
  * Translated code met for the first time runs a hundred times slower than the same code
- * later, a million instructions in 40 ms. It is given its budget in parts, the clock read
- * between them: the first this many instructions - a scheduler's quantum is one part, as each
- * more is an exit and an entry - or `NEAR_PART` where a deadline comes before the slice's own
- * end, each next twice the last while a part takes less than `PART_MS`. Each part's end
- * unwinds the program's calls, up to a quarter of a million instructions' time where they lie
- * deep: a slice has parts only within `COLD_MS` of new code's coming or of a slice past its time.
+ * later, a million instructions in 40 ms and more: a wait due meanwhile ended with the slice.
+ * With a deadline within `DUE_MS` and new code come within `COLD_MS` a slice is given its budget
+ * in parts, the clock read between them: the first this many instructions, or `NEAR_PART` where
+ * the deadline comes before the slice's own end, each next twice the last while a part takes less
+ * than `PART_MS`. No other slice has parts: each one's end unwinds the program's calls, up to a
+ * quarter of a million instructions' time where they lie deep.
  */
 const FIRST_PART = 131072;
 const NEAR_PART = 32768;
 const PART_MS = 0.5;
 const COLD_MS = 250;
+const DUE_MS = 64;
 const STALL_MS = 20;
 /**
  * The rate the guest's own clock runs at (`clock: 'virtual'`): a millisecond a
@@ -3822,8 +3823,8 @@ export function createCorkHost(config){
             cold.until = wallAt + COLD_MS;
         }
         // On the guest's own clock a slice is counted: a record of one is played to the unit.
-        const firstPart = virtualClock || limitMs === Infinity || wallAt >= cold.until
-            ? maxInstructions
+        const firstPart = virtualClock || limitMs === Infinity || withinMs > DUE_MS
+            || wallAt >= cold.until ? maxInstructions
             : limitMs < sliceMs ? NEAR_PART : FIRST_PART;
         let part = firstPart;
         let partFrom = 0;
