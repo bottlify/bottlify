@@ -18,8 +18,9 @@
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { isMain } from '../../../tools/lib/common.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const FOLDER = join(ROOT, 'src/layers/win32/d3dx9');
@@ -70,7 +71,7 @@ export async function buildCompilerVersion(){
     return true;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (isMain(import.meta.url))
 {
     console.log(`${relative(process.cwd(), TARGET)}: ${
         await buildCompilerVersion() ? 'written' : 'as it was'}`);
