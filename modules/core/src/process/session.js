@@ -10,7 +10,7 @@
  * layers, and the volume furnished as a fresh Windows has it.
  */
 
-import { coalescedSaver, normaliseSession, resolveStorage } from '../storage.js';
+import { coalescedSaver, noted, normaliseSession, resolveStorage } from '../storage.js';
 import {
     SESSION_LAYER, createSessionSource,
 } from '../layers/filesystem/internal/session-source.js';
@@ -45,11 +45,20 @@ export async function openSession(deps){
     const { options, events, filesystem, registry, inherited, standing = false } = deps;
     const system = deps.system ?? null;
     const remote = system?.remote === true;
-    /** @type {{ storage: any, owner: object | null,
-     *     saved: Promise<unknown>, waiting: { self: object, start: () => void }[] } | null} */
+    /**
+     * `saved`: every save asked for so far is done. `unsaved`: what the last ones failed to
+     * store.
+     *
+     * @type {{ storage: any, owner: object | null, saved: Promise<unknown>,
+     *     unsaved: Map<string, import('../storage.js').SessionChange>,
+     *     waiting: { self: object, start: () => void }[] } | null}
+     */
     const run = system && !remote
         ? (system.session ??= { storage: null, owner: null,
-            saved: Promise.resolve(), waiting: [] }) : null;
+            saved: Promise.resolve(), unsaved: new Map(), waiting: [] }) : null;
+    // A run's saves go to its store in the order their sessions were taken, whichever
+    // process took them: an older one done last would be what the next run reads.
+    const queue = run ?? { saved: Promise.resolve(), unsaved: new Map() };
     const storage = run?.storage ?? resolveStorage(options.storage, options.id ?? 'session');
     if (run)
     {
@@ -79,6 +88,33 @@ export async function openSession(deps){
     // One way out. What the program writes is announced once the writes settle;
     // nothing is ever pulled back in while it runs.
     const persist = remote ? null : storage.save;
+    /** One save: a store that fails is said, whether it throws or rejects.
+     * @param {(session: any, changes: any[]) => any} store @param {any} session
+     * @param {any[]} changes */
+    const saveOne = async(store, session, changes)=>{
+        try
+        {
+            // With what a save that failed was to store: a store keeps what is named.
+            noted(queue.unsaved, changes);
+            await store(session, [...queue.unsaved.values()]);
+            queue.unsaved.clear();
+        }
+        catch (e){
+            events.emit('error', { reason: 'session-save', error: e });
+        }
+        finally
+        {
+            // A store of the engine's own has read the files it was handed
+            // once its save settles; the writable layer stops keeping them
+            // apart then, and its next write into one does not copy it
+            // first. One of the caller's may read them later: they are let
+            // go of when it lets go of them.
+            for (const file of storage.readsWithinSave ? session.files : [])
+            {
+                /** @type {any} */ (file).contents?.paged?.release();
+            }
+        }
+    };
     /** @type {ReturnType<typeof coalescedSaver> | null} */
     let saver = null;
     let stopHearing = ()=>{};
@@ -94,20 +130,8 @@ export async function openSession(deps){
                 // The bottle's revision it was saved under rides with the hive.
                 registry: { ...registry.toJSON(), revision: options.bundle?.revision ?? 0 },
             }),
-            persist: (session, changes)=>Promise.resolve(persist(session, changes)).catch(
-                (/** @type {Error} */ error)=>{
-                    events.emit('error', { reason: 'session-save', error });
-                }).finally(()=>{
-                // A store of the engine's own has read the files it was handed
-                // once its save settles; the writable layer stops keeping them
-                // apart then, and its next write into one does not copy it
-                // first. One of the caller's may read them later: they are let
-                // go of when it lets go of them.
-                for (const file of storage.readsWithinSave ? session.files : [])
-                {
-                    /** @type {any} */ (file).contents?.paged?.release();
-                }
-            }),
+            persist: (session, changes)=>(queue.saved = queue.saved.then(
+                ()=>saveOne(persist, session, changes))),
         });
         const pending = saver;
         /** @param {any[]} changes */
@@ -144,6 +168,11 @@ export async function openSession(deps){
     // files are read from may go before the promise answered - the run waits for
     // it as it ends (`run.saved`), and not the next process.
     const stopSaving = ()=>{
+        // What failed is tried once more, though nothing was written since.
+        if (saver?.pending === 0)
+        {
+            saver.note([...queue.unsaved.values()]);
+        }
         const saved = Promise.resolve(saver?.finish());
         stopHearing();
         saver = null;
@@ -160,10 +189,6 @@ export async function openSession(deps){
         else if (run)
         {
             run.waiting = run.waiting.filter(waiting=>waiting.self !== self);
-        }
-        if (run)
-        {
-            run.saved = Promise.all([run.saved, saved]);
         }
         return saved;
     };

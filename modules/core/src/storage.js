@@ -831,6 +831,21 @@ export function opfsSession(key, directory){
  * @typedef {{ kind: string, path?: string }} SessionChange
  */
 
+/**
+ * Changes added to those noted before, each file once, by its last change.
+ *
+ * @param {Map<string, SessionChange>} into  by path, or by kind for a change without one
+ * @param {SessionChange[]} changes
+ */
+export function noted(into, changes){
+    for (const change of changes)
+    {
+        const key = change.path ?? `:${change.kind}`;
+        into.delete(key);
+        into.set(key, change);
+    }
+}
+
 /** The most of the time saving a session may take while a program keeps writing. */
 const SAVE_SHARE = 0.1;
 
@@ -886,10 +901,10 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
 
     /** What is pending and the session as it stands now: called, they go to the store. */
     const taken = ()=>{
-        const changes = [...pending.values()];
+        const changes = pending;
         pending = new Map();
         const session = snapshot();
-        return ()=>persist(session, changes);
+        return ()=>persist(session, [...changes.values()]);
     };
 
     const flush = ()=>{
@@ -917,12 +932,7 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
     return {
         /** @param {SessionChange[]} changes */
         note(changes){
-            for (const change of changes)
-            {
-                const key = change.path ?? `:${change.kind}`;
-                pending.delete(key);
-                pending.set(key, change);
-            }
+            noted(pending, changes);
             if (timer === null && !inFlight)
             {
                 timer = later(flush, wait());
@@ -931,18 +941,13 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
         /** Saves what is pending now rather than after it settles. */
         flush,
         /**
-         * Saves what is pending as the volume goes: behind a save under way, but of the
-         * session as it stands now - taken after, it would be an empty one.
+         * Hands `persist` what is pending as the volume goes, a save under way or not: taken
+         * once that one is done, the session would be an empty one. `persist` puts them in
+         * order.
          *
          * @returns {Promise<unknown>}  once the last save is done
          */
-        finish(){
-            if (!inFlight || pending.size === 0)
-            {
-                return flush();
-            }
-            return inFlight.catch(()=>{}).then(taken());
-        },
+        finish: ()=>(inFlight && pending.size > 0 ? Promise.resolve(taken()()) : flush()),
         /** Changes noted and not yet handed to the store, each file once. */
         get pending(){
             return pending.size;
