@@ -699,9 +699,10 @@ const NOT_BEGUN = -100;
 
 /**
  * @param {number} lend @param {number} address @param {number} length @param {string} why
- * @param {Record<string, number>} figures  the lending's
+ * @param {Record<string, any>} figures  the lending's
  */
 const notLent = (lend, address, length, why, figures)=>new Error(`remote: a lend of ${length}`
     + ` bytes at 0x${address.toString(16)} ${why} (lend ${lend}; the lending's`
-    + ` ${Object.entries(figures).map(([name, count])=>`${name} ${count}`).join(', ')})`);
+    + ` ${Object.entries(figures).map(([name, count])=>`${name} ${
+        JSON.stringify(count)}`).join(', ')})`);
 

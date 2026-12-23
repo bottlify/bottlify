@@ -101,7 +101,7 @@ function plainOf(services){
  *     over the roots, as each said it with its last present
  * @property {() => { roots: number, frames: number, dropped: number,
  *     waits: Record<string, { count: number, ms: number, maxMs: number }>, behind: number[],
- *     readBack: { sent: number, shared: number }, lent: Record<string, number>,
+ *     readBack: { sent: number, shared: number }, lent: Record<string, any>,
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
  *         waited: number, waitedMs: number, waiting: number },
@@ -140,20 +140,36 @@ function plainOf(services){
  */
 
 /**
+ * A lender's waits of one kind added to another's: the longest of the two with its bytes.
+ *
+ * @typedef {{ count: number, ms: number, msPeak: number, msPeakBytes: number }} Waits
+ * @param {Waits | undefined} sum @param {Waits} one @returns {Waits}
+ */
+const withWaits = (sum, one)=>(sum === undefined ? one
+    : { ...(one.msPeak > sum.msPeak ? one : sum), count: sum.count + one.count,
+        ms: sum.ms + one.ms });
+
+/**
  * What every root's lender lent, summed, and the bytes the roots lent.
  *
  * @param {{ lender: import('./lending.js').Lender | null,
  *     lentBy: () => Record<string, number> }[]} senders
- * @returns {Record<string, number>}
+ * @returns {Record<string, any>}
  */
-const lentOf = senders=>{
-    /** @type {Record<string, number>} */
+export const lentOf = senders=>{
+    /** @type {Record<string, any>} */
     const sum = { lentBytes: 0 };
     for (const sender of senders)
     {
-        for (const [key, value] of Object.entries(sender.lender?.diagnostics() ?? {}))
+        const { waitedFor = null, ...counts } = sender.lender?.diagnostics() ?? {};
+        for (const [key, value] of Object.entries(counts))
         {
             sum[key] = (sum[key] ?? 0) + value;
+        }
+        if (waitedFor !== null)
+        {
+            sum.waitedFor = { read: withWaits(sum.waitedFor?.read, waitedFor.read),
+                room: withWaits(sum.waitedFor?.room, waitedFor.room) };
         }
         for (const bytes of Object.values(sender.lentBy()))
         {

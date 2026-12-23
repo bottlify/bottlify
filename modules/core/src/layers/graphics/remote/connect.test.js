@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectGraphicsWorker, lendBackend } from './connect.js';
+import { connectGraphicsWorker, lendBackend, lentOf } from './connect.js';
 import { SAID_STRINGS, createSender, sharedNow } from './channel.js';
 import { KIND, createRingMemory, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { WAIT } from './wire.js';
@@ -984,3 +984,18 @@ test('frames of one size hand the queue the same records, the source and layout 
         assert.deepEqual([...seen[0][3]], [2, 2]);
         await end.dispose();
     });
+
+test('what two roots lent is summed, and of their claims\' waits the longest is kept with the'
+    + ' bytes it was for', ()=>{
+    const waits = (/** @type {number[]} */ ...[count, ms, msPeak, msPeakBytes])=>({ count, ms,
+        msPeak, msPeakBytes });
+    const sender = (/** @type {number} */ lent, /** @type {any} */ waitedFor)=>({ lentBy: ()=>({
+        unlocked: lent * 10 }), lender: /** @type {any} */ ({ diagnostics: ()=>({ lent,
+        waitedFor }) }) });
+    assert.deepEqual(lentOf([
+        sender(3, { read: waits(2, 9, 7, 64), room: waits(0, 0, 0, 0) }),
+        { lentBy: ()=>({}), lender: null },
+        sender(4, { read: waits(1, 8, 8, 4096), room: waits(1, 5, 5, 16) }),
+    ]), { lent: 7, lentBytes: 70,
+        waitedFor: { read: waits(3, 17, 8, 4096), room: waits(1, 5, 5, 16) } });
+});
