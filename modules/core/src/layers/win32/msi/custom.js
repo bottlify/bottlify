@@ -135,7 +135,8 @@ export async function runCustomAction(engine, row){
             if (session.scripting)
             {
                 session.script.push({ name: row.action, run: async()=>{
-                    engine.rollback?.step(()=>execute(engine, row, kind, flags, given));
+                    engine.rollback?.step(`what the action ${row.action} undoes`,
+                        ()=>execute(engine, row, kind, flags, given));
                     return ERROR_SUCCESS;
                 } });
             }
