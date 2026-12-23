@@ -169,9 +169,8 @@ export function createIoCompletionPorts(host){
      * fileHandle -> the port its completions go to, and the key they carry.
      *
      * One table for the process rather than one per port: a completion is posted
-     * from the file's side, which knows a handle and nothing else.
-     *
-     * A thread pool I/O object takes its file's completions itself (`sink`).
+     * from the file's side, which knows a handle and nothing else. A thread pool
+     * I/O object takes its file's completions itself (`sink`).
      *
      * @type {Map<number, { port: any, key: number | bigint,
      *     sink?: (packet: CompletionPacket) => void }>}
