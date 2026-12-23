@@ -15,7 +15,12 @@
 
 /** What a handle's word says where it is no address. */
 export const HANDLE_WORD = Object.freeze({
-    /** Nothing the guest may answer by itself: every call is the host's. */
+    /**
+     * Nothing the guest may answer by itself: every call is the host's. No
+     * kind that has words, another process's object, a handle granted fewer
+     * than all rights, or an object made with every word of its kind taken:
+     * the last is counted (`pastRoom` in the kernel's diagnostics).
+     */
     NONE: 0,
     /**
      * The word of handles 0 to 3, which no object of the table has: a wait

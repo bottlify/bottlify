@@ -44,7 +44,7 @@ function machine({ events = 64 } = {}){
     const wordOf = handle=>read(TABLE + (handle >>> 2) * 4);
     /** The state the guest reads through a handle. @param {number} handle */
     const signalled = handle=>(read(wordOf(handle) - EVENT_TAG) & EVENT_WORD.SIGNALLED) !== 0;
-    return { handleWords, sync, handles, wordOf, signalled, read };
+    return { handleWords, sync, handles, wordOf, signalled, read, words };
 }
 
 test('every handle onto an object leads to its one word, so a change writes no handle\'s', ()=>{
@@ -78,16 +78,21 @@ test('every handle onto an object leads to its one word, so a change writes no h
 });
 
 test('an event past the room for words is the host\'s, and one of the run is asked there', ()=>{
-    const { handleWords, sync, handles, wordOf } = machine({ events: 1 });
+    const { handleWords, sync, handles, wordOf, words } = machine({ events: 1 });
     handleWords.attach(TABLE, 1024, handles.visit);
-    sync.createEvent();
+    const placed = sync.createEvent();
     const past = sync.createEvent();
     const handle = handles.open('event', past);
     sync.setEvent(past);
     assert.equal(wordOf(handle), HANDLE_WORD.NONE, 'no second copy of its state');
     assert.equal(sync.poll(past, {}), 0, 'the host has it');
     assert.equal(sync.poll(past, {}), null);
+    sync.setEvent(placed);
+    sync.resetEvent(past);
+    assert.equal(words.diagnostics().event.pastRoom, 4, 'each crossing it cost is counted');
     const shared = sync.createEvent({ runOwned: true });
+    sync.setEvent(shared);
+    assert.equal(words.diagnostics().event.pastRoom, 4);
     assert.equal(wordOf(handles.open('event', shared)), HANDLE_WORD.NONE);
 });
 

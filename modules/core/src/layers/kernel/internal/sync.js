@@ -120,7 +120,7 @@ export function signalledNow(object){
  *     (`system-objects.js`): an object of this table that names one of those
  *     by `remote` is a stand-in, and every change and wait on it is asked there.
  * @param {{ made: (object: any) => void, settle: () => void,
- *     forget?: (object: any) => void,
+ *     forget?: (object: any) => void, called?: (object: any) => void,
  *     dispose?: () => void, detach?: () => void } | null} [options.words]
  *     The words the guest answers events, mutexes and semaphores by
  *     (`sync-words.js`): told of each object made, and asked after every call
@@ -157,6 +157,13 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
         if (quiet === 0)
         {
             (waits[kind] ??= { taken: 0, blocked: 0, timedOut: 0 })[how]++;
+        }
+    };
+    /** @param {any} object  one a call came to the host for */
+    const called = object=>{
+        if (objects.has(object))
+        {
+            words?.called?.(object);
         }
     };
     /** Above zero while a set's objects are taken one by one, the set counted once. */
@@ -945,6 +952,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 noteMutex(object, thread);
                 return waitAcross([object], thread, labelOf(object), timed)?.result ?? null;
             }
+            called(object);
             // A thread that already owns a mutex takes it again without waiting;
             // a recursive acquisition is not a deadlock, it is a counter.
             if (object.kind === SyncKind.MUTEX && object.owner === thread)
@@ -988,6 +996,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 noteMutex(object, thread);
                 return remote.poll(object.remote, thread.id);
             }
+            called(object);
             if (object.kind === SyncKind.MUTEX && object.owner === thread)
             {
                 object.recursion++;
@@ -1114,6 +1123,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 remote.set(object.remote);
                 return;
             }
+            called(object);
             unchanged.sets++;
             unchanged.setsOfSet += object.signalled ? 1 : 0;
             object.signalled = true;
@@ -1131,6 +1141,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 remote.reset(object.remote);
                 return;
             }
+            called(object);
             unchanged.resets++;
             unchanged.resetsOfClear += object.signalled ? 0 : 1;
             object.signalled = false;
@@ -1149,6 +1160,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
             {
                 return remote.releaseMutex(object.remote, thread.id);
             }
+            called(object);
             if (object.owner !== thread)
             {
                 return false;
@@ -1256,6 +1268,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
             {
                 return remote.release(object.remote, count);
             }
+            called(object);
             if (object.count + count > object.maximum)
             {
                 throw new Error('Semaphore released past its maximum');

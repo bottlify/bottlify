@@ -169,8 +169,12 @@ export function createSyncWords(memory, threadById, run){
         kept: new Set(),
         /** Whose word the guest has now. @type {Set<any>} */
         given: new Set(),
-        /** Words handed back to the guest, and taken by the host again. */
-        counts: { givenBack: 0, taken: 0 },
+        /**
+         * Words handed back to the guest, and taken by the host again; and the
+         * calls on objects made with no slot left, each a crossing the guest
+         * would have answered.
+         */
+        counts: { givenBack: 0, taken: 0, pastRoom: 0 },
     }]));
     /** Set while the host keeps every word (`detach`). */
     let detached = false;
@@ -415,6 +419,15 @@ export function createSyncWords(memory, threadById, run){
             wire(object);
         },
 
+        /** A call on an object of this process came to the host. @param {any} object */
+        called(object){
+            const table = tables.get(object.kind);
+            if (table && table.slots > 0 && object.word === undefined)
+            {
+                table.counts.pastRoom++;
+            }
+        },
+
         /** The last handle and waiter left. @param {any} object */
         forget(object){
             const table = tableOf(object);
@@ -482,7 +495,7 @@ export function createSyncWords(memory, threadById, run){
          * often each way.
          *
          * @returns {Record<string, { words: number, slots: number, hostKeeps: number,
-         *     detached: boolean, givenBack: number, taken: number }>}
+         *     detached: boolean, givenBack: number, taken: number, pastRoom: number }>}
          */
         diagnostics: ()=>Object.fromEntries([...tables].map(([kind, table])=>[kind, {
             words: table.used, slots: table.slots,

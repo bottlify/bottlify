@@ -25,7 +25,9 @@ import { imm32 } from '../../../system/x86.js';
  * already, is taken there with `lock cmpxchg`, and one the caller owns given
  * back the same way. Everything else goes to the host as the call was made: a
  * timeout to wait, an event or a mutex the host keeps, a mutex another thread
- * holds, an exchange lost to another thread, a handle with no word.
+ * holds, an exchange lost to another thread, a handle with no word (NONE of
+ * `kernel/internal/handle-words.js` says when: past 12,288 live events the
+ * next has none, and its calls are counted, `pastRoom`).
  *
  * Every answer that takes or changes a word does so with `lock cmpxchg`, even
  * one that writes the word back as it was: the exchange orders the caller's

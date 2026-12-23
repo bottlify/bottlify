@@ -84,7 +84,7 @@ test('the host reads what the guest left, keeps the word while a thread is queue
         'back to the guest, signalled');
     assert.deepEqual(events.diagnostics().event, { words: 1, slots: 4, hostKeeps: 0,
         detached: false,
-        givenBack: 3, taken: 2 });
+        givenBack: 3, taken: 2, pastRoom: 0 });
 });
 
 test('while the host keeps the word it writes there whether the event is signalled', ()=>{
