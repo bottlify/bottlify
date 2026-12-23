@@ -915,6 +915,50 @@ test('a run with no room for the names refuses the link and keeps nothing for it
     assert.equal(held, 0);
 });
 
+test('a create the run has no room to hold leaves no name behind, here or across a link', ()=>{
+    let refuse = false;
+    const owner = { memory: run.memory, give: (/** @type {number} */ at)=>void run.give(at),
+        place(/** @type {number} */ size){
+            if (refuse)
+            {
+                throw new RoomRefused('full', 'none');
+            }
+            return run.place(size);
+        } };
+    const table = new RunNames(owner);
+    const keeps = createNamedObjects({ table });
+    const link = objectHandlers({ table, run: owner, wake(){} });
+    link.join();
+    // Its names' room is there; what the next holder is counted in is not.
+    keeps.remember('Kept', 'event', { kind: 'event' }, false, ()=>{});
+    const names = [...table.keys()];
+    refuse = true;
+    const late = createNamedObjects({ table });
+    assert.throws(()=>late.remember('Lost', 'mutex', {}, false, ()=>{}), RoomRefused);
+    assert.throws(()=>link.objects.create('mutex', 'Lost', { owner: 4 }), RoomRefused);
+    assert.throws(()=>late.remember('Kept', 'event', table.get('Kept')?.object, true, ()=>{}),
+        RoomRefused);
+    assert.deepEqual([...table.keys()], names, 'the refused gone, the one another holds not');
+    assert.equal(table.get('Kept')?.refs, 1);
+
+    // The process across has no room for its stand-in: the run's hold goes back.
+    refuse = false;
+    const objects = remoteObjects((_target, method, args)=>
+        /** @type {any} */ (link.objects)[method](...args), null, owner);
+    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    link.objects.create('event', 'Mine', {});
+    const across = createRemoteNamedObjects({ objects, kernel: sync, run: /** @type {any} */ ({
+        ...owner, place(){
+            throw new RoomRefused('full', 'none');
+        } }) });
+    assert.throws(()=>across.remember('Far', 'event', sync.createEvent({ runOwned: true }), false,
+        ()=>{}), RoomRefused);
+    assert.equal(table.has('Far'), false);
+    assert.equal(table.has('Mine'), true);
+    link.dispose();
+    keeps.ended();
+});
+
 test('Win32 stands in for a live name without a peek request and drops its last hold', ()=>{
     const table = new RunNames(run);
     const local = createNamedObjects({ table });

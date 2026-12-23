@@ -287,13 +287,29 @@ export class NameHolds {
         return this.rows.objects[this.rows.find(id)];
     }
 
-    /** @param {Named} entry */
+    /**
+     * One more reference. Refused for want of room, a name this was to be the
+     * first holder of goes: nobody would ever drop it.
+     *
+     * @param {Named} entry
+     */
     take(entry){
         const id = /** @type {number} */ (entry.id);
         const { rows } = this;
-        const row = rows.find(id);
+        let row = rows.find(id);
         const refs = row < 0 ? 0 : rows.get(row, REFS);
-        rows.set(row < 0 ? rows.add(id, entry) : row, REFS, refs + 1);
+        if (row < 0)
+        {
+            try
+            {
+                row = rows.add(id, entry);
+            }
+            catch (e){
+                this.#less(entry, 0);
+                throw e;
+            }
+        }
+        rows.set(row, REFS, refs + 1);
         entry.refs++;
     }
 

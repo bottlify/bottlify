@@ -327,11 +327,27 @@ export function createRemoteNamedObjects({ objects, kernel, handles, run }){
     const own = createNamedObjects({ handles, run });
     /** @param {string} kind */
     const across = kind=>kind === 'event' || kind === 'semaphore' || kind === 'mutex';
-    /** One more reference to a stand-in. @param {any} object */
+    /**
+     * One more reference to a stand-in, which the run holds for this process
+     * already: refused for want of room here, the run's goes back.
+     *
+     * @param {any} object
+     */
     const retain = object=>{
-        const row = standIns.find(object.remote);
+        let row = standIns.find(object.remote);
         const refs = row < 0 ? 0 : standIns.get(row, REFS);
-        standIns.set(row < 0 ? standIns.add(object.remote, object) : row, REFS, refs + 1);
+        if (row < 0)
+        {
+            try
+            {
+                row = standIns.add(object.remote, object);
+            }
+            catch (e){
+                objects.close(object.remote);
+                throw e;
+            }
+        }
+        standIns.set(row, REFS, refs + 1);
     };
     /** @param {string} kind @param {number} id @param {string} name */
     const standInFor = (kind, id, name)=>{
