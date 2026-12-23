@@ -1183,6 +1183,17 @@
    ]
   },
   {
+   "path": "tools/checks/after-merge.mjs",
+   "category": "checks",
+   "kind": "generator",
+   "browser": false,
+   "question": "After a merge, conflicts included: the generated files made anew, the baselines merged and only lowered, and what changed",
+   "command": "node tools/checks/after-merge.mjs",
+   "tests": [
+    "tools/checks/after-merge.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/run-checks.mjs",
    "category": "checks",
    "kind": "check",
