@@ -140,6 +140,20 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         {
             await played(bare, {});
         }
+        // A byte that is the same at every turn of the loop, as a stale one of a register is, is
+        // not asked for; one that tells its turns apart is.
+        const stale = openStretch(new Uint8Array(bytes));
+        const [{ state, tells }] = stale.header.cutAt;
+        const same = state.findIndex((/** @type {number} */ _, /** @type {number} */ k)=>
+            !tells.includes(k));
+        state[same] ^= 1;
+        await played(stale, {});
+        assert.equal(tells.length > 0, turn === 'draws', `${tells.length} bytes tell`);
+        if (turn === 'draws')
+        {
+            state[tells[0]] ^= 1;
+            await assert.rejects(played(stale, {}), /stretch: not measured/);
+        }
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));
         elsewhere.header.cutAt[0].sum ^= 1;
@@ -155,6 +169,8 @@ test('a record of another form is refused by name, one from before cuts had thei
             packStretch({ header: { ...header, ...how }, ...pieces }))));
         assert.throws(()=>as({ version: 2, cutAt: [[1, 2, 3]] }),
             /not measured, a record of version 2 with its cuts in another form/);
+        assert.throws(()=>as({ version: 3, cutAt: [{ state: [1] }] }), /in another form/);
+        await played(as({ version: 3, cutAt: [] }), {});
         assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
         await played(as({ version: 2, cutAt: undefined }), {});
     });
