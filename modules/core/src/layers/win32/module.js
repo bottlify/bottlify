@@ -6076,6 +6076,9 @@ export function createWin32Module(){
                     whenCursorMoves: config?.whenCursorMoves,
                     // What user32's guest code reads lies in the program's memory.
                     userWords: config?.userWords,
+                    // One the run's own thread writes too, where the memory is the run's.
+                    wordsOver: (address, bytes)=>(memory.ramInRun()
+                        ? memory.wordsOver(address, bytes) : null),
                     allocateCode: bytes=>heap.allocateCode(bytes),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),
@@ -7868,6 +7871,9 @@ export function createWin32Module(){
                     runTables: current ? current.runTables() : null,
                     com: current ? current.comChannel() : null,
                     messages: current ? current.messages() : {},
+                    // Apart from the queues' other figures, which a report leaves out
+                    // as too many and too deep.
+                    looks: current ? current.messages().looks : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely

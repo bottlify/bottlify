@@ -26,6 +26,7 @@ import {
 } from './paint.js';
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
+import { createUserWords } from './user-words.js';
 import { createObjectFunctions, resourceKey } from './objects.js';
 import { POPUP_CLASS, createMenuTracking } from './menu-track.js';
 import { createDialogFunctions } from './dialogs.js';
@@ -1002,6 +1003,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {boolean} [userWords]  false: no such words, every call the host's.
  * @property {(bytes: number) => number} [allocateCode]  Pages for guest code.
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
+ * @property {(address: number, bytes: number) => Int32Array | null} [wordsOver]
  * @property {(key: number) => number} [keyState]
  *           Whether a virtual key is down, as GetKeyState reports it: the
  *           high bit set while it is held. Absent means nothing is pressed,
@@ -1149,16 +1151,25 @@ export function createWindowFunctions(host){
      * draws (`paint.refreshContext`).
      */
     let layoutRevision = 0;
+    /** Such a change: a window hidden with a paint owed may show, and its thread find it. */
+    const layoutMoved = ()=>{
+        layoutRevision++;
+        host.queue.stir?.(null);
+    };
     for (const change of /** @type {const} */ (['set', 'delete', 'clear']))
     {
         const plain = windows[change].bind(windows);
         windows[change] = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
-            layoutRevision++;
+            layoutMoved();
             return /** @type {any} */ (plain)(...args);
         });
     }
     const processId = host.processId ?? 0x1000;
     const directory = host.directory ?? createWindowDirectory();
+    /** What this library's guest code reads (`user-words.js`). */
+    const userWords = createUserWords(host, word=>directory.mirror?.(processId, word));
+    host.queue.whenStirred?.(userWords.stirred);
+    host.onThreadEnd?.(userWords.threadEnded);
 
     /**
      * Resolves the argument every API takes where a class name is declared. It
@@ -3557,7 +3568,7 @@ export function createWindowFunctions(host){
         host.queue.killTimersFor?.(record.hwnd);
         host.queue.unregisterHotKeysFor?.(record.hwnd);
         record.destroyed = true;
-        layoutRevision++;
+        layoutMoved();
         // A dialog's font is the dialog manager's, made from its template,
         // and goes with the dialog.
         if (record.dialogFont)
@@ -4866,6 +4877,8 @@ export function createWindowFunctions(host){
     let paintingSince = null;
     const painted = ()=>{
         presentPending = true;
+        // Shown by the next look that finds nothing to paint.
+        host.queue.stir?.(null);
     };
 
     /**
@@ -5183,7 +5196,7 @@ export function createWindowFunctions(host){
                     if (changed !== value)
                     {
                         value = changed;
-                        layoutRevision++;
+                        layoutMoved();
                         if (unsaid.size === 0)
                         {
                             queueMicrotask(()=>{
@@ -8482,6 +8495,14 @@ export function createWindowFunctions(host){
      */
     const peekQueued = (out, filter, thread, unicode)=>{
         const entry = filter.remove ? takeThrough(filter, thread) : lookThrough(filter, thread);
+        const whole = filter.hwnd === ANY_WINDOW && filter.first === 0 && filter.last === 0;
+        const restful = host.queue.restful?.() === true;
+        if (entry === null && whole && restful)
+        {
+            userWords.queueEmpty(thread);
+        }
+        host.queue.looked?.(entry !== null ? 'found' : !whole ? 'filtered'
+            : restful ? 'emptied' : 'timed');
         return promised(entry) ? answerLater(entry, out, filter, thread, unicode)
             : answerPeek(out, entry, filter.remove, thread, unicode);
     };
@@ -8610,7 +8631,7 @@ export function createWindowFunctions(host){
         // carries them.
         ...createSystemFunctions({
             host: Object.assign(Object.create(host), {
-                focus: focusWindow, setFocus, active: activeWindow, activate,
+                words: userWords, focus: focusWindow, setFocus, active: activeWindow, activate,
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
                 heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads,
@@ -10052,19 +10073,19 @@ export function createWindowFunctions(host){
             },
         },
 
-        PeekMessageA: {
+        PeekMessageA: userWords.inGuest('PeekMessageA', {
             sig: 'BOOL PeekMessageA(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax, '
                 + 'UINT wRemoveMsg)',
             /** @param {number[]} args */
             handler: args=>peekMessage(args, false),
-        },
+        }, 'PeekMessage'),
 
-        PeekMessageW: {
+        PeekMessageW: userWords.inGuest('PeekMessageW', {
             sig: 'BOOL PeekMessageW(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax, '
                 + 'UINT wRemoveMsg)',
             /** @param {number[]} args */
             handler: args=>peekMessage(args, true),
-        },
+        }, 'PeekMessage'),
 
         /**
          * One window's hover or leaving, or both, reported by message:

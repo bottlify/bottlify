@@ -1183,7 +1183,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     let clip = null;
     /** The words this library's guest code reads, ShowCursor's display count among them. */
-    const userWords = createUserWords(host);
+    const userWords = host.words ?? createUserWords(host);
     /** Whether SetCursor named the null cursor, which hides it whatever the count says. */
     let cursorIsNull = false;
     /** The last picture handed up, so only a change is ever reported. */
@@ -6793,13 +6793,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /** The run's: another program's window when another program has it. */
-        GetForegroundWindow: {
+        GetForegroundWindow: userWords.inGuest('GetForegroundWindow', {
             sig: 'HWND GetForegroundWindow(void)',
             handler: ()=>{
                 const run = host.runForeground?.() ?? 0;
                 return run !== 0 ? run : programs(host.active?.() ?? 0);
             },
-        },
+        }),
 
         /**
          * The window the keyboard goes to, which is a control more often

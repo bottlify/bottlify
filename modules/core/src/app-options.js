@@ -238,7 +238,7 @@
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
  *     of their gates. `userWords: false` does the same for the words user32's
- *     GetCursorPos and ShowCursor answer from.
+ *     GetCursorPos, ShowCursor, GetForegroundWindow and PeekMessage answer from.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's

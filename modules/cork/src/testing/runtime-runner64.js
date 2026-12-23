@@ -35,15 +35,15 @@ import { features as probeFeatures } from '../wasm/features.js';
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     low?: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     config?: Record<string, unknown>, defaultNaNNegative?: boolean,
- *     features?: Record<string, boolean>, rdtsc?: () => number,
+ *     features?: Record<string, boolean>,
  *     tier?: import('../../../core/src/layers/cpu/engine.js').WasmInterpreter | null }} settings
  *     `defaultNaNNegative`: the float code as for that host (false: an arm64 one), the
  *     host's own unless given; `low`: the layout of the block below 4 GiB, its tables apart
  *     (`spaceLayout`); `features`: the engine's as the runtime is told them, over its own
- *     probe's; `rdtsc`: what the time-stamp counter reads, 0 unless given
+ *     probe's
  */
 export function createRuntimeRunner64({ memory, layout, low = undefined, config = {},
-    defaultNaNNegative = undefined, features = undefined, tier = null, rdtsc = ()=>0 })
+    defaultNaNNegative = undefined, features = undefined, tier = null })
 {
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
@@ -79,7 +79,7 @@ export function createRuntimeRunner64({ memory, layout, low = undefined, config 
                 current.trapped.push(value >>> 0);
                 return 0;
             },
-            rdtsc,
+            rdtsc: ()=>0,
         },
     });
     const runtime = runtimeOf(layout);

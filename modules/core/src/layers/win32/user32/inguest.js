@@ -11,7 +11,7 @@
  * written.
  */
 
-/** @typedef {import('../msvcrt/guest-code.js').GuestMemory} Guest */
+/** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
 /** @typedef {import('../msvcrt/guest-code.js').u32} u32 */
 /** @typedef {import('../msvcrt/guest-code.js').i32} i32 */
 /** @typedef {import('../msvcrt/guest-code.js').ptr} ptr */
@@ -19,6 +19,7 @@
 /** Where each word lies in the block (`user-words.js`'s USER_WORD). */
 const CURSOR = 0;
 const SHOW_COUNT = 4;
+const FOREGROUND = 8;
 /** The cursor's word where it does not say the position (`CURSOR_UNKNOWN`). */
 const UNKNOWN = 0x80008000;
 
@@ -26,19 +27,19 @@ const UNKNOWN = 0x80008000;
 export const USER_WORDS = new Uint32Array(1);
 
 /**
- * BOOL GetCursorPos(LPPOINT lpPoint)
+ * BOOL GetCursorPos(LPPOINT lpPoint): into a POINT on the calling thread's own stack, all of
+ * it committed, so the write cannot fault. Any other pointer, a bad one among them, is the host's.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} point
  * @returns {i32}
  */
-export function GetCursorPos({ u32, setU32, host }, point){
-    if (point === 0)
-    {
-        return 0;
-    }
+export function GetCursorPos({ u32, setU32, ptr, teb, host, pointerBytes }, point){
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
     const at = u32(USER_WORDS[0] + CURSOR);
-    if (at === UNKNOWN)
+    if (point < limit || point >= top || point + 7 >= top || at === UNKNOWN)
     {
         return host();
     }
@@ -66,4 +67,41 @@ export function ShowCursor({ i32, compareExchange, host }, show){
         return host();
     }
     return next;
+}
+
+/**
+ * HWND GetForegroundWindow(void): the run's, or at none the host's to say, which
+ * looks for a window of the program's own.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest
+ * @returns {u32}
+ */
+export function GetForegroundWindow({ u32, host }){
+    const hwnd = u32(USER_WORDS[0] + FOREGROUND);
+    if (hwnd === 0)
+    {
+        return host();
+    }
+    return hwnd;
+}
+
+/**
+ * BOOL PeekMessage(LPMSG, HWND, UINT, UINT, UINT), in either encoding: FALSE while the
+ * calling thread's word says its queue is empty. A look that filters is the host's.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} message @param {ptr} window @param {u32} first
+ * @param {u32} last @param {u32} remove
+ * @returns {i32}
+ */
+export function PeekMessage({ u32, teb, host, pointerBytes }, message, window, first, last,
+    remove) // eslint-disable-line no-unused-vars
+{
+    if (window !== 0 || first !== 0 || last !== 0
+        || u32(teb() + (pointerBytes === 8 ? 0x800 : 0x6cc)) === 0)
+    {
+        return host();
+    }
+    return 0;
 }

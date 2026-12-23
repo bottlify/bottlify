@@ -666,6 +666,8 @@ export function processesBeside(deps){
                 // the first process standing never meets a worker going down.
                 ()=>standingAcross.delete(held.asked),
                 ()=>built.settle(),
+                // No word of its memory is written from here on: its frames go with it.
+                ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
                 // A root may still have the last batch of its process in use.
                 ()=>held.client?.forget(),
                 // Ended and said gone in the run's memory, its link closed, where it was

@@ -6,18 +6,22 @@
 
 import { placeCompiled } from '../../../system/guest-code.js';
 import { struct } from '../../../system/layout.js';
+import { TEB, TEB64 } from '../kernel32/teb.js';
 import { COMPILED } from './inguest.calls.js';
+import { threadIdOf } from './messages.js';
 
 /**
  * What user32 keeps in the program's memory for its own guest code to read
- * (`inguest.js`): the cursor's position and ShowCursor's count. Each is one
- * dword, so a thread on another executor never reads half of a change. The
- * position is the host's to write, as the input layer moves the cursor; the
- * count is changed by both sides with one exchange.
+ * (`inguest.js`), a dword each, so that no thread reads half of a change: the
+ * cursor's position, the input layer's to write; ShowCursor's count, changed by
+ * both sides with one exchange; the run's foreground window, written by the
+ * run's thread (`manager.js`'s `mirror`). And one a thread, in its block's
+ * Win32ClientInfo, where Windows' user32 keeps its own: its queue is empty.
  */
 
 /** The block: the same at either width, no word of it being a pointer. */
-export const USER_WORD = struct([['CURSOR', 'u32'], ['SHOW_COUNT', 'i32']]).at(4);
+export const USER_WORD = struct([['CURSOR', 'u32'], ['SHOW_COUNT', 'i32'],
+    ['FOREGROUND', 'u32']]).at(4);
 
 /** The cursor's word where it does not say the position: the host is asked. */
 export const CURSOR_UNKNOWN = 0x80008000;
@@ -28,23 +32,36 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
         ? (x & 0xffff | y << 16) >>> 0 : CURSOR_UNKNOWN);
 
 /**
- * `userWords: false` keeps no words, every call the host's. `whenCursorMoves` tells its
- * listener where the cursor is, now and at every move; without it the host answers that.
+ * `userWords: false`: no words. `whenCursorMoves` tells its listener where the cursor is, now
+ * and at every move. `wordsOver`: a word the run's thread can write, or null.
  *
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
- *     userWords?: boolean, allocate?: (bytes: number) => number,
- *     allocateCode?: (bytes: number) => number,
+ *     userWords?: boolean, allocate?: Bytes, allocateCode?: Bytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
- *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void }} UserWordsHost
+ *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void,
+ *     wordsOver?: (address: number, bytes: number) => Int32Array | null }} UserWordsHost
  */
+/** @typedef {(bytes: number) => number} Bytes  An address, 0 where there is no room. */
 
-/** @param {UserWordsHost} host */
-export function createUserWords(host){
+/**
+ * @param {UserWordsHost} host
+ * @param {(word: Int32Array) => void} [mirrorForeground]  has the run keep its foreground
+ *     window in the word
+ */
+export function createUserWords(host, mirrorForeground){
     const { guest, allocate, allocateCode, compareExchangeU32 } = host;
     const usable = host.userWords !== false && allocate !== undefined
         && allocateCode !== undefined && compareExchangeU32 !== undefined;
     /** The block's address: 0 before the first bind, and where memory has no room. */
     let block = 0;
+    const clientInfo = (host.pointerSize === 8 ? TEB64 : TEB).WIN32_CLIENT_INFO;
+    /** The blocks of the threads whose word says their queue is empty, by id. @type {Map<number, number>} */
+    const resting = new Map();
+    /** @param {number} thread @param {number} teb */
+    const wake = (thread, teb)=>{
+        guest.set32(teb + clientInfo, 0);
+        resting.delete(thread);
+    };
     /** ShowCursor's count while there is no block. */
     let showCount = 0;
 
@@ -58,8 +75,14 @@ export function createUserWords(host){
         {
             guest.set32(block + USER_WORD.CURSOR, CURSOR_UNKNOWN);
             guest.set32(block + USER_WORD.SHOW_COUNT, showCount);
+            guest.set32(block + USER_WORD.FOREGROUND, 0);
             host.whenCursorMoves?.((x, y)=>
                 guest.set32(block + USER_WORD.CURSOR, cursorWord(x, y)));
+            const word = host.wordsOver?.(block + USER_WORD.FOREGROUND, 4) ?? null;
+            if (word !== null)
+            {
+                mirrorForeground?.(word);
+            }
         }
     };
 
@@ -86,22 +109,58 @@ export function createUserWords(host){
         },
 
         /**
+         * A look at everything in a thread's queue found nothing, and only
+         * `stirred` will change that. @param {any} thread
+         */
+        queueEmpty(thread){
+            const id = threadIdOf(thread);
+            const teb = thread?.tebAddress ?? 0;
+            if (usable && id !== null && teb !== 0 && !resting.has(id))
+            {
+                guest.set32(teb + clientInfo, 1);
+                resting.set(id, teb);
+            }
+        },
+
+        /** The thread's queue, or every one for null, may have something. @param {number | null} thread */
+        stirred: thread=>{
+            if (resting.size === 0)
+            {
+                return;
+            }
+            if (thread === null)
+            {
+                resting.forEach((teb, id)=>wake(id, teb));
+                return;
+            }
+            const teb = resting.get(thread);
+            if (teb !== undefined)
+            {
+                wake(thread, teb);
+            }
+        },
+
+        /** Its block is given back: written no more. @param {any} thread */
+        threadEnded: thread=>void resting.delete(threadIdOf(thread) ?? thread),
+
+        /**
          * An export with its guest code, `entry` answering what the words do not say.
          *
          * @template T
-         * @param {keyof typeof COMPILED} name @param {T} entry
+         * @param {string} name @param {T} entry
+         * @param {keyof typeof COMPILED} [routine]  the export's own name unless given
          * @returns {T}
          */
-        inGuest: (name, entry)=>(!usable ? entry : {
+        inGuest: (name, entry, routine = /** @type {keyof typeof COMPILED} */ (name))=>(!usable ? entry : {
             ...entry,
             guestLong: true,
             /** @param {{ register: (name: string, entry: any) => number }} builder */
             guest: builder=>{
                 const trap = builder.register(`USER32.dll!${name}`, entry);
                 place();
-                return block === 0 ? trap
-                    : placeCompiled(COMPILED[name].at(host.pointerSize === 8 ? 64 : 32), trap,
-                        { allocateCode, guest }, { USER_WORDS: block });
+                const compiled = COMPILED[routine].at(host.pointerSize === 8 ? 64 : 32);
+                return block === 0 ? trap : placeCompiled(compiled, trap, { allocateCode, guest },
+                    compiled?.tables ? { USER_WORDS: block } : {});
             },
         }),
     };

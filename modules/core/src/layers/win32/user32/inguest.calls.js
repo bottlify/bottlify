@@ -15,7 +15,7 @@ const FUNCTIONS = /** @type {const} */ ({
         convention: 'stdcall',
         params: ['ptr'],
         returns: 'i32',
-        uses: ['u32', 'setU32', 'host'],
+        uses: ['u32', 'setU32', 'ptr', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     ShowCursor: {
@@ -23,6 +23,20 @@ const FUNCTIONS = /** @type {const} */ ({
         params: ['u32'],
         returns: 'i32',
         uses: ['i32', 'compareExchange', 'host'],
+        wide: true,
+    },
+    GetForegroundWindow: {
+        convention: 'stdcall',
+        params: [],
+        returns: 'u32',
+        uses: ['u32', 'host'],
+        wide: true,
+    },
+    PeekMessage: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'u32', 'u32', 'u32'],
+        returns: 'i32',
+        uses: ['u32', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
 });

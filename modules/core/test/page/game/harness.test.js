@@ -23,6 +23,8 @@ import {
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
+import { createApp } from '../../../src/app.js';
+import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
 
 /** An `app` that only remembers what was sent and what it was asked to do. */
 function fakeApp(){
@@ -454,3 +456,20 @@ test('the final report waits for an executor that has not answered yet, and no l
         assert.ok(performance.now() - from >= 40);
         assert.equal(await executorsAnswered(async()=>[], { forMs: 5000, everyMs: 1 }), 0);
     });
+
+test('a report keeps what the engine says of the calls guest code hands to the host', async()=>{
+    const app = await createApp({ executable: buildExe({ imports: { 'USER32.dll':
+        ['GetForegroundWindow'], 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0xf4] }) });
+    try
+    {
+        const of = (/** @type {string} */ name)=>scalars(app.diagnostics())
+            .find(layer=>layer.name === name)?.metrics ?? {};
+        assert.deepEqual(Object.keys(of('win32').looks ?? {}),
+            ['found', 'filtered', 'timed', 'emptied']);
+        assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});
