@@ -792,6 +792,13 @@ export async function openRunCache(opened = {}){
 
 /** @typedef {Awaited<ReturnType<typeof openRunCache>>} RunCache */
 
+/**
+ * Requests this close together are a burst, as a level loads: looked for one after another. A
+ * worker's in play come alone, 243 a second of Doom 3's, and a look after each, asleep for some
+ * of it, held the program 4 ms a second and 5.6 at once.
+ */
+const BURST_MS = 2;
+
 /** What a worker asks the keeper, by the first word of its request (Cellar's `remote.js`). */
 const ASKS = ['', 'reserve', 'raise', 'drop', 'own', 'release', 'room', 'evict', 'restore', 'cool',
     'dropUnder', 'claim'];
@@ -857,34 +864,47 @@ function serveChannel(server, answer, asked){
             }
         }
         const since = performance.now();
+        burst = since - answeredAt < BURST_MS;
+        answeredAt = since;
         const kind = ASKS[lying[0]] ?? 'unknown';
         const length = /** @type {number} */ (words(lying, out, request.byteLength));
         took(asked.byKind[kind] ??= timed(), since);
         return answers[length] ??= new Uint8Array(out.buffer, 0, length);
+    };
+    /** When the last request came, and whether it came within `BURST_MS` of the one before. */
+    let answeredAt = -Infinity;
+    let burst = false;
+    /** Whether a next request of a burst came within `SPIN_MS`: looked for, never slept for. */
+    const nextAsked = ()=>{
+        if (!canBlock || !burst)
+        {
+            return false;
+        }
+        const since = performance.now();
+        for (let looks = 1; server.waiting() === 0; looks++)
+        {
+            // The clock seldom: each reading of it is a number made.
+            if (looks % 256 === 0 && (performance.now() - since >= SPIN_MS || server.closed()))
+            {
+                took(asked.lingered, since);
+                return false;
+            }
+        }
+        asked.lingered.paid++;
+        return true;
     };
     const ended = (async()=>{
         while (!server.closed())
         {
             try
             {
-                // A reader that asked one thing asks the next straight after:
-                // looked for briefly where this thread may block, then waited
-                // for on the event loop.
-                if (await server.serveAsync(handle) > 0 && canBlock)
+                await server.serveAsync(handle);
+                // One that asks again and again, as a level loads, is looked for: a turn of
+                // this thread's for each of them is a hundred times the look. Not after one
+                // that came alone: this is the program's thread, and it never sleeps here.
+                while (nextAsked())
                 {
-                    for (let more = 1; more > 0;)
-                    {
-                        const since = performance.now();
-                        more = server.serve(handle, { timeoutMs: SPIN_MS });
-                        if (more > 0)
-                        {
-                            asked.lingered.paid++;
-                        }
-                        else
-                        {
-                            took(asked.lingered, since);
-                        }
-                    }
+                    server.serve(handle);
                 }
             }
             catch (e){

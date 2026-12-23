@@ -423,6 +423,36 @@ test('memory an owner on the keeper\'s own thread holds goes through its reader,
     }
 });
 
+test('a request that comes alone is answered and no next one looked for on the keeper\'s'
+    + ' thread; one after another, as a level loads, they are', { timeout: 60_000 }, async()=>{
+    const { run, memories, joined } = await servedKeeper(2);
+    try
+    {
+        const asked = ()=>run.figures().asked;
+        const holds = (/** @type {number} */ count, /** @type {number} */ gapMs)=>inWorker(`
+            const { space } = channelSpace(joined, channels[0]);
+            const got = [];
+            for (let n = 0; n < ${count}; n++)
+            {
+                const held = space.hold('one', 5000 + n);
+                got.push(held.bytes.length);
+                held.release();
+                ${gapMs > 0 ? `await new Promise(done=>setTimeout(done, ${gapMs}));` : ''}
+            }
+            post(got);`, { joined, channels: [memories.pop()] });
+        assert.equal((await holds(8, 20)).length, 8);
+        const alone = asked();
+        assert.ok(alone.byKind.reserve.count >= 8);
+        assert.deepEqual([alone.lingered.count, alone.lingered.paid], [0, 0]);
+        assert.equal((await holds(500, 0)).length, 500);
+        assert.ok(asked().lingered.paid > 100, `${asked().lingered.paid} of 500 found by a look`);
+    }
+    finally
+    {
+        await run.close();
+    }
+});
+
 test('a worker owner\'s scratches and holds are held under its names, one past a segment too, '
     + 'and nothing is left when it goes', { timeout: 60_000 }, async()=>{
     /** @type {import('./module.js').OwnerTail[]} */
