@@ -1176,6 +1176,7 @@ export function createCpuModule(){
                         // A space's cold frames go to the run's cache (`pageFile`), and
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
+                        onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody });
                     for (const listener of growListeners)
@@ -1561,9 +1562,11 @@ export function createCpuModule(){
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
                 frameCount: ()=>started().frameCount?.() ?? 0,
+                /** How far past where the frame table counts from the RAM's view begins. */
+                ramStart: ()=>started().ramStart?.() ?? 0,
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>
-                    state.host?.frames?.()?.share(at, length, other) ?? null,
+                    state.host?.shareFrames?.(at, length, other) ?? null,
                 /**
                  * `work` with this thread outside its section of the space, so what it
                  * puts out is free at once: no guest memory may be borrowed meanwhile.
@@ -1625,8 +1628,10 @@ export function createCpuModule(){
                  *
                  * @param {number} from @param {number} to
                  * @param {import('./internal/cork-host.js').MappedFile} image
+                 * @param {boolean} [whole]  an image the program runs
                  */
-                mapFile: (from, to, image)=>state.host?.mapFile?.(from, to, image) === true,
+                mapFile: (from, to, image, whole)=>
+                    state.host?.mapFile?.(from, to, image, whole) === true,
                 /**
                  * A source's frames touching [from, to) made the program's own
                  * (`CorkHost.own`): false where there is no commit for them.
@@ -2327,6 +2332,13 @@ export function createCpuModule(){
                  */
                 pageAccess: (address, length, open)=>
                     state.host?.pageAccess?.(address, length, open) ?? false,
+                /**
+                 * The program closed pages of its own to a read, meaning to be told of one:
+                 * where translated reads test no page (`flatSpace`), they do from now on.
+                 */
+                readsDenied: ()=>{
+                    state.host?.readsDenied?.();
+                },
                 /**
                  * Holds whole pages from the program's accesses while another
                  * thread reads them where they lie, or lets them go (the host's

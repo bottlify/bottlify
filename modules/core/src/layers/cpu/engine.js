@@ -131,6 +131,11 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [placed]  Cork's own: a layout translations are made for whose process's
  *     range lies at `place` from where it really is (`placedLayout`): its addresses are moved
  *     there as a translation is loaded.
+ * @property {number} [runBase]  Cork's own: how far past its address each frame of a 32-bit
+ *     space's one run lies (`inRun`), for code that reads no frame table.
+ * @property {number} [runSize]  Cork's own: the guest's bytes that run holds, from address 0.
+ * @property {number} [runTop]  Cork's own: where an executor's word lies that says how far of
+ *     them the memory reaches now (`runReach`).
  * @property {string} id           A hash of every field above.
  */
 
@@ -144,6 +149,8 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
+ * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
+ *     from then on, whichever executor of the process found that it has to.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -201,6 +208,9 @@ export function engineContractProblem(engineModule, url){
  *     instruction leaves undefined left as the instruction model leaves them rather than as the
  *     cheapest code does. Default false, as games run; the
  *     corpora run with it.
+ * @property {boolean} [flatSpace]  A 32-bit process's memory asked for as one run of the run's
+ *     memory (Cellar's `Frames.window`), which translated code addresses with no table read.
+ *     Default false: every access goes through the frame table.
  * @property {boolean} [checkReads]      An instruction that only reads tests its pages as a store
  *     does, so a page the program cannot reach -- a reservation's page not committed, one
  *     protected PAGE_NOACCESS -- faults with its address, as on Windows, and those pages are
@@ -215,6 +225,10 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [blockProfile]    A diagnostic: every block counts its executions.
  * @property {number} [blockProfileFrom]  With `blockProfile`: seconds after start at which the
  *           counts start over.
+ * @property {boolean} [copyCauses]  A diagnostic: the guest code held more than once, by what
+ *     brought each copy (`copies` in the figures).
+ * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
+ *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
  *     phases and the host's slices, for the milliseconds of `EngineDiagnostics` and the record of
  *     long holds. Default false -- a shipped build reads no clock for its own account, and those
@@ -846,6 +860,14 @@ export function engineContractProblem(engineModule, url){
  *     sampler, with the x87 top a region there is compiled for.
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
+ * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
+ *     keeps it: translated reads test no page until `readsFaulted`.
+ * @property {() => void} [runHoled]  A page of the space's run may be away: its reads test their
+ *     pages until `runWhole` is told again.
+ * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:
+ *     a read past them leaves for the interpreter, and nothing is translated again.
+ * @property {() => void} [runLeft]  The space's frames lie in one run no more (`inRun`): translated
+ *     code reads the frame table from now on.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.

@@ -66,10 +66,11 @@ import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from '
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
     offsetPast, helperMemory, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
-import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
+import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, flatLayout, hashSlotsOf,
+    mechanismAt,
+    ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
-import { PageFlag } from '../runtime/pages.js';
+import { shutTo } from '../runtime/pages.js';
 import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
     optionalTables, u8Table, u16Table, workspaceBound } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
@@ -323,7 +324,7 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30 };
+    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -532,6 +533,7 @@ const NO_BLOCKS = [];
  * @property {boolean} [atomic]  locked instructions as wasm atomics (`locked.js`)
  * @property {boolean} [watchWrites]  Test each store at its own EIP.
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
+ * @property {number} shut  the page flags that close a page to this code (`shutTo`)
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
@@ -633,7 +635,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  * helper, the region function type.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the process's
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
  * @param {{ shared?: boolean, maxPages?: number }} [memory]
@@ -669,7 +671,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  *     module (all of them where it is not placed) leaving for the host's loop
  * @returns {ModuleContext}
  */
-export function prepareModule(m, layout, features, memory = {},
+export function prepareModule(m, given, features, memory = {},
     { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
         wide = false, narrow = false, blockProfile = false, precise = false,
         place = 0, profileCalls = false, resume = false, callReturn = false,
@@ -677,6 +679,7 @@ export function prepareModule(m, layout, features, memory = {},
         checkReads = false, watchWrites = false, flat = false, expansion = null,
         markBlocks = false, crossTailCalls = true, checkTransfers = false } = {})
 {
+    const layout = flat ? flatLayout(given) : given;
     const width = widthOf(layout, features);
     // A region keeps the record between regions and takes the registers a
     // transfer carries as parameters: a layout with no place for the record
@@ -730,6 +733,7 @@ export function prepareModule(m, layout, features, memory = {},
     m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
+        shut: shutTo(layout, flat),
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
         leaveOut, ...bases, ...helpers,
     };
@@ -1153,7 +1157,7 @@ function emptyReturn(context, b, slotAt, code){
     b.i32const(12).op(I32.shrU).loadAt('i32_8u', flags);
     b.localGet(esp).i32const(3).op(I32.add).i32const(12).op(I32.shrU)
         .loadAt('i32_8u', flags);
-    b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.eqz);
+    b.op(I32.or).i32const(context.shut).op(I32.and).op(I32.eqz);
     // A return address spanning two frames needs the ordinary return path.
     b.localGet(esp).i32const(0xffff).op(I32.and).i32const(0xfffc).op(I32.leU)
         .op(I32.and);
@@ -1161,7 +1165,11 @@ function emptyReturn(context, b, slotAt, code){
     b.localGet(depth).i32const(2).op(I32.shl);
     intoState(context, b).loadAt('i32', layout.regs + CallStack.STACK - 4);
     // Both pages were checked above, including the readable page of a mixed frame.
-    if (layout.entryBytes === 8)
+    if (context.flat === true)
+    {
+        b.localGet(esp).loadAt('i32', layout.ramBase);
+    }
+    else if (layout.entryBytes === 8)
     {
         // A memory64's place: esp widened, its frame's 8-byte delta added.
         b.localGet(esp).op(I64_EXTEND_U).localGet(esp).i32const(16).op(I32.shrU).i32const(3)
@@ -1880,7 +1888,7 @@ export class RegionEmitter {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.stackRoom + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.runTop + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -2751,12 +2759,15 @@ export class RegionEmitter {
 
     prologue(){
         // The region entered: the store keeps only the regions a run entered
-        // (`Tables.USED`). Read first, so a hot entry writes nothing.
+        // (`Tables.USED`), and lets go what none enters (`entered.js`). Read first, so a hot
+        // entry writes once a window.
         const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
         const { b } = this;
-        b.loadAt('i32_8u', baseOf(b, used)).op(0x45 /* i32.eqz */).if(EMPTY);
+        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x71 /* i32.and */)
+            .op(0x45 /* i32.eqz */).if(EMPTY);
         const at = baseOf(b, used);
-        b.i32const(1).storeAt('i32_8', at).end();
+        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x72 /* i32.or */)
+            .storeAt('i32_8', at).end();
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
@@ -3380,6 +3391,12 @@ export class RegionEmitter {
                     this.fillStackDelta();
                     break;
                 case FIX_OPEN:
+                    if (this.lazyLocals[LOCAL_USES.runTop] >= 0)
+                    {
+                        atState(this.context, b).loadAt('i32',
+                            /** @type {number} */ (this.layout.runTop));
+                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                    }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
                     // after its block's end, then on to the tail (`fillKinds`).

@@ -323,8 +323,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A batch replacing running regions goes alone so a competing publication
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
- *     at: number, alone: boolean, covers?: number[], heard?: number, doing?: number,
- *     room?: Uint8Array[] | null }} Pending
+ *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
+ *     doing?: number, room?: Uint8Array[] | null }} Pending
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
 
@@ -334,6 +334,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * (`leaving`) takes no batch and goes when its last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
+ *     asked: Map<number, (answer: any) => void>, stored?: object,
  *     pending: Pending | null, leaving: boolean }} Translator
  */
 
@@ -341,7 +342,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A store hit's module to compile off the runtime's thread, read where the store keeps
  * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
  * where the engine refuses it or the store let it go meanwhile.
- * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
+ * `ahead`: its functions are compiled too, by the translator that made it; `length` is known
+ * once it is.
+ * @typedef {{ length: number, ahead?: boolean, start: () => Promise<WebAssembly.Module> }}
+ *     Compiling
  */
 /**
  * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of
@@ -370,7 +374,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling, ahead: string[] }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
@@ -420,6 +424,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./regions.js').createRegions>
  *     & ReturnType<typeof import('./code-writes.js').createCodeWrites>
  *     & ReturnType<typeof import('./modules.js').createModules>
+ *     & { entered: ReturnType<typeof import('./entered.js').createEntered> }
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>

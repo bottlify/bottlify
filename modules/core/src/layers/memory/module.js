@@ -342,11 +342,15 @@ export function createMemoryModule(){
                     }
                 }
             };
-            // A memory that grows as the guest is given more: these views end where
-            // it ended, and are taken again.
+            // A memory that grows as the guest is given more, or is seen from elsewhere:
+            // these views are over it as it was, and are taken again.
             /** @type {any} */ (cpu).onGrow(()=>{
                 ramWords = undefined;
                 ramQuads = undefined;
+                if (state.reader !== null)
+                {
+                    state.reader.data = null;
+                }
             });
 
             current = state;
@@ -397,7 +401,8 @@ export function createMemoryModule(){
                     const sourced = framed && region.image !== undefined
                         && region.base % FRAME === 0
                         && !state.regions.occupied(end, Math.ceil(end / FRAME) * FRAME - end)
-                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image) === true;
+                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image,
+                            true) === true;
                     if (framed && !sourced
                         && /** @type {any} */ (cpu).back(region.base, end, region.kind) === false)
                     {
@@ -468,6 +473,13 @@ export function createMemoryModule(){
                     }
                     holds.finishWrite();
                     return machine.pageAccess(address, length, open) === true;
+                },
+                /** The program closed pages of its own to a read (the cpu layer's). */
+                readsDenied: ()=>{
+                    if (live())
+                    {
+                        machine.readsDenied();
+                    }
                 },
                 /**
                  * Holds whole pages from the program's writes, its stores on any
@@ -865,6 +877,8 @@ export function createMemoryModule(){
                 framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
                 /** How many frames that table has. */
                 frameCount: ()=>/** @type {any} */ (cpu).frameCount(),
+                /** How far past where the table counts from the shared RAM begins. */
+                ramStart: ()=>/** @type {any} */ (cpu).ramStart(),
                 /**
                  * Whether the RAM lies in the run's memory, as a process in a space has
                  * it, rather than in a memory of the process's own.

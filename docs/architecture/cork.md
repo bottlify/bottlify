@@ -113,7 +113,15 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading.
+  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
+  the functions a program entered lately before it hands such a module over
+  ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
+  compile each at its first call, between two frames of a program already running the code.
+  The others stay so: half of what a game holds is not entered again. A stored
+  batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
+  (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
+  Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
+  `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
   They count over the last completed sweep interval and the current one. With sweeps off
   (`coldMs = 0`), they accumulate until relink.
@@ -250,11 +258,26 @@ for the access keeps testing one window for several (`closedReached`).
   read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
   at the first entry flat addressing does not reproduce, the flat regions go as code written
   over does, every executor follows at its next slice, and regions read the table from then on,
-  the addressing a part of each translation's store key. Outside
+  the addressing a part of each translation's store key. A 32-bit process may ask for its memory
+  as one run of the run's memory (`flatSpace`, off by default): each frame then lies as far past
+  its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
+  frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
+  closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
+  own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
+  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
+  has its page there, a read is one compare with how far the run's memory reaches, a word each
+  executor's state page holds (`runTop`), and tests no page. It tests them once one may
+  be away: the program mapped one page at two addresses, mapped a file longer than 16 MiB (a
+  shorter one is read as it is mapped), or the RAM ran short - until every page is back, a few times
+  a run; for good once the program closed memory it had committed. An access to a page that lies
+  elsewhere for good is the interpreter's; a program that leaves it two million instructions so
+  within a second has its code read the frame table from then on, and the journal says so. The host
+  sees the RAM from the run on, a place in it the guest's own address. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
-  code lies on a thread's stack (`looseStacks`); once code is translated there, every region checks
+  code lies on a thread's stack (`looseStacks`), and in one run while no frame may lie elsewhere,
+  since a program's stack may lie in any memory of its own; once code is translated there, every region checks
   those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
   code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
   hold would not stop such a store. In long mode such an access through rsp takes rsp's low half, without the test of

@@ -40,13 +40,16 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
+/** The pages of the low 4 GiB, all a stack lies on. */
+const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
+ * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every executor
  */
-export function createVariants(state, onStackChecks){
+export function createVariants(state, onStackChecks, onFramesMapped){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -176,7 +179,7 @@ export function createVariants(state, onStackChecks){
      * loose execution before the next stack access (`stackFar`).
      * @param {number} page  absolute guest page
      */
-    const watchable = page=>!loose || page >= 2 ** 32 / GUEST_PAGE
+    const watchable = page=>!loose || page >= LOW_PAGES
         || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
     /**
      * Whether code run at `entry` may bring in code at `address`: code on a stack only where
@@ -240,8 +243,10 @@ export function createVariants(state, onStackChecks){
         dropWrapped();
     };
     /** The regions that wrapped their reads into RAM go. */
-    const dropWrapped = ()=>{
-        const on = new Set([...regions].filter(record=>record.wrapped)
+    const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
+    /** @param {(record: import('./state.js').RegionRecord) => boolean} which */
+    const dropWhere = which=>{
+        const on = new Set([...regions].filter(which)
             .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
@@ -257,6 +262,12 @@ export function createVariants(state, onStackChecks){
     let mapped = false;
     /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
     let closedUnderFlat = false;
+    /**
+     * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
+     * its reads until the host says none has (`runWhole`), then compares with the run's ends.
+     * Its stores through esp too: a stack may lie in any memory of the program's.
+     */
+    let holed = layout.runBase !== undefined;
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -292,6 +303,32 @@ export function createVariants(state, onStackChecks){
             flatPageClosed();
         }
     };
+    /** Everything mapped in the run has its memory, and will: the regions that test their
+     * reads or the stack for it go. */
+    const runWhole = ()=>{
+        if (!holed)
+        {
+            return;
+        }
+        holed = false;
+        if (!mapped)
+        {
+            dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
+        }
+    };
+    /** One may be from now on, until the host says none is again. */
+    const runHoled = ()=>{
+        if (holed)
+        {
+            return;
+        }
+        holed = true;
+        if (!mapped)
+        {
+            counts.readSwitches++;
+            dropWhere(record=>record.wrapped === true || record.loose === true);
+        }
+    };
     /** Where and when flat addressing ended, for the report.
      * @type {{ frame: number | undefined, retired: number } | null} */
     let mappedAt = null;
@@ -311,6 +348,7 @@ export function createVariants(state, onStackChecks){
         {
             rt.invalidatePage(page);
         }
+        onFramesMapped?.();
     };
     // What a host wrote before this runtime was made, the runtime's own frames past the RAM
     // among it (`closeFramesPastRam`).
@@ -537,14 +575,17 @@ export function createVariants(state, onStackChecks){
         precisionFlags,
         precisionJob,
         get readsChecked(){
-            return readsChecked || closedUnderFlat && !mapped && settings.checkReads !== false;
+            return readsChecked
+                || (closedUnderFlat || holed) && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
         get mappedAt(){ return mappedAt; },
         framesWritten,
         framesMapped,
         flatPageClosed,
-        get loose(){ return loose; },
+        runWhole,
+        runHoled,
+        get loose(){ return loose && (mapped || !holed); },
         stackPages,
         watchable,
         bringsIn,

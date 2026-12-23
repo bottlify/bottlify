@@ -468,6 +468,9 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @property {(address: number, length: number) => number} placed  where a span of guest
  *     memory lies whole in the lending's memory, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
+ * @property {number} from  where the program's memory begins in the lending's
+ * @property {() => Uint8Array} past  the lending's memory from there on: a place less `from`
+ *     is small where a space lies in one run past the RAM, and nothing is made to keep it
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
  */
@@ -486,16 +489,22 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @param {Borrower['placed']} placed  as the lender found it (`placeOf`): the frame table
  *     holds while a range is lent
  * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
- * @param {Borrower['lost']} [lost]
+ * @param {Borrower['lost']} [lost] @param {number} [from]  `Borrower.from`
  * @returns {Borrower}
  */
-export function createBorrower(lending, placed, run, lost = ()=>{}){
+export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     /** @type {Uint8Array} */
     let whole = new Uint8Array(0);
+    let past = whole;
     return {
         lends,
+        from,
+        past(){
+            const { buffer } = this.memory();
+            return past.buffer === buffer ? past : (past = new Uint8Array(buffer, from));
+        },
         lost,
         stamps,
         placed,

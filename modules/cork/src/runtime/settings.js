@@ -206,6 +206,10 @@ export const SETTINGS = {
     // operation, and programs do not read a NaN's sign.
     exactNaN: { kind: 'debug', value: false,
         doc: 'Every NaN a float operation makes carries x86\'s sign, not the host\'s.' },
+    // Off until the memory gives a process one run (`Frames.window`) by default.
+    flatSpace: { kind: 'debug', value: false,
+        doc: 'A 32-bit process\'s memory asked for as one run, which its translated code addresses'
+            + ' with no table read; the frame table where none is had, and once the run is left.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
@@ -287,6 +291,16 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    enteredMs: { kind: 'debug', value: 20_000,
+        doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
+            + ' known, so a relink has the functions of those that run compiled ahead, and'
+            + ' `entered` in the diagnostics says what of the held code was last entered how many'
+            + ' windows ago, and how many entries came back after how many without one (0: only'
+            + ' whether a region ever was).' },
+    copyCauses: { kind: 'debug', value: false,
+        doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
+            + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
+            + ' run each time the diagnostics are asked.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'

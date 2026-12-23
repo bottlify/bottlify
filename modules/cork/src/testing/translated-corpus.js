@@ -19,20 +19,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from './machine.js';
-import { mmuAt, usedAt, usedSlot } from '../runtime/layout.js';
+import { ENTERED_NOW, flatLayout, mmuAt, usedAt, usedSlot } from '../runtime/layout.js';
 import { CORPUS_LAYOUT, judgeAll, loadX86Corpus, outcomeOf, placeCase } from './x86-corpus.js';
 
 const ONLY = new RegExp(process.env.CORPUS_ONLY ?? '', 'i');
 
 /** Where a placed machine's process's range lies: past its RAM, and what lies between. */
 const RANGE_AT = 4 << 20;
+/** Where its RAM's frames lie in one run: past the range. */
+const RUN_AT = 32 << 20;
 
 /**
  * One part of the corpus: the cases whose index is `part` modulo `of`.
  *
  * @param {number} part @param {number} of
  * @param {{ executor?: number, shared?: boolean, growing?: boolean, atomic?: boolean,
- *     placed?: boolean }} [where]
+ *     placed?: boolean, flat?: boolean }} [where]
  *     the executor of a shared memory the machine is: its state and tables past the
  *     first's, as for every executor of a process but the first; shared: the code
  *     translated for the process's shared layout, run with this executor's bases; growing:
@@ -40,15 +42,18 @@ const RANGE_AT = 4 << 20;
  *     cases' pages, holding the RAM up to them; atomic: the regions in the atomic variant,
  *     as every executor of a process with more than one runs them; placed: the process's
  *     state and tables in a range of their own past the RAM, the code made for it at 0 and
- *     given the range's place as it is instantiated (`placedLayout`)
+ *     given the range's place as it is instantiated (`placedLayout`); flat: placed, and the
+ *     RAM's frames in one run that the code addresses with no table read (`flatLayout`)
  */
 export function testTranslatedCorpus(part, of,
-    { executor = 0, shared = false, growing = false, atomic = false, placed = false } = {})
+    { executor = 0, shared = false, growing = false, atomic = false, flat = false,
+        placed = flat } = {})
 {
     test(`translated code leaves what the processor left, on every case it translates in full`
         + ` (part ${part + 1} of ${of}${executor > 0 ? `, executor ${executor}` : ''}`
         + `${shared ? ', the shared layout' : ''}${growing ? ', a growing memory' : ''}`
-        + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process elsewhere' : ''})`,
+        + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process elsewhere' : ''}`
+        + `${flat ? ', flat over a run' : ''})`,
     ()=>{
         const cases = loadX86Corpus()
             .filter((one, index)=>index % of === part && ONLY.test(one.name));
@@ -57,7 +62,7 @@ export function testTranslatedCorpus(part, of,
             // Judged against the hardware, so exact where the fast default is not.
             const m = createTestMachine({ ramSize: growing ? 64 << 20 : 2 << 20, precise: true,
                 executor, shared, atomic, processors: shared ? Math.max(2, executor + 1) : 1,
-                ...placed ? { rangeAt: RANGE_AT } : {},
+                ...placed ? { rangeAt: RANGE_AT } : {}, ...flat ? { runAt: RUN_AT } : {},
                 ...growing ? { hashSlots: 1 << 12, growing: { tablesAt: 2 << 20, floor: 8 << 20 } }
                     : {} });
             const view = new DataView(m.memory.buffer);
@@ -71,11 +76,14 @@ export function testTranslatedCorpus(part, of,
                 const frames = mmuAt(m.layout) - RANGE_AT;
                 bytes.fill(0xff, frames, frames + 4096);
             }
-            placeCase(view, m.layout, one);
+            // The state where the machine keeps it, the case's bytes in its run.
+            const judged = flatLayout(m.layout);
+            placeCase(view, judged, one);
             const exit = m.runProgram(CORPUS_LAYOUT.CODE_AT, { budget: 100_000 });
             // The region entered marks itself where the process's range is.
             assert.ok(!placed || exit.kind === -2 || exit.kind === -1
-                || view.getUint8(usedAt(m.layout) + usedSlot(CORPUS_LAYOUT.CODE_AT)) === 1,
+                || view.getUint8(usedAt(m.layout) + usedSlot(CORPUS_LAYOUT.CODE_AT))
+                    === ENTERED_NOW,
             `${one.name}: entered, marked where the range lies`);
             if (exit.kind === -2 || exit.kind === -1)
             {
@@ -85,9 +93,9 @@ export function testTranslatedCorpus(part, of,
                 }
                 // Nothing left out: the decoder refused the instruction itself.
                 return { unsupported: 'a refused encoding', eip: exit.eip,
-                    outcome: outcomeOf(view, m.layout, { fault: null, halted: false }) };
+                    outcome: outcomeOf(view, judged, { fault: null, halted: false }) };
             }
-            return { outcome: outcomeOf(view, m.layout, {
+            return { outcome: outcomeOf(view, judged, {
                 fault: exit.kind === 4 ? { vector: exit.vector, eip: exit.eip } : null,
                 halted: exit.kind === 3,
             }) };

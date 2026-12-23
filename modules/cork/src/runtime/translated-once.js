@@ -21,7 +21,8 @@ import { NO_FACTS } from './region-facts.js';
 /** @typedef {import('../region.js').Region} Region */
 
 const CALLEE = 1;
-const INSIDE = 2;
+/** A block of a function formed into its caller (`Walk.flags`). */
+export const INSIDE = 2;
 const FALLEN = 4;
 const MET = 8;
 
@@ -50,8 +51,8 @@ function indexOf(blocks, address){
     return -1;
 }
 
-/** All three questions need the same boundary between the entry and its callees. */
-class Walk {
+/** Every question here needs the same boundary between the entry and its callees. */
+export class Walk {
     /** @param {Block[]} blocks */
     constructor(blocks){
         this.blocks = blocks;

@@ -706,6 +706,19 @@ test('byte-exact: a surface read through a window is the picture its rows copied
     }
 });
 
+// A process whose memory lies in one run has a memory of the longest there is, 2 ** 32 bytes:
+// 0 to a shift, and words of none.
+test('a row in a memory of 4 GiB is expanded as in any other', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true });
+    const row = new Uint8Array(memory.buffer, 2 ** 32 - 64, 16);
+    row.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    const out = new Uint8Array(16);
+    expandRow(row, 4, 32, null, out);
+    assert.deepEqual([...out], [1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255]);
+    expandRow(row, 2, 16, null, out);
+    assert.deepEqual([...out.subarray(0, 8)], [8, 65, 0, 255, 24, 130, 0, 255]);
+});
+
 test('a row expanded a word at a time is the row expanded a byte at a time, at every depth', ()=>{
     // A row that starts off its pixel's alignment is expanded a byte at a
     // time; the same bytes where they align, a word at a time.

@@ -18,7 +18,8 @@
  * shape the emitter turns into one wasm function.
  */
 
-import { openTables, closeTables, f64Table, i32Table, lastingI32Table, workspaceTranslation }
+import { openTables, closeTables, f64Room, i32Room, i32Table, lastingI32Table,
+    workspaceTranslation }
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
@@ -1437,7 +1438,7 @@ class Starts {
 
     reset(){
         this.rows = i32Table((BLOCK_LIMIT + 1) * STRIDE);
-        this.addresses = f64Table(BLOCK_LIMIT + 1);
+        this.addresses = f64Room(BLOCK_LIMIT + 1);
         this.end = STRIDE;
     }
 
@@ -1501,7 +1502,7 @@ class List {
     push(value){
         if (!this.data.length)
         {
-            this.data = f64Table(this.capacity);
+            this.data = f64Room(this.capacity);
         }
         this.data[this.length++] = value;
     }
@@ -1567,7 +1568,7 @@ const ALWAYS = ()=>true;
 
 /** @param {number} length */
 function markTable(length){
-    const words = i32Table(Math.ceil(length / 2));
+    const words = i32Room(Math.ceil(length / 2));
     return new Uint16Array(words.buffer, words.byteOffset, length);
 }
 
@@ -2187,7 +2188,7 @@ function newForming(){
                 spanCount = mergeSpans(scratch.spans, spanCount);
                 if (spanCount > scratch.spans.length / 2)
                 {
-                    const more = f64Table(2 * scratch.spans.length);
+                    const more = f64Room(2 * scratch.spans.length);
                     more.set(scratch.spans);
                     scratch.spans = more;
                 }
@@ -2726,11 +2727,11 @@ function newForming(){
         based = undefined;
         starts.reset();
         pending = i32Table(3 * (2 * BLOCK_LIMIT + 1));
-        scratch.sorted = i32Table(BLOCK_LIMIT);
-        scratch.spans = f64Table(2 * BLOCK_LIMIT);
+        scratch.sorted = i32Room(BLOCK_LIMIT);
+        scratch.spans = f64Room(2 * BLOCK_LIMIT);
         if (!records)
         {
-            scratch.starts = f64Table(INSTRUCTION_LIMIT);
+            scratch.starts = f64Room(INSTRUCTION_LIMIT);
             scratch.marks = markTable(INSTRUCTION_LIMIT);
         }
         stopped = stops?.length ? [...new Set(stops)].sort(ascending) : undefined;

@@ -3697,6 +3697,28 @@ function refuseNoSpace(options){
     }
 }
 
+/** What a 32-bit program addresses of its own: the user half of its 4 GiB. */
+const GUEST_SPACE = 2 ** 31;
+
+/** The RAM below the homes of a flat process's memory, a quarter of a smaller bottle's: Cellar
+ * keeps it for what never moves, as the translator's tables. */
+const HOMES_AT = 128 << 20;
+
+/**
+ * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
+ * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
+ * none. The places are the bottle's own RAM, and a program's allocations begin at `HEAP_FLOOR`:
+ * a bottle with places for fewer of them than half its RAM would have too much of a program lie
+ * where such code does not find it.
+ * @param {number} hot
+ */
+export function flatBytesOf(hot){
+    const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
+    // Past 4 GiB every address would be a memory64's.
+    return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
+        ? GUEST_SPACE : 0;
+}
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3716,7 +3738,8 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS,
+    const window = options.cork?.config?.flatSpace === true ? flatBytesOf(hot) : 0;
+    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0 });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;

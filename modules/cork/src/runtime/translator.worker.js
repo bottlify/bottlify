@@ -17,6 +17,8 @@ import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
+import { compileFunctions } from './compiled-ahead.js';
+import { cutWorth } from './cut-module.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -45,6 +47,54 @@ export function compileHere(bytes){
     catch (e){
         return { compiled: null, compileError: String(e).slice(0, 160) };
     }
+}
+
+/**
+ * How many of a module's functions were compiled here (`compileFunctions`), or why they were
+ * not: the engine thread then compiles each as it meets it, and the reason is counted.
+ *
+ * @param {Parameters<typeof compileFunctions>} of
+ * @returns {{ compiledAhead?: number, aheadError?: string }}
+ */
+function aheadHere(...of){
+    try
+    {
+        return { compiledAhead: compileFunctions(...of) };
+    }
+    catch (e){
+        return { aheadError: String(e).slice(0, 160) };
+    }
+}
+
+/**
+ * What an engine's thread wants of a stored batch: its record's name, the exports of the
+ * regions, and what its cuts have cost (`cutWorth`).
+ * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
+ */
+/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
+ * batch's `bytes`.
+ * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+ */
+/**
+ * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {import('../wasm/features.js').Features} features
+ * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
+ */
+function storedHere(stored, { name, names, spent }, memory, layout, features){
+    const batch = stored.module(name);
+    if (batch === null)
+    {
+        return {};
+    }
+    const cut = cutWorth(batch, new Set(names), spent);
+    const bytes = cut ?? batch;
+    const { compiled } = compileHere(bytes);
+    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
+        length: bytes.length, bytes: batch.length },
+    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
+    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
 }
 
 /**
@@ -102,7 +152,10 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number, frames?: boolean, room?: Uint8Array[] | null,
+     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     from?: StoredWanted,
+     *     storeVersion?: number, frames?: boolean,
+     *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
@@ -129,6 +182,22 @@ function connection(send, loan = null){
         }
         const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
+        if (data.from !== undefined)
+        {
+            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
+                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            ring();
+            return;
+        }
+        if (data.module !== undefined)
+        {
+            // A stored module, compiled on the engine's side of the store's read.
+            send({ compile: data.compile, ...workspace === null ? {}
+                : aheadHere(data.module, workspace.memory, layout, features,
+                    data.ahead ?? []) }, []);
+            ring();
+            return;
+        }
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();
@@ -155,6 +224,9 @@ function connection(send, loan = null){
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
+            // Code a program is running, moved to this module: not compiled between its frames.
+            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
+                ? aheadHere(compiled, workspace.memory, layout, features, data.ahead) : {};
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -176,7 +248,7 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
+            send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {

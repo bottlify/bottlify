@@ -1,0 +1,101 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of a stored batch's module read, cut and compiled on a translator (`makeStored`)
+ * beside the engine's thread doing it: the same regions come from the store, as many cut out
+ * or taken whole, and the code runs alike, its records in memory or on the disk.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { cacheSpace } from '../../../core/src/layers/cache/module.js';
+import { openRunCache } from '../../../core/src/process/run-cache.js';
+import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixture.js';
+import { createCacheTranslationStore } from '../../../core/src/layers/cpu/internal/translation-store.js';
+import { machine, piece, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
+import * as recordFrames from './record-frame.js';
+
+const STARTS = Array.from({ length: 12 }, (_, i)=>0x2000 + 0x1000 * i);
+
+for (const [name, moduleBytes, wanted] of /** @type {[string, number, number[]][]} */ ([
+    ['a few of a batch, cut out', 0, STARTS.filter((_, i)=>i % 6 === 1)],
+    ['a batch taken whole', 16 << 10, STARTS]]))
+{
+    for (const cold of [false, true])
+    {
+        test(`a stored module made on a translator is the one made here: ${name}`
+            + `${cold ? ', its record on the disk' : ''}`, async()=>{
+            let time = 0;
+            const run = await openRunCache({ budget: 32 << 20, now: ()=>time, sweepMs: 1,
+                store: fakeOpfs().root });
+            const store = createCacheTranslationStore(run, 'made', recordFrames);
+            const kept = { space: cacheSpace(run.reader, 'cork'), prefix: 'cork/',
+                join: ()=>run.join() };
+            /** Translates the pieces at `starts` and runs each: what is left in the registers,
+             * and the runtime's figures. @param {any} from @param {number[]} starts */
+            const ran = async(from, starts)=>{
+                const m = machine({ store: from, kept, bundleId: 'gate', worker: true,
+                    batchRegions: 6, maxBatchRegions: 6, relinkAfter: 0, moduleBytes,
+                    // None of the last machine's modules to take in place of the store's.
+                    sharedModuleBytes: 0 },
+                { now: ()=>performance.now() });
+                try
+                {
+                    await untilTranslatorsLoaded(m, 1);
+                    STARTS.forEach((at, i)=>m.write(at, piece(i, 50, 3).code));
+                    starts.forEach(at=>m.runtime.noteHot(at, 0, 2));
+                    await translateUntil(m, ()=>starts.every(at=>m.runtime.entryOf(at) >= 0));
+                    const left = starts.map(at=>{
+                        for (let r = 0; r < 4; r++)
+                        {
+                            m.setReg(r, r + 1);
+                        }
+                        assert.equal(m.runtime.run(m.runtime.entryOf(at), 1000).kind, 'halt');
+                        return [0, 1, 2, 3].map(r=>m.reg(r));
+                    });
+                    const { madeApart, cacheHits, cacheMisses, cuts, refused }
+                        = /** @type {any} */ (m.runtime.diagnostics());
+                    return { left, madeApart, same: { cacheHits, cacheMisses, cuts, refused } };
+                }
+                finally
+                {
+                    await m.runtime.flush();
+                }
+            };
+            try
+            {
+                const first = await ran(store, STARTS);
+                assert.equal(first.madeApart, 0);
+                if (cold)
+                {
+                    time += 60_000;
+                    for (const until = performance.now() + 5000; run.figures().hotBytes > 0
+                        && performance.now() < until;)
+                    {
+                        await new Promise(resolve=>setTimeout(resolve, 5));
+                    }
+                    assert.equal(run.figures().hotBytes, 0, 'every record on the disk');
+                }
+                const apart = await ran(store, wanted);
+                // A store no translator reads: made on the engine's thread.
+                const here = await ran({ ...store, recordIndex: undefined }, wanted);
+                assert.ok(apart.madeApart > 0, 'none made on the translator');
+                assert.equal(here.madeApart, 0);
+                assert.equal(apart.same.cacheHits, wanted.length);
+                assert.deepEqual(apart.same, here.same);
+                assert.deepEqual(apart.left, here.left);
+                assert.deepEqual(apart.left, first.left.filter((_, i)=>
+                    wanted.includes(STARTS[i])));
+            }
+            finally
+            {
+                await store.close();
+                run.close();
+            }
+        });
+    }
+}

@@ -33,7 +33,7 @@ import { MADE, belowFourGiB, fixedEnd, inFrame, placedAddress, takeFrame, takeFr
     from './memory.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../decode/decoder.js').Instruction} Instruction */
@@ -296,7 +296,7 @@ function helper32(e, instruction){
         b.if(EMPTY);
         b.i32const(-1).localSet(Local.addr);
         b.end();
-        span(e, Local.t0, PageFlag.INACCESSIBLE);
+        span(e, Local.t0, e.context.shut);
         leaveUnless(e, instruction);
         b.localGet(Local.t0).localSet(esp);
         // eax: the call's return address, as the helper leaves it.
@@ -399,7 +399,7 @@ function closedAt(e, local){
     const { b } = e;
     b.localGet(local).i32const(12).op(I32.shrU);
     b.loadAt('i32_8u', pageFlagsAt(e.layout))
-        .i32const(PageFlag.INACCESSIBLE).op(I32.and);
+        .i32const(e.context.shut).op(I32.and);
     takeFrame(e, local);
     b.op(I32.or);
 }
@@ -605,12 +605,12 @@ function spans(e, operation, dst, src){
     }
     if (operation !== 'memset')
     {
-        span(e, src, PageFlag.INACCESSIBLE);
+        span(e, src, e.context.shut);
         frameRun(e, src);
     }
     frameRun(e, dst);
     b.i32const(0).localSet(Local.pflags);
-    span(e, dst, PageFlag.INACCESSIBLE, true);
+    span(e, dst, e.context.shut, true);
     // The destination's pages held code or a watch: tested to the granule.
     b.localGet(Local.addr).i32const(-1).op(I32.ne)
         .localGet(Local.pflags).i32const(STORE_FLAGS).op(I32.and).i32const(0).op(I32.ne)

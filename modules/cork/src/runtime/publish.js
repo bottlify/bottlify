@@ -292,6 +292,7 @@ export function createPublish(state){
             {
                 record.slots.push(slot);
                 recordOf.set(slot, record);
+                entries.hold(slot, record.facts);
             }
         }
         // A cut block start has no entry here: an address the runtime must
@@ -685,16 +686,20 @@ export function createPublish(state){
     const publishLater = (waiting, covers = [])=>{
         /** @type {Publishing['compile']} */
         const compile = [];
-        /** @type {Set<string | object>} */
-        const named = new Set();
+        /** Each module's exports to compile ahead. @type {Map<string | object, string[]>} */
+        const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
-        for (const { instance, source, bytes } of waiting)
+        for (const { one, built, instance, source, bytes, relink } of waiting)
         {
-            if (instance === null && source !== undefined && bytes !== undefined
-                && !named.has(source))
+            if (instance !== null || source === undefined || bytes === undefined)
             {
-                named.add(source);
+                continue;
+            }
+            let ahead = named.get(source);
+            if (ahead === undefined)
+            {
+                named.set(source, ahead = []);
                 // Compiled already by a runtime sharing the store.
                 if (bytes instanceof WebAssembly.Module)
                 {
@@ -702,8 +707,13 @@ export function createPublish(state){
                 }
                 else
                 {
-                    compile.push({ source, bytes });
+                    compile.push({ source, bytes, ahead });
                 }
+            }
+            // One the program asked for, or one it runs that another executor relinked.
+            if (relink === undefined || rt.entered.lately(one.entry))
+            {
+                ahead.push(built.exportName ?? 'r0');
             }
         }
         toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
@@ -738,19 +748,22 @@ export function createPublish(state){
         const until = performance.now() + left;
         while (batch.compile.length > 0)
         {
-            const { source, bytes } = /** @type {Publishing['compile'][number]} */ (
+            const { source, bytes, ahead } = /** @type {Publishing['compile'][number]} */ (
                 batch.compile.shift());
             counts.compiledApart++;
             // A module the store reads in place is read again and compiled inside that read.
             batch.started.push((bytes instanceof Uint8Array
                 ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
                 : bytes.start())
+                .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
+                    ? rt.compiledAhead(module, ahead) : module))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
-                    if (typeof source === 'string')
+                    const key = source instanceof Cut ? source.key : source;
+                    if (typeof key === 'string')
                     {
-                        share(source, module, bytes.length);
+                        share(key, module, bytes.length);
                     }
                 }, (/** @type {unknown} */ e)=>{
                     refused.batch = (refused.batch ?? 0) + 1;
@@ -800,7 +813,7 @@ export function createPublish(state){
             }
             if (made !== null && (typeof source === 'string' || source instanceof Cut))
             {
-                moduleLive(made, source instanceof Cut ? undefined : source, !relinked);
+                moduleLive(made, source instanceof Cut ? source.key : source, !relinked);
             }
         }
         return made;
@@ -950,7 +963,10 @@ export function createPublish(state){
             // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
             const pending = { id: ++workerRequest, metas: unbuilt, store, at: performance.now(),
-                alone: rt.postingAlone, covers: cover(unbuilt.flatMap(coverKeys)) };
+                alone: rt.postingAlone,
+                // Made anew while the program runs it.
+                ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
+                covers: cover(unbuilt.flatMap(coverKeys)) };
             for (const one of unbuilt)
             {
                 one.waited = true;

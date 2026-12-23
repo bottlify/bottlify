@@ -227,7 +227,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
     if (views.outOf !== out.buffer)
     {
         views.outOf = out.buffer;
-        views.out = new Uint32Array(out.buffer, 0, out.buffer.byteLength >>> 2);
+        views.out = new Uint32Array(out.buffer, 0, Math.floor(out.buffer.byteLength / 4));
     }
     const target = views.out;
     if (bitCount === 32)
@@ -235,7 +235,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         if (views.in32Of !== row.buffer)
         {
             views.in32Of = row.buffer;
-            views.in32 = new Uint32Array(row.buffer, 0, row.buffer.byteLength >>> 2);
+            views.in32 = new Uint32Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 4));
         }
         const source = views.in32;
         const from = inAt >>> 2;
@@ -259,7 +259,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         if (views.in16Of !== row.buffer)
         {
             views.in16Of = row.buffer;
-            views.in16 = new Uint16Array(row.buffer, 0, row.buffer.byteLength >>> 1);
+            views.in16 = new Uint16Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 2));
         }
         const source = views.in16;
         const from = inAt >>> 1;

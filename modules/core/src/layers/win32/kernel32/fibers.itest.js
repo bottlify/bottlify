@@ -200,7 +200,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 assert.ok(cork.translatedShare > 0.9, `translated share ${cork.translatedShare}`);
                 // A function met on the other stack leaves once, then is made for either.
                 const { stackFrame } = cork.untranslatedBy;
-                assert.ok(stackFrame > 0 && stackFrame < 100, `${stackFrame} left for a stack`);
+                // By the table alone: flat code finds each stack where its address says.
+                assert.ok(cork.oneRun ? stackFrame === 0 : stackFrame > 0 && stackFrame < 100,
+                    `${stackFrame} left for a stack`);
             }
             finally
             {

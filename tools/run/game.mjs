@@ -945,12 +945,21 @@ function describeCork(cork, say){
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
+        // Of a relink's or the store's, those a program was about to come to (`compiled-ahead.js`).
+        + (cork.compiledAhead ? `, ${cork.compiledAhead} functions compiled ahead` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
             + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
         // Why a relink due by its count was not begun: each look that waited.
         + (cork.relinkNotQuiet || cork.relinkElsewhere ? `; a relink due waited`
             + ` ${cork.relinkNotQuiet ?? 0} looks for no new code, ${cork.relinkElsewhere ?? 0}`
             + ' for another executor\'s' : ''));
+    if (cork.hotWaits?.waited)
+    {
+        const { waited, waiting, medianMs, tenthMs, longestMs } = cork.hotWaits;
+        say(`    hot code waited for its translation: median ${medianMs.toFixed(1)} ms, a tenth`
+            + ` ${tenthMs.toFixed(1)} and more, ${longestMs.toFixed(0)} at most, over ${waited}`
+            + ` addresses; ${waiting} asked for and not translated`);
+    }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
@@ -972,6 +981,22 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.entered)
+    {
+        // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
+        const { windowMs, windows, bytes, regions, dead, returned, modules } = cork.entered;
+        /** @param {Record<string, number>} of @param {(n: number) => string} as */
+        const row = (of, as)=>Object.entries(of).map(([age, n])=>`${age}: ${as(n)}`).join(', ');
+        say(`    entered, by windows of ${windowMs / 1000} s since (${windows} read): MB held`
+            + ` ${row(bytes, mib)}, no region's any more ${mib(dead)};`
+            + ` regions ${row(regions, String)}`);
+        say(`    entries that came back, by windows idle: ${row(returned, String)}`);
+        for (const one of modules)
+        {
+            say(`      ${mib(one.bytes)} MB, ${one.regions} regions of ${one.functions}`
+                + ` functions: ${row(one.byAge, mib)}`);
+        }
+    }
     if (cork.overlap)
     {
         // Guest code the live regions hold more than once (`translated-once.js` in cork).
@@ -983,6 +1008,16 @@ function describeCork(cork, say){
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }
+    if (cork.copies)
+    {
+        // What brought each copy (`copyCauses`, `copies.js` in cork).
+        const { bytes, distinct, copies, within } = cork.copies;
+        const brought = Object.entries(copies).map(([why, one])=>
+            `${why} ${one.bytes} (${one.blocks} blocks)`).join(', ');
+        const starts = Object.entries(within).map(([why, n])=>`${why} ${n}`).join(', ');
+        say(`    copies: ${bytes - distinct} of ${bytes} bytes, by what brought them: ${brought};`
+            + ` regions that start inside another: ${starts}`);
+    }
     if (cork.framesMapped !== undefined)
     {
         // Flat addressing (no frame-table read) holds until a host maps a frame elsewhere.
@@ -992,6 +1027,7 @@ function describeCork(cork, say){
                 : at.frame === undefined ? ', the layout has a space: never flat'
                     : `, first at frame 0x${at.frame.toString(16)} after ${at.retired}`
                         + ' instructions'});`
+            + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);

@@ -14,6 +14,7 @@
  * none of the journals.
  */
 
+import { copiesOf } from './copies.js';
 import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
@@ -235,7 +236,8 @@ export function createDiagnostics(state){
         // Calls that formed part of a batch and left the rest to a later one
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
-        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledApart: 0, answeredFirst: 0,
+        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
@@ -645,6 +647,7 @@ export function createDiagnostics(state){
             heldKinds: heldKinds(rt.heldModules.values()),
             ...spanned ? heldWeight(rt.heldModules.values(),
                 record=>rt.facts.spans(record.facts)) : {},
+            entered: rt.entered.report(),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
             // Of them, those not entered for `coldMs` (0: none let go so), with their
@@ -731,6 +734,12 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
+            // How long hot code waited for its translation, by the milliseconds.
+            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures() } : {},
+            // Regions' functions a translator compiled before the program came to them.
+            compiledAhead: counts.compiledAhead,
+            // Stored modules a translator read, cut and compiled (`makeStored`).
+            madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
             formedWaiting: counts.formedWaiting,
             // Times an x87 entry moved to the other precision control or to a
@@ -811,6 +820,9 @@ export function createDiagnostics(state){
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
+                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
+                : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.
             volatilePages: counts.volatilePages,

@@ -18,6 +18,8 @@ import { usesX87 } from './variants.js';
 
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Translator} Translator */
+/** @typedef {import('./translator.worker.js').StoredWanted} StoredWanted */
+/** @typedef {import('./translator.worker.js').StoredMade} StoredMade */
 
 /**
  * The translation worker's file, beside this one, as a host opens it for a
@@ -189,17 +191,28 @@ export function createTranslators(state){
             Atomics.store(translator.progress, 0, 0);
         }
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room,
+            ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                room, ...version }, transfer);
+                room, ahead: pending.ahead, ...version }, transfer);
+    };
+
+    /** What a worker says of the functions it compiled ahead (`compileFunctions`).
+     * @param {{ compiledAhead?: number, aheadError?: string }} said */
+    const noteAhead = ({ compiledAhead: compiled = 0, aheadError })=>{
+        counts.compiledAhead += compiled;
+        if (aheadError !== undefined)
+        {
+            refused[`worker functions: ${aheadError}`] = 1;
+        }
     };
 
     /**
      * A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
-     *     compiled?: WebAssembly.Module | null, compileError?: string, message?: string,
+     *     compiled?: WebAssembly.Module | null, compileError?: string,
+     *     compiledAhead?: number, aheadError?: string, message?: string,
      *     busyMs?: number, made?: { needed: number, own: number },
      *     compileMs?: number, packMs?: number }} data
      */
@@ -235,6 +248,7 @@ export function createTranslators(state){
             refused.workerCompile = (refused.workerCompile ?? 0) + 1;
             refused[`worker compile: ${data.compileError}`] = 1;
         }
+        noteAhead(data);
         if (settings.timings === true)
         {
             for (const one of pending.metas ?? [])
@@ -275,6 +289,8 @@ export function createTranslators(state){
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
+        translator.asked.forEach(answered=>answered(null));
+        translator.asked.clear();
         if (pending)
         {
             translator.pending = null;
@@ -301,6 +317,62 @@ export function createTranslators(state){
     };
 
     /**
+     * `module` once the functions exported as `ahead` are compiled on a worker
+     * (`compileFunctions`), so none is at its first call here; at once where no worker is
+     * ready, or where it goes meanwhile. Nor is one waited for that has a relink's chunk: the
+     * code is wanted now, that is not.
+     *
+     * @param {WebAssembly.Module} module @param {string[]} ahead
+     * @returns {Promise<WebAssembly.Module>}
+     */
+    const compiledAhead = (module, ahead)=>new Promise(resolve=>{
+        const translator = emitLayout.placed !== true || ahead.length === 0 ? null
+            : freeTranslator()
+            ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
+        if (!translator || translator.workspace === null)
+        {
+            resolve(module);
+            return;
+        }
+        const id = ++rt.workerRequest;
+        translator.asked.set(id, ()=>resolve(module));
+        translator.adapter.post({ compile: id, module, ahead }, []);
+    });
+    /** A translator that reads `store` itself, or none. @param {any} store */
+    const readerOf = store=>{
+        const able = translators.filter(one=>one.ready && !one.leaving && one.workspace !== null
+            && one.stored === store.recordIndex && one.pending?.alone !== true);
+        return able.find(one=>one.pending === null) ?? able[0];
+    };
+    /** Whether a translator can make a module of what `store` holds (`makeStored`).
+     * @param {any} store */
+    const makesStored = store=>store.recordIndex !== undefined
+        && typeof store.nameOf === 'function' && typeof store.warm === 'function'
+        && readerOf(store) !== undefined;
+    /**
+     * A stored batch's regions cut out, or all of it, as a module with the functions named
+     * compiled, made on a translator (`StoredWanted`); null where none can or the record is not
+     * in memory.
+     *
+     * @param {any} store @param {StoredWanted} from
+     * @returns {Promise<StoredMade | null>}
+     */
+    const makeStored = (store, from)=>new Promise(resolve=>{
+        const translator = readerOf(store);
+        if (translator === undefined)
+        {
+            resolve(null);
+            return;
+        }
+        const id = ++rt.workerRequest;
+        translator.asked.set(id, answer=>{
+            counts.madeApart += answer?.made ? 1 : 0;
+            resolve(answer?.made ?? null);
+        });
+        translator.adapter.post({ compile: id, from }, []);
+    });
+
+    /**
      * A translation worker taken on: a worker the runtime opened, or one a
      * host's pool lends it. It is made at once and loads its modules after: a
      * batch posted before then waited out the load -- a quarter of a second
@@ -318,7 +390,8 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, ready: false, pending: null, leaving: false,
-            workspace: workerWorkspace(own) };
+            workspace: workerWorkspace(own), asked: new Map(),
+            stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
         translators.push(translator);
         const workspace = translator.workspace === null || !runOfWorkspace ? null
@@ -347,6 +420,13 @@ export function createTranslators(state){
                 translator.ready = true;
                 // What waited for it goes now.
                 rt.sendNext();
+                return;
+            }
+            if (typeof data?.compile === 'number')
+            {
+                noteAhead(data);
+                translator.asked.get(data.compile)?.(data);
+                translator.asked.delete(data.compile);
                 return;
             }
             if (typeof data?.alive === 'number')
@@ -380,7 +460,7 @@ export function createTranslators(state){
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
             workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
                 options: fixedOptions, inFlightMs: settings.inFlightMs },
-            stored: rt.storeHere()?.recordIndex ?? null }, []);
+            stored: translator.stored ?? null }, []);
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that
@@ -426,6 +506,9 @@ export function createTranslators(state){
     return {
         workerUrl,
         translators,
+        compiledAhead,
+        makesStored,
+        makeStored,
         get awaitingLend(){ return awaitingLend; },
         get workerClosed(){ return workerClosed; },
         freeTranslator,
