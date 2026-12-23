@@ -310,6 +310,9 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     The same for a funclet that runs on after the frames below its function
  *     are unwound -- a catch block: a walk from inside it goes on at `resume`.
  *     Answers RAX whole: where the thread goes on after it.
+ * @property {(context: UnwindContext) => { pointers: number, below: Pass }} withPointers
+ *     Lays the record and `context` down under an EXCEPTION_POINTERS, for a
+ *     routine called through `below`, the same pass with its floor under them.
  * @property {(target: { frame: number, ip: number, state?: number }) => Promise<void>} unwindTo
  *     Runs the termination handlers of every frame from the raise up to the
  *     frame whose establisher is `frame`, that frame's own included.
@@ -880,6 +883,15 @@ export function createSeh64(host){
                     }
                 }
             },
+            withPointers: context=>{
+                const scratch = scratchBelow(pass.floor);
+                writeRecord(scratch.record, record);
+                writeContext(scratch.context, context);
+                guest.setPtr(scratch.pointers, scratch.record);
+                guest.setPtr(scratch.pointers + 8, scratch.context);
+                return { pointers: scratch.pointers,
+                    below: passFor(record, faultContext, thread, scratch.top) };
+            },
             unwindTo: async target=>{
                 await unwindFrames(pass, target);
             },
@@ -949,17 +961,9 @@ export function createSeh64(host){
                 let answer = EXCEPTION_EXECUTE_HANDLER;
                 if (scope.handler !== 1)
                 {
-                    const scratch = scratchBelow(pass.floor);
-                    writeRecord(scratch.record, pass.record);
-                    writeContext(scratch.context, visit.context);
-                    // EXCEPTION_POINTERS: the record and the context.
-                    guest.setPtr(scratch.pointers, scratch.record);
-                    guest.setPtr(scratch.pointers + 8, scratch.context);
-                    answer = await host.callFunclet({
-                        entry: visit.fn.imageBase + scope.handler,
-                        rcx: scratch.pointers, rdx: establisher, stack: scratch.top,
-                        thread: pass.thread,
-                    }).then(eaxOf);
+                    const { pointers, below } = pass.withPointers(visit.context);
+                    answer = await below.call(visit.fn.imageBase + scope.handler,
+                        { rcx: pointers, rdx: establisher });
                 }
                 if (answer === EXCEPTION_CONTINUE_SEARCH)
                 {

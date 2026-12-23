@@ -61,7 +61,7 @@ import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
 import { createCrtSeh } from './msvcrt/seh.js';
-import { createCxxExceptions, UNIVERSAL_EH } from './msvcrt/eh.js';
+import { createCxxExceptions, TRANSLATOR_OF, UNIVERSAL_EH } from './msvcrt/eh.js';
 import { createCxxExceptions64 } from './msvcrt/eh64.js';
 import { createApcs } from './kernel32/apc.js';
 import { createResourceFunctions } from './kernel32/resources.js';
@@ -2758,6 +2758,8 @@ export function createWin32Module(){
                     raise: what=>dispatcher.raise(what),
                     dispatcherContextAt: address=>dispatcher.dispatcherContextAt(address),
                     currentThread: ()=>kernel.currentThread(),
+                    translatorOf: thread=>/** @type {any} */ (libraries['msvcrt.dll'])[
+                        TRANSLATOR_OF](thread),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     abort: why=>abortProcess(why),
                     park: ()=>bridge.park(),

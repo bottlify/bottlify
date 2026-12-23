@@ -611,14 +611,6 @@ a file on the volume, so GetFontFileInfo answers the empty file Windows answers 
 from memory -- no time, no size, an empty path -- and GetFontFileData has no byte to give; Windows
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
-**A62. A 64-bit process's C++ frames do not call the `_set_se_translator` translator.** At 32
-bits a structured exception reaching a C++ frame with try blocks is handed to the translator the
-program installed, which turns it into a C++ throw; a 64-bit frame keeps the translator
-`_set_se_translator` set and answers it back, but searches as though none were set, and says so
-with a `divergence`. The translator is documented for code built with /EHa, and the compiler that
-builds this project's fixtures emits /EHs tables, so no program here exercises it; a translator
-called by the dispatcher throws from inside the walk, which the 64-bit dispatcher has no test for.
-Revisit when a 64-bit program is found that needs it. *2026-10-29.*
 
 **A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
 message queue and every handler that sends, posts or answers a message keep its parameters as

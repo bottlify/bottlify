@@ -20,7 +20,7 @@ event, an error. Neither stops the program.
   addresses, the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
   relocations lies at its own base there. A bottle past 16 GiB, the most a memory64 holds on the
   engines measured (Cellar's `createMemory`), is refused before anything is built.
-  A structured exception there passes no `_set_se_translator` translator. The exports that are
+  The exports that are
   i386 code alone (`_chkesp`, the __fastcall `Rtl*` calls) are not in a 64-bit process's modules,
   `RtlActivateActivationContextUnsafeFast` among them. A 16-bit (NE) image is
   refused when it is loaded.
