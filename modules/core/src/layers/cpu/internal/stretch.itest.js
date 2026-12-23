@@ -140,19 +140,20 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         {
             await played(bare, {});
         }
-        // A byte that is the same at every turn of the loop, as a stale one of a register is, is
-        // not asked for; one that tells its turns apart is.
+        // A byte of an SSE register that has no part in the loop may be a stale one, and is told;
+        // a general register is never excused, told by the loop or not.
         const stale = openStretch(new Uint8Array(bytes));
         const [{ state, tells }] = stale.header.cutAt;
-        const same = state.findIndex((/** @type {number} */ _, /** @type {number} */ k)=>
-            !tells.includes(k));
-        state[same] ^= 1;
-        await played(stale, {});
-        assert.equal(tells.length > 0, turn === 'draws', `${tells.length} bytes tell`);
-        if (turn === 'draws')
+        const [EDI, XMM7] = [7 * 4, state.length - 32];
+        assert.ok(!tells.includes(EDI) && !tells.includes(XMM7), 'no part of the loop');
+        state[XMM7] ^= 1;
+        const { excused } = await played(stale, {});
+        assert.ok(excused.includes('xmm'), `${excused}`);
+        for (const byte of [EDI, ...tells.slice(0, 1)])
         {
-            state[tells[0]] ^= 1;
+            state[byte] ^= 1;
             await assert.rejects(played(stale, {}), /stretch: not measured/);
+            state[byte] ^= 1;
         }
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));

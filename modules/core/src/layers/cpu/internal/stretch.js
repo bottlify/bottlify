@@ -40,8 +40,6 @@ const TURN = 1e6;
  * last `WATCHED` instructions are interpreted, and the record has the thread's state at the cut
  * and what tells it from the loop's other turns (`header.cutAt`): which of its bytes, and of the
  * memory's, had other values there. The play goes on an instruction at a time until those meet.
- * What is the same at every turn is not asked for: a register may hold what lay under esp,
- * which a call done as its operation leaves otherwise (`helpers.js`).
  */
 const PATIENCE = 2e7;
 /** How many instructions before a cut are watched, at the least. A play looks for the cut within
@@ -64,6 +62,15 @@ const FIELDS = /** @type {const} */ ([['regs', 32], ['eip', 4], ['previousIp', 4
     ['x87Exact', 1], ['xmm', 128], ['mxcsr', 4], ['fsBase', 4], ['stackLo', 4], ['stackHi', 4],
     ['stackSafe', 4], ['stackRoom', 4]]);
 const FIELD_BYTES = FIELDS.reduce((sum, [, bytes])=>sum + bytes, 0) + 3 & ~3;
+
+/** The field each byte of the state is of. @type {string[]} */
+const FIELD_OF = FIELDS.flatMap(([name, bytes])=>new Array(bytes).fill(name));
+/**
+ * The fields that may stand otherwise at a cut where they are the same at every turn of the loop:
+ * an SSE register may hold what lay under esp, which a call done as its operation leaves
+ * otherwise than the program's own (`helpers.js`), and the address before EIP is the tier's.
+ */
+const EXCUSED = new Set(['previousIp', 'xmm']);
 
 /** Where a field begins in the state's bytes. @param {string} name */
 const fieldAt = name=>{
@@ -803,13 +810,15 @@ class Reader {
 
 /**
  * Plays a record on a bare host made as its `header.config` says: a crossing met elsewhere than
- * it was recorded is an error, and no measurement. `sums`: how many of the memory the record has.
+ * it was recorded is an error, and no measurement. `sums`: how many of the memory the record has;
+ * `excused`: the fields that stood otherwise at a cut and had no part in the loop (`EXCUSED`).
  *
  * @param {any} host @param {Stretch} record
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
  *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
  *     not looked at, 'anew', made anew; touched: filled with the image's pages the program meets
- * @returns {{ instructions: number, crossings: number, sums: number, frames: number[] }}
+ * @returns {{ instructions: number, crossings: number, sums: number, frames: number[],
+ *     excused: string[] }}
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true, touched } = {})
@@ -881,10 +890,24 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
      *     sum: number }
      *     | undefined} */
     const cutNow = ()=>header.cutAt?.[cuts];
+    /** The fields that stood otherwise at a cut and told nothing. @type {Set<string>} */
+    const excused = new Set();
     /** Whether the guest stands at that cut. */
-    const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>host.readReg32('eip') >>> 0 === next.eip
-        && (readState(host, state), cut.tells.every(k=>state[k] === cut.state[k]))
-        && sumAt(host, cut.stores) === cut.sum;
+    const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>{
+        if (host.readReg32('eip') >>> 0 !== next.eip)
+        {
+            return false;
+        }
+        readState(host, state);
+        const told = (/** @type {string} */ field, /** @type {number} */ k)=>
+            state[k] !== cut.state[k] && (!EXCUSED.has(field) || cut.tells.includes(k));
+        if (FIELD_OF.some(told) || sumAt(host, cut.stores) !== cut.sum)
+        {
+            return false;
+        }
+        FIELD_OF.forEach((field, k)=>state[k] === cut.state[k] || excused.add(field));
+        return true;
+    };
     /** How many instructions the entry is still away, by its own count. */
     const ahead = ()=>next.count - recorded - (host.instructionCount() - met);
     const parted = (/** @type {number} */ how, /** @type {number} */ value)=>new Error(
@@ -1060,5 +1083,5 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         }
         host.runSlice(next.how === Stop.CUT ? Math.min(TURN, ahead() - near) : TURN);
     }
-    return { instructions: header.instructions, crossings, sums, frames };
+    return { instructions: header.instructions, crossings, sums, frames, excused: [...excused] };
 }
