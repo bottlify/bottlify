@@ -134,7 +134,7 @@ function findTitlecase(){
  * @param {boolean} turkish
  */
 const caseOf = (character, upper, linguistic, turkish)=>{
-    if (character === 'İ' || character === 'ı')
+    if (character === '\u0130' || character === '\u0131')
     {
         if (!linguistic)
         {
@@ -142,19 +142,19 @@ const caseOf = (character, upper, linguistic, turkish)=>{
         }
         if (upper)
         {
-            return character === 'ı' ? 'I' : character;
+            return character === '\u0131' ? 'I' : character;
         }
-        return character === 'İ' ? 'i' : character;
+        return character === '\u0130' ? 'i' : character;
     }
     if (linguistic && turkish)
     {
         if (upper && character === 'i')
         {
-            return 'İ';
+            return '\u0130';
         }
         if (!upper && character === 'I')
         {
-            return 'ı';
+            return '\u0131';
         }
     }
     const changed = upper ? character.toUpperCase() : character.toLowerCase();
@@ -198,7 +198,7 @@ export function mapText(text, flags, isSymbol, turkish){
             }
             if (code === 0x20)
             {
-                return '　';
+                return '\u3000';
             }
             return isCompatibilityForm(code) ? character.normalize('NFKC') : character;
         }).join('').replace(/[\u3040-\u30ff][\u3099\u309a]/g, pair=>pair.normalize('NFC'));
@@ -236,9 +236,9 @@ export function mapText(text, flags, isSymbol, turkish){
             }
             const [base, mark] = character.normalize('NFD');
             const halfBase = HALFWIDTH.get(base);
-            if (halfBase !== undefined && (mark === '゙' || mark === '゚'))
+            if (halfBase !== undefined && (mark === '\u3099' || mark === '\u309a'))
             {
-                return halfBase + (mark === '゙' ? 'ﾞ' : 'ﾟ');
+                return halfBase + (mark === '\u3099' ? '\uff9e' : '\uff9f');
             }
             return character;
         }).join('');

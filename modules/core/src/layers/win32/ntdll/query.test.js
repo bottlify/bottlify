@@ -257,6 +257,8 @@ test('the memory reported is the memory the process actually has', ()=>{
 
     assert.equal(fns.NtQuerySystemInformation.handler([0, BUFFER, 0x2c, RETURN_LENGTH]),
         STATUS.SUCCESS);
+    assert.equal(host.view.getUint32(BUFFER + 0x04, true), 156250,
+        'the clock tick NtQueryTimerResolution answers as the coarsest');
     assert.equal(host.view.getUint32(BUFFER + 0x08, true), PAGE_SIZE, 'page size');
     assert.equal(host.view.getUint32(BUFFER + 0x0c, true), 32, 'physical pages');
     assert.equal(host.view.getUint32(BUFFER + 0x18, true), 0x10000, 'granularity');
