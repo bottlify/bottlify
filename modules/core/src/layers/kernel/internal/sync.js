@@ -736,19 +736,24 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
          * @param {Object} [options]
          * @param {string} [options.name] @param {boolean} [options.runOwned]
          * @param {boolean} [options.handleOwned]
+         * @param {any} [options.owner]  the thread that has it from the start
          */
-        createMutex({ name, runOwned = false, handleOwned = false } = {}){
+        createMutex({ name, runOwned = false, handleOwned = false, owner = null } = {}){
             const object = {
                 kind: SyncKind.MUTEX, name: name ?? 'mutex',
                 owner: null, recursion: 0, abandoned: false, waiters: [],
             };
-            if (runOwned)
+            if (!runOwned)
             {
-                return object;
+                keepObject(object, handleOwned);
+                created[SyncKind.MUTEX]++;
+                words?.made(object);
             }
-            keepObject(object, handleOwned);
-            created[SyncKind.MUTEX]++;
-            words?.made(object);
+            if (owner)
+            {
+                object.owner = owner;
+                object.recursion = 1;
+            }
             return object;
         },
 

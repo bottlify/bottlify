@@ -14,7 +14,8 @@ import { createSyncObjects } from './layers/kernel/internal/sync.js';
 import { runWords } from './system/placed-words.js';
 import { waitWords } from './system/wait-words.js';
 import { remoteObjects } from './system-link.js';
-import { createNamedObjects, createRemoteNamedObjects } from './layers/win32/kernel32/named-objects.js';
+import { TAKEN, createNamedObjects, createRemoteNamedObjects }
+    from './layers/win32/kernel32/named-objects.js';
 
 const OBJECT_0 = 0;
 
@@ -646,6 +647,47 @@ test('a wait on a set across the link is one wait there: what comes second is ne
     child.unwake();
 });
 
+test('a name whose last handle closes as a create finds it is made anew, and an open finds none',
+    ()=>{
+        const table = new RunNames(run);
+        const here = service(table);
+        const there = service(table);
+        const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+        const names = createRemoteNamedObjects({ objects: here.objects, kernel: sync, run });
+        const old = /** @type {any} */ (there.objects.create('event', 'Ready', {}));
+        const { peek } = here.objects;
+        const closing = ()=>{
+            here.objects.peek = (kind, name)=>{
+                here.objects.peek = peek;
+                const found = peek(kind, name);
+                there.objects.close(old.id);
+                return found;
+            };
+        };
+        closing();
+        const make = ()=>sync.createEvent({ runOwned: true });
+        const made = /** @type {any} */ (names.create('Ready', 'event', make));
+        assert.equal(made.reused, false);
+        assert.equal(table.get('Ready')?.refs, 1);
+        assert.notEqual(made.object.remote, old.id);
+        names.forget(made.object);
+        there.objects.create('event', 'Ready', {});
+        const id = /** @type {any} */ (table.get('Ready')).id;
+        const found = names.existing('Ready', 'event');
+        there.objects.close(id);
+        assert.equal(names.reference(found), false);
+        // Another kind's meanwhile: taken, not an object of no number.
+        here.objects.peek = ()=>{
+            here.objects.peek = peek;
+            there.objects.create('mutex', 'Ready', {});
+            return null;
+        };
+        assert.equal(names.create('Ready', 'event', make), TAKEN);
+        here.dispose();
+        there.dispose();
+        assert.equal(table.size, 0);
+    });
+
 test('a thread ending on a live link abandons only its own recursive mutex', ()=>{
     const { objects, one } = twoOnOneLink();
     const parent = one();
@@ -700,9 +742,8 @@ test('an initially owned mutex forgets its creator and is abandoned after local 
     const { objects, one } = twoOnOneLink();
     const host = one();
     const names = createRemoteNamedObjects({ objects, kernel: host.sync });
-    const mutex = host.sync.createMutex({ runOwned: true });
     const owner = { id: 31 };
-    host.sync.wait(mutex, owner);
+    const mutex = host.sync.createMutex({ runOwned: true, owner });
     names.remember('Initial', 'mutex', mutex, false, ()=>{});
     const id = /** @type {any} */ (mutex).remote;
     objects.reference(id);
@@ -888,7 +929,7 @@ test('one Cellar name table spans links and survives until the last worker leave
     assert.equal(slots.used(), 0);
     const other = /** @type {any} */ (b.objects.create('mutex', key, {}));
     assert.deepEqual(across.peek('mutex', key), { id: other.id });
-    assert.throws(()=>b.objects.reference(found.id), /nothing is numbered/);
+    assert.equal(b.objects.reference(found.id), false, 'gone since it was found');
     b.dispose();
     assert.equal(returned, 1);
     assert.equal(table.has(key), false);

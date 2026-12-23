@@ -248,9 +248,19 @@ export function objectHandlers({ table, run, wake, processes }){
                 return { id: made.id, reused: false };
             },
 
-            /** One more handle onto it. @param {number} id */
+            /**
+             * One more handle onto it.
+             *
+             * @param {number} id
+             * @returns {boolean} false where its last one closed since it was found
+             */
             reference(id){
-                ours().holds.take(entryOf(id));
+                const entry = table.numbered(id);
+                if (entry)
+                {
+                    ours().holds.take(entry);
+                }
+                return entry !== undefined;
             },
 
             /** A handle onto it closed; the last frees the name. @param {number} id */
