@@ -901,10 +901,11 @@ export function shapeOf(spec, form){
  * declares neither is a site hook or data, and answers undefined.
  *
  * @param {{ sig?: string, argBytes?: number } | undefined} spec  none: nothing declared
- * @param {{ method?: boolean, thiscall?: boolean }} [form]
+ * @param {{ method?: boolean, thiscall?: boolean, name?: string }} [form]
  */
 export const argBytesOf = (spec, form)=>{
-    const declared = spec?.sig === undefined ? undefined : declarationOf(spec.sig, form).argBytes;
+    const sig = spec && signatureIn(spec, form);
+    const declared = sig === undefined ? undefined : declarationOf(sig, form).argBytes;
     return /** @type {number} */ (spec?.argBytes ?? declared);
 };
 

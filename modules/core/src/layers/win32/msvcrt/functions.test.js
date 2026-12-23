@@ -755,7 +755,8 @@ test('every function is cdecl and declares the stack its arguments occupy', ()=>
         const expected = /@@[AEIMQU][AB]E/.test(name) ? 'thiscall' : 'cdecl';
         const entry = /** @type {any} */ (fn);
         assert.equal(entry.convention, expected, `${name} is ${expected}`);
-        assert.equal(argBytesOf(entry) % 4, 0, `${name} takes whole DWORDs`);
+        assert.equal(argBytesOf(entry, { name, thiscall: expected === 'thiscall' }) % 4, 0,
+            `${name} takes whole DWORDs`);
     }
 
     assert.equal(argBytesOf(fns.strlen), 4);

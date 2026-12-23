@@ -39,21 +39,22 @@ test('a float result goes to ST(0) unrounded where nothing else takes it', ()=>{
 test('the runtime\'s code says where a 64-bit caller passes its floating-point arguments', ()=>{
     // From the types the build recorded: a double is two dwords of the 32-bit
     // signature, an x87 argument none, anything else one.
-    const fallback = { argBytes: 0, handler: ()=>0 };
-    assert.deepEqual(guestExport(FLOAT_CODE._nextafter, fallback).floats,
+    /** @param {any} compiled */
+    const floatsOf = compiled=>shapeOf(guestExport(compiled, { handler: ()=>0 })).floats ?? {};
+    assert.deepEqual(floatsOf(FLOAT_CODE._nextafter),
         { 0: 'f64', 2: 'f64' });
-    assert.deepEqual(guestExport(FLOAT_CODE._logb, fallback).floats, { 0: 'f64' });
-    assert.deepEqual(guestExport(FLOAT_CODE._copysign, fallback).floats, { 0: 'f64', 2: 'f64' },
+    assert.deepEqual(floatsOf(FLOAT_CODE._logb), { 0: 'f64' });
+    assert.deepEqual(floatsOf(FLOAT_CODE._copysign), { 0: 'f64', 2: 'f64' },
         'y a double whose bits the code reads');
-    assert.deepEqual(guestExport(FLOAT_CODE._fpclass, fallback).floats, undefined,
+    assert.deepEqual(floatsOf(FLOAT_CODE._fpclass), {},
         'a double the code reads as two integers is not one by its types');
-    assert.equal(guestExport(FLOAT_CODE._statusfp, fallback).floats, undefined);
+    assert.deepEqual(floatsOf(FLOAT_CODE._statusfp), {});
     const onStack = Object.values(MATH_CODE).filter(entry=>
         /** @type {readonly string[]} */ (entry.params).includes('x87'));
     assert.ok(onStack.length > 0);
     for (const compiled of onStack)
     {
-        assert.equal(guestExport(/** @type {any} */ (compiled), fallback).floats, undefined,
+        assert.deepEqual(floatsOf(compiled), {},
             'an x87 argument is on the floating-point stack, in no slot');
     }
 });
