@@ -13,9 +13,8 @@ export const JUMP = 1;
 export const FLAGS = 2;
 export const WINDOW = 4;
 export const RESET = 8;
-export const CARRY = 16;
-export const TEST = 32;
-export const HINT = 64;
+export const TEST = 16;
+export const HINT = 32;
 
 /** @typedef {{ first: Int32Array, to: Int32Array }} Paths */
 
@@ -62,7 +61,7 @@ export class BlockEdges {
             this.exposed[i] = direct ? 0 : 1;
             for (let k = 0; k < targets.length; k++)
             {
-                let use = TEST | CARRY;
+                let use = TEST;
                 if (jumps)
                 {
                     use |= JUMP;
@@ -90,10 +89,6 @@ export class BlockEdges {
             {
                 use |= FLAGS | HINT;
             }
-            if (falls || kind === 'call' || kind === 'trap' || away)
-            {
-                use |= CARRY;
-            }
             if (branch && targets[1] === undefined)
             {
                 use |= WINDOW;
@@ -105,7 +100,7 @@ export class BlockEdges {
                 for (let k = 0; k < back.length; k++)
                 {
                     end = this.add(i, end, back[k], kind === 'ret'
-                        ? WINDOW | JUMP | TEST | CARRY : WINDOW);
+                        ? WINDOW | JUMP | TEST : WINDOW);
                 }
             }
             if (table !== undefined)
