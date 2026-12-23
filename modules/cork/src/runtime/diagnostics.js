@@ -837,7 +837,7 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
-            // Code new regions did not take in because it never ran (`unrunStops`).
+            // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
