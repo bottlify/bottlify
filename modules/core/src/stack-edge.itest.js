@@ -156,3 +156,32 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.ok(below > 0x10000 && below < 0x10800, `${below} bytes below`);
         });
 }
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    const wide = bits === 64 ? [0x48] : [];
+
+    test(`${bits} bits: the frame left above the first thread is its stack's and reads as zeros`,
+        { timeout: 120_000 }, async t=>{
+            // xor eax, eax; lea esi, [esp+64]; or eax, [esi]; add esi, 4; cmp esi, ebx; jnz
+            const scan = [0x31, 0xc0, ...wide, 0x8d, 0x74, 0x24, 0x40, { label: 'next' },
+                0x0b, 0x06, ...wide, 0x83, 0xc6, 0x04, ...wide, 0x39, 0xde,
+                { jump: 'jnz', to: 'next' }];
+            assert.equal(await exitOf(t, programOf(bits, scan), {}), 0);
+        });
+
+    for (const reserve of [0x10000, 0x20000, 0x100000, 0x180000, 0x800000])
+    {
+        test(`${bits} bits: a stack of ${reserve >> 10} KiB asked for is there below the first`
+            + ' thread\'s start', { timeout: 120_000 }, async t=>{
+            // mov eax, esp; sub eax, StackLimit
+            const exe = programOf(bits, [...wide, 0x89, 0xe0, ...bits === 32
+                ? [0x64, 0x2b, 0x05, ...u32(8)] : [0x65, 0x48, 0x2b, 0x04, 0x25, ...u32(16)]]);
+            const view = new DataView(exe.buffer, exe.byteOffset, exe.byteLength);
+            view.setUint32(view.getUint32(0x3c, true) + 24 + 72, reserve, true);
+            const room = await exitOf(t, exe, {});
+            // The first call's own frame lies above the stack pointer.
+            assert.ok(room >= reserve - 0x100, `${room} bytes`);
+        });
+    }
+}
