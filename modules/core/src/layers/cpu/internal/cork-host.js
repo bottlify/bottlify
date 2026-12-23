@@ -130,12 +130,21 @@ const DEFAULT_EFLAGS = 0x2;
  * An interpreted stretch runs a hundred times slower than translated code, so a
  * quantum of it held the engine thread for tens of milliseconds while frames,
  * the translator's answers and the other threads waited. The interpreter runs
- * in chunks of this many instructions, and a slice that has interpreted ends
- * once it has taken `SLICE_MS`, as a time slice would; translated code, which
- * runs a quantum in a fraction of that, is not looked at.
+ * in chunks of this many instructions, and a slice ends once it has taken
+ * `SLICE_MS`, as a time slice would.
  */
 const INTERPRET_CHUNK = 8192;
 const SLICE_MS = 8;
+/**
+ * Translated code met for the first time runs a hundred times slower than the same code
+ * later, a million instructions in 40 ms. It is given its budget in parts, the clock read
+ * between them: the first this many instructions - a scheduler's quantum is one part, as each
+ * more is an exit and an entry - or `NEAR_PART` where a deadline comes before the slice's own
+ * end, each next twice the last while a part takes less than `PART_MS`.
+ */
+const FIRST_PART = 131072;
+const NEAR_PART = 32768;
+const PART_MS = 0.5;
 const STALL_MS = 20;
 /**
  * The rate the guest's own clock runs at (`clock: 'virtual'`): a millisecond a
@@ -642,7 +651,7 @@ export function createCorkHost(config){
     {
         throw new Error(`cpu: executor ${executor} of ${executors}`);
     }
-    // How long an interpreted slice may take: a test's own where it names one
+    // How long a slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
@@ -3723,9 +3732,11 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
+     * @param {number} [withinMs]  ms until its caller's next deadline: over by then, or a part
+     *     of translated code later (`FIRST_PART`); `sliceMs` at most
      * @returns {number}
      */
-    const runSlice = (/** @type {number} */ maxInstructions)=>{
+    const runSlice = (maxInstructions, withinMs = Infinity)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3735,17 +3746,19 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions);
+            return runSliceInside(maxInstructions, withinMs);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions */
-    const runSliceInside = maxInstructions=>{
+    /** @param {number} maxInstructions @param {number} withinMs */
+    const runSliceInside = (maxInstructions, withinMs)=>{
         const sliceAt = clock();
         const wallAt = now();
+        // Infinite, a slice is cut by its instructions alone, whatever its caller has.
+        const limitMs = sliceMs === Infinity ? Infinity : Math.min(sliceMs, withinMs);
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -3795,11 +3808,27 @@ export function createCorkHost(config){
         // Set where an access a tier left at was made here: a fault raised halts instead. It
         // counts as one, so the slice ends, and no longer than a slice may take.
         let retried = false;
+        // The part under way: its length, what had run and the time as it began.
+        const firstPart = limitMs === Infinity ? maxInstructions
+            : limitMs < sliceMs ? NEAR_PART : FIRST_PART;
+        let part = firstPart;
+        let partFrom = 0;
+        let partAt = wallAt;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
-            if (retried && now() - wallAt >= sliceMs)
+            if (retried || ran - partFrom >= part)
             {
-                break;
+                const at = now();
+                if (at - wallAt >= limitMs)
+                {
+                    break;
+                }
+                if (ran - partFrom >= part)
+                {
+                    part = at - partAt < PART_MS ? part * 2 : firstPart;
+                    partFrom = ran;
+                    partAt = at;
+                }
             }
             retried = false;
             if (!putOff && interrupted())
@@ -3840,7 +3869,7 @@ export function createCorkHost(config){
                 const tierWatched = timings && tierInstalled && wasmTier !== null;
                 const tierBefore = tierWatched ? wasmTier?.entered() ?? 0 : 0;
                 const startsBefore = tierWatched ? wasmTier?.startIndex() ?? 0 : 0;
-                const exit = runner.run(entry, remaining);
+                const exit = runner.run(entry, Math.min(remaining, part - (ran - partFrom)));
                 if (tierWatched)
                 {
                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
@@ -3921,10 +3950,10 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'budget')
                 {
-                    if (remaining > 0 && interrupted())
+                    if (remaining > 0 && (interrupted() || exit.retired > 0))
                     {
-                        // Left at a back edge for the word, not the budget:
-                        // answered above, and the slice goes on.
+                        // Left at a back edge for the word, or at its part's end, not the
+                        // slice's: answered above, and the slice goes on.
                         continue;
                     }
                     break;
@@ -3979,7 +4008,7 @@ export function createCorkHost(config){
                     break;
                 }
             }
-            if (now() - wallAt >= sliceMs)
+            if (now() - wallAt >= limitMs)
             {
                 break;
             }

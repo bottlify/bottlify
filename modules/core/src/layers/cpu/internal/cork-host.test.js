@@ -328,6 +328,49 @@ test('a slice that interprets ends once it has taken its time, and the next goes
         assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
     });
 
+test('a slice of translated code that runs slowly ends once it has taken its time, or sooner'
+    + ' where its caller has less, and loses no instruction', ()=>{
+    // mov ecx, 1500000; dec ecx; jnz -3; hlt, translated once it is met again.
+    const total = 1 + 1_500_000 * 2 + 1;
+    const h = host({ cork: { hotThreshold: 2, worker: false, sliceMs: undefined } });
+    load(h, 0x12000, [0xb9, 0x60, 0xe3, 0x16, 0, 0x49, 0x75, 0xfd, 0xf4]);
+    const real = performance.now;
+    // The machine's clock by what the guest retired: no machine's speed decides anything.
+    let msEach = 0;
+    performance.now = ()=>h.instructionCount() * msEach;
+    /** @type {number[]} */
+    const slices = [];
+    try
+    {
+        for (let i = 0; i < 40 && h.cork().entryOf(0x12005, 0) < 0; i++)
+        {
+            h.runSlice(100);
+            h.cork().translatePending();
+        }
+        assert.ok(h.cork().entryOf(0x12005, 0) >= 0, 'the loop is translated');
+        // As code at its first run takes, 60 ns an instruction: 180 ms the whole of it.
+        msEach = 0.00006;
+        slices.push(h.runSlice(total), h.runSlice(total, 2));
+        // And a nanosecond: the whole budget.
+        msEach = 0.000001;
+        slices.push(h.runSlice(1_000_000));
+        while (!h.halted())
+        {
+            h.runSlice(total);
+        }
+    }
+    finally
+    {
+        performance.now = real;
+    }
+    assert.ok(slices[0] * 0.00006 >= 8 && slices[0] * 0.00006 < 16,
+        `8 ms and a part: ${slices[0]}`);
+    assert.ok(slices[1] * 0.00006 >= 2 && slices[1] * 0.00006 < 4,
+        `2 ms and a part: ${slices[1]}`);
+    assert.ok(slices[2] >= 1_000_000, `code that runs fast has its budget: ${slices[2]}`);
+    assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
+});
+
 test('an instruction no tier carries is an invalid-opcode fault, and the slice counts what ran',
     ()=>{
         // A fault the program's own handlers can take, as a processor raises

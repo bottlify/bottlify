@@ -412,7 +412,8 @@ export function engineContractProblem(engineModule, url){
  *     Default 4.
  * @property {number} [yieldChunk]  `createMachine` alone (cork's machine for its tests): the
  *     instructions translated code runs at a time. Default 2^24.
- * @property {number} [sliceMs]  How long a slice that has interpreted may take. Default 8.
+ * @property {number} [sliceMs]  How long a slice may take, whatever its instructions; past it by
+ *     a part of translated code at most. Infinite, instructions alone end one. Default 8.
  * @property {boolean} [lowBlock]  The core's host over a space whose code block lies
  *     past 4 GiB: the block below it translated by a runtime of its own; false leaves its code
  *     to the interpreter tier. Default true.

@@ -515,7 +515,7 @@ export function stretchRecorder(host, engine, config){
         own.onTrap(crossing(Stop.TRAP, handler, value=>value));
     host.onFault = (/** @type {(fault: any) => boolean} */ handler)=>
         own.onFault(crossing(Stop.FAULT, handler, fault=>fault.address ?? 0));
-    host.runSlice = (/** @type {number} */ budget)=>{
+    host.runSlice = (/** @type {number} */ budget, /** @type {number} */ withinMs)=>{
         if (slices > 0 && armed)
         {
             fail('a slice inside a crossing is not recorded');
@@ -524,7 +524,7 @@ export function stretchRecorder(host, engine, config){
         resume(false);
         try
         {
-            let ran = own.runSlice(budget);
+            let ran = own.runSlice(budget, withinMs);
             const within = ran + PATIENCE;
             for (let more = ran; more > 0 && ran < within; ran += more)
             {
