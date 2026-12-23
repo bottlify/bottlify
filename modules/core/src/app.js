@@ -835,29 +835,36 @@ async function openTranslationPool(options){
 }
 
 /**
+ * The host's cores a run leaves to its graphics worker and the browser's own threads. On
+ * four cores a third executor took one of them: Call of Duty 4's demo stood at 17 frames a
+ * second on three and at 25 on two (one run each, no GPU; 11 on one), Doom 3's at 47 on two
+ * and at 42 on one.
+ */
+const CORES_BESIDE = 2;
+
+/**
  * How many translation workers the whole run keeps at most, however many
- * processes stand: the host's cores less the two the graphics worker and the
- * browser's own threads take, and never fewer than one. Windows shares its
- * processors among every process there is; a worker a process kept while it
- * waited on a pipe was a heap of some 55 MB doing nothing -- sixteen
- * scanners of a benchmark's system information held sixteen.
+ * processes stand: the host's cores but `CORES_BESIDE`, and never fewer than
+ * one. Windows shares its processors among every process there is; a worker a
+ * process kept while it waited on a pipe was a heap of some 55 MB doing nothing
+ * - sixteen scanners of a benchmark's system information held sixteen.
  *
  * @param {number} host  the host's (`navigator.hardwareConcurrency`)
  */
-export const translatorsInRun = host=>Math.max(1, Math.floor(host) - 2);
+export const translatorsInRun = host=>Math.max(1, Math.floor(host) - CORES_BESIDE);
 
 /**
  * How many translators the pool lends a process at most: the host's cores the
- * program's own leave free -- each of its executors keeps one busy running it,
- * and the graphics worker and the browser's own threads take about two more --
- * and never fewer than one. On four cores a second translator made a game load
- * slower (`negative-results.md`, 2026-10-07): the core it ran on was taken from
- * the engine thread. The two is an estimate, not a measurement.
+ * program's own and `CORES_BESIDE` leave free - each of its executors keeps
+ * one busy running it - and never fewer than one. On four cores a second
+ * translator made a game load slower (`negative-results.md`, 2026-10-07): the
+ * core it ran on was taken from the engine thread.
  *
  * @param {number} cores  the program's (`cpu.cores`)
  * @param {number} host   the host's (`navigator.hardwareConcurrency`)
  */
-export const translatorsBeside = (cores, host)=>Math.max(1, Math.floor(host) - cores - 2);
+export const translatorsBeside = (cores, host)=>Math.max(1,
+    Math.floor(host) - cores - CORES_BESIDE);
 
 /**
  * The machine's processor as the caller sets it up (`cpu`): `cores`, the
@@ -925,9 +932,8 @@ export function coresHost(){
 export const AUTOMATIC_CORES = 8;
 
 /**
- * The cores a run that names none gets from where it runs. In a browser, one
- * fewer than the host's processors -- the page, the graphics worker and a
- * translator take about one between them -- and at most `AUTOMATIC_CORES`; the
+ * The cores a run that names none gets from where it runs. In a browser, the
+ * host's processors but `CORES_BESIDE`, and at most `AUTOMATIC_CORES`; the
  * program is told of them from its first instruction and sizes its threads to
  * them, and their executors open as its threads want them. One on Safari and a
  * phone. In node, `BOTTLIFY_CORES`, so every suite can be run with its programs
@@ -942,11 +948,12 @@ export function automaticCores(host){
     {
         return host.named === undefined || host.named === '' ? undefined : Number(host.named);
     }
-    if (host.oneCore || !(Number(host.processors) >= 2))
+    const free = Math.floor(Number(host.processors)) - CORES_BESIDE;
+    if (host.oneCore || !(free >= 1))
     {
         return undefined;
     }
-    return Math.min(AUTOMATIC_CORES, Math.floor(Number(host.processors)) - 1);
+    return Math.min(AUTOMATIC_CORES, free);
 }
 
 /**

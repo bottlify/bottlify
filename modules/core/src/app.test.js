@@ -2263,7 +2263,9 @@ test('an iPhone translates without wasm tail calls; phones and Safari run on one
     assert.equal(withoutFaultingTailCalls(options, false), options);
 
     const browser = { node: false, processors: 8 };
-    assert.equal(automaticCores(browser), 7);
+    assert.deepEqual([2, 3, 4, 8, 10, 32].map(processors=>automaticCores({ ...browser,
+        processors })), [undefined, 1, 2, 6, 8, 8],
+    'two of the host\'s left to the graphics worker and the browser');
     assert.equal(automaticCores({ ...browser, oneCore: true }), undefined, 'one core');
     assert.equal(withCpuSetup({ cpu: { cores: 3 } }, { ...browser, oneCore: true }).cpu?.cores, 3,
         'cores asked for by name are given');
