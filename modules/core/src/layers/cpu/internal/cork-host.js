@@ -40,7 +40,6 @@ import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
-import { createRunStrays } from './run-strays.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -437,7 +436,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
- *     the frame table from then on (`flatSpace`), slower by a tenth.
+ *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
+ *     goes to the table alone and is not told
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -2866,14 +2866,10 @@ export function createCorkHost(config){
             trap: raiseTrap,
             rdtsc: putTsc,
         },
-        onFramesMapped: (/** @type {boolean} */ strayed)=>{
+        onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
                 return;
-            }
-            if (strayed && leftFor === NOT_FOUND)
-            {
-                leftFor = 'another executor of it met too many accesses its run does not have';
             }
             fold();
             runLeft = { why: leftFor, after: totals.retired, ...homesNow() };
@@ -3224,27 +3220,18 @@ export function createCorkHost(config){
         halted = true;
     };
 
-    const runStrays = createRunStrays(now, strays);
-    /** An access flat code left to the interpreter.
-     * @param {number} ran  the instructions the interpreter ran for it */
-    const noteStray = ran=>{
-        const why = runStrays.note(ran);
-        if (why !== null)
-        {
-            leftFor = why;
-            runtime.runLeft?.(true);
-        }
-    };
+    /** An access flat code left to the interpreter, which made it. @param {number} at */
+    const noteStray = at=>runtime.runMissed?.(at);
     /**
      * A fault translated code or the wasm tier left with, before the instruction: a #GP there
      * is for a page the program cannot reach, whose address neither carries, so the
      * instruction runs once more on the JavaScript interpreter, which raises it with the
      * address, or runs it if the page was opened meanwhile.
      *
-     * @param {number} vector
+     * @param {number} vector @param {boolean} [flat]  translated code left with it
      * @returns {number}  the instructions run
      */
-    const takeTieredFault = vector=>{
+    const takeTieredFault = (vector, flat = false)=>{
         if (vector !== GENERAL_PROTECTION)
         {
             takeFault(vector);
@@ -3252,10 +3239,11 @@ export function createCorkHost(config){
         }
         // Past the top its code was made to know, which may have risen since.
         followTop();
-        const ran = interpretJs(eip(), 1, true, false, false);
-        if (spaceRun !== null && ran > 0)
+        const at = eip();
+        const ran = interpretJs(at, 1, true, false, false);
+        if (flat && spaceRun !== null && ran > 0)
         {
-            noteStray(ran);
+            noteStray(at);
         }
         return ran;
     };
@@ -3926,7 +3914,7 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'fault')
                 {
-                    ran += takeTieredFault(exit.vector);
+                    ran += takeTieredFault(exit.vector, true);
                     remaining--;
                     retried = true;
                     continue;
@@ -3965,7 +3953,7 @@ export function createCorkHost(config){
                         && (pastRun || runSeen === RUN_AWAY))
                     {
                         // Its window of accesses lies on such a page, or on code just written.
-                        noteStray(forced);
+                        noteStray(at);
                     }
                     remaining -= forced;
                     ran += forced;
@@ -5541,6 +5529,7 @@ function twoBlockRuntime(image, low){
         },
         noteHot: byRip('noteHot'),
         missAt: byRip('missAt'),
+        runMissed: byRip('runMissed'),
         storesTested,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.
