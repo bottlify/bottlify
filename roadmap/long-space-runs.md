@@ -47,6 +47,20 @@ the eight workloads, over November's.
   7.51, `containers` and `vm` level.
 - A base, a limit and a delta in locals: `lz` 7.47, the other four measured 0.96 to 1.03 of the table.
 
+Step 2 as it stands on this branch, counted the same way, `code` a guest instruction at 64 bits:
+
+| | November | before | the first thread a frame lower | one run |
+| --- | ---: | ---: | ---: | ---: |
+| vm | 4.62 | 8.76 | 8.76 | 7.47 |
+| entities | 7.09 | 12.29 | 11.99 | 9.01 |
+| math | 2.73 | 3.60 | 3.55 | 2.87 |
+| path | 2.96 | 6.59 | 6.59 | 4.41 |
+| lz | 2.88 | 14.98 | 8.11 | 4.20 |
+| containers | 2.73 | 4.78 | 4.77 | 3.20 |
+| spread | 4.73 | 7.95 | 7.57 | 5.72 |
+| api | 4.73 | 8.74 | 7.20 | 5.57 |
+| geomean | 3.83 | 7.73 | 6.91 | **4.96** |
+
 ## November against now (measured)
 
 Machine instructions a guest instruction, the process less V8's optimising compiles.
@@ -232,7 +246,10 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    have no entry, so after a miss the interpreter goes on round the loop until it is hot and a
    region is formed from inside it, over the same code. Forming the region again as it was and
    replacing it when ready was tried and taken out: it held more (`mixed` 90) and missed 380 000
-   times meanwhile. Open: an entry at the head of a loop whose region keeps missing.
+   times meanwhile. Open, for after this step: the table's form of a region given one more entry,
+   at the head of the outermost of its loops the missing block lies in, so the interpreter is back
+   within a turn; or, where a region cannot be published so without a new record form, no heat
+   counted for starts inside a region whose table's form is due.
 5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
