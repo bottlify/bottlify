@@ -25,6 +25,8 @@ import {
     TVM_SETTEXTCOLOR, TVM_GETTEXTCOLOR, TVM_SETBKCOLOR, TVM_GETBKCOLOR, TVM_GETLINECOLOR,
     TVM_SETSCROLLTIME, TVM_GETSCROLLTIME, TVM_GETITEMSTATE, TVN_ITEMCHANGINGW, TVN_ITEMCHANGEDW,
     TVM_SORTCHILDREN, TVM_INSERTITEMW, TVM_GETITEMW, createTreeViewProcedure,
+    TVM_EDITLABELA, TVM_EDITLABELW, TVM_GETEDITCONTROL, TVM_ENDEDITLABELNOW, TVN_BEGINLABELEDITA,
+    TVN_ENDLABELEDITA,
 } from './treeview.js';
 import * as structs from './structs.js';
 import { LPSTR_TEXTCALLBACK } from './strings.js';
@@ -165,6 +167,9 @@ function setup(){
      * @type {{ mask: number, hItem: number, lParam: number }[]}
      */
     const deleted = [];
+    /** What the parent does with a label edit's notifications, and the text each carried. */
+    const labels = { refuse: false, keep: true, replace: '',
+        texts: /** @type {(string | null)[]} */ ([]) };
     /** The items whose TVN_ITEMCHANGINGW the parent answers TRUE to. @type {Set<number>} */
     const blocked = new Set();
     /** @type {Map<number, any>} */
@@ -205,6 +210,20 @@ function setup(){
         },
     });
 
+    /** The subclass comctl32 hangs on a label's edit, which a test hands its keys. */
+    const subclass = { handler: /** @type {(args: number[]) => any} */ (()=>0), calls:
+    /** @type {[string, number[]][]} */ ([]) };
+    const subclassing = {
+        procedure: (/** @type {string} */ _, /** @type {(args: number[]) => any} */ handler)=>{
+            subclass.handler = handler;
+            return 0x5000;
+        },
+        call: (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+            subclass.calls.push([name, args]);
+            return 1;
+        },
+    };
+
     const fns = createWindowFunctions({
         guest: memory.guest,
         handles,
@@ -239,6 +258,21 @@ function setup(){
                         memory.putString(buffer, text);
                     }
                 }
+                if (code === TVN_BEGINLABELEDITA || code === TVN_ENDLABELEDITA)
+                {
+                    const text = message.lParam + 12 + TVITEM.pszText;
+                    labels.texts.push(memory.u32(text) === 0 ? null
+                        : memory.readCString(memory.u32(text), 300));
+                    if (code === TVN_BEGINLABELEDITA)
+                    {
+                        return labels.refuse ? 1 : 0;
+                    }
+                    if (labels.replace !== '')
+                    {
+                        memory.put32(text, memory.putString(TEXT + 0x80, labels.replace));
+                    }
+                    return labels.keep ? 1 : 0;
+                }
                 if (code === TVN_ITEMCHANGINGW)
                 {
                     return blocked.has(memory.u32(message.lParam + 16)) ? 1 : 0;
@@ -266,7 +300,8 @@ function setup(){
         },
         release: ()=>{},
         registerControls: (controlHost, toolkit, register)=>{
-            for (const definition of createCommonControls(controlHost, toolkit))
+            for (const definition of createCommonControls(controlHost, toolkit, undefined,
+                { subclassing }))
             {
                 // Each window's record as its procedure is handed it.
                 /** @param {any} record @param {any} message @param {unknown} thread */
@@ -373,7 +408,8 @@ function setup(){
     };
 
     return {
-        memory, desktop, gdi, fns: table, pump, tree, insert, notifications, expansions, blocked,
+        labels, subclass, memory, desktop, gdi, fns: table, pump, tree,
+        insert, notifications, expansions, blocked,
         recordOf: (/** @type {number} */ hwnd)=>records.get(hwnd),
         dispatched, callbackText, host_window, treeRect, treeRow, deleted,
         makeHost: async()=>{
@@ -824,6 +860,105 @@ test('version 6 asks before an item\'s selection changes, and the parent can kee
         assert.equal(send(TVM_GETITEMSTATE, one, TVIS_SELECTED), 0, 'the old one let go');
         assert.equal(send(TVM_GETNEXTITEM, TVGN_CARET, 0), two);
     });
+
+/** A tree of one item, `Root`, and its label edits. */
+async function labelled(){
+    const context = setup();
+    await context.makeHost();
+    const tree = await context.tree(0);
+    const item = context.insert(tree, TVI_ROOT, { text: 'Root' });
+    const { memory, fns } = context;
+    const send = async(/** @type {number[]} */ ...args)=>await fns.SendMessageA.handler(args) >>> 0;
+    return { ...context, treeWindow: tree, item, send,
+        alive: (/** @type {number} */ hwnd)=>fns.IsWindow.handler([hwnd]) !== 0,
+        type: (/** @type {number} */ edit, /** @type {string} */ text)=>
+            send(edit, 0x000c, 0, memory.putString(TEXT, text)),
+        text: async()=>{
+            memory.put32(OUT + TVITEM.hItem, item);
+            memory.put32(OUT + TVITEM.mask, TVIF_TEXT);
+            memory.put32(OUT + TVITEM.pszText, OUT + 64);
+            memory.put32(OUT + TVITEM.cchTextMax, 300);
+            await send(tree, TVM_GETITEMA, 0, OUT);
+            return memory.readCString(OUT + 64, 300);
+        } };
+}
+
+test('a label is edited in place, and is the text the edit loses the focus with', async()=>{
+    // Wine's treeview.c test_itemedit.
+    const m = await labelled();
+    const { treeWindow: tree, item, send } = m;
+    assert.equal(await send(tree, TVM_EDITLABELA, 0, 0), 0, 'no item, no edit');
+    assert.equal(await send(tree, TVM_GETEDITCONTROL, 0, 0), 0);
+    const edit = await send(tree, TVM_EDITLABELA, 0, item);
+    assert.notEqual(edit, 0);
+    assert.equal(await send(tree, TVM_GETEDITCONTROL, 0, 0), edit);
+    assert.equal(m.fns.GetParent.handler([edit]), tree);
+    assert.equal(m.fns.GetFocus.handler([]), edit);
+    assert.equal(await send(edit, 0x00d5, 0, 0), 259, 'EM_GETLIMITTEXT: MAX_PATH - 1');
+    assert.deepEqual([m.notifications().at(-1), m.labels.texts.at(-1)],
+        [TVN_BEGINLABELEDITA, 'Root']);
+    assert.equal(await send(tree, TVM_GETNEXTITEM, TVGN_CARET, 0), 0, 'the item is not selected');
+    await m.type(edit, 'x'.repeat(300));
+    await send(tree, 0x0111, 0x0200 << 16, tree);
+    assert.ok(m.alive(edit), 'EN_KILLFOCUS from another window is not the edit\'s');
+    await m.fns.SetFocus.handler([tree]);
+    assert.ok(!m.alive(edit));
+    assert.equal(m.notifications().at(-1), TVN_ENDLABELEDITA);
+    assert.equal(await m.text(), 'x'.repeat(259));
+    assert.equal(await send(tree, TVM_GETEDITCONTROL, 0, 0), 0);
+});
+
+test('Enter and TVM_ENDEDITLABELNOW keep a label, Escape and its cancel drop it', async()=>{
+    const m = await labelled();
+    const { treeWindow: tree, item, send, subclass } = m;
+    const key = async(/** @type {number} */ edit, /** @type {number} */ code)=>{
+        const [name, args] = /** @type {[string, number[]]} */ (
+            subclass.calls.filter(call=>call[0] === 'SetWindowSubclass').at(-1));
+        assert.deepEqual([name, args[0], args[3]], ['SetWindowSubclass', edit, tree]);
+        await subclass.handler([edit, 0x0100, code, 0, args[2], tree]);
+    };
+    for (const [text, end, kept] of /** @type {[string, (edit: number) => any, string][]} */ ([
+        ['One', edit=>key(edit, 0x0d), 'One'],
+        ['Two', edit=>key(edit, 0x1b), 'One'],
+        ['Three', ()=>send(tree, TVM_ENDEDITLABELNOW, 0, 0), 'Three'],
+        ['Four', ()=>send(tree, TVM_ENDEDITLABELNOW, 1, 0), 'Three'],
+        ['Five', ()=>send(tree, TVM_EDITLABELW, 0, item), 'Five']]))
+    {
+        const edit = await send(tree, TVM_EDITLABELA, 0, item);
+        await m.type(edit, text);
+        await end(edit);
+        assert.ok(!m.alive(edit), text);
+        assert.equal(await m.text(), kept, text);
+    }
+    const open = await send(tree, TVM_GETEDITCONTROL, 0, 0);
+    assert.ok(m.alive(open), 'an edit begun over one open ends that one');
+    await key(open, 0x1b);
+    assert.equal(m.labels.texts.at(-1), null, 'a dropped edit has no text');
+    assert.equal(m.fns.GetFocus.handler([]), tree, 'the focus goes back to the tree');
+    // A dialog leaves it Enter and Escape.
+    assert.equal(subclass.handler([open, 0x0087, 0, 0, 0, tree]), 5);
+});
+
+test('the parent refuses an edit, a label, or gives the label its own text', async()=>{
+    const m = await labelled();
+    const { treeWindow: tree, item, send, labels } = m;
+    labels.refuse = true;
+    assert.equal(await send(tree, TVM_EDITLABELA, 0, item), 0);
+    assert.equal(await send(tree, TVM_GETEDITCONTROL, 0, 0), 0);
+    labels.refuse = false;
+    labels.keep = false;
+    await m.type(await send(tree, TVM_EDITLABELA, 0, item), 'Typed');
+    await send(tree, TVM_ENDEDITLABELNOW, 0, 0);
+    assert.deepEqual([labels.texts.at(-1), await m.text()], ['Typed', 'Root']);
+    Object.assign(labels, { keep: true, replace: 'Parent' });
+    await send(tree, TVM_EDITLABELA, 0, item);
+    await send(tree, TVM_ENDEDITLABELNOW, 0, 0);
+    assert.equal(await m.text(), 'Parent');
+    // The tree goes with an edit open: the edit ends before the items go.
+    await send(tree, TVM_EDITLABELA, 0, item);
+    await m.fns.DestroyWindow.handler([tree]);
+    assert.deepEqual(m.notifications().slice(-2), [TVN_ENDLABELEDITA, TVN_DELETEITEMA]);
+});
 
 test('a 64-bit tree reads an item where the program put it, and tells its parent at that width',
     async()=>{
