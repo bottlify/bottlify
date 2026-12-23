@@ -73,7 +73,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeStoresOnCode, describeWriteWatch,
+    describeStoresOnCode, describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1530,7 +1530,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
-    say(`  tab memory: ${result.tabMemory ? JSON.stringify(result.tabMemory) : 'not measured'}`);
+    say(`  ${describeTabMemory(result.tabMemory)}`);
     for (const line of describeLinks(result))
     {
         say(`  ${line}`);
