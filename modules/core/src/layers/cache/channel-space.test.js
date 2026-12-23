@@ -459,7 +459,9 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
         assert.deepEqual(said.during.figures, { scratches: 1, holds: 2, held: 3, heldBytes,
             grows: 2, refused: 0, byName: { blit: { held: 1, bytes: grainsOf(300_000) },
                 resource: { held: 1, bytes: grainsOf(50_000) },
-                large: { held: 1, bytes: grainsOf(20 << 20) } } });
+                large: { held: 1, bytes: grainsOf(20 << 20) } },
+            spare: { rooms: 0, bytes: 0, asked: { resource: 1, large: 1 },
+                taken: { blit: 2, resource: 1, large: 1 } } });
         assert.deepEqual(said.during.holding, { holds: 3, bytes: heldBytes },
             'the owner counts what its scratches hold');
         assert.deepEqual(said.after, { holds: 0, bytes: 0 });
