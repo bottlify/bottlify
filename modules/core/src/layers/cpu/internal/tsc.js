@@ -25,7 +25,10 @@ const LAST_LOW = 2;
 const MIRROR = 3;
 const MIRRORS = 2;
 const LINE_WORDS = 16;
-const WORD = 2 ** 32;
+// Split at 30 bits so every exact count fits in two immediate integers
+// even on V8 with compressed pointers. Only the executors read these pairs.
+const BASE = 2 ** 30;
+const LOW = BASE - 1;
 /** The guest's clock and the host's as it was moved, two words each. */
 const CLOCK_WORDS = 4;
 
@@ -74,16 +77,17 @@ export function openTsc(place, identity){
                 return false;
             }
             clock.read(published);
-            moved[0] = published[0] * WORD + (published[1] >>> 0);
-            moved[1] = published[2] * WORD + (published[3] >>> 0);
+            moved[0] = published[0] * BASE + published[1];
+            moved[1] = published[2] * BASE + published[3];
             return true;
         },
         /** The process's publication of the same. @param {Float64Array} moved */
         publish(moved){
             for (let at = 0; at < 2; at++)
             {
-                published[2 * at] = Math.floor(moved[at] / WORD);
-                published[2 * at + 1] = moved[at] % WORD;
+                const ticks = moved[at];
+                published[2 * at] = Math.floor(ticks / BASE);
+                published[2 * at + 1] = ticks & LOW;
             }
             clock.write(published);
         },
@@ -117,10 +121,10 @@ export function openTsc(place, identity){
          */
         later(ticks){
             lockOwned(words, LOCK, identity, null, 'time-stamp counter');
-            const seen = words[LAST_HIGH] * WORD + (words[LAST_LOW] >>> 0);
+            const seen = words[LAST_HIGH] * BASE + words[LAST_LOW];
             const next = ticks > seen ? ticks : seen + 1;
-            words[LAST_HIGH] = Math.floor(next / WORD);
-            words[LAST_LOW] = next % WORD;
+            words[LAST_HIGH] = Math.floor(next / BASE);
+            words[LAST_LOW] = next & LOW;
             unlockOwned(words, LOCK, identity);
             return next;
         },

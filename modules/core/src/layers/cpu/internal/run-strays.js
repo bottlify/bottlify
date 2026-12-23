@@ -5,7 +5,7 @@
  */
 
 /**
- * run-strays — when a flat process's code gives way to the frame table, by what it leaves to
+ * run-strays - when a flat process's code gives way to the frame table, by what it leaves to
  * the interpreter for accesses its one run does not have (`flatSpace`).
  *
  * A frame whose home another holds lies elsewhere until that one goes, and then comes home:

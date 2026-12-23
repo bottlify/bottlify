@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMemory } from '@bottlify/cellar';
+import { createMemory, openSeqlock } from '@bottlify/cellar';
 import { openTsc, placeTsc } from './tsc.js';
 import { wordsAt } from '../../../system/placed-words.js';
 
@@ -21,11 +21,21 @@ test('the counter lies in the run\'s memory: the clock published whole, every co
         const executor = openTsc(place, run.identities.join());
         const moved = new Float64Array(2);
         assert.equal(executor.read(moved), false, 'not yet published');
-        process.publish(Float64Array.of(2 ** 33 + 7, 1.7e15 + 3));
-        assert.equal(executor.read(moved), true);
-        assert.deepEqual([...moved], [2 ** 33 + 7, 1.7e15 + 3], 'whole, past 32 bits');
+        const clock = openSeqlock(place.clock);
+        const parts = new Int32Array(4);
+        for (const ticks of [2 ** 30 - 1, 2 ** 30, 2 ** 32 - 1, 2 ** 33 + 7,
+            Number.MAX_SAFE_INTEGER])
+        {
+            process.publish(Float64Array.of(ticks, 1.7e15 + 3));
+            assert.equal(executor.read(moved), true);
+            assert.deepEqual([...moved], [ticks, 1.7e15 + 3], 'whole, past 32 bits');
+            clock.read(parts);
+            assert.ok(parts.every(word=>word >= 0 && word < 2 ** 30), 'small atomic words');
+        }
         assert.equal(process.later(100), 100);
         assert.equal(executor.later(50), 101, 'never below a count read on another thread');
+        assert.equal(process.later(2 ** 30 - 1), 2 ** 30 - 1);
+        assert.equal(executor.later(0), 2 ** 30);
         assert.equal(executor.later(2 ** 40), 2 ** 40);
         assert.equal(process.later(0), 2 ** 40 + 1);
         run.give(place.line.at);

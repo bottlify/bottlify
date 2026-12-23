@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createWriteClock } from './write-clock.js';
 
 /**
@@ -254,4 +255,29 @@ test('looks that find pages written while another executor runs take no page out
     }
     assert.equal(deletes.mock.callCount(), 0);
     assert.equal(clock.unsettled(), 0, 'each run over: every page settled');
+});
+
+test('watching whole ranges needs no per-page history of its own', async()=>{
+    const engine = marks();
+    const clock = clockOver(engine);
+    let at = 0;
+    const watch = ()=>{
+        const from = 0x10000 + (at++ & 2047);
+        clock.lastWrite(from, 8192);
+    };
+    const before = clock.lastWrite(0x10000, 8192);
+    const part = clock.watch(0x11000, 64);
+    engine.tested(0x11);
+    assert.deepEqual(part.take(0x11000, 64), [0x11]);
+    const after = clock.lastWrite(0x10000, 8192);
+    assert.ok(after > before);
+    assert.equal(clock.lastWrite(0x10000, 8192), after);
+    engine.epochs[1] = 9;
+    engine.tested(0x10);
+    const armed = clock.lastWrite(0x10000, 8192);
+    assert.ok(armed > after);
+    engine.epochs[1] = 10;
+    assert.ok(clock.lastWrite(0x10000, 8192) > armed, 'one last look');
+    const made = await bytesPerCall(watch);
+    assert.ok(made < 8, `${made} bytes a look`);
 });
