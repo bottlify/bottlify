@@ -598,6 +598,11 @@ test('a draw lends a texture named twice and also bound once, leaving the others
                     };
                     return D3D_OK;
                 },
+                /** @param {{ block?: any }} out */
+                CreateStateBlock(out){
+                    out.block = { Apply: ()=>D3D_OK, release: ()=>0 };
+                    return D3D_OK;
+                },
                 /** @param {any} texture */
                 SetTexture(texture){
                     boundTextures[0] = texture;
@@ -636,6 +641,19 @@ test('a draw lends a texture named twice and also bound once, leaving the others
         const run = new GuestSpan(guest, 0xffe, 12);
         assert.equal(d3d.commands(run), 1);
         assert.equal(sender.lentBy().unlocked, 48);
+
+        // A D3D9 run names its block among its objects: one that names a texture sends that
+        // one's bytes, and with a block among them whatever waits goes.
+        const third = make();
+        make();
+        make();
+        assert.equal(d3d.commands(new Uint8Array(0), [null, third, third]), 1);
+        assert.equal(sender.lentBy().unlocked, 64);
+        /** @type {{ block?: any }} */
+        const out = {};
+        d3d.CreateStateBlock(out);
+        assert.equal(d3d.commands(new Uint8Array(0), [first, out.block]), 1);
+        assert.equal(sender.lentBy().unlocked, 96);
     });
 
 test('a pending lock keeps its widest extent before and after a second address', async()=>{

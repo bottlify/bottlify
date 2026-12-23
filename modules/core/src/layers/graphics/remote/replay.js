@@ -1015,6 +1015,10 @@ export function createRecording(options){
      * A single pending range belongs to its owner as soon as the lock is
      * removed. Only a second address needs an index (levels or rectangles).
      * @typedef {Locked | Map<number, number | null>} Pending
+     *
+     * An object unlocked bytes may wait on (`keyOf`, none for `UNNAMED`), whether it is a
+     * state block, and the ranges that wait on it.
+     * @typedef {{ key: object | null, applies: boolean, ranges: Pending | null }} Named
      */
 
     /**
@@ -1029,18 +1033,55 @@ export function createRecording(options){
      * ring was half of one title's engine thread.
      */
     const pending = {
-        /** Each waiting object's ranges, by where they begin. @type {Map<object, Pending>} */
-        byOwner: new Map(),
-        /** The object each range waits on. @type {Map<number, object>} */
+        /** What ranges wait on. @type {Set<Named>} */
+        waiting: new Set(),
+        /** What each range waits on. @type {Map<number, Named>} */
         owners: new Map(),
         /** Only partial locks need an index to find them at free. @type {Map<number, Set<number>>} */
         offsets: new Map(),
-        /** The surfaces among the objects: every call that may read reads them. @type {Set<object>} */
+        /** The surfaces among them: every call that may read reads them. @type {Set<Named>} */
         surfaces: new Set(),
     };
 
     /** What an object's unlocked bytes wait on. @param {object} object */
     const keyOf = object=>containerOf.get(object) ?? object;
+
+    /**
+     * What each object, by itself or by its proxy, is to the bytes that wait: one look for
+     * each of the thousands of objects a run of the ring names, a texture's levels its own.
+     * @type {WeakMap<object, Named>}
+     */
+    const named = new WeakMap();
+    /** What waits on nothing: a value that is no object of the device's. @type {Named} */
+    const UNNAMED = { key: null, applies: false, ranges: null };
+
+    /** @param {object} key  `keyOf` an object @returns {Named} */
+    const namedKey = key=>{
+        let found = named.get(key);
+        if (found === undefined)
+        {
+            found = { key, applies: typeof (/** @type {any} */ (key).Apply) === 'function',
+                ranges: null };
+            named.set(key, found);
+        }
+        return found;
+    };
+
+    /** @param {object} value  an object of the device's, its proxy, or anything else @returns {Named} */
+    const nameOf = value=>{
+        let found = named.get(value);
+        if (found === undefined)
+        {
+            const own = raws.get(value) ?? value;
+            if (own === value && !numbers.has(value))
+            {
+                return UNNAMED;
+            }
+            found = namedKey(keyOf(own));
+            named.set(value, found);
+        }
+        return found;
+    };
 
     /**
      * Whether bytes waiting on this are a texture's, which the device that
@@ -1052,8 +1093,8 @@ export function createRecording(options){
      */
     const isTexture = key=>typeof (/** @type {any} */ (key).base) !== 'number';
 
-    /** @param {object} key @param {Locked} range */
-    const pend = (key, range)=>{
+    /** @param {Named} on @param {Locked} range */
+    const pend = (on, range)=>{
         const { address, length } = range;
         const found = blockAt(address);
         if (found < 0)
@@ -1072,23 +1113,24 @@ export function createRecording(options){
             }
             offsets.add(address);
         }
-        const previous = was === undefined ? undefined : pending.byOwner.get(was);
+        const previous = was?.ranges;
         const held = previous instanceof Map ? previous.get(address) : previous?.length;
         if (held !== undefined)
         {
             range.length = held === null || length === null ? null : Math.max(held, length);
         }
-        if (was !== undefined && was !== key)
+        if (was !== undefined && was !== on)
         {
             unpend(was, address);
         }
-        const ranges = was === key ? previous : pending.byOwner.get(key);
+        const { ranges } = on;
         if (!ranges)
         {
-            pending.byOwner.set(key, range);
-            if (!isTexture(key))
+            on.ranges = range;
+            pending.waiting.add(on);
+            if (!isTexture(/** @type {object} */ (on.key)))
             {
-                pending.surfaces.add(key);
+                pending.surfaces.add(on);
             }
         }
         else if (ranges instanceof Map)
@@ -1097,22 +1139,22 @@ export function createRecording(options){
         }
         else if (ranges.address === address)
         {
-            pending.byOwner.set(key, range);
+            on.ranges = range;
         }
         else
         {
             const many = new Map();
             many.set(ranges.address, ranges.length);
             many.set(address, range.length);
-            pending.byOwner.set(key, many);
+            on.ranges = many;
         }
-        pending.owners.set(address, key);
+        pending.owners.set(address, on);
     };
 
-    /** @param {object} key @param {number} address */
-    const unpend = (key, address)=>{
+    /** @param {Named} on @param {number} address */
+    const unpend = (on, address)=>{
         pending.owners.delete(address);
-        const ranges = pending.byOwner.get(key);
+        const { ranges } = on;
         if (ranges instanceof Map)
         {
             ranges.delete(address);
@@ -1121,8 +1163,14 @@ export function createRecording(options){
                 return;
             }
         }
-        pending.byOwner.delete(key);
-        pending.surfaces.delete(key);
+        emptied(on);
+    };
+
+    /** Nothing waits on it any more. @param {Named} on */
+    const emptied = on=>{
+        on.ranges = null;
+        pending.waiting.delete(on);
+        pending.surfaces.delete(on);
     };
 
     /**
@@ -1142,37 +1190,14 @@ export function createRecording(options){
         {
             for (const address of offsets)
             {
-                const key = pending.owners.get(address);
-                if (key)
+                const on = pending.owners.get(address);
+                if (on)
                 {
-                    unpend(key, address);
+                    unpend(on, address);
                 }
             }
             pending.offsets.delete(base);
         }
-    };
-
-    /** @param {any} value */
-    const isBlock = value=>typeof (raws.get(value) ?? value)?.Apply === 'function';
-
-    /**
-     * A command that applies a state block can bind textures the run never
-     * names. Direct3D 8 can apply one by token alone.
-     *
-     * @param {any} target @param {any[]} args
-     */
-    const appliesBlock = (target, args)=>{
-        for (let index = 0; index < args.length; index++)
-        {
-            const arg = args[index];
-            if (Array.isArray(arg) ? arg.some(isBlock) : isBlock(arg))
-            {
-                return true;
-            }
-        }
-        return typeof target.appliesStateBlocks === 'function'
-            && (args[0] instanceof Uint8Array || args[0] instanceof GuestSpan)
-            && target.appliesStateBlocks(args[0]) === true;
     };
 
     /**
@@ -1197,44 +1222,53 @@ export function createRecording(options){
         return out.desc?.Pool === D3DPOOL_SYSTEMMEM;
     };
 
+    /**
+     * Whether a run applies a state block it names by its token alone.
+     *
+     * @param {any} target @param {any} records
+     */
+    const appliesByToken = (target, records)=>typeof target.appliesStateBlocks === 'function'
+        && (records instanceof Uint8Array || records instanceof GuestSpan)
+        && target.appliesStateBlocks(records) === true;
+
     /** The selected owners' ranges, in lend order. @type {Pending[]} */
     const shipping = [];
 
+    /** What `shipPending` leaves on this side. @type {object | null} */
+    let selecting = null;
+
     /**
-     * Removing the owner as it is selected also handles repeated arguments
-     * and textures named both by the call and by a bound stage.
+     * Emptying it as it is selected also handles repeated arguments and textures named both
+     * by the call and by a bound stage.
      *
-     * @param {object} owner @param {object | null} except
+     * @param {Named} on
      */
-    const selectPending = (owner, except)=>{
-        const held = owner === except ? undefined : pending.byOwner.get(owner);
-        if (held)
+    const selectPending = on=>{
+        const { ranges } = on;
+        if (ranges !== null && on.key !== selecting)
         {
-            shipping.push(held);
-            pending.byOwner.delete(owner);
-            pending.surfaces.delete(owner);
+            shipping.push(ranges);
+            emptied(on);
         }
     };
 
-    /**
-     * What `shipPending` leaves on this side, and its walks of a map's keys and of a set
-     * or a device's stage bindings (`boundTextures`, a map or a list): made once, as an
-     * iterator or a closure made at every draw was its garbage.
-     *
-     * @type {object | null}
-     */
-    let selecting = null;
-    /** @param {unknown} _ @param {object} owner */
-    const selectKey = (_, owner)=>selectPending(owner, selecting);
-    /** @param {object} owner */
-    const selectBound = owner=>selectPending(owner, selecting);
-
-    /** @param {any} value @param {object | null} except */
-    const selectArgument = (value, except)=>{
-        if (value !== null && typeof value === 'object')
+    /** @param {object | null | undefined} texture  of a device's stage */
+    const selectBound = texture=>{
+        if (texture)
         {
-            selectPending(keyOf(raws.get(value) ?? value), except);
+            selectPending(nameOf(texture));
         }
+    };
+
+    /** @param {any} value @returns {boolean} whether it is a state block */
+    const selectArgument = value=>{
+        if (value === null || typeof value !== 'object')
+        {
+            return false;
+        }
+        const on = nameOf(value);
+        selectPending(on);
+        return on.applies;
     };
 
     /** @param {number | null} length @param {number} address */
@@ -1260,7 +1294,9 @@ export function createRecording(options){
 
     /**
      * Lend surfaces first, then the call's own resources and those bound for
-     * drawing. When the bindings cannot be known, lend all pending resources.
+     * drawing. When the bindings cannot be known, lend all pending resources: a command that
+     * applies a state block can bind textures the run never names, and Direct3D 8 can apply
+     * one by token alone.
      *
      * @param {any} target @param {string} name @param {any[]} args
      * @param {object | null} except  A system-memory source copied on this side.
@@ -1269,38 +1305,33 @@ export function createRecording(options){
         const run = name === RUN;
         const draws = run || name.startsWith('Draw');
         const bound = draws ? target.boundTextures : null;
-        const all = draws && (!bound || (run && appliesBlock(target, args)));
+        let all = draws && (!bound || (run && appliesByToken(target, args[0])));
         shippedLent.clear();
         selecting = except;
         try
         {
-            if (all)
-            {
-                pending.byOwner.forEach(selectKey);
-            }
-            else
-            {
-                pending.surfaces.forEach(selectBound);
-            }
             if (!all)
             {
-                selectPending(keyOf(target), except);
+                pending.surfaces.forEach(selectPending);
+                selectPending(nameOf(target));
                 for (let index = 0; index < args.length; index++)
                 {
                     const arg = args[index];
-                    if (Array.isArray(arg))
+                    if (!Array.isArray(arg))
                     {
-                        for (let k = 0; k < arg.length; k++)
-                        {
-                            selectArgument(arg[k], except);
-                        }
+                        all = selectArgument(arg) || all;
+                        continue;
                     }
-                    else
+                    for (let k = 0; k < arg.length; k++)
                     {
-                        selectArgument(arg, except);
+                        all = selectArgument(arg[k]) || all;
                     }
                 }
                 bound?.forEach(selectBound);
+            }
+            if (all && draws)
+            {
+                pending.waiting.forEach(selectPending);
             }
             for (let index = 0; index < shipping.length; index++)
             {
@@ -1929,7 +1960,7 @@ export function createRecording(options){
                 !== 'function' && args[0] !== null && typeof args[0] === 'object'
                 ? keyOf(raws.get(args[0]) ?? args[0]) : null;
             const source = raw && inSystemMemory(raw) ? raw : null;
-            if (pending.byOwner.size > 0 && !quiet)
+            if (pending.waiting.size > 0 && !quiet)
             {
                 shipPending(target, name, args, source);
             }
@@ -1984,10 +2015,10 @@ export function createRecording(options){
                 const ranges = nested ? NO_RANGES : lockedRanges(target, part);
                 if (deferring)
                 {
-                    const key = keyOf(target);
+                    const on = namedKey(keyOf(target));
                     for (const range of ranges)
                     {
-                        pend(key, range);
+                        pend(on, range);
                     }
                     if (ranges.length > 0)
                     {
@@ -2102,9 +2133,13 @@ export function createRecording(options){
                 if (level)
                 {
                     const levels = levelsOf.get(target) ?? new Map();
-                    levels.set(partOf(args), raws.get(level) ?? level);
+                    const own = raws.get(level) ?? level;
+                    levels.set(partOf(args), own);
                     levelsOf.set(target, levels);
-                    containerOf.set(raws.get(level) ?? level, target);
+                    containerOf.set(own, target);
+                    // It may have been named before, as a render target the device had.
+                    named.delete(own);
+                    named.delete(level);
                 }
             }
             // A lock taken to read is marked so whatever the answer: a render
