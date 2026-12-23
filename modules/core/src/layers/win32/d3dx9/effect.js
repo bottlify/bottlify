@@ -100,6 +100,10 @@ const FX = Object.freeze({ DONOTSAVESTATE: 1, DONOTSAVESHADERSTATE: 2,
     DONOTSAVESAMPLERSTATE: 4, NOT_CLONEABLE: 1 << 11, LARGEADDRESSAWARE: 1 << 17 });
 
 /**
+ * Each record an effect keeps in guest memory is slots as wide as the process's pointers, named
+ * here in order: `recordsAt` places them at a width, and the guest code has their numbers.
+ */
+/**
  * A parameter's handle is a record in guest memory, which the setters that
  * run in the guest (`effect-setters.js`) read: its type, class, rows,
  * columns, elements and bytes, where its data is, and where its store's
@@ -108,16 +112,15 @@ const FX = Object.freeze({ DONOTSAVESTATE: 1, DONOTSAVESHADERSTATE: 2,
  * without reading the name. A record let go of is marked `RETIRED`, a type
  * no setter takes.
  */
-export const HANDLE = Object.freeze({ TYPE: 0, CLASS: 4, ROWS: 8, COLUMNS: 12, ELEMENTS: 16,
-    BYTES: 20, DATA: 24, VERSION: 28, SIZE: 32 });
+const HANDLE_SLOTS = ['TYPE', 'CLASS', 'ROWS', 'COLUMNS', 'ELEMENTS', 'BYTES', 'DATA', 'VERSION'];
 const RETIRED = 0xffffffff;
 /**
- * How many records an arena holds, or more for an effect that needs more: each effect's
- * records are in one arena, whose bounds its block names. One arena for every effect, of
- * 8 192, ran out under the Battlefield 2 demo's 1 394 effects, and every parameter after
- * it was set on the host.
+ * What an arena holds, 8 192 records or 4 096 at 64 bits, or more for an effect that needs
+ * more: each effect's records are in one arena, whose bounds its block names. One for every
+ * effect ran out under the Battlefield 2 demo's 1 394, and every parameter after it was set
+ * on the host.
  */
-const ARENA_HANDLES = 8192;
+const ARENA_BYTES = 256 << 10;
 /**
  * The effect's block, its interface's state word: whether a parameter block
  * is being recorded (when the setters are the host's), the arena's bounds,
@@ -130,17 +133,16 @@ const ARENA_HANDLES = 8192;
  * parameters' names (`nameTable`, 0 where a name is no handle) and where
  * `Resolve` is (`effect-setters.js`).
  */
-export const EFFECT_BLOCK = Object.freeze({ RECORDING: 0, ARENA: 4, ARENA_BYTES: 8, CLOCK: 12,
-    COMMIT: 16, ACTIVE: 20, PASSES: 24, WALK: 28, STARTED: 32, FLAGS: 36, TECHNIQUE: 40,
-    TECHNIQUES: 44, NAMES: 48, RESOLVE: 52, SIZE: 56 });
+const EFFECT_BLOCK_SLOTS = ['RECORDING', 'ARENA', 'ARENA_BYTES', 'CLOCK', 'COMMIT', 'ACTIVE',
+    'PASSES', 'WALK', 'STARTED', 'FLAGS', 'TECHNIQUE', 'TECHNIQUES', 'NAMES', 'RESOLVE'];
 
 /**
  * A technique's record in guest memory: its passes as the block's PASSES
  * lists them for the state manager set, and its state blocks by the two
  * Begin flags that choose one (D3DXFX_DONOTSAVESHADERSTATE and
- * D3DXFX_DONOTSAVESAMPLERSTATE, as a number of words).
+ * D3DXFX_DONOTSAVESAMPLERSTATE, halved: a number of slots).
  */
-const TECHNIQUE = Object.freeze({ PASSES: 0, SAVED: 4, SIZE: 20 });
+const TECHNIQUE_SLOTS = ['PASSES', 'SAVED', 'SAVED_SHADERS', 'SAVED_SAMPLERS', 'SAVED_BOTH'];
 
 /**
  * A pass's commit table, which CommitChanges in the guest walks
@@ -154,28 +156,36 @@ const TECHNIQUE = Object.freeze({ PASSES: 0, SAVED: 4, SIZE: 20 });
  * a kind (`COMMIT_KIND`), the version that says it changed, the device
  * setter's slot, two arguments, the data, a mode and the setter's arity.
  */
-const COMMIT = Object.freeze({ DEVICE: 0, APPLIED: 4, ENTRIES: 8, SCRATCH: 12,
-    TRIGGERS: 16, STALE: 20, HEADER: 24, ENTRY: 32 });
+const COMMIT_SLOTS = ['DEVICE', 'APPLIED', 'ENTRIES', 'SCRATCH', 'TRIGGERS', 'STALE'];
 /**
  * A state expression's cell in guest memory: the word the state was last set
  * to from it, the clock's reading before that evaluation -- every input
  * written since is dated later -- and the expression as a program the guest
  * works out again itself (`EXPRESSION`), zero for one that is the host's.
  */
-const CELL = Object.freeze({ VALUE: 0, DATE: 4, PROGRAM: 8, SIZE: 12 });
+const CELL_SLOTS = ['VALUE', 'DATE', 'PROGRAM'];
 /**
  * A state expression as the guest's Evaluate runs it (`effect-commit.js`): how
- * many inputs and instructions, where its registers are (doubles: the
- * literals, then the input, temporary and output tables), how many, the first
- * the literals do not fill, the result's register and how it becomes the
- * state's word (`RESULT`); then each input -- the parameter's data, its type
- * (0 float, 1 int, 2 bool), how many words, its first register, and how far
- * apart its words land: 1 a register's components, 4 a register each -- and each
- * instruction: opcode, inputs, components, whether the first input is one
- * component, the three inputs' registers and the output's.
+ * many inputs and instructions, where its registers are (doubles: literals,
+ * then inputs, temporaries and outputs), how many, the first not a literal,
+ * the result's register and how it becomes the state's word (`RESULT`). Then
+ * each input: the parameter's data, its type (0 float, 1 int, 2 bool), words,
+ * first register, and 1 or 4 registers from one word to the next. Then each
+ * instruction: opcode, inputs, components, whether the first is a scalar, and
+ * the registers of the three inputs and the output.
  */
-const EXPRESSION = Object.freeze({ INPUTS: 0, INSTRUCTIONS: 4, REGISTERS: 8, SLOTS: 12,
-    FIRST: 16, RESULT: 20, MODE: 24, HEADER: 28, INPUT: 20, INSTRUCTION: 32 });
+const EXPRESSION_SLOTS = ['INPUTS', 'INSTRUCTIONS', 'REGISTERS', 'SLOTS', 'FIRST', 'RESULT',
+    'MODE'];
+
+/** @template {string} K @param {K[]} names @param {number} width */
+const slotsAt = (names, width)=>Object.freeze(/** @type {Record<K | 'SIZE', number>} */ (
+    Object.fromEntries([...names, 'SIZE'].map((name, slot)=>[name, slot * width]))));
+/** Each record's offsets and size at a pointer's width. @param {number} width */
+export const recordsAt = width=>({
+    HANDLE: slotsAt(HANDLE_SLOTS, width), EFFECT_BLOCK: slotsAt(EFFECT_BLOCK_SLOTS, width),
+    TECHNIQUE: slotsAt(TECHNIQUE_SLOTS, width), COMMIT: slotsAt(COMMIT_SLOTS, width),
+    CELL: slotsAt(CELL_SLOTS, width), EXPRESSION: slotsAt(EXPRESSION_SLOTS, width),
+});
 /**
  * How an expression's first output becomes the state's word, as `valueOf`
  * makes it: a float's bits, a bool's as a float, an int's as a float, a bool,
@@ -200,7 +210,8 @@ const EVALUATED = new Map([[256, 1], [257, 1], [259, 1], [260, 1], [262, 1], [26
  * bool, bit 1 the parameter a bool).
  */
 const COMMIT_KIND = Object.freeze({ WORDS: 1, BOOLS: 2, FLOAT_BOOLS: 3, INT_FLOATS: 4,
-    BOOL_FLOATS: 5, FLOAT_INTS: 6, STATE: 7, COPIED: 8, COPIED_FLOAT: 9 });
+    BOOL_FLOATS: 5, FLOAT_INTS: 6, STATE: 7, COPIED: 8, COPIED_FLOAT: 9,
+    OBJECT: 10 });
 
 /** The descriptions ID3DXBaseEffect writes, D3DXEFFECT_DESC to D3DXFUNCTION_DESC (d3dx9effect.h). */
 const DESCRIPTIONS = Object.freeze({
@@ -331,13 +342,20 @@ const COLOR_SCALE = 255;
 
 /**
  * A store of parameter data: the DWORDs of one top-level parameter, and when they
- * were last written, in guest memory -- a word of the version, then the data --
+ * were last written, in guest memory -- a word of the version, then the data on a
+ * pointer's boundary --
  * where the setters that run in the guest write them. A shared parameter's
  * store is its pool's.
  *
  * @typedef {Object} Store
  * @property {number} at   The version word; the data follows it.
- * @property {Map<number, number>} strings   Heap copies of strings, by the offset that holds them.
+ */
+
+/**
+ * A D3DLIGHT9 or the D3DMATERIAL9 a pass's states build a part at a time, in the heap where the
+ * device's setter reads it.
+ *
+ * @typedef {{ index: number, at: number, changed: boolean }} Built
  */
 
 /**
@@ -426,10 +444,8 @@ const COLOR_SCALE = 255;
  * @property {Pass | null} active   The pass begun, where the effect has no block (`activeOf`).
  * @property {Pass[]} passById   Every pass of every technique, by its `id` less one.
  * @property {number} manager
- * @property {Uint8Array[]} lights
- * @property {number} lightsUpdated
- * @property {Uint8Array} material
- * @property {boolean} materialUpdated
+ * @property {Built[]} lights   Each light the states of its passes set a part of, by index.
+ * @property {Built | null} material   The material, where one does.
  * @property {{ param: Param, at: number }[] | null} recording  each value as it was set, in
  *     a block of the heap of the value's size
  * @property {Map<number, { param: Param, at: number }[]>} blocks
@@ -454,6 +470,11 @@ export function createEffects(host, helpers, options = {}){
     const { guest } = host;
     /** A 64-bit process, whose setters are their x86-64 (`effect-setters.js`). */
     const long = guest.pointerSize === 8;
+    const { HANDLE, EFFECT_BLOCK, TECHNIQUE, COMMIT, CELL, EXPRESSION } = recordsAt(
+        guest.pointerSize);
+    /** A record's slots, each written where it is. @param {number} at @param {number[]} values */
+    const putSlots = (at, values)=>values.forEach((value, slot)=>
+        guest.setPtr(at + slot * guest.pointerSize, value));
     /** A function's code at the process's width. @param {GuestFunction} built */
     const codeOf = built=>/** @type {CompiledGuestCode} */ (built.at(long ? 64 : 32));
     /** Every handle any effect of this process handed out, to what it names. @type {Map<number, any>} */
@@ -471,7 +492,7 @@ export function createEffects(host, helpers, options = {}){
     const roomIn = arena=>arena.retired.length + arena.size - arena.used;
     /**
      * An arena with room for `needed` records, one already made or a new one
-     * of at least `ARENA_HANDLES`; null where there is no memory for one.
+     * of at least `ARENA_BYTES`; null where there is no memory for one.
      *
      * @param {number} needed @returns {Arena | null}
      */
@@ -481,7 +502,7 @@ export function createEffects(host, helpers, options = {}){
         {
             return found;
         }
-        const size = Math.max(ARENA_HANDLES, needed);
+        const size = Math.max(ARENA_BYTES / HANDLE.SIZE, needed);
         const at = host.heap ? heap().allocate(size * HANDLE.SIZE) : 0;
         if (at === 0)
         {
@@ -531,9 +552,8 @@ export function createEffects(host, helpers, options = {}){
         if (inArena(p.handle))
         {
             const m = p.model;
-            guest.set32s(p.handle, [m.type, m.cls, m.rows, m.columns, m.elements, m.bytes,
-                dataAt(p),
-                p.store.at]);
+            putSlots(p.handle, [m.type, m.cls, m.rows, m.columns, m.elements, m.bytes,
+                dataAt(p), p.store.at]);
         }
     };
 
@@ -636,6 +656,8 @@ export function createEffects(host, helpers, options = {}){
         return param;
     };
 
+    /** A store's version, and what puts the data after it on a pointer's boundary. */
+    const STORE_HEAD = guest.pointerSize;
     /**
      * A store in guest memory, zeroed, dated now.
      *
@@ -643,21 +665,91 @@ export function createEffects(host, helpers, options = {}){
      * @throws {HeapFull} when the heap has no room, which a maker answers E_OUTOFMEMORY
      */
     const newStore = bytes=>{
-        const at = heap().allocate(4 + Math.max(bytes, 4));
+        const size = STORE_HEAD + Math.max(bytes, 4);
+        const at = heap().allocate(size);
         if (at === 0)
         {
             throw new HeapFull(`no room for a parameter of ${bytes} bytes`);
         }
-        guest.fill(at, 0, 4 + Math.max(bytes, 4));
+        guest.fill(at, 0, size);
         guest.set32(at, tick());
-        return { at, strings: new Map() };
+        return { at };
     };
 
-    /** Lets go of a store: its strings and its block. @param {Store} store */
-    const freeStore = store=>{
-        store.strings.forEach(at=>heap().free(at));
-        store.strings.clear();
+    /**
+     * Where the strings of a parameter's data are in it, each slot the owner of its text.
+     *
+     * @type {WeakMap<ParamModel, number[]>}
+     */
+    const stringsIn = new WeakMap();
+    /** @param {ParamModel} model */
+    const stringsOf = model=>{
+        let found = stringsIn.get(model);
+        if (!found)
+        {
+            found = [];
+            let at = 0;
+            for (const slot of model.init)
+            {
+                if ('string' in slot)
+                {
+                    found.push(at);
+                }
+                at += 'word' in slot ? 4 : guest.pointerSize;
+            }
+            stringsIn.set(model, found);
+        }
+        return found;
+    };
+
+    /** Lets go of data and the strings it owns. @param {ParamModel} model @param {number} data */
+    const freeStrings = (model, data)=>{
+        for (const at of stringsOf(model))
+        {
+            const text = guest.ptr(data + at);
+            if (text !== 0)
+            {
+                heap().free(text);
+            }
+        }
+    };
+
+    /**
+     * Lets go of a store: its strings and its block.
+     *
+     * @param {Store} store @param {ParamModel} model
+     */
+    const freeStore = (store, model)=>{
+        freeStrings(model, store.at + STORE_HEAD);
         heap().free(store.at);
+    };
+
+    /**
+     * A parameter's data copied from memory laid out as it is, each string's text into a copy the
+     * data copied to owns; what it owned before is let go of once the copy is made, since the two
+     * may be one.
+     *
+     * @param {ParamModel} model @param {number} data @param {number} from
+     */
+    const copyData = (model, data, from)=>{
+        const owned = stringsOf(model);
+        const before = owned.map(at=>guest.ptr(data + at));
+        const texts = owned.map(at=>newText(guest.ptr(from + at)));
+        guest.copy(data, from, model.bytes);
+        owned.forEach((at, i)=>guest.setPtr(data + at, texts[i]));
+        before.filter(Boolean).forEach(at=>heap().free(at));
+    };
+
+    /** A copy of a string in the heap, of none an empty one; 0 for no room. @param {number} from */
+    const newText = from=>textBlock(from === 0 ? '' : cString(from));
+    /** @param {string} text */
+    const textBlock = text=>{
+        const at = heap().allocate(text.length + 1);
+        if (at !== 0)
+        {
+            guest.setBytes(at, encode(text));
+        }
+        return at;
     };
 
     /** When a store was last written. @param {Store} store */
@@ -684,7 +776,7 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /** Where a parameter's data is in guest memory. @param {Param} p */
-    const dataAt = p=>p.store.at + 4 + p.offset;
+    const dataAt = p=>p.store.at + STORE_HEAD + p.offset;
 
     /**
      * A parameter's data set to its default: numbers as declared, strings copied
@@ -693,48 +785,36 @@ export function createEffects(host, helpers, options = {}){
      * @param {Param} param
      */
     const fillDefaults = param=>{
-        param.model.init.forEach((slot, i)=>{
-            const at = param.offset + i * 4;
+        let at = param.offset;
+        for (const slot of param.model.init)
+        {
             if ('word' in slot)
             {
-                guest.set32(param.store.at + 4 + at, slot.word >>> 0);
+                guest.set32(param.store.at + STORE_HEAD + at, slot.word >>> 0);
+                at += 4;
+                continue;
             }
-            else if ('string' in slot)
+            if ('string' in slot)
             {
-                storeString(param.store, at, slot.string);
+                guest.setPtr(param.store.at + STORE_HEAD + at, textBlock(slot.string));
             }
-            else
+            else if ('shader' in slot)
             {
                 const shader = slot.shader === null ? null : param.effect.shaders[slot.shader];
-                guest.set32(param.store.at + 4 + at, shader?.pointer ?? 0);
+                guest.setPtr(param.store.at + STORE_HEAD + at, shader?.pointer ?? 0);
             }
-        });
-    };
-
-    /** A string in a block of the heap, 0 where there is no room. @param {string} text */
-    const textBlock = text=>{
-        const at = heap().allocate(text.length + 1);
-        if (at !== 0)
-        {
-            guest.setBytes(at, encode(text));
-        }
-        return at;
-    };
-
-    /** @param {Store} store @param {number} at @param {string} text */
-    const storeString = (store, at, text)=>{
-        const old = store.strings.get(at);
-        const copy = textBlock(text);
-        store.strings.set(at, copy);
-        guest.set32(store.at + 4 + at, copy);
-        if (old)
-        {
-            heap().free(old);
+            at += guest.pointerSize;
         }
     };
 
     /** The words of a parameter's data. @param {Param} p */
     const wordsOf = p=>(p.model.bytes < 4 ? [] : words(dataAt(p), p.model.bytes >>> 2));
+
+    /** An object parameter's data: a texture's, a string's, a shader's pointer each. @param {Param} p */
+    const pointersOf = p=>pointersAt(dataAt(p), p.model.bytes / guest.pointerSize);
+    /** @param {number} at @param {number} count @returns {number[]} */
+    const pointersAt = (at, count)=>Array.from({ length: count }, (_, i)=>
+        guest.ptr(at + i * guest.pointerSize));
 
     /**
      * Writes words into a parameter's data from its start, dating the write and
@@ -751,21 +831,11 @@ export function createEffects(host, helpers, options = {}){
         touched(p);
     };
 
-    /** Where the strings of a parameter's data are in it. @param {ParamModel} model */
-    const stringsOf = model=>model.init.flatMap((slot, i)=>('string' in slot ? [i * 4] : []));
-
     /** A parameter block's values go back to the heap. @param {{ param: Param, at: number }[]} block */
     const forgetBlock = block=>{
         for (const { param, at } of block)
         {
-            for (const slot of stringsOf(param.model))
-            {
-                const text = guest.u32(at + slot);
-                if (text !== 0)
-                {
-                    heap().free(text);
-                }
-            }
+            freeStrings(param.model, at);
             heap().free(at);
         }
     };
@@ -784,7 +854,7 @@ export function createEffects(host, helpers, options = {}){
                 // Strings of its own: the parameter's are let go of when it is set again.
                 for (const slot of stringsOf(p.model))
                 {
-                    guest.set32(at + slot, textBlock(cString(guest.u32(at + slot))));
+                    guest.setPtr(at + slot, newText(guest.ptr(at + slot)));
                 }
                 recording.push({ param: p, at });
             }
@@ -971,6 +1041,8 @@ export function createEffects(host, helpers, options = {}){
         return values;
     };
 
+    /** Whether its data is pointers. @param {Param} p */
+    const isObject = p=>p.model.cls === PC.OBJECT;
     /** @param {Param} p */
     const numeric = p=>p.model.cls === PC.SCALAR || p.model.cls === PC.VECTOR
         || p.model.cls === PC.MATRIX_ROWS || p.model.cls === PC.MATRIX_COLUMNS;
@@ -1054,7 +1126,7 @@ export function createEffects(host, helpers, options = {}){
         ? method(thread, pointer, 1, []) : 0)).then(()=>D3D_OK);
 
     /**
-     * A texture parameter's words set. D3DX holds a reference on each texture it
+     * A texture parameter's pointers set. D3DX holds a reference on each texture it
      * is given (Wine's set_value); this layer does not.
      * ponytail: no reference is held -- an AddRef and a Release are a guest call
      * each, and a scene that sets a texture per draw parked its thread on every
@@ -1064,7 +1136,8 @@ export function createEffects(host, helpers, options = {}){
      * @param {Param} p @param {number[]} given
      */
     const setTextures = (p, given)=>{
-        setValueWords(p, given.map(word=>word >>> 0));
+        given.forEach((texture, i)=>guest.setPtr(dataAt(p) + i * guest.pointerSize, texture));
+        touched(p);
         return D3D_OK;
     };
 
@@ -1093,19 +1166,13 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    const given = words(data, p.model.bytes >>> 2);
-                    if (p.model.type === PT.STRING)
+                    if (isObject(p) && p.model.type !== PT.STRING)
                     {
-                        given.forEach((at, i)=>storeString(p.store, p.offset + i * 4,
-                            at ? cString(at) : ''));
-                        touched(p);
-                        return D3D_OK;
+                        return setTextures(p,
+                            pointersAt(data, p.model.bytes / guest.pointerSize));
                     }
-                    if (isTexture(p.model.type))
-                    {
-                        return setTextures(p, given);
-                    }
-                    setValueWords(p, given);
+                    copyData(p.model, dataAt(p), data);
+                    touched(p);
                     return D3D_OK;
                 } },
             { sig: 'HRESULT GetValue(D3DXHANDLE, LPVOID pData, UINT Bytes)',
@@ -1123,14 +1190,13 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    const held = wordsOf(p).map(word=>(p.model.type === PT.BOOL
-                        ? (word !== 0 ? 1 : 0) : word));
-                    guest.set32s(data, held);
+                    guest.set32s(data, wordsOf(p).map(word=>(p.model.type === PT.BOOL
+                        ? (word !== 0 ? 1 : 0) : word)));
                     if (isTexture(p.model.type) || isShader(p.model.type))
                     {
                         const thread = host.currentThread?.();
-                        return held.reduce((chain, pointer)=>chain.then(()=>addRefLater(thread,
-                            pointer)), Promise.resolve(D3D_OK));
+                        return pointersOf(p).reduce((chain, pointer)=>chain.then(()=>
+                            addRefLater(thread, pointer)), Promise.resolve(D3D_OK));
                     }
                     return D3D_OK;
                 } },
@@ -1311,7 +1377,12 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    storeString(p.store, p.offset, cString(at));
+                    const before = guest.ptr(dataAt(p));
+                    guest.setPtr(dataAt(p), newText(at));
+                    if (before !== 0)
+                    {
+                        heap().free(before);
+                    }
                     touched(p);
                     return D3D_OK;
                 } },
@@ -1322,7 +1393,7 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    guest.setPtr(out, wordsOf(p)[0]);
+                    guest.setPtr(out, pointersOf(p)[0]);
                     return D3D_OK;
                 } },
             { sig: 'HRESULT SetTexture(D3DXHANDLE, LPDIRECT3DBASETEXTURE9)',
@@ -1401,7 +1472,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 return D3DERR_INVALIDCALL;
             }
-            const pointer = wordsOf(p)[0];
+            const pointer = pointersOf(p)[0];
             guest.setPtr(out, pointer);
             return addRefLater(host.currentThread?.(), pointer);
         } });
@@ -1862,7 +1933,7 @@ export function createEffects(host, helpers, options = {}){
         if (source.kind === 'param')
         {
             const p = effect.byName.get(source.path);
-            return p ? effect.shaderByPointer.get(wordsOf(p)[0]) ?? null : null;
+            return p ? effect.shaderByPointer.get(pointersOf(p)[0]) ?? null : null;
         }
         return null;
     };
@@ -1914,8 +1985,8 @@ export function createEffects(host, helpers, options = {}){
             const cell = effect.cells?.get(state);
             if (cell !== undefined)
             {
-                guest.set32s(cell, [value.words[0] ?? 0,
-                    clockAt === 0 ? 0 : (guest.u32(clockAt) - 1) >>> 0]);
+                guest.set32(cell + CELL.VALUE, value.words[0] ?? 0);
+                guest.set32(cell + CELL.DATE, clockAt === 0 ? 0 : (guest.u32(clockAt) - 1) >>> 0);
             }
             return value;
         }
@@ -1929,11 +2000,11 @@ export function createEffects(host, helpers, options = {}){
         {
             return UNCHANGED;
         }
-        const held = wordsOf(p);
         if (p.model.cls === PC.OBJECT)
         {
-            return { words: held, param: p, dirty };
+            return { words: isSampler(p.model.type) ? [] : pointersOf(p), param: p, dirty };
         }
+        const held = wordsOf(p);
         return shaped(state, p.model.type, held, numbersIn(p, held), p, dirty);
     };
 
@@ -2046,36 +2117,36 @@ export function createEffects(host, helpers, options = {}){
         }
         // The tables one after another: literals, inputs, temporaries, outputs.
         const base = new Map();
-        let slots = 0;
+        let count = 0;
         for (const table of [TABLE.IMMED, TABLE.CONST, TABLE.TEMP, TABLE.OCONST])
         {
-            base.set(table, slots);
-            slots += /** @type {number} */ (reach.get(table));
+            base.set(table, count);
+            count += /** @type {number} */ (reach.get(table));
         }
         const slotOf = (/** @type {{ table: number, offset: number }} */ o)=>base.get(o.table)
             + o.offset;
-        const header = [loads.length, instructions.length, 0, slots,
+        const header = [loads.length, instructions.length, 0, count,
             /** @type {number} */ (reach.get(TABLE.IMMED)), base.get(TABLE.OCONST), mode];
         const body = [
-            ...loads.flatMap(([data, kind, count, register, step])=>[data, kind, count,
+            ...loads.flatMap(([data, kind, held, register, step])=>[data, kind, held,
                 base.get(TABLE.CONST) + register, step]),
             ...instructions.flatMap(ins=>[ins.opcode, ins.arity, ins.count, ins.scalar ? 1 : 0,
                 ...[0, 1, 2].map(k=>(ins.inputs[k] ? slotOf(ins.inputs[k]) : 0)),
                 slotOf(ins.output)]),
         ];
-        const length = EXPRESSION.HEADER / 4 + body.length;
-        const program = heap().allocate(length * 4 + 8 + slots * 8);
+        const length = EXPRESSION.SIZE + body.length * guest.pointerSize;
+        const program = heap().allocate(length + 8 + count * 8);
         if (program === 0)
         {
             programRefused = 'no room';
             return 0;
         }
         effect.owned.push(program);
-        const registers = (program + length * 4 + 7) & ~7;
-        header[EXPRESSION.REGISTERS / 4] = registers;
-        guest.set32s(program, [...header, ...body]);
+        const registers = Math.ceil((program + length) / 8) * 8;
+        putSlots(program, [...header, ...body]);
+        guest.setPtr(program + EXPRESSION.REGISTERS, registers);
         // The literals, once: nothing writes them.
-        const literals = new Float64Array(slots);
+        const literals = new Float64Array(count);
         literals.set(immediates);
         guest.setBytes(registers, new Uint8Array(literals.buffer));
         return program;
@@ -2202,19 +2273,21 @@ export function createEffects(host, helpers, options = {}){
             case 'lightenable':
                 return yield* set(effect, thread, 'LightEnable', [index, first ? 1 : 0]);
             case 'light': {
-                const light = effect.lights[index] ?? (effect.lights[index] = new Uint8Array(104));
+                const light = /** @type {Built} */ (effect.lights.find(one=>one.index === index));
                 // Position and direction are three floats; the colours four.
                 const count = state.value !== 'vector' ? 1
                     : state.op === 52 || state.op === 64 ? 3 : 4;
-                light.set(u32Bytes(padded(value.words, count)), state.op);
-                effect.lightsUpdated |= 1 << index;
+                guest.set32s(light.at + state.op, padded(value.words, count));
+                light.changed = true;
                 return D3D_OK;
             }
-            case 'material':
-                effect.material.set(u32Bytes(padded(value.words, state.value === 'vector' ? 4 : 1)),
-                    state.op);
-                effect.materialUpdated = true;
+            case 'material': {
+                const material = /** @type {Built} */ (effect.material);
+                guest.set32s(material.at + state.op,
+                    padded(value.words, state.value === 'vector' ? 4 : 1));
+                material.changed = true;
                 return D3D_OK;
+            }
             case 'fvf':
                 return yield* set(effect, thread, 'SetFVF', [first]);
             case 'npatch':
@@ -2476,6 +2549,47 @@ export function createEffects(host, helpers, options = {}){
     /** The units a constant is set from, one buffer for every commit: 256 registers' most. */
     const CONSTANT_UNITS = new Uint32Array(1024);
 
+    /** D3DLIGHT9's bytes, and D3DMATERIAL9's. */
+    const [LIGHT_BYTES, MATERIAL_BYTES] = [104, 68];
+    /**
+     * Room for the lights and the material an effect's states build, those alone.
+     *
+     * @param {EffectState} effect
+     * @throws {HeapFull} when the heap has no room
+     */
+    const makeBuilt = effect=>{
+        const states = effect.model.techniques.flatMap(t=>t.passes.flatMap(pass=>pass.states));
+        /** @param {number} index @param {number} bytes @returns {Built} */
+        const room = (index, bytes)=>{
+            const at = heap().allocate(bytes);
+            if (at === 0)
+            {
+                throw new HeapFull('no room for a light or a material');
+            }
+            effect.owned.push(at);
+            guest.fill(at, 0, bytes);
+            return { index, at, changed: false };
+        };
+        const lights = new Set(states.filter(state=>state.kind === 'light')
+            .map(state=>Math.max(state.index, 0)));
+        effect.lights = [...lights].sort((a, b)=>a - b).map(index=>room(index, LIGHT_BYTES));
+        effect.material = states.some(state=>state.kind === 'material')
+            ? room(0, MATERIAL_BYTES) : null;
+    };
+    /** What a pass begun builds starts from zeros. @param {EffectState} effect */
+    const clearBuilt = effect=>{
+        for (const light of effect.lights)
+        {
+            guest.fill(light.at, 0, LIGHT_BYTES);
+            light.changed = false;
+        }
+        if (effect.material)
+        {
+            guest.fill(effect.material.at, 0, MATERIAL_BYTES);
+            effect.material.changed = false;
+        }
+    };
+
     /**
      * Every state of a pass set, then the lights and the material its states built.
      *
@@ -2490,23 +2604,21 @@ export function createEffects(host, helpers, options = {}){
             const result = yield* applyState(effect, pass, state, -1, all, thread, keep);
             answer = result !== D3D_OK ? result : answer;
         }
-        for (let i = 0; i < effect.lights.length; i++)
+        for (const light of effect.lights)
         {
-            if (effect.lightsUpdated & (1 << i))
+            if (light.changed)
             {
-                const result = yield* withBytesStep(effect.lights[i], at=>set(effect, thread,
-                    'SetLight', [i, at]));
+                light.changed = false;
+                const result = yield* set(effect, thread, 'SetLight', [light.index, light.at]);
                 answer = result !== D3D_OK ? result : answer;
             }
         }
-        effect.lightsUpdated = 0;
-        if (effect.materialUpdated)
+        if (effect.material?.changed)
         {
-            const result = yield* withBytesStep(effect.material, at=>set(effect, thread,
-                'SetMaterial', [at]));
+            effect.material.changed = false;
+            const result = yield* set(effect, thread, 'SetMaterial', [effect.material.at]);
             answer = result !== D3D_OK ? result : answer;
         }
-        effect.materialUpdated = false;
         guest.set32(pass.appliedAt, now);
         return answer;
     };
@@ -2539,7 +2651,7 @@ export function createEffects(host, helpers, options = {}){
         {
             return effect.current;
         }
-        const record = guest.u32(effect.block + EFFECT_BLOCK.TECHNIQUE);
+        const record = guest.ptr(effect.block + EFFECT_BLOCK.TECHNIQUE);
         return effect.techniques.find(t=>t.record === record) ?? null;
     };
     /** @param {EffectState} effect @param {Technique | null} t */
@@ -2547,7 +2659,7 @@ export function createEffects(host, helpers, options = {}){
         effect.current = t;
         if (effect.block !== 0)
         {
-            guest.set32(effect.block + EFFECT_BLOCK.TECHNIQUE, t?.record ?? 0);
+            guest.setPtr(effect.block + EFFECT_BLOCK.TECHNIQUE, t?.record ?? 0);
         }
     };
     /** Whether a technique is begun, which Begin and End in the guest say. @param {EffectState} effect */
@@ -2562,7 +2674,8 @@ export function createEffects(host, helpers, options = {}){
         effect.beginFlags = flags >>> 0;
         if (effect.block !== 0)
         {
-            guest.set32s(effect.block + EFFECT_BLOCK.STARTED, [started ? 1 : 0, flags]);
+            guest.set32(effect.block + EFFECT_BLOCK.STARTED, started ? 1 : 0);
+            guest.set32(effect.block + EFFECT_BLOCK.FLAGS, flags);
         }
     };
 
@@ -2586,7 +2699,7 @@ export function createEffects(host, helpers, options = {}){
             let list = t.passList.get(effect.manager) ?? 0;
             if (list === 0)
             {
-                list = heap().allocate(4 + 8 * t.passes.length);
+                list = heap().allocate((1 + 2 * t.passes.length) * guest.pointerSize);
                 if (list !== 0)
                 {
                     effect.owned.push(list);
@@ -2595,15 +2708,15 @@ export function createEffects(host, helpers, options = {}){
             }
             if (list !== 0)
             {
-                guest.set32s(list, [t.passes.length, ...t.passes.flatMap(pass=>
+                putSlots(list, [t.passes.length, ...t.passes.flatMap(pass=>
                     [pass.begins?.get(effect.manager) ?? 0, pass.id])]);
             }
-            guest.set32(t.record + TECHNIQUE.PASSES, list);
+            guest.setPtr(t.record + TECHNIQUE.PASSES, list);
         }
         const current = currentOf(effect);
-        guest.set32(effect.block + EFFECT_BLOCK.PASSES,
+        guest.setPtr(effect.block + EFFECT_BLOCK.PASSES,
             current && current.record && startedOf(effect)
-                ? guest.u32(current.record + TECHNIQUE.PASSES) : 0);
+                ? guest.ptr(current.record + TECHNIQUE.PASSES) : 0);
     };
 
     /** Where `Walk` is in guest memory, placed at the first effect's block; 0 for none. */
@@ -2611,15 +2724,7 @@ export function createEffects(host, helpers, options = {}){
     const placeWalk = ()=>{
         if (walkAt < 0)
         {
-            // A 64-bit process commits on the host: no Walk to call. The
-            // methods' x86-64 is built and held to their JavaScript
-            // (effect-commit.x64.js, effect-commit.test.js); it is bound once
-            // the gate against the host's commit runs over a 64-bit layout
-            // too, with a table refused there for SetNPatchMode (its FLOAT
-            // travels in XMM1, which Walk's integer call does not fill) and
-            // for a state manager, the one address in a table the program
-            // chose, which may lie past 4 GiB.
-            const code = host.heap && !long ? codeOf(COMMIT_IN_GUEST.Walk).code : undefined;
+            const code = host.heap ? codeOf(COMMIT_IN_GUEST.Walk).code : undefined;
             walkAt = code ? (heap().allocateCode ?? heap().allocate)(code.length) : 0;
             if (code && walkAt !== 0)
             {
@@ -2661,30 +2766,30 @@ export function createEffects(host, helpers, options = {}){
         }
         const named = [...effect.byName].filter(([name, p])=>inArena(p.handle) && name.length > 0
             && name.length < 256);
-        let slots = 8;
-        while (slots < named.length * 2)
+        let size = 8;
+        while (size < named.length * 2)
         {
-            slots *= 2;
+            size *= 2;
         }
-        const table = heap().allocate(4 + 12 * slots);
+        const table = heap().allocate((1 + 3 * size) * guest.pointerSize);
         if (table === 0)
         {
             return 0;
         }
         effect.owned.push(table);
-        const slotWords = new Uint32Array(1 + 3 * slots);
-        slotWords[0] = slots - 1;
+        const entries = new Array(1 + 3 * size).fill(0);
+        entries[0] = size - 1;
         const copies = strings(effect.owned, named.map(([name])=>name));
         named.forEach(([name, p], i)=>{
             const hash = fnv1aLowBytes(name);
-            let slot = hash & (slots - 1);
-            while (slotWords[1 + 3 * slot + 2] !== 0)
+            let slot = hash & (size - 1);
+            while (entries[1 + 3 * slot + 2] !== 0)
             {
-                slot = (slot + 1) & (slots - 1);
+                slot = (slot + 1) & (size - 1);
             }
-            slotWords.set([hash, copies[i], p.handle], 1 + 3 * slot);
+            entries.splice(1 + 3 * slot, 3, hash, copies[i], p.handle);
         });
-        guest.setBytes(table, new Uint8Array(slotWords.buffer));
+        putSlots(table, entries);
         return table;
     };
 
@@ -2697,7 +2802,7 @@ export function createEffects(host, helpers, options = {}){
     const commitIn = (effect, table)=>{
         if (effect.block !== 0)
         {
-            guest.set32(effect.block + EFFECT_BLOCK.COMMIT, table);
+            guest.setPtr(effect.block + EFFECT_BLOCK.COMMIT, table);
         }
     };
 
@@ -2760,10 +2865,12 @@ export function createEffects(host, helpers, options = {}){
         const fixed = [];
         /** The entries whose version and data are in `fixed`. @type {Set<number[]>} */
         const fixedEntries = new Set();
+        /** How an entry sets an object's pointer: a word like any other in a 32-bit process. */
+        const objects = long ? COMMIT_KIND.OBJECT : COMMIT_KIND.STATE;
         /** @param {number[]} entry @param {number} value */
         const fixedEntry = (entry, value)=>{
             entry[5] = fixed.length;
-            fixed.push(value >>> 0);
+            fixed.push(value);
             entries.push(entry);
             fixedEntries.add(entry);
         };
@@ -2790,13 +2897,15 @@ export function createEffects(host, helpers, options = {}){
             {
                 return `${setter}: ${map.length} units, more than a commit's scratch`;
             }
-            const layout = heap().allocate(8 + 4 * map.length);
+            const head = 2 * guest.pointerSize;
+            const layout = heap().allocate(head + 4 * map.length);
             if (layout === 0)
             {
                 return 'no room';
             }
             effect.owned.push(layout);
-            guest.setBytes(layout, u32Bytes([map.length, data, ...map]));
+            putSlots(layout, [map.length, data]);
+            guest.setBytes(layout + head, u32Bytes([...map]));
             entries.push([kind, dated, slotOf(setter), first, count, layout, 0, 0]);
             return '';
         };
@@ -2881,6 +2990,11 @@ export function createEffects(host, helpers, options = {}){
                             : state.kind === 'fvf' ? [slotOf('SetFVF'), 0, 0, 1]
                                 : state.kind === 'npatch' ? [slotOf('SetNPatchMode'), 0, 0, 1]
                                     : null;
+            if (long && state.kind === 'npatch')
+            {
+                why = `${state.name}: a FLOAT, which travels in XMM1`;
+                return false;
+            }
             const constantState = CONSTANT_STATES[state.kind];
             if (constantState && source.kind === 'param')
             {
@@ -2919,7 +3033,7 @@ export function createEffects(host, helpers, options = {}){
                     return true;
                 }
                 fixedEntry([COMMIT_KIND.STATE, 0, call[0], call[1], call[2], 0, 0, call[3]],
-                    source.words[0] ?? 0);
+                    (source.words[0] ?? 0) >>> 0);
                 return true;
             }
             if (!call)
@@ -2943,8 +3057,8 @@ export function createEffects(host, helpers, options = {}){
                     why = `${state.name} from ${source.path}, not a word it takes as it is`;
                     return false;
                 }
-                entries.push([COMMIT_KIND.STATE, p.store.at, call[0], call[1], call[2], dataAt(p),
-                    0, call[3]]);
+                entries.push([state.kind === 'texture' ? objects : COMMIT_KIND.STATE, p.store.at,
+                    call[0], call[1], call[2], dataAt(p), 0, call[3]]);
                 return true;
             }
             if (source.kind !== 'expression' || (!word && state.value !== 'float')
@@ -2982,7 +3096,7 @@ export function createEffects(host, helpers, options = {}){
                     effect.owned.push(cell);
                     effect.cells.set(state, cell);
                     programRefused = '';
-                    guest.set32(cell + CELL.PROGRAM, expressionProgram(effect, state));
+                    guest.setPtr(cell + CELL.PROGRAM, expressionProgram(effect, state));
                     refusedFor.set(state, programRefused);
                     valueOf(effect, null, state);
                 }
@@ -3025,7 +3139,7 @@ export function createEffects(host, helpers, options = {}){
                     return `${state.name}: a shader a parameter names`;
                 }
                 const shader = shaderFor(effect, state);
-                fixedEntry([COMMIT_KIND.STATE, 0, slotOf(state.kind === 'vs' ? 'SetVertexShader'
+                fixedEntry([objects, 0, slotOf(state.kind === 'vs' ? 'SetVertexShader'
                     : 'SetPixelShader'), 0, 0, 0, 0, 1], shader?.pointer ?? 0);
                 if (!shader?.pointer)
                 {
@@ -3089,24 +3203,24 @@ export function createEffects(host, helpers, options = {}){
             }
         }
         effect.commitScratch ||= heap().allocate(SCRATCH_BYTES);
-        const tail = COMMIT.HEADER + 4 * triggers.length + 4 * stale.length
-            + COMMIT.ENTRY * entries.length;
-        const table = heap().allocate(tail + 4 + 4 * fixed.length);
+        const width = guest.pointerSize;
+        const tail = COMMIT.SIZE + (triggers.length + stale.length + entries.flat().length) * width;
+        const table = heap().allocate(tail + (1 + fixed.length) * width);
         if (table === 0 || effect.commitScratch === 0)
         {
             return 'no room';
         }
         effect.owned.push(table);
-        // The never-changing version is the word at `tail`, zero; the values follow it.
+        // The never-changing version is the slot at `tail`, zero; the values follow it.
         for (const entry of fixedEntries)
         {
             entry[1] = table + tail;
-            entry[5] = table + tail + 4 + 4 * entry[5];
+            entry[5] = table + tail + (1 + entry[5]) * width;
         }
-        guest.setBytes(table, u32Bytes([effect.manager || effect.device, pass.appliedAt,
+        putSlots(table, [effect.manager || effect.device, pass.appliedAt,
             entries.length,
             effect.commitScratch, triggers.length, stale.length / 2, ...triggers, ...stale,
-            ...entries.flat(), 0, ...fixed]));
+            ...entries.flat(), 0, ...fixed]);
         (pass.handOvers ??= new Map()).set(effect.manager, handOvers);
         return table;
     };
@@ -3266,10 +3380,7 @@ export function createEffects(host, helpers, options = {}){
                     return D3DERR_INVALIDCALL;
                 }
                 const pass = t.passes[index >>> 0];
-                effect.lights = [];
-                effect.lightsUpdated = 0;
-                effect.material = new Uint8Array(68);
-                effect.materialUpdated = false;
+                clearBuilt(effect);
                 setActive(effect, pass);
                 const thread = host.currentThread?.();
                 return answerWith(function*(){
@@ -3300,7 +3411,7 @@ export function createEffects(host, helpers, options = {}){
                 const name = pass.model.name ?? '';
                 host.divergence?.('ID3DXEffect::CommitChanges', table === 0
                     ? `pass '${name}' commits on the host: it has no table for this manager`
-                    : effect.block !== 0 && guest.u32(effect.block + EFFECT_BLOCK.COMMIT) !== table
+                    : effect.block !== 0 && guest.ptr(effect.block + EFFECT_BLOCK.COMMIT) !== table
                         ? `pass '${name}' commits on the host: the block names another table`
                         : why ? `pass '${name}' commits on the host: ${why.what}`
                             : `pass '${name}' commits on the host with nothing in its table stale:`
@@ -3439,12 +3550,8 @@ export function createEffects(host, helpers, options = {}){
                 }
                 for (const { param, at } of block)
                 {
-                    setValueWords(param, words(at, param.model.bytes >>> 2));
-                    for (const slot of stringsOf(param.model))
-                    {
-                        storeString(param.store, param.offset + slot,
-                            cString(guest.u32(at + slot)));
-                    }
+                    copyData(param.model, dataAt(param), at);
+                    touched(param);
                 }
                 return D3D_OK;
             } },
@@ -3525,7 +3632,7 @@ export function createEffects(host, helpers, options = {}){
                 t.saved.set(keep, block);
                 if (t.record)
                 {
-                    guest.set32(t.record + TECHNIQUE.SAVED + keep * 2, block);
+                    guest.setPtr(t.record + TECHNIQUE.SAVED + keep / 2 * guest.pointerSize, block);
                 }
             }
         }
@@ -3548,7 +3655,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 continue;
             }
-            const texture = wordsOf(p)[0];
+            const texture = pointersOf(p)[0];
             if (!texture)
             {
                 continue;
@@ -3575,7 +3682,7 @@ export function createEffects(host, helpers, options = {}){
             });
             if (pool === 0)
             {
-                setValueWords(p, [0]);
+                setTextures(p, [0]);
             }
         }
         for (const t of effect.techniques)
@@ -3601,7 +3708,7 @@ export function createEffects(host, helpers, options = {}){
             t.saved.clear();
             if (t.record)
             {
-                guest.set32s(t.record + TECHNIQUE.SAVED, [0, 0, 0, 0]);
+                putSlots(t.record + TECHNIQUE.SAVED, [0, 0, 0, 0]);
             }
         }
         return D3D_OK;
@@ -3634,9 +3741,9 @@ export function createEffects(host, helpers, options = {}){
         {
             return 'a parameter block is being recorded';
         }
-        const offset = h - guest.u32(block + EFFECT_BLOCK.ARENA);
+        const offset = h - guest.ptr(block + EFFECT_BLOCK.ARENA);
         const recorded = offset >= 0 && offset < guest.u32(block + EFFECT_BLOCK.ARENA_BYTES)
-            && (offset & 31) === 0;
+            && offset % HANDLE.SIZE === 0;
         if (!recorded && handles.get(h))
         {
             return 'a handle with no record the guest reads: the arena of records is full';
@@ -3655,19 +3762,18 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * The setters with code in the guest given it: each slot holds the
-     * compiled setter, whose cases it does not take jump to the method's own
+     * The methods with code in the guest given it: each slot holds the
+     * compiled one, whose cases it does not take jump to the method's own
      * trap, the host's setter. Placed once per slot. A setter left to the
-     * host says why, once each (`whyHost`). A 64-bit process places the
-     * setters' x86-64 (`wide`); CommitChanges and the passes have none and are
-     * traps there, as is a setter the build refused for 64 bits.
+     * host says why, once each (`whyHost`). A 64-bit process places their
+     * x86-64 (`wide`); one the build refused for 64 bits is a trap there.
      *
      * @param {ComMethod[]} methods @returns {ComMethod[]}
      */
     function inGuest(methods){
         return methods.map(given=>{
-            const built = /** @type {Record<string, GuestFunction | undefined>} */ (long
-                ? SETTERS_IN_GUEST : { ...SETTERS_IN_GUEST, ...COMMIT_IN_GUEST })[given.name];
+            const built = /** @type {Record<string, GuestFunction | undefined>} */ (
+                { ...SETTERS_IN_GUEST, ...COMMIT_IN_GUEST })[given.name];
             if (!built || (long && !built.wide) || !host.heap)
             {
                 return given;
@@ -3870,7 +3976,7 @@ export function createEffects(host, helpers, options = {}){
             poolPointer: how.poolPointer, flags: how.flags, params: [], byName: new Map(),
             techniques: [], current: null, shaders: [], shaderByPointer: new Map(), functions: [],
             started: false, beginFlags: 0, active: null, passById: [], manager: 0, lights: [],
-            lightsUpdated: 0, material: new Uint8Array(68), materialUpdated: false,
+            material: null,
             recording: null, blocks: new Map(), owned: [], skip: how.skip, version, block: 0 };
         if (!creatorAt)
         {
@@ -3905,14 +4011,16 @@ export function createEffects(host, helpers, options = {}){
             {
                 bindShader(effect, shader);
             }
+            makeBuilt(effect);
             effect.block = heap().allocate(EFFECT_BLOCK.SIZE);
             if (effect.block !== 0)
             {
                 effect.owned.push(effect.block);
                 tick();
                 const arena = effect.arena;
-                guest.set32s(effect.block, [0, arena?.at ?? 0, arena ? arena.size * HANDLE.SIZE : 0,
-                    clockAt, 0, 0, 0, placeWalk(), 0, 0, 0, 0, nameTable(effect), placeResolve()]);
+                putSlots(effect.block, [0, arena?.at ?? 0,
+                    arena ? arena.size * HANDLE.SIZE : 0, clockAt, 0, 0, 0, placeWalk(), 0, 0, 0, 0,
+                    nameTable(effect), placeResolve()]);
             }
             effect.techniques = model.techniques.map(t=>{
                 const [handle] = strings(effect.owned, [t.name ?? '']);
@@ -3938,7 +4046,8 @@ export function createEffects(host, helpers, options = {}){
             {
                 // Each technique's record, and the list SetTechnique and
                 // GetTechnique in the guest look a handle up in.
-                const list = heap().allocate(4 + 8 * effect.techniques.length);
+                const list = heap().allocate((1 + 2 * effect.techniques.length)
+                    * guest.pointerSize);
                 if (list !== 0)
                 {
                     effect.owned.push(list);
@@ -3950,12 +4059,12 @@ export function createEffects(host, helpers, options = {}){
                             throw new HeapFull('no room for a technique');
                         }
                         effect.owned.push(t.record);
-                        guest.set32s(t.record, [0, 0, 0, 0, 0]);
+                        putSlots(t.record, [0, 0, 0, 0, 0]);
                         passesIn(effect, t);
                     }
-                    guest.set32s(list, [effect.techniques.length,
+                    putSlots(list, [effect.techniques.length,
                         ...effect.techniques.flatMap(t=>[t.handle, t.record ?? 0])]);
-                    guest.set32(effect.block + EFFECT_BLOCK.TECHNIQUES, list);
+                    guest.setPtr(effect.block + EFFECT_BLOCK.TECHNIQUES, list);
                 }
             }
             setCurrent(effect, effect.techniques[0] ?? null);
@@ -4001,7 +4110,7 @@ export function createEffects(host, helpers, options = {}){
             if (entry)
             {
                 entry.count++;
-                freeStore(top.store);
+                freeStore(top.store, top.model);
                 retarget(top, entry.store);
             }
             else
@@ -4115,7 +4224,7 @@ export function createEffects(host, helpers, options = {}){
         /** Annotations have stores of their own. @param {Param[]} list */
         const forgetAnnotations = list=>list.forEach(annotation=>{
             forget(annotation);
-            freeStore(annotation.store);
+            freeStore(annotation.store, annotation.model);
         });
         effect.params.forEach(forget);
         for (const t of effect.techniques)
@@ -4152,7 +4261,7 @@ export function createEffects(host, helpers, options = {}){
                 }
                 shared.splice(shared.indexOf(entry), 1);
             }
-            freeStore(top.store);
+            freeStore(top.store, top.model);
         }
         effect.pool?.release();
         effect.pool = null;
@@ -4206,14 +4315,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 return;
             }
-            guest.copy(dataAt(target), dataAt(p), p.model.bytes);
-            for (const [at, copyAt] of p.store.strings)
-            {
-                if (at >= p.offset && at < p.offset + p.model.bytes)
-                {
-                    storeString(target.store, at, cString(copyAt));
-                }
-            }
+            copyData(p.model, dataAt(target), dataAt(p));
         });
         setCurrent(copy, copy.techniques[effect.techniques.indexOf(
             /** @type {Technique} */ (currentOf(effect)))] ?? copy.techniques[0] ?? null);
@@ -4262,6 +4364,7 @@ export function createEffects(host, helpers, options = {}){
             }
         }
         const result = await buildEffect(source, { defines, include, flags, compile,
+            pointerSize: guest.pointerSize,
             compiled: record=>host.shaderCompiled?.({ api: 'ID3DXEffect', profile: record.profile,
                 entry: record.entry, defines, flags, source, included: {},
                 messages: record.messages, tokens: record.tokens }) });
@@ -4320,13 +4423,13 @@ export function createEffects(host, helpers, options = {}){
     const compiled = bytes=>{
         if (bytes instanceof Uint8Array)
         {
-            return readCompiledEffect(bytes);
+            return readCompiledEffect(bytes, guest.pointerSize);
         }
         const work = new ImageBytes(guest.run);
         try
         {
             const input = imageInput(guest, bytes.address, bytes.size, work);
-            return input && readCompiledEffect(input.bytes);
+            return input && readCompiledEffect(input.bytes, guest.pointerSize);
         }
         finally
         {

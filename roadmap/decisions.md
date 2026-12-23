@@ -3107,6 +3107,15 @@ The first column never lets the computing thread finish: that is why the short t
 price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
 *2026-12-22.*
 
+**A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
+one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
+parameter's data at 32 bits and eight at 64, which `D3DXPARAMETER_DESC.Bytes`, GetValue and SetValue
+count, and a structure of a FLOAT and a texture holds the pointer at its fourth byte. That is how
+Wine's d3dx9 lays them out (`sizeof(void *)`, each member after the last); it was not measured on
+Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads or sets such a
+structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
+wrong. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

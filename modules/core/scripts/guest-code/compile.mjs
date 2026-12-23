@@ -2058,12 +2058,17 @@ class FunctionCompiler {
     /**
      * A comparison of two constants -- `pointerBytes === 8` -- as the
      * condition it is, or undefined when it is not one: an `if` or a `?:` on
-     * it keeps only the way it takes.
+     * it keeps only the way it takes. `pointerBytes === 8 && ...` at 32 bits is
+     * false whatever follows.
      *
      * @param {any} node
      * @returns {boolean | undefined}
      */
     foldTest(node){
+        if (node.type === 'LogicalExpression' && node.operator === '&&')
+        {
+            return this.foldTest(node.left) === false ? false : undefined;
+        }
         if (node.type !== 'BinaryExpression')
         {
             return undefined;
@@ -4996,13 +5001,15 @@ class FunctionCompiler {
     }
 
     /**
-     * A pointer expression taken apart: the pointer variable it starts from,
-     * the constants added to it, and the integers added or taken away as
-     * one index - their sum, made in 32 bits as any sum of integers is, and
-     * taken away as a whole where every one of them is.
+     * A pointer expression taken apart: the pointer variable it starts from, or
+     * the pointer memory holds or `?:` chooses (`load`), the constants added to
+     * it, and the integers added or taken away as one index - their sum, made
+     * in 32 bits as any sum of integers is, and taken away as a whole where
+     * every one of them is.
      *
      * @param {any} node
-     * @returns {{ v: Variable, disp: number, index: { node: any, negative: boolean } | null }}
+     * @returns {{ disp: number, index: { node: any, negative: boolean } | null }
+     *     & ({ v: Variable, load: null } | { v: null, load: any })}
      */
     pointerParts(node){
         let disp = 0;
@@ -5028,11 +5035,6 @@ class FunctionCompiler {
             }
             inner = at;
         }
-        if (inner.type !== 'Identifier')
-        {
-            this.fail(node, 'a pointer loaded by ptr(), or one of two chosen by ?:, is given to '
-                + 'a pointer variable before it is moved, compared or read through');
-        }
         if (Math.abs(disp) >= 2 ** 31)
         {
             this.fail(node, 'a pointer is moved by less than 2^31 at once');
@@ -5047,7 +5049,27 @@ class FunctionCompiler {
                 first.reduce((left, right)=>sum(left, '+', right))),
             negative: added.length === 0,
         };
-        return { v: /** @type {Variable} */ (this.lookupLocal(inner.name)), disp, index };
+        return inner.type === 'Identifier'
+            ? { v: /** @type {Variable} */ (this.lookupLocal(inner.name)), load: null, disp, index }
+            : { v: null, load: inner, disp, index };
+    }
+
+    /**
+     * A loaded pointer and its index into RAX, their constants left to the caller.
+     *
+     * @param {any} load @param {{ node: any, negative: boolean } | null} index
+     */
+    loadedToRax(load, index){
+        this.pointerToRax(load);
+        if (index === null)
+        {
+            return;
+        }
+        this.hold(true);
+        this.pointerIndex(index);
+        this.unhold(ECX);
+        this.a.emit(0x48, 0x01, 0xc8);                                     // add rax, rcx
+        this.loaded = null;
     }
 
     /**
@@ -5113,8 +5135,17 @@ class FunctionCompiler {
             this.loaded = null;
             return;
         }
-        const { v, disp, index } = this.pointerParts(node);
-        if (index !== null)
+        if (isNull(node))
+        {
+            this.a.emit(0x31, 0xc0);                                       // xor eax, eax
+            return;
+        }
+        const { v, load, disp, index } = this.pointerParts(node);
+        if (v === null)
+        {
+            this.loadedToRax(load, index);
+        }
+        else if (index !== null)
         {
             this.pointerIndex(index);
             this.quad(0x03, EAX, v);                                       // add rax, [v]
@@ -5150,7 +5181,16 @@ class FunctionCompiler {
      * @returns {import('./x86.mjs').Memory | null}
      */
     pointerAddress(node, emits){
-        const { v, disp, index } = this.pointerParts(node);
+        const { v, load, disp, index } = this.pointerParts(node);
+        if (v === null)
+        {
+            if (!emits)
+            {
+                return null;
+            }
+            this.loadedToRax(load, index);
+            return { base: EAX, disp, whole: true };
+        }
         if (index === null)
         {
             if (v.reg !== undefined)
@@ -6226,9 +6266,11 @@ function isPointerExpression(node, named, answers = NO_NAME){
     }
     if (node.type === 'ConditionalExpression')
     {
-        // One of two pointers.
-        return isPointerExpression(node.consequent, named, answers)
-            && isPointerExpression(node.alternate, named, answers);
+        // One of two pointers, or a pointer and the null one, written 0.
+        const is = [node.consequent, node.alternate].map(one=>
+            isPointerExpression(one, named, answers));
+        return (is[0] || isNull(node.consequent)) && (is[1] || isNull(node.alternate))
+            && (is[0] || is[1]);
     }
     if (node.type !== 'BinaryExpression' || node.operator !== '+' && node.operator !== '-')
     {
@@ -6241,6 +6283,11 @@ function isPointerExpression(node, named, answers = NO_NAME){
 
 /** No name: a function of no module. @type {(name: string) => boolean} */
 const NO_NAME = ()=>false;
+
+/** Whether a node is the null pointer as the source writes it. @param {any} node */
+function isNull(node){
+    return node.type === 'Literal' && node.value === 0;
+}
 
 /** Whether a node is `ptr(address)`, the load of a pointer. @param {any} node */
 function isPointerLoad(node){
