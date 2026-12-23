@@ -264,7 +264,7 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     {
         return false;
     }
-    ranges?.keep(READ.min, READ.max);
+    ranges?.keep(READ.min, READ.max, count);
     NAMED.first = indexed.base + READ.min;
     NAMED.count = READ.max - READ.min + 1;
     return true;
@@ -285,20 +285,25 @@ const RANGES_KEPT = 4096;
  * @property {(at: number, count: number, size: number, dynamic: boolean) => boolean} named
  *     whether `count` indices of `size` bytes at `at` are as they were when last read: what they
  *     name is then in `low` and `high`, and else a read of them goes to `keep`
- * @property {(low: number, high: number) => void} keep  what a read after `named` found
+ * @property {(low: number, high: number, declared?: number) => void} keep  what a read after
+ *     `named` found, and how many vertices the program declared for it
  * @property {number} low @property {number} high
  */
 
 /**
  * The draws that asked for a range and those answered from the table, the dynamic buffers' among
- * them, and the indices read for the rest: what a report says of it.
+ * them, and the indices (not bytes) `read` for the rest. Of the rest, `again` were in the table,
+ * a page of theirs written since, and `same` of those named what they did before; the others
+ * were not in it, and `pushedOut` took the place of another range. `declared` and `named` are
+ * the vertices the program declared for the draws read, and those their indices named.
  *
- * @typedef {{ asked: number, kept: number, dynamic: number, dynamicKept: number,
- *     read: number }} IndexReads
+ * @typedef {{ asked: number, kept: number, dynamic: number, dynamicKept: number, read: number,
+ *     again: number, same: number, pushedOut: number, declared: number, named: number }} IndexReads
  */
 
 /** @returns {IndexReads} */
-export const noIndexReads = ()=>({ asked: 0, kept: 0, dynamic: 0, dynamicKept: 0, read: 0 });
+export const noIndexReads = ()=>({ asked: 0, kept: 0, dynamic: 0, dynamicKept: 0, read: 0,
+    again: 0, same: 0, pushedOut: 0, declared: 0, named: 0 });
 
 /**
  * @param {((address: number, length: number) => number | null) | undefined} lastWrite  a number
@@ -323,6 +328,8 @@ class KeptIndexRanges {
     /** The place `named` missed at and the count to keep there, for `keep`; -1 for none. */
     #missed = -1;
     #counted = 0;
+    /** Whether the range it missed is there, written since. */
+    #again = false;
     low = 0;
     high = 0;
 
@@ -369,6 +376,9 @@ class KeptIndexRanges {
         if (written !== null)
         {
             // No range is here until it is read: its indices may not be.
+            this.#again = this.#holds(place, at, counted);
+            reads.again += this.#again ? 1 : 0;
+            reads.pushedOut += !this.#again && this.#counts[place] !== 0 ? 1 : 0;
             this.#counts[place] = 0;
             this.#at[place] = at;
             this.#writes[place] = written;
@@ -379,10 +389,16 @@ class KeptIndexRanges {
     }
 
     /** @type {IndexRanges['keep']} */
-    keep(low, high){
+    keep(low, high, declared = 0){
         const place = this.#missed;
+        this.#reads.declared += declared;
+        this.#reads.named += high - low + 1;
         if (place >= 0)
         {
+            if (this.#again && this.#lows[place] === low && this.#highs[place] === high)
+            {
+                this.#reads.same++;
+            }
             this.#counts[place] = this.#counted;
             this.#lows[place] = low;
             this.#highs[place] = high;

@@ -39,6 +39,8 @@ const SAMPLES = 24;
  * @property {number} draws  ranges compared
  * @property {number} stale  of those, ranges with a byte the played side has otherwise
  * @property {number} staleBytes
+ * @property {number} sentBytes @property {number} sentAgain  bytes sent, and those of them there
+ *     as they are already
  * @property {number} unknownBytes  bytes read that were never sent, not compared
  * @property {Record<string, unknown>[]} samples  the first stale ones
  */
@@ -51,6 +53,7 @@ export function createDrawCheck(guest){
     /** What the played side has of each page, and which of its bytes it has. @type {Map<number, { bytes: Uint8Array, known: Uint8Array }>} */
     const pages = new Map();
     const figures = { draws: 0, stale: 0, staleBytes: 0, unknownBytes: 0,
+        sentBytes: 0, sentAgain: 0,
         samples: /** @type {Record<string, unknown>[]} */ ([]) };
     /** @param {number} page */
     const pageOf = page=>{
@@ -62,6 +65,7 @@ export function createDrawCheck(guest){
         }
         return entry;
     };
+    const before = new Uint8Array(PAGE);
     let stale = 0;
     let first = -1;
     /** @param {number} address @param {number} done @param {Uint8Array} now */
@@ -105,7 +109,13 @@ export function createDrawCheck(guest){
                 const entry = pageOf(Math.floor(where / PAGE));
                 const offset = where % PAGE;
                 const count = Math.min(PAGE - offset, length - at);
+                before.set(entry.bytes);
                 guest.snapshot(where, count, entry.bytes.subarray(offset, offset + count));
+                figures.sentBytes += count;
+                for (let k = offset; k < offset + count; k++)
+                {
+                    figures.sentAgain += entry.known[k] & (entry.bytes[k] === before[k] ? 1 : 0);
+                }
                 entry.known.fill(1, offset, offset + count);
                 at += count;
             }

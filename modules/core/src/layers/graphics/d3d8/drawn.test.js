@@ -234,6 +234,36 @@ test('a kept range is taken for no other that shares its place, its address or i
     assert.ok(kept > 1000, `${kept} answered from the table`);
 });
 
+test('the index reads say why a range was read: new, written since, or pushed out', ()=>{
+    const reads = noIndexReads();
+    let writes = 1;
+    const ranges = /** @type {import('./drawn.js').IndexRanges} */ (createIndexRanges(()=>writes,
+        reads));
+    /** @param {number} at @param {number} high */
+    const ask = (at, high)=>{
+        if (!ranges.named(at, 300, 2, true))
+        {
+            ranges.keep(10, high, 1000);
+        }
+    };
+    ask(0x1000, 59);
+    ask(0x1000, 59);
+    assert.deepEqual({ ...reads }, { asked: 2, kept: 1, dynamic: 2, dynamicKept: 1, read: 300,
+        again: 0, same: 0, pushedOut: 0, declared: 1000, named: 50 });
+    writes++;
+    ask(0x1000, 59);
+    writes++;
+    ask(0x1000, 69);
+    assert.deepEqual([reads.again, reads.same, reads.pushedOut], [2, 1, 0]);
+    assert.deepEqual([reads.declared, reads.named], [3000, 50 + 50 + 60]);
+    for (let at = 0; at < 20000; at++)
+    {
+        ask(0x10000 + at * 2, 59);
+    }
+    assert.equal(reads.again, 2);
+    assert.ok(reads.pushedOut >= 20000 - 4096 && reads.pushedOut < 20000, `${reads.pushedOut}`);
+});
+
 test('a write forgets the index ranges on its pages and no other', ()=>{
     const memory = new Uint8Array(0x10000).fill(1);
     const clock = testClock();
