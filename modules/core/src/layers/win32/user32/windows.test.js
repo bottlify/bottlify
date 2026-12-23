@@ -9173,6 +9173,7 @@ test('SC_KEYMENU follows the bar from the keyboard, a letter opening its item', 
     fns.SetMenu.handler([hwnd, bar]);
     const ended = [SELECT, 0];
     assert.deepEqual(await keys(hwnd, ''), [[WM_ENTERMENU, 0], [SELECT, 5], ended]);
+    assert.deepEqual(await keys(hwnd, ' '), [], 'the window\'s own menu, which is not there');
     const file = await keys(child, 'f');
     assert.ok(file.some(([message, of])=>message === INITPOPUP && of === (popup & 0xffff)),
         'from a control too');
