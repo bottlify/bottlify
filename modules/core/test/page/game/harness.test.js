@@ -466,6 +466,8 @@ test('a report keeps what the engine says of the calls guest code hands to the h
             .find(layer=>layer.name === name)?.metrics ?? {};
         assert.deepEqual(Object.keys(of('win32').looks ?? {}),
             ['found', 'filtered', 'timed', 'emptied']);
+        assert.deepEqual(Object.keys(of('audio').inGuest ?? {}), ['cursors', 'unlocks', 'off',
+            'asleep', 'offStack', 'stale', 'arguments', 'locked', 'other']);
         assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
     }
     finally

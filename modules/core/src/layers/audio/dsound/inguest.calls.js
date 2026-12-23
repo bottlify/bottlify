@@ -22,17 +22,14 @@ const FUNCTIONS = /** @type {const} */ ({
         convention: 'stdcall',
         params: ['ptr', 'u32', 'u32', 'ptr', 'ptr', 'ptr', 'ptr', 'u32'],
         returns: 'u32',
-        uses: [
-            'u32', 'setU32', 'ptr', 'setPtr', 'teb', 'pointerBytes', 'compareExchange', 'tscLow',
-            'host',
-        ],
+        uses: ['u32', 'setU32', 'ptr', 'setPtr', 'teb', 'pointerBytes', 'compareExchange', 'host'],
         wide: true,
     },
     Unlock: {
         convention: 'stdcall',
         params: ['ptr', 'ptr', 'u32', 'ptr', 'u32'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'ptr', 'pointerBytes', 'compareExchange', 'tscLow', 'host'],
+        uses: ['u32', 'ptr', 'pointerBytes', 'compareExchange', 'host'],
         wide: true,
     },
 });

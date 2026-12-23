@@ -234,6 +234,7 @@ export function createAudioModule(){
                     allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
                     ...memory.compareExchangeU32
                         ? { compareExchangeU32: memory.compareExchangeU32 } : {},
+                    currentThread: config?.currentThread,
                 },
                 soundDevice: ()=>openOutput() !== null,
             });

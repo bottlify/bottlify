@@ -79,8 +79,8 @@ const outOf = (next, at)=>(next() % 6 ? LIMIT + at
 test('the places the guest code reads are the row\'s', async()=>{
     const text = await readFile(new URL('./inguest.js', import.meta.url), 'utf8');
     for (const name of ['TURN', 'ANSWERS', 'ASKED', 'AT', 'PLAY', 'WRITE', 'FLOOR', 'CARRIED',
-        'CEILING', 'RATE', 'BYTES', 'FRAME', 'ADDRESS', 'STATE', 'OFFSET', 'LENGTH', 'GIVEN',
-        'TAKEN', 'RING'])
+        'CEILING', 'RATE', 'BYTES', 'FRAME', 'ADDRESS', 'STATE',
+        'PLACES'])
     {
         const literal = new RegExp(`^const ${name} = (\\d+);`, 'm').exec(text)?.[1];
         assert.equal(Number(literal), /** @type {any} */ (ROW)[name], name);
@@ -150,14 +150,18 @@ function played(){
     const row = rows.rowOf(buffer);
     guest.set32(0x44, row);
     const voice = /** @type {any} */ (mixer.openVoice({ ...format, bytes }));
-    buffer.attachDevice(voice, (from, count)=>voice.writeMade(from, count,
-        (/** @type {number} */ at, /** @type {number} */ length, /** @type {Uint8Array} */ into,
-            /** @type {number} */ to)=>
-            into.set(new Uint8Array(memory.buffer, at, length), to), SAMPLES + from));
+    /** What the device was given, by place. */
+    const given = new Uint8Array(bytes);
+    buffer.attachDevice(voice, (from, count)=>{
+        given.fill(1, from, from + count);
+        voice.writeMade(from, count, (/** @type {number} */ at, /** @type {number} */ length,
+            /** @type {Uint8Array} */ into, /** @type {number} */ to)=>
+            into.set(new Uint8Array(memory.buffer, at, length), to), SAMPLES + from);
+    });
     const OUT = 0x80;
     // The thread's block, its stack the few words the answers go to.
     const THREAD = 0x20;
-    guest.set32(THREAD + TEB.STACK_BASE, OUT + 0x20);
+    guest.set32(THREAD + TEB.STACK_BASE, OUT + 0x40);
     guest.set32(THREAD + TEB.STACK_LIMIT, OUT);
     /** The guest's helpers over this memory, `host` answering what it leaves. */
     const helpers = (/** @type {() => number} */ host, later = 0)=>/** @type {any} */ ({ ...guest,
@@ -173,7 +177,7 @@ function played(){
     };
     return {
         buffer, rows, row, guest, bytes,
-        samples: new Uint8Array(memory.buffer, SAMPLES, bytes),
+        samples: new Uint8Array(memory.buffer, SAMPLES, bytes), given,
         /** The device plays `blocks`, and the clock goes on as told: what was heard. */
         pass(/** @type {number} */ blocks, /** @type {number} */ ms){
             const heard = Array.from({ length: blocks }, ()=>{
@@ -190,7 +194,8 @@ function played(){
          * Lock or Unlock through the guest's code, or all in the host.
          *
          * @param {'Lock' | 'Unlock'} name @param {number[]} args @param {boolean} guests
-         * @param {() => void} [before]  run before each exchange, as another thread would
+         * @param {() => void} [before]  run before each write and each exchange, as another
+         *     thread would
          * @returns {number[]} the answer, and what Lock wrote
          */
         call(name, args, guests, before){
@@ -201,14 +206,19 @@ function played(){
                 rows.answered(buffer);
                 return answer;
             };
+            const store = (/** @type {number} */ at, /** @type {number} */ value)=>{
+                before?.();
+                guest.set32(at, value);
+            };
             const answer = guests ? /** @type {any} */ (sources)[name]({ ...helpers(host),
+                setU32: store, setPtr: store,
                 compareExchange: (/** @type {[number, number, number]} */ ...exchange)=>{
                     before?.();
                     return compareExchange(...exchange);
                 } }, 0x40, ...args)
                 : inHost[name](...args);
             return [answer, ...name === 'Lock' && answer === 0
-                ? [0, 4, 8, 12].map(at=>guest.u32(OUT + at)) : []];
+                ? args.slice(2, 6).map(at=>guest.u32(at)) : []];
         },
         /** The guest's answer, `later` ms after the clock was last moved; null for the host's. */
         inGuest(later = 0){
@@ -315,11 +325,21 @@ test('Lock and Unlock in the guest answer and write as their JavaScript at both 
         const view = new DataView(bytes.buffer);
         const size = 4 * (1 + next() % 64);
         const [offset, length] = [next() % (size + 4), next() % (size + 4)];
-        const given = [0, 7, 0xffffffff][next() % 3];
+        const place = next() % 8;
+        const count = [0, 64, 0xffffffc0][next() % 3];
         const words = { ANSWERS: next() % 8 ? 3 : 1, BYTES: size, ADDRESS: SAMPLES,
-            ADDRESS_HIGH: 0, STATE: [0, 0, 3, 3, 4, 9][next() % 6], OFFSET: offset % size,
-            LENGTH: length % size + 1, GIVEN: given,
-            TAKEN: given - [0, 1, 7, 8][next() % 4] };
+            ADDRESS_HIGH: 0, STATE: count | (next() % 5 ? next() % 2 && (place << 3 | 1) : 2) };
+        const [heldAt, heldFor] = [offset % size, length % size + 1];
+        // Places before the lock's own, and now and then all, are other threads' or given back.
+        const full = next() % 6 === 0;
+        for (let one = 0; one < 8; one++)
+        {
+            const at = 0x200 + /** @type {any} */ (ROW).PLACES + one * 12;
+            view.setUint32(at, one === place ? 1 : full || one < place ? next() % 3 * 64 + 1 : 0,
+                true);
+            view.setUint32(at + 4, heldAt, true);
+            view.setUint32(at + 8, heldFor, true);
+        }
         for (const [name, value] of Object.entries(words))
         {
             view.setUint32(0x200 + /** @type {any} */ (ROW)[name], value >>> 0, true);
@@ -327,8 +347,8 @@ test('Lock and Unlock in the guest answer and write as their JavaScript at both 
         const tsc = next();
         atBoth('Lock', [SELF, offset, length, ...[0, 8, 16, 24].map(at=>outOf(next, at)),
             [0, 0, 0, 2, 1][next() % 5]], bytes, AT, tsc);
-        const wraps = words.OFFSET + words.LENGTH > size;
-        atBoth('Unlock', [SELF, next() % 6 ? SAMPLES + words.OFFSET : next() % 2 * SAMPLES, 0,
+        const wraps = heldAt + heldFor > size;
+        atBoth('Unlock', [SELF, next() % 6 ? SAMPLES + heldAt : next() % 2 * SAMPLES, 0,
             wraps === (next() % 6 > 0) ? SAMPLES : 0, 0], bytes, AT, tsc);
     }
 });
@@ -409,39 +429,84 @@ test('a buffer written through the guest sounds as one written through the host'
     assert.ok(ours.crossed > 100 && ours.crossed < 6000, `${ours.crossed} calls crossed`);
 });
 
-test('the host takes the locks over whatever a thread is in the middle of', ()=>{
-    // A thread stopped or ended inside the guest's code leaves the state claimed: the next call
-    // of any thread is answered, and the first, going on, finds it and comes to the host.
-    for (const [name, step] of /** @type {const} */ ([['Lock', 2], ['Unlock', 1], ['Unlock', 2],
-        ['Unlock', 3]]))
+test('a thread stopped anywhere in the guest\'s code spoils no other thread\'s lock', ()=>{
+    // Stopped before each write and each exchange in turn, while another thread locks, unlocks
+    // and locks again; then the first goes on.
+    for (const name of /** @type {const} */ (['Lock', 'Unlock']))
     {
-        const p = played();
-        p.rows.answered(p.buffer);
-        const OUT = 0x80;
-        const lock = [400, 800, OUT, OUT + 4, OUT + 8, OUT + 12, 0];
-        const other = [4000, 80, ...lock.slice(2)];
-        const range = name === 'Unlock' ? p.call('Lock', lock, true).slice(1) : [];
-        /** @type {number[]} */
-        let between = [];
-        let exchanges = 0;
-        const answer = p.call(name, name === 'Lock' ? lock : range, true, ()=>{
-            if (++exchanges === step)
+        for (let step = 1; ; step++)
+        {
+            const at = `${name} stopped before its step ${step}`;
+            const p = played();
+            p.rows.answered(p.buffer);
+            const out = (/** @type {number} */ to)=>[to, to + 4, to + 8, to + 12, 0];
+            const lock = [400, 800, ...out(0x80)];
+            const other = [4000, 80, ...out(0x90)];
+            let mine = name === 'Unlock' ? p.call('Lock', lock, true).slice(1) : [];
+            /** @type {number[][]} */
+            const between = [];
+            let seen = 0;
+            const answer = p.call(name, name === 'Lock' ? lock : mine, true, ()=>{
+                if (++seen === step)
+                {
+                    between.push(p.call('Lock', other, true));
+                    between.push(p.call('Unlock', between[0].slice(1), true));
+                    p.given.fill(0);
+                    between.push(p.call('Lock', other, true));
+                }
+            });
+            if (step > seen)
             {
-                between = p.call('Lock', other, true);
+                // Not reached: the call is over, and every step before was tried.
+                assert.ok(step > (name === 'Lock' ? 8 : 2), `${name}: ${seen} steps`);
+                break;
             }
-        });
-        assert.equal(between[0], 0, `${name}, ${step}: another lock meanwhile`);
-        assert.equal(answer[0], 0, `${name}, ${step}: the first call's own answer`);
-        const mine = name === 'Lock' ? answer.slice(1) : null;
-        assert.equal(p.call('Unlock', between.slice(1), true)[0], 0);
-        assert.ok(!mine || p.call('Unlock', mine, true)[0] === 0);
-        assert.equal(p.buffer.locked, false, 'nothing is left held');
-        assert.equal(p.call('Lock', lock, true)[0], 0);
-        const crossed = p.crossed;
-        p.call('Unlock', [0x10000 + 400, 800, 0, 0], true);
-        assert.equal(p.crossed, crossed, 'and the guest answers again');
+            assert.deepEqual(between.map(([first])=>first), [0, 0, 0], `${at}: the other's calls`);
+            assert.deepEqual(between[2].slice(1), [0x10000 + 4000, 80, 0, 0], at);
+            assert.equal(answer[0], 0, `${at}: its own answer`);
+            if (name === 'Lock')
+            {
+                mine = answer.slice(1);
+                assert.deepEqual(mine, [0x10000 + 400, 800, 0, 0], at);
+                assert.equal(p.call('Unlock', mine, true)[0], 0, `${at}: its own unlock`);
+            }
+            assert.equal(p.call('Unlock', between[2].slice(1), true)[0], 0,
+                `${at}: the other's unlock`);
+            p.rows.pumped(p.buffer);
+            assert.ok(p.given.subarray(400, 1200).every(Boolean), `${at}: its range is given`);
+            assert.ok(p.given.subarray(4000, 4080).every(Boolean), `${at}: the other's range`);
+            assert.equal(p.buffer.locked, false, `${at}: nothing is left held`);
+            assert.deepEqual(Array.from({ length: 8 }, (_, place)=>
+                p.guest.u32(p.row + ROW.PLACES + place * 12)), new Array(8).fill(0),
+            `${at}: every place is free`);
+            const crossed = p.crossed;
+            assert.equal(p.call('Unlock', p.call('Lock', lock, true).slice(1), true)[0], 0);
+            assert.equal(p.crossed, crossed, `${at}: and the guest answers again`);
+        }
     }
 });
+
+test('a thread ended in the middle of a lock takes one place, and the host answers for the rest',
+    ()=>{
+        const p = played();
+        p.rows.answered(p.buffer);
+        const lock = [400, 800, 0x80, 0x84, 0x88, 0x8c, 0];
+        for (let ended = 0; ended < 12; ended++)
+        {
+            let steps = 0;
+            assert.throws(()=>p.call('Lock', lock, true, ()=>{
+                if (++steps === 2)
+                {
+                    throw new Error('ended');
+                }
+            }), /ended/);
+            const range = p.call('Lock', lock, true);
+            assert.equal(range[0], 0);
+            assert.equal(p.call('Unlock', range.slice(1), true)[0], 0);
+            p.rows.pumped(p.buffer);
+        }
+        assert.equal(p.buffer.locked, false);
+    });
 
 test('what was unlocked is with the device before a Play is, with no pump between', ()=>{
     const p = played();

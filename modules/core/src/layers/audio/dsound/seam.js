@@ -607,7 +607,8 @@ const CALL_TEXT = {
  *        buffer is playing: where the sound device gives it its voice, so the
  *        voice starts where the cursor was put.
  * @param {Pick<import('./buffer-rows.js').RowsHost, 'ticksPerMs' | 'allocateCode'
- *     | 'compareExchangeU32'>} [deps.clockRow]  What a buffer's cursors are answered in the
+ *     | 'compareExchangeU32' | 'currentThread'>} [deps.clockRow]
+ *        What a buffer's cursors are answered in the
  *        guest with; left out, every call is the host's.
  * @param {() => boolean} [deps.soundDevice]  The sound device made where it is not yet:
  *        false where there is none, and the default device is DSERR_NODRIVER; a
@@ -674,7 +675,7 @@ export function createDirectSound({
     const waking = methods=>Object.fromEntries(Object.entries(methods).map(([name, method])=>
         [name, (/** @type {any} */ buffer, /** @type {number[]} */ args)=>{
             awake.add(buffer);
-            rows.asked(buffer, LOOKS_AT_LOCKS.has(name));
+            rows.asked(buffer, LOOKS_AT_LOCKS.has(name), name, args);
             const answer = method(buffer, args);
             if (answer instanceof Promise)
             {
@@ -2566,6 +2567,7 @@ export function createDirectSound({
         diagnostics: ()=>({
             buffers: buffers.length,
             calls,
+            inGuest: rows.answers(),
             events: events.read((what, who, buffer, first, second, third)=>
                 CALL_TEXT[what]?.(buffer, first, second, third) ?? what),
             refusedInterfaces: publisher.refused(),

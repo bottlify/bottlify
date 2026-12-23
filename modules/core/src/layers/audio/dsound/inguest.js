@@ -35,20 +35,24 @@ const BYTES = 40;
 const FRAME = 44;
 const ADDRESS = 48;
 const STATE = 56;
-const OFFSET = 60;
-const LENGTH = 64;
-const GIVEN = 68;
-const TAKEN = 72;
-const RING = 76;
-/** Ranges the ring has room for. */
-const RANGES = 8;
+const PLACES = 60;
+/** The places a lock's range is kept in, 12 bytes each: who has it, the offset, the length. */
+const PLACE_COUNT = 8;
+const PLACE_SIZE = 12;
+const PLACE_OFFSET = 4;
+const PLACE_LENGTH = 8;
 /** What `ANSWERS` says the row answers. */
 const CURSORS = 1;
 const LOCKS = 2;
-/** `STATE` with a range handed out, and as a thread is about to change it: its low bits. */
-const HELD = 3;
-const LOCKING = 1;
-const UNLOCKING = 2;
+/** The low bits of `STATE`: no lock out, one the guest gave, the locks the host's. */
+const KIND = 7;
+const FREE = 0;
+const HELD = 1;
+/** Above them the lock's place, and a count of the locks given, so that no state comes twice. */
+const PLACE_SHIFT = 3;
+const NEXT_LOCK = 64;
+/** A place taken by a thread, before its lock is published and after its unlock is. */
+const TAKEN = 1;
 /** DSBLOCK_ENTIREBUFFER. */
 const ENTIRE = 2;
 /** Counts past which a row is too old to answer from: 10 ms at 3000 a microsecond. */
@@ -114,7 +118,12 @@ export function GetCurrentPosition(
     {
         return host();
     }
-    setU32(row + ASKED, 1);
+    // An exchange, so that a thread stopped here puts no old count back.
+    const asked = u32(row + ASKED);
+    if (compareExchange(row + ASKED, asked, (asked + 1) >>> 0) !== asked)
+    {
+        return host();
+    }
     if (play !== 0)
     {
         setU32(play, at);
@@ -128,8 +137,8 @@ export function GetCurrentPosition(
 
 // Lock(dwOffset, dwBytes, ppvAudioPtr1, pdwAudioBytes1, ppvAudioPtr2, pdwAudioBytes2, dwFlags).
 // One range at a time: a second lock while one is out is the host's, which takes the first over.
-// The state is claimed by a value of the call's own and made HELD by an exchange that fails where
-// the host took it meanwhile, so the host waits for no thread, stopped or ended, in the middle.
+// A thread writes its range into a place it has to itself and publishes it by one exchange of the
+// state, so wherever it is stopped or ended it spoils nobody's lock: an ended one costs its place.
 /**
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} self @param {u32} offset @param {u32} length
@@ -138,7 +147,7 @@ export function GetCurrentPosition(
  * @returns {u32}
  */
 export function Lock(
-    { u32, setU32, ptr, setPtr, teb, pointerBytes, compareExchange, tscLow, host },
+    { u32, setU32, ptr, setPtr, teb, pointerBytes, compareExchange, host },
     self, offset, length, first, firstBytes, second, secondBytes, flags)
 {
     /** @type {ptr} */
@@ -176,15 +185,28 @@ export function Lock(
     {
         return host();
     }
-    const claim = (tscLow() << 3 | LOCKING) >>> 0;
-    if (compareExchange(row + STATE, 0, claim) !== 0)
+    const state = u32(row + STATE);
+    if ((state & KIND) !== FREE)
     {
         return host();
     }
-    setU32(row + OFFSET, offset);
-    setU32(row + LENGTH, wanted);
-    if (compareExchange(row + STATE, claim, HELD) !== claim)
+    let place = 0;
+    while (place < PLACE_COUNT
+        && compareExchange(row + PLACES + Math.imul(place, PLACE_SIZE), 0, TAKEN) !== 0)
     {
+        place = (place + 1) | 0;
+    }
+    if (place === PLACE_COUNT)
+    {
+        return host();
+    }
+    const kept = row + PLACES + Math.imul(place, PLACE_SIZE);
+    setU32(kept + PLACE_OFFSET, offset);
+    setU32(kept + PLACE_LENGTH, wanted);
+    const held = (((state & -NEXT_LOCK) + NEXT_LOCK) | place << PLACE_SHIFT | HELD) >>> 0;
+    if (compareExchange(row + STATE, state, held) !== state)
+    {
+        setU32(kept, 0);
         return host();
     }
     let before = (bytes - offset) >>> 0;
@@ -206,17 +228,16 @@ export function Lock(
     return 0;
 }
 
-// Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2). The range goes into the ring,
-// its count moved by an exchange, so that whoever sees the count sees the range and the samples
-// written before it. An exchange of the state that fails says the host took the lock over, and
-// the host's Unlock gives it back.
+// Unlock(pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2). What it reads of the lock holds
+// if the exchange of the state succeeds, for no state comes twice; the place is this thread's
+// then, and it leaves it to the host with the state the lock had, which is never 0 or TAKEN.
 /**
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} self @param {ptr} first @param {u32} _firstBytes
  * @param {ptr} second @param {u32} _secondBytes
  * @returns {u32}
  */
-export function Unlock({ u32, setU32, ptr, pointerBytes, compareExchange, tscLow, host },
+export function Unlock({ u32, ptr, pointerBytes, compareExchange, host },
     // The sizes are not looked at: a range is named by its pointer.
     // eslint-disable-next-line no-unused-vars
     self, first, _firstBytes, second, _secondBytes)
@@ -227,43 +248,40 @@ export function Unlock({ u32, setU32, ptr, pointerBytes, compareExchange, tscLow
     {
         return host();
     }
-    const claim = (tscLow() << 3 | UNLOCKING) >>> 0;
-    if (compareExchange(row + STATE, HELD, claim) !== HELD)
+    const state = u32(row + STATE);
+    if ((state & KIND) !== HELD)
     {
         return host();
     }
+    const kept = row + PLACES
+        + Math.imul((state >>> PLACE_SHIFT) & (PLACE_COUNT - 1), PLACE_SIZE);
     /** @type {ptr} */
     const address = ptr(row + ADDRESS);
+    const offset = u32(kept + PLACE_OFFSET);
     /** @type {ptr} */
-    const start = address + u32(row + OFFSET);
-    const end = (u32(row + OFFSET) + u32(row + LENGTH)) >>> 0;
-    const given = u32(row + GIVEN);
-    let known = 0;
-    if (first === start && ((given - u32(row + TAKEN)) >>> 0) < RANGES)
-    {
-        if (end > u32(row + BYTES))
-        {
-            if (second === address)
-            {
-                known = 1;
-            }
-        }
-        else if (second === 0)
-        {
-            known = 1;
-        }
-    }
-    // Left as it was, whoever has the state by now: the host's to answer.
-    if (known === 0 && compareExchange(row + STATE, claim, HELD) !== HELD)
+    const start = address + offset;
+    if (first !== start)
     {
         return host();
     }
-    /** @type {ptr} */
-    const slot = row + RING + ((given & (RANGES - 1)) << 3);
-    setU32(slot, u32(row + OFFSET));
-    setU32(slot + 4, u32(row + LENGTH));
-    if (compareExchange(row + GIVEN, given, given + 1) !== given
-        || compareExchange(row + STATE, claim, 0) !== claim)
+    const end = (offset + u32(kept + PLACE_LENGTH)) >>> 0;
+    if (end > u32(row + BYTES))
+    {
+        if (second !== address)
+        {
+            return host();
+        }
+    }
+    else if (second !== 0)
+    {
+        return host();
+    }
+    if (compareExchange(row + STATE, state, (state & -NEXT_LOCK) >>> 0) !== state)
+    {
+        return host();
+    }
+    // An exchange for its order alone, the samples before it: the place is nobody else's.
+    if (compareExchange(kept, TAKEN, state) !== TAKEN)
     {
         return host();
     }

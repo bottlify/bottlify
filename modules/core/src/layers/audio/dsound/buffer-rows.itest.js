@@ -31,7 +31,9 @@ async function run(executable, { audio = {}, ...options } = {}){
         const crossed = (/** @type {string[]} */ (bridge?.metrics?.byFunction ?? []))
             .filter(line=>/::(GetCurrentPosition|Lock|Unlock) /.test(line))
             .reduce((sum, line)=>sum + Number(line.split(' ')[1]), 0);
-        return { code, crossed };
+        const { inGuest } = /** @type {any[]} */ (app.diagnostics())
+            .find(layer=>layer.name === 'audio').metrics;
+        return { code, crossed, answers: inGuest };
     }
     finally
     {
@@ -47,6 +49,10 @@ test('a program streaming to a buffer crosses for one call in ten', { timeout: 1
         assert.deepEqual([inHost.code, inGuest.code], [0, 0]);
         assert.ok(inGuest.crossed * 10 < inHost.crossed,
             `${inGuest.crossed} calls crossed, ${inHost.crossed} with every call the host's`);
+        // The report counts each call once, by the guest or by why it reached the host.
+        const { cursors, unlocks, ...why } = inGuest.answers;
+        assert.equal(Object.values(why).reduce((sum, count)=>sum + count, 0), inGuest.crossed);
+        assert.ok(cursors > 100 && unlocks > 20, `${cursors} cursors, ${unlocks} unlocks`);
     });
 
 test('threads on three executors locking one range never hold it together, and all get it',
@@ -62,8 +68,12 @@ test('threads on three executors locking one range never hold it together, and a
 
 const u32 = (/** @type {number} */ value)=>[0, 8, 16, 24].map(shift=>value >>> shift & 0xff);
 
-/** What a call is given: a number, the address of a datum, or what a datum holds and more. */
-/** @typedef {number | { to: string } | { of: string, more?: number }} Given */
+/**
+ * What a call is given: a number, the address of a datum or of a place on the stack, or what a
+ * datum holds and more.
+ *
+ * @typedef {number | { to: string } | { local: number } | { of: string, more?: number }} Given
+ */
 
 /**
  * A program that plays a buffer, asks for its cursors twice so that the guest answers, and makes
@@ -85,11 +95,11 @@ function lastCall(bits, slot, given){
             desc: [...u32(long ? 40 : 36), ...u32(0x18000), ...u32(9600), ...u32(0),
                 ...new Array(24).fill(0)],
             device: new Array(8).fill(0), buffer: new Array(8).fill(0),
-            page: new Array(8).fill(0), closed: new Array(8).fill(0), out: new Array(64).fill(0),
+            page: new Array(8).fill(0), closed: new Array(8).fill(0),
         },
         code: ({ iat, at, code })=>{
             /** @type {number[]} */
-            const bytes = long ? [0x48, 0x83, 0xec, 0x68] : [];
+            const bytes = long ? [0x48, 0x81, 0xec, ...u32(0xa8)] : [0x83, 0xec, 0x40, 0x89, 0xe5];
             /** An instruction whose last operand is a datum's address, RIP-relative at 64 bits. */
             const place = (/** @type {number[]} */ op, /** @type {number} */ to)=>bytes.push(...op,
                 ...u32(long ? to - (code(bytes.length) + op.length + 4) : to));
@@ -98,6 +108,12 @@ function lastCall(bits, slot, given){
                 if (typeof value === 'number')
                 {
                     bytes.push(0xb8, ...u32(value));
+                }
+                else if ('local' in value)
+                {
+                    // lea rax, [rsp + 0x50 + local], above the arguments; lea eax, [ebp + local]
+                    bytes.push(...long ? [0x48, 0x8d, 0x44, 0x24, 0x50 + value.local]
+                        : [0x8d, 0x45, value.local]);
                 }
                 else if ('to' in value)
                 {
@@ -143,8 +159,8 @@ function lastCall(bits, slot, given){
             call('VirtualAlloc', 0, 0x1000, 0x3000, 2);
             keep('closed');
             method('buffer', 12, 0, 0, 1);
-            method('buffer', 4, { to: 'out' }, { to: 'out' });
-            method('buffer', 4, { to: 'out' }, { to: 'out' });
+            method('buffer', 4, { local: 0 }, { local: 0 });
+            method('buffer', 4, { local: 0 }, { local: 0 });
             method('buffer', slot, ...given);
             bytes.push(...long ? [0x89, 0xc1] : [0x50]);
             place([0xff, 0x15], iat('ExitProcess'));
@@ -157,7 +173,7 @@ test('a pointer that cannot be written ends or answers a call alike in the guest
     { timeout: 240_000 }, async()=>{
         const [GET, LOCK] = [4, 11];
         /** @type {Given} */
-        const out = { to: 'out' };
+        const out = { local: 0 };
         /** @type {[string, Given][]} */
         const bad = [['null', 0], ['0x10', 0x10],
             ['past a committed page', { of: 'page', more: 0xffe }],
@@ -184,7 +200,11 @@ test('a pointer that cannot be written ends or answers a call alike in the guest
                     {
                         // A fault nobody handles ends the program, and the run says where.
                         codes.push(await run(executable, { audio: { soundRows } }).then(
-                            ({ code })=>`0x${(code >>> 0).toString(16)}`,
+                            ({ code, answers })=>{
+                                assert.equal(answers.offStack, soundRows && at !== 0 ? 1 : 0,
+                                    `${where} ${what}: counted as the host's`);
+                                return `0x${(code >>> 0).toString(16)}`;
+                            },
                             (/** @type {Error} */ error)=>error.message));
                     }
                     if (codes[0] !== codes[1])

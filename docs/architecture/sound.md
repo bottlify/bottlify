@@ -94,10 +94,11 @@ flowchart TB
   (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
   words for the buffer in the program's memory (`dsound/buffer-rows.js`), written at each pump: the
   cursors with the count of the time-stamp counter they were true at, which the guest carries on by
-  the clock. A range given back goes into a ring in the row, and the host copies it to the device
-  at its next look, or before any call it answers itself. It answers what the row does not: a row
+  the clock. A range given back stays in the row until the host copies it to the device, at its
+  next look or before any call it answers itself. It answers what the row does not: a row
   older than 10 ms, a buffer that notifies or has effects, a second lock while one is out, and a
-  pointer that is not into the caller's own stack, where alone a write cannot fault.
+  pointer that is not into the caller's own stack, where alone a write cannot fault. The audio
+  report's `inGuest` counts what the guest answered, and the rest by why it was the host's.
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD
   mixers do. A voice does not play past what has been written: if the program is late, silence plays,
   not the previous lap again. If the wait lasts longer than max(250 ms, one lap of the buffer), the
