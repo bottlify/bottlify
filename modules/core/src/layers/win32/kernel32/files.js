@@ -985,6 +985,8 @@ export function withSystemLibraries(real, libraries, where = {}){
                         fill(held, path);
                     }
                 });
+                // The reads that wait on it hear of a failure; a file nobody reads has none.
+                held.coming.catch(()=>{});
             }
             else if (!fill(held, path))
             {
