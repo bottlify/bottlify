@@ -2118,6 +2118,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/gdi-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/tone-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

@@ -441,6 +441,40 @@ test('StretchDIBits reads a DIB\'s bits and colours only when the drawing asks f
     assert.equal(asked[0].bits, asked[0].bits, 'once');
 });
 
+test('a DIB drawn is read by rows where it lies, known to be there whole before the first', ()=>{
+    /** @type {any[]} */
+    const asked = [];
+    const graphics = fakeDrawing();
+    /** @param {number} _hdc @param {any} request */
+    const setDIBitsToDevice = (_hdc, request)=>asked.push(request.image) && 2;
+    /** @type {any} */ (graphics.drawing).setDIBitsToDevice = setDIBitsToDevice;
+    const { fns, hdc, memory } = setup(graphics.services);
+    // Two rows of two pixels, 24 bits deep: eight bytes a row.
+    memory.putU32s(0x800, [40, 2, 2, 0x00180001]);
+    memory.bytes.set([1, 2, 3, 4, 5, 6, 0, 0, 11, 12, 13, 14, 15, 16], 0x2000);
+    /** @type {any[]} */
+    const checked = [];
+    memory.guest.assertRange = (address, length)=>void checked.push([address, length]);
+    const draw = (/** @type {number} */ dc)=>fns.SetDIBitsToDevice.handler(
+        [dc, 0, 0, 2, 2, 0, 0, 0, 2, 0x2000, 0x800, DIB_RGB_COLORS]);
+    assert.equal(draw(hdc), 2);
+    checked.length = 0;
+    const row = new Uint8Array(4);
+    asked[0].rows(1, 3, 3, row, 1);
+    asked[0].rows(0, 0, 1, row, 0);
+    assert.deepEqual([...row], [1, 14, 15, 16]);
+    assert.deepEqual(checked, [[0x2000, 16]], 'asked once, for the whole of it');
+
+    // Into a DIB section the bits may be the section's own: read before any is written.
+    const memoryDc = fns.CreateCompatibleDC.handler([hdc]);
+    const section = fns.CreateDIBSection.handler([hdc, 0x800, DIB_RGB_COLORS, 0x900, 0, 0]);
+    assert.notEqual(section, 0);
+    fns.SelectObject.handler([memoryDc, section]);
+    assert.equal(draw(memoryDc), 2);
+    assert.equal(asked[1].rows, undefined);
+    assert.equal(asked[1].bits.length, 16);
+});
+
 test('a draw on a window\'s own context shows the desktop; one on a memory context does not', ()=>{
     // A program that fetches its window's DC once at start-up and blits into
     // it every frame -- never through BeginPaint/EndPaint, never releasing --
