@@ -469,6 +469,9 @@ export class TextureLevels extends TextureMap
  * @typedef {Object} BufferObject
  * @property {number} name
  * @property {number} size
+ * @property {number} storeFrame  the share group's frame of the last definition
+ * @property {number} peak  largest store in that frame
+ * @property {number} previousPeak  largest store in the frame before it
  * @property {number} usage
  * @property {number} access
  * @property {Uint8Array} data  the room held in the run's cache. Only the first `size`
@@ -798,7 +801,8 @@ export const EMPTY_STORE = new Uint8Array(0);
  * @returns {BufferObject}
  */
 export function createBufferObject(name){
-    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
+    return { name, size: 0, storeFrame: 0, peak: 0, previousPeak: 0,
+        usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
         immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
         mapLength: 0, flushed: [], written: null,
         version: 1 };
@@ -1012,7 +1016,7 @@ function createNamespace(){
  *             glsl: ReturnType<typeof createNamespace>,
  *             renderbuffers: ReturnType<typeof createNamespace>,
  *             framebuffers: Map<number, FramebufferObject | null>,
- *             contexts: number, used: boolean }}
+ *             contexts: number, swaps: number, used: boolean }}
  */
 export function createShareGroup(){
     return {
@@ -1032,6 +1036,7 @@ export function createShareGroup(){
         framebuffers: new Map(),
         /** How many contexts name this group. The objects outlive all but the last. */
         contexts: 0,
+        swaps: 0,
         /**
          * Sticky: set the first time anything is created here, and never
          * cleared. wglShareLists refuses a destination whose group is used,

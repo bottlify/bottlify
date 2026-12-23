@@ -1236,19 +1236,37 @@ export function installArrayCalls(context, kernel){
      * @param {string} call
      */
     const storeFor = (buffer, size, call)=>{
-        // A program may orphan a store between uploads. Give back an
-        // oversized room when both definitions fit in less than half of it.
-        const again = buffer.held?.again?.(size, buffer.size);
+        // A stream can orphan its store several times between draws. Keep what this
+        // frame and the last needed. Before the first swap only definitions mark time.
+        const frame = kernel.shareGroup().swaps;
+        if (buffer.storeFrame !== frame)
+        {
+            buffer.previousPeak = buffer.storeFrame + 1 === frame ? buffer.peak : 0;
+            buffer.peak = 0;
+            buffer.storeFrame = frame;
+        }
+        const previous = frame ? Math.max(buffer.peak, buffer.previousPeak) : buffer.size;
+        const again = buffer.held?.again?.(size, previous);
         if (again)
         {
             buffer.data = again;
-            return true;
         }
-        if (size === 0)
+        else if (size === 0)
         {
             letGoOfStore(buffer);
-            return true;
         }
+        else if (!replaceStore(buffer, size, call))
+        {
+            return false;
+        }
+        buffer.size = size;
+        buffer.peak = Math.max(buffer.peak, size);
+        return true;
+    };
+
+    /** @param {import('./objects.js').BufferObject} buffer @param {number} size
+     * @param {string} call */
+    const replaceStore = (buffer, size, call)=>{
         /** @type {import('../../cache/scratch.js').Held} */
         let held;
         try
@@ -2548,7 +2566,6 @@ export function installArrayCalls(context, kernel){
                 return;
             }
             buffer.storageFlags = MUTABLE_STORAGE;
-            buffer.size = size;
             buffer.captured = false;
             buffer.usage = usage;
             if (size > 0)
@@ -2612,7 +2629,6 @@ export function installArrayCalls(context, kernel){
             }
             buffer.immutable = true;
             buffer.storageFlags = flags;
-            buffer.size = size;
             buffer.captured = false;
             buffer.usage = GL.DYNAMIC_DRAW;
             widenWritten(buffer, 0, size, true);

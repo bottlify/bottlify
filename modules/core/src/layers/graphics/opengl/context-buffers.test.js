@@ -18,6 +18,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { createOpenglRoot } from './root.js';
 import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, held: Set<number> }} */
@@ -402,4 +403,41 @@ test('a store made anew at about its size keeps its room, holds what was given o
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 50, null, GL.STATIC_DRAW);
     assert.equal(asked, 3, 'two small stores give back the large room');
     gl.glDeleteBuffersARB([name]);
+});
+
+test('a stream keeps its peak through a burst of short stores, then gives it back', ()=>{
+    const lengths = /** @type {number[]} */ ([]);
+    const root = createOpenglRoot({ run: glRun, model: true, holds(name, length){
+        lengths.push(length);
+        return roomy.api.hold(name, length);
+    } });
+    const gl = /** @type {any} */ (root.CreateContext({}));
+    gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    const target = GL.ARRAY_BUFFER;
+    gl.glBindBufferARB(target, 1);
+    const store = (/** @type {number} */ size)=>{
+        gl.glBufferDataARB(target, size, null, GL.DYNAMIC_DRAW);
+        assert.equal(gl.glGetBufferParameterivARB(target, GL.BUFFER_SIZE)[0], size);
+        assert.equal(gl.glGetError(), GL.NO_ERROR);
+    };
+    for (let frame = 0; frame < 5; frame++)
+    {
+        root.Swap(gl);
+        store(8192);
+        gl.glBufferSubDataARB(target, 0, 4, Uint8Array.of(1, 2, 3, 4));
+        for (const size of [0, 32, 16, 4])
+        {
+            store(size);
+        }
+        assert.deepEqual([...gl.glGetBufferSubDataARB(target, 0, 4)], [0, 0, 0, 0]);
+    }
+    root.Swap(gl);
+    store(16);
+    store(32);
+    assert.deepEqual(lengths, [8192]);
+    root.Swap(gl);
+    store(32);
+    assert.deepEqual(lengths, [8192, 32], 'a whole frame needed only the small store');
+    gl.glDeleteBuffersARB([1]);
+    root.close();
 });

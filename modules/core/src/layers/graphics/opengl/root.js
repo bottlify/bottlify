@@ -203,6 +203,7 @@ export function createOpenglRoot(services){
             // The texture given levels last goes to the device with the frame.
             gpu?.uploadGiven?.();
             const shown = renderer()?.present(context) ?? false;
+            context.shareGroup.swaps++;
             // Now and then, what the contexts' textures hold that no draw has
             // needed goes to the run's cache (`spill`).
             if (++swaps % SPILL_SWAPS === 0)
