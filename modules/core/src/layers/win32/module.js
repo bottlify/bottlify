@@ -584,28 +584,31 @@ export function createWin32Module(){
             // system folder, unless the calling thread turned that off. The
             // installer's own work is the 64-bit Windows Installer service's
             // and is never redirected (`unredirected`).
-            /** @type {WeakSet<object>} */
-            const redirectionOff = new WeakSet();
-            /** @param {boolean} off */
-            const setRedirectionOff = off=>{
-                const thread = kernel.currentThread();
-                if (thread)
-                {
-                    (off ? redirectionOff.add(thread) : redirectionOff.delete(thread));
-                }
-            };
+            /**
+             * The word each thread turned it off by; none where it is on.
+             *
+             * @type {WeakMap<object, number>}
+             */
+            const redirectionOff = new WeakMap();
             const fsRedirection = {
                 disabled: ()=>{
                     const thread = kernel.currentThread();
-                    return Boolean(thread) && redirectionOff.has(thread);
+                    return thread ? redirectionOff.get(thread) ?? 0 : 0;
                 },
-                set: setRedirectionOff,
+                /** @param {number} off */
+                set: off=>{
+                    const thread = kernel.currentThread();
+                    if (thread)
+                    {
+                        redirectionOff.set(thread, off);
+                    }
+                },
             };
             if (machine64 && pointerSize === 4)
             {
                 const view = wow64View(folders.Windows);
                 filesystem.redirect((/** @type {string} */ drive,
-                    /** @type {string[]} */ components)=>(fsRedirection.disabled() ? null
+                    /** @type {string[]} */ components)=>(fsRedirection.disabled() !== 0 ? null
                     : view(drive, components)));
             }
             /**
