@@ -262,6 +262,8 @@ const PROGRAMS = [
     // An interface its type library describes, at both widths (`LIBRARIES`).
     { name: 'typed', source: 'typed.c', cxx: false },
     { name: 'typed64', source: 'typed.c', cxx: false, x64: true },
+    { name: 'excost', source: 'excost.cpp', cxx: true },
+    { name: 'excost64', source: 'excost.cpp', cxx: true, x64: true },
     { name: 'wow64', source: 'wow64.c', cxx: false, x64: true },
     { name: 'wow64_child', source: 'wow64_child.c', cxx: false },
     { name: 'cxxeh64', source: 'cxxeh64.cpp', cxx: true, x64: true,
