@@ -75,7 +75,7 @@ function runtimePackage({ wide, version, size, tool = true }){
             'KeyPath'], [
             ['C_runtime', '{1}', 'SysFolder_VC', wide ? 256 : 0, null, 'vcruntime140.dll'],
             ['C_old', '{2}', 'SysFolder_VC', 0, 'VersionNT = 501', 'ucrtbase.dll'],
-            ['C_detect', '{3}', 'TARGETDIR', 4, null, 'reg1'],
+            ['C_detect', '{3}', 'TARGETDIR', wide ? 256 | 4 : 4, null, 'reg1'],
             ...tool ? [['C_tool', '{4}', 'Program_VC', 0, null, 'tool.exe']] : [],
         ]],
         File: [['File', 'Component_', 'FileName', 'FileSize', 'Version', 'Sequence'], [
