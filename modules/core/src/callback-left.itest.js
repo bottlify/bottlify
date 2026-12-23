@@ -5,8 +5,8 @@
  */
 
 /**
- * A program that leaves callbacks by a jump of its own from the very top of its stack, where a
- * thread that began a frame lower was taken to stand on another's: the callbacks left are
+ * A program that leaves callbacks by a jump of its own from the very top of its stack, above
+ * where its thread began, which was taken for another's stack once: the callbacks left are
  * forgotten once it stands above them, and its stack pointer is no escape.
  */
 
