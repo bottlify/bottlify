@@ -12,7 +12,7 @@ import { createD3dxFunctions } from './functions.js';
 import { parseShader } from '../../graphics/d3d9/shader.js';
 import { translateShader } from '../../graphics/d3d9/wgsl.js';
 import { testCache } from '../../cache/testing.fixture.js';
-import { compileName } from './compile-cache.js';
+import { compileKey, compileName } from './compile-cache.js';
 import { guestOver, heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { withFile as volumeFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -435,7 +435,7 @@ test('a compile asked again answers as before, until a file it included changes'
  *
  * @param {string} source
  */
-const keyOf = source=>JSON.stringify([source, 'main', 'ps_2_0', 0, [], false]);
+const keyOf = source=>compileKey(source, { profile: 'ps_2_0' });
 
 test('a compile one process did is answered from the run\'s cache in another, its errors too',
     async()=>{
