@@ -15,7 +15,7 @@
  * characters it says; the ranges and selections given as CHARRANGE; a
  * background of its own instead of the parent's colour. The formatting -- the
  * fonts, the bold, the colours -- is read past and not shown: every character
- * is in the control's one font.
+ * is in the control's one font, and streamed out in one.
  */
 
 import { struct } from '../../../system/layout.js';
@@ -61,10 +61,12 @@ const WM_COMMAND = 0x0111;
 const ENM_UPDATE = 0x0002;
 const EN_UPDATE = 0x0400;
 
-/** EM_STREAMIN's format flags. */
+/** EM_STREAMIN's and EM_STREAMOUT's format flags. */
 const SF_TEXT = 0x0001;
 const SF_RTF = 0x0002;
+const SF_TEXTIZED = 0x0004;
 const SF_UNICODE = 0x0010;
+const SF_USECODEPAGE = 0x0020;
 const SFF_SELECTION = 0x8000;
 /** EM_SETTEXTEX, its ST_SELECTION flag, and the code page that names UTF-16. */
 const EM_SETTEXTEX = WM_USER + 97;
@@ -83,6 +85,9 @@ const textRange = struct([['cpMin', 'i32'], ['cpMax', 'i32'], ['lpstrText', 'ptr
     { pack: 4 });
 /** How much of the stream one call of the callback is offered room for. */
 const STREAM_CHUNK = 4096;
+
+/** What EM_STREAMOUT says when there is no room for a chunk. */
+const E_OUTOFMEMORY = 0x8007000e;
 
 /** A stream longer than this is not a document a person reads; the rest is dropped. */
 const MAX_STREAM = 1 << 22;
@@ -274,6 +279,31 @@ export function rtfToText(bytes){
     return text;
 }
 
+/** A character of the text as RTF spells it. @param {string} unit */
+const rtfUnit = unit=>{
+    const code = unit.charCodeAt(0);
+    if (code < 0x80)
+    {
+        return unit === '\t' ? '\\tab ' : /[\\{}]/.test(unit) ? `\\${unit}` : unit;
+    }
+    const byte = ansiByteOf(code, -1);
+    return byte >= 0 ? `\\'${byte.toString(16).padStart(2, '0')}`
+        : `\\u${(code << 16) >> 16}?`;
+};
+
+/**
+ * A text as an RTF document in one font, and the NUL Windows ends it with. `ended`: the last
+ * paragraph's end is a part of it, as it is of a whole document.
+ *
+ * @param {string} text  Its lines ended by CR LF. @param {boolean} ended
+ */
+export function textToRtf(text, ended){
+    const body = text.split('\r\n').map(line=>line.replace(/[^ -[\]^-z|~]/g, rtfUnit))
+        .join('\\par\r\n');
+    return '{\\rtf1\\ansi\\deff0\\uc1{\\fonttbl{\\f0\\fnil MS Sans Serif;}}\r\n'
+        + `\\pard\\f0\\fs17 ${body}${ended ? '\\par\r\n' : ''}}\r\n\0`;
+}
+
 /**
  * The rich edit classes, each the multi-line edit with a rich edit's own
  * messages answered first.
@@ -406,6 +436,85 @@ export function createRichEditControls(host, toolkit){
     });
 
     /**
+     * EM_STREAMOUT: the text, or its selection with SFF_SELECTION, handed to the callback a
+     * chunk at a time and then once with none, until it answers an error. What the callback
+     * takes of a chunk is not looked at, and the answer is what it said last: Wine's editor
+     * tests (test_EM_STREAMOUT).
+     *
+     * @param {any} record @param {number} format @param {number} stream @param {unknown} thread
+     */
+    const streamOut = async(record, format, stream, thread)=>{
+        const callback = guest.ptr(stream + EDITSTREAM.pfnCallback);
+        const cookie = guest.iptr(stream + EDITSTREAM.dwCookie);
+        const { allocate, release, call } = host;
+        if (callback === 0 || !allocate || !release || !call)
+        {
+            return 0;
+        }
+        const state = stateOf(record);
+        const chosen = (format & SFF_SELECTION) !== 0;
+        const from = Math.min(state.selStart ?? 0, state.selEnd ?? 0);
+        const to = Math.max(state.selStart ?? 0, state.selEnd ?? 0);
+        const text = (chosen ? record.title.slice(from, to) : record.title)
+            .replace(/\r\n|\r|\n/g, '\r\n');
+        const rtf = (format & SF_RTF) !== 0;
+        if (rtf)
+        {
+            host.divergence?.('EM_STREAMOUT', 'the RTF written has one font: formatting and'
+                + ' pictures are not kept');
+        }
+        if ((format & SF_USECODEPAGE) !== 0)
+        {
+            host.divergence?.('EM_STREAMOUT', 'the code page asked for is not used: the text is'
+                + ' in the ANSI page');
+        }
+        const out = rtf ? textToRtf(text, !chosen
+            || state.pastEnd === true && to >= record.title.length) : text;
+        const wide = !rtf && (format & SF_UNICODE) !== 0;
+        // The count the callback writes, then the chunk.
+        const count = allocate(4 + STREAM_CHUNK);
+        if (count === 0)
+        {
+            guest.set32(stream + EDITSTREAM.dwError, E_OUTOFMEMORY);
+            return 0;
+        }
+        guest.set32(stream + EDITSTREAM.dwError, 0);
+        try
+        {
+            const units = STREAM_CHUNK / (wide ? 2 : 1);
+            for (let at = 0; ; at += units)
+            {
+                const written = guest.setText(count + 4, out.slice(at, at + units), wide, units,
+                    false);
+                guest.set32(count, 0);
+                const error = await call(callback, [cookie, count + 4, written * (wide ? 2 : 1),
+                    count], thread);
+                if ((error >>> 0) !== 0 || written === 0)
+                {
+                    guest.set32(stream + EDITSTREAM.dwError, error >>> 0);
+                    return guest.u32(count);
+                }
+            }
+        }
+        finally
+        {
+            release(count);
+        }
+    };
+
+    /**
+     * EM_SETSEL. A selection to -1, or past the text, takes the last paragraph's end with it,
+     * which the text itself does not hold.
+     *
+     * @param {any} record @param {any} message @param {unknown} thread
+     */
+    const choose = (record, message, thread)=>{
+        const end = message.lParam | 0;
+        stateOf(record).pastEnd = end < 0 || end > record.title.length;
+        return edit(record, { ...message, message: EM_SETSEL }, thread);
+    };
+
+    /**
      * @param {any} record
      * @param {{ hwnd: number, message: number, wParam: number, lParam: number }} message
      * @param {unknown} thread
@@ -436,8 +545,10 @@ export function createRichEditControls(host, toolkit){
                 return 1;
             }
             case EM_STREAMOUT:
-                // Nothing is written back out; a reader is told it got nothing.
-                return 0;
+                return (wParam & (SF_TEXT | SF_RTF | SF_TEXTIZED)) === 0 ? 0
+                    : streamOut(record, wParam, lParam >>> 0, thread);
+            case EM_SETSEL:
+                return choose(record, message, thread);
             case EM_EXLIMITTEXT:
                 return edit(record, { ...message, message: EM_LIMITTEXT, wParam: lParam,
                     lParam: 0 }, thread);
@@ -446,8 +557,8 @@ export function createRichEditControls(host, toolkit){
                 guest.set32(lParam + 4, Math.max(state.selStart ?? 0, state.selEnd ?? 0));
                 return 0;
             case EM_EXSETSEL:
-                return after(edit(record, { ...message, message: EM_SETSEL,
-                    wParam: guest.u32(lParam), lParam: guest.u32(lParam + 4) }, thread),
+                return after(choose(record, { ...message, wParam: guest.u32(lParam),
+                    lParam: guest.u32(lParam + 4) }, thread),
                 ()=>Math.max(state.selStart ?? 0, state.selEnd ?? 0));
             case EM_EXLINEFROMCHAR:
                 return edit(record, { ...message, message: EM_LINEFROMCHAR, wParam: lParam,
