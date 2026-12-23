@@ -610,7 +610,8 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
  *         at: { left: number, top: number }, toolkit: any) => void,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any,
- *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout })
+ *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout,
+ *     laidOut: (menu: any, layout: any) => void })
  *         => void} [options.menus]
  *        Handed what the window manager asks of menus: one loaded out of a module, for a
  *        window made with its class's, and a window's bar measured and drawn.
@@ -1403,16 +1404,21 @@ export function createObjectFunctions(options){
         layOutBar(record, menu), at);
     };
 
-    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar });
+    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar,
+        /** A popup laid out to be shown, kept as a bar's layout is. */
+        laidOut: (/** @type {any} */ menu, /** @type {any} */ layout)=>{
+            menu.popupLayout = { ...layout, inputs: layoutInputs(menu) };
+        } });
 
     /**
-     * A bar's layout as it stands, or null where none was made or the menu
-     * changed since.
+     * A layout kept with its menu as it stands, or null where none was made or
+     * the menu changed since.
      *
-     * @param {any} menu
+     * @param {any} menu @param {any} layout
      */
-    const currentLayout = menu=>(menu.barLayout && sameInputs(menu, menu.barLayout.inputs)
-        ? menu.barLayout : null);
+    const standing = (menu, layout)=>(layout && sameInputs(menu, layout.inputs) ? layout : null);
+    /** A bar's. @param {any} menu */
+    const currentLayout = menu=>standing(menu, menu.barLayout);
 
     /**
      * How deep a menu tree is: one for a menu with no submenus. A submenu
@@ -2417,7 +2423,8 @@ export function createObjectFunctions(options){
          * Where an item is on the screen. An item of the window's menu bar is
          * laid out now, the bar recomputed for what it holds; an item of a
          * popup open now is where its window shows it, whichever window is
-         * named; of one not open, an empty rectangle at the client area.
+         * named; of one not open, where its last showing laid it out, from the
+         * client area - an empty rectangle there for one never shown.
          */
         GetMenuItemRect: {
             sig: 'BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)',
@@ -2438,10 +2445,11 @@ export function createObjectFunctions(options){
                 }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
-                const layout = record && (record.menu >>> 0) === (handle >>> 0)
+                const bar = record && (record.menu >>> 0) === (handle >>> 0)
                     ? layOutBar(record, menu) : null;
-                const rect = layout?.rects[item >>> 0] ?? { left: 0, top: 0, right: 0, bottom: 0 };
-                const top = origin.y - (layout?.height ?? 0);
+                const rect = (bar ?? standing(menu, menu.popupLayout))?.rects[item >>> 0]
+                    ?? { left: 0, top: 0, right: 0, bottom: 0 };
+                const top = origin.y - (bar?.height ?? 0);
                 guest.set32s(out, [rect.left + origin.x, rect.top + top,
                     rect.right + origin.x, rect.bottom + top]);
                 return 1;

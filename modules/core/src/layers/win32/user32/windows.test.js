@@ -9119,6 +9119,22 @@ test('an open popup\'s items are where GetMenuItemRect says, and a click there c
     {
         fns.AppendMenuA.handler([menu, 0, id, 0]);
     }
+    // Relative to the window's client area while not shown: nothing before it was, its last
+    // layout after (Wine's menu.c test_GetMenuItemRect, and click_menu where a click comes
+    // before the popup), and nothing again once the menu is another.
+    fns.SetWindowPos.handler([hwnd, 0, 30, 20, 0, 0, 0x5]);
+    const rect = (/** @type {number} */ index)=>{
+        assert.equal(fns.GetMenuItemRect.handler([hwnd, menu, index, RECT_BUFFER]), 1);
+        return [0, 4, 8, 12].map(at=>memory.u32(RECT_BUFFER + at));
+    };
+    const [x, y] = rect(1);
+    assert.deepEqual(rect(1), [x, y, x, y], 'never shown');
     assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 40, 40, 0, hwnd, 0]), 8);
     assert.deepEqual(found, [0, 1, 1, -1]);
+    const [first, second] = [rect(0), rect(1)];
+    assert.ok(first[2] > first[0] && first[3] > first[1], 'its last showing\'s');
+    assert.deepEqual([second[0], second[1]], [first[0], first[3]], 'under the first');
+    assert.ok(first[0] - x < 8 && first[1] - y < 8, 'at the client area');
+    fns.AppendMenuA.handler([menu, 0, 9, 0]);
+    assert.deepEqual(rect(1), [x, y, x, y], 'and changed since');
 });

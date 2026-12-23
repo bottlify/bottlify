@@ -109,10 +109,14 @@ export const POPUP_CLASS = '#32768';
 
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
- * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen.
- *
+ * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen;
+ * `laidOut`, told how a popup is shown, for whoever asks once it is not.
+ */
+
+/**
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
+ *     laidOut: (menu: any, layout: Layout) => void,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
  *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
@@ -242,6 +246,7 @@ export function createMenuTracking(given){
             }
             const layout = layOutPopup(shown.items, text=>host.draw?.measure(0, text).width
                 ?? text.length * 8, item=>sizes.get(item) ?? null, screen.height);
+            given.laidOut(shown, layout);
             const { x, y } = place(layout);
             const at = { x: Math.max(0, Math.min(x, screen.width - layout.width)),
                 y: Math.max(0, Math.min(y, screen.height - layout.height)) };
