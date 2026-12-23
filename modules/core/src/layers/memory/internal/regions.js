@@ -93,11 +93,16 @@ export function createRegionMap(){
 
     /**
      * Check the whole span, returning whether any part is executable. A
-     * store needs both answers before its first byte changes.
+     * store needs both answers before its first byte changes. An empty
+     * range is refused nowhere.
      * @param {Region | undefined} region @param {number} address @param {number} length
      * @param {'read' | 'write' | 'execute'} mode @returns {boolean}
      */
     const check = (region, address, length, mode)=>{
+        if (length <= 0)
+        {
+            return false;
+        }
         const end = address + length;
         let code = false;
         for (let at = address; ; region = table.find(at))
@@ -117,7 +122,7 @@ export function createRegionMap(){
             at = region.base + region.size;
             if (at >= end)
             {
-                return code && length > 0;
+                return code;
             }
         }
     };
@@ -287,7 +292,7 @@ export function createRegionMap(){
          * Throws unless every byte of the span is mapped and permits `mode`.
          * A span across regions side by side is one access, as Windows takes
          * it: refused only at the first byte not there or not for this, which
-         * the fault names. Answers the region the span starts in.
+         * the fault names. Answers the region a span with bytes starts in.
          *
          * @param {number} address
          * @param {number} length

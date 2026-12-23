@@ -344,6 +344,22 @@ const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
 const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
 const PROGRAM_FILES = 'C:\\Program Files';
 
+/** @param {string} path @returns {string} the directory holding it */
+const parentOf = path=>{
+    const at = path.lastIndexOf('\\');
+    // "C:\FILE" -- the parent is the root, which keeps its separator.
+    return at < 0 ? '' : at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
+};
+
+/**
+ * Where SearchPath and OpenFile look for a bare name, in order.
+ *
+ * @param {string} imagePath  the program's own file
+ * @param {string} currentDirectory
+ */
+export const searchDirectories = (imagePath, currentDirectory)=>[parentOf(imagePath),
+    currentDirectory, SYSTEM_DIRECTORY, WINDOWS_DIRECTORY];
+
 /**
  * WIN32_FIND_DATAA, laid out the way the guest compiled it.
  *
@@ -1428,17 +1444,6 @@ export function createFileFunctions(host){
             return current.slice(0, 2) + path;
         }
         return current.endsWith('\\') ? current + path : current + '\\' + path;
-    };
-
-    /** @param {string} path @returns {string} the directory holding it */
-    const parentOf = path=>{
-        const at = path.lastIndexOf('\\');
-        if (at < 0)
-        {
-            return '';
-        }
-        // "C:\FILE" -- the parent is the root, which keeps its separator.
-        return at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
     };
 
     /**
@@ -2717,8 +2722,7 @@ export function createFileFunctions(host){
             ? ['']
             : (pathList >>> 0) !== 0
                 ? text.list(pathList).split(';')
-                : [parentOf(host.imagePath?.() ?? ''), files.currentDirectory(),
-                    SYSTEM_DIRECTORY, WINDOWS_DIRECTORY];
+                : searchDirectories(host.imagePath?.() ?? '', files.currentDirectory());
         for (const directory of directories)
         {
             const candidate = fullPath(directory === ''

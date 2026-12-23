@@ -124,7 +124,8 @@ export function createMenuTracking(given){
     const { take, deliver, translate, filter } = given;
     /** The popups open, by their windows. @type {Map<number, Level>} */
     const open = new Map();
-    /** The menu being tracked. @type {{ ended: boolean, owner: number } | null} */
+    /** The menu being tracked. @type {{ ended: boolean, owner: number,
+     *     holding: boolean, popup: boolean } | null} */
     let active = null;
 
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
@@ -139,7 +140,7 @@ export function createMenuTracking(given){
      */
     const follow = async(owner, menu, how, thread)=>{
         const { bar = false, start = -1, flags = 0 } = how;
-        const tracked = { ended: false, owner: owner.hwnd };
+        const tracked = { ended: false, owner: owner.hwnd, holding: false, popup: !bar };
         active = tracked;
         /** @type {Level[]} */
         const levels = [];
@@ -438,6 +439,12 @@ export function createMenuTracking(given){
             }
         };
 
+        /** Gives the mouse back, before the popups close. */
+        const letGo = async()=>{
+            tracked.holding = false;
+            await (controls.capture() === owner.hwnd ? controls.releaseCapture(thread) : 0);
+        };
+
         /**
          * A message of the mouse's. One that leaves the menu ends it, and is the program's.
          *
@@ -450,7 +457,7 @@ export function createMenuTracking(given){
                 if (!spot)
                 {
                     tracked.ended = true;
-                    controls.releaseCapture();
+                    await letGo();
                     host.queue.post({ ...entry, hwnd: 0, message: WM_MOUSEMOVE + kind });
                     return;
                 }
@@ -479,7 +486,9 @@ export function createMenuTracking(given){
         };
 
         await say(WM_ENTERMENULOOP, bar ? 0 : 1, 0);
-        controls.setCapture(owner.hwnd);
+        // From here to its release the mouse is the menu's: the program cannot take it.
+        tracked.holding = true;
+        await controls.setCapture(owner.hwnd, thread);
         await say(WM_INITMENU, menu.handle, 0);
         try
         {
@@ -487,6 +496,10 @@ export function createMenuTracking(given){
             if (tracked.ended)
             {
                 empty = false;
+            }
+            else if (!live(owner.hwnd))
+            {
+                // Destroyed as it was told: there is nobody to show a menu for.
             }
             else if (bar)
             {
@@ -557,16 +570,13 @@ export function createMenuTracking(given){
         }
         finally
         {
+            await letGo();
             await closeTo(0);
             active = null;
             if (bar)
             {
                 owner.barSelected = -1;
                 await (live(owner.hwnd) ? given.repaintBar(owner) : 0);
-            }
-            if (controls.capture() === owner.hwnd)
-            {
-                controls.releaseCapture();
             }
             await (empty ? 0 : say(WM_MENUSELECT, 0xffff0000, 0));
             await say(WM_EXITMENULOOP, bar ? 0 : 1, 0);
@@ -691,6 +701,12 @@ export function createMenuTracking(given){
                 active.ended = true;
             }
         },
+
+        /** Where a menu is shown as a popup, or null. @param {any} menu */
+        popupOf: menu=>[...open.values()].find(level=>level.menu === menu) ?? null,
+
+        /** The menu that has the mouse: its owner, and whether it is no bar's. */
+        holder: ()=>(active?.holding ? active : null),
 
         /** EndMenu: the menu being tracked is over. */
         end(){

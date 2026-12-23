@@ -56,7 +56,7 @@ function fakeHost({ files = [], imagePath = 'C:\\App\\launcher.exe', cwd = 'C:\\
     const errors = [];
     /** @type {any[]} */
     const requests = [];
-    /** @type {Map<number, { type: string, object: any }>} */
+    /** @type {Map<number, { type: string, object: any, access: number | null }>} */
     const handles = new Map();
     let nextHandle = 0x40;
     const present = new Set(files.map(path=>path.toLowerCase()));
@@ -75,11 +75,14 @@ function fakeHost({ files = [], imagePath = 'C:\\App\\launcher.exe', cwd = 'C:\\
         kernel: {
             processes: processesOf(createProcessTable()),
             handles: {
-                /** @param {string} type @param {any} object */
-                open(type, object){
+                /**
+                 * @param {string} type @param {any} object
+                 * @param {number | null} [access]  null for every right
+                 */
+                open(type, object, access = null){
                     const handle = nextHandle;
                     nextHandle += 4;
-                    handles.set(handle, { type, object });
+                    handles.set(handle, { type, object, access });
                     return handle;
                 },
                 /** @param {number} handle @param {string} [type] */
@@ -93,8 +96,8 @@ function fakeHost({ files = [], imagePath = 'C:\\App\\launcher.exe', cwd = 'C:\\
                 },
                 /** @param {number} handle */
                 close: handle=>handles.delete(handle),
-                /** All rights, for every handle it holds. */
-                access: ()=>null,
+                /** @param {number} handle */
+                access: handle=>handles.get(handle)?.access ?? null,
             },
         },
         /** @param {number} address @param {number} length */
@@ -285,6 +288,17 @@ test('QueryFullProcessImageName answers this process\'s image and a child\'s', (
     assert.equal(ask('QueryFullProcessImageNameA', [child, 0, 0x400], 260), 1);
     assert.equal(ansi(), 'C:\\App\\child.exe');
     assert.equal(argBytesOf(fns.QueryFullProcessImageNameW), 16);
+
+    // A handle OpenProcess gave for this process's own id is this process, though
+    // the run's record of it carries no image.
+    /** @type {any} */ (host.kernel.processes).find = (/** @type {number} */ id)=>
+        (id === 0x1000 ? { id, kind: 'process' } : undefined);
+    const limited = fns.OpenProcess.handler([0x1000, 0, 0x1000]);
+    assert.equal(ask('QueryFullProcessImageNameA', [limited, 0, 0x400], 260), 1);
+    assert.equal(ansi(), own);
+    const terminate = fns.OpenProcess.handler([0x0001, 0, 0x1000]);
+    assert.equal(ask('QueryFullProcessImageNameA', [terminate, 0, 0x400], 260), 0);
+    assert.equal(host.errors.at(-1), 5, 'neither query right: ERROR_ACCESS_DENIED');
 });
 
 test('GetProcessImageFileName answers the image by its volume\'s device', ()=>{
@@ -941,6 +955,50 @@ test('a job list names the jobs a child is made in: a handle of no job, or a job
     assert.equal(host.errors.at(-1), 5, 'ERROR_ACCESS_DENIED');
 });
 
+test('a parent the attribute list names is the child\'s, and a handle of no process or without'
+    + ' the right makes nothing', ()=>{
+    // Wine's kernel32 process.c test_parent_process_attribute.
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = /** @type {any} */ (fakeHost({ files: ['C:\\App\\child.exe'], width }));
+        /** @type {string[]} */
+        const diverged = [];
+        host.divergence = (/** @type {string} */ api)=>diverged.push(api);
+        host.inheritedHandles = ()=>[{ handle: 0x44, type: 'event', object: {} }];
+        const fns = createSpawnFunctions(host);
+        const [startup, list, parent, size] = [0x400, 0x600, 0x700, 0x7f0];
+        host.guest.setPtr(size, 0x100);
+        assert.equal(fns.InitializeProcThreadAttributeList.handler([list, 1, 0, size]), 1);
+        assert.equal(fns.UpdateProcThreadAttribute.handler(
+            [list, 0, 0x20000, parent, width, 0, 0]), 1);
+        host.guest.setPtr(startup + (width === 8 ? 104 : 68), list);
+        const create = (/** @type {number} */ handle, inherit = 0)=>{
+            host.guest.setPtr(parent, handle);
+            return fns.CreateProcessA.handler([0, putAnsi(host, 0x100, 'child.exe'), 0, 0,
+                inherit, 0x80000, 0, 0, startup, 0]);
+        };
+        const other = host.kernel.processes.create({ imagePath: 'C:/App/other.exe',
+            commandLine: '' });
+        const made = host.requests.length;
+        for (const [handle, error] of [[0xdeadbeef, 6], [0, 6],
+            [host.kernel.handles.open('process', other, 0x1000), 5]])
+        {
+            assert.equal(create(handle), 0, `a parent handle of ${handle}`);
+            assert.equal(host.errors.at(-1), error);
+        }
+        assert.equal(host.requests.length, made, 'and nothing is made');
+        assert.equal(create(CURRENT_PROCESS, 1), 1, 'this process, as its own parent');
+        assert.equal(host.requests.at(-1).parentId, host.processId ?? 0);
+        assert.equal(host.requests.at(-1).inheritedHandles.length, 1);
+        assert.deepEqual(diverged, []);
+        assert.equal(create(host.kernel.handles.open('process', other), 1), 1);
+        assert.equal(host.requests.at(-1).parentId, other.id, 'another process is its parent');
+        assert.deepEqual(host.requests.at(-1).inheritedHandles, [],
+            'none of this process\'s handles are that one\'s');
+        assert.deepEqual(diverged, ['CreateProcess'], 'that process\'s own are not inherited');
+    }
+});
+
 test('a 64-bit STARTUPINFOEX is read at its width: standard handles, the list and what it names',
     ()=>{
         const host = /** @type {any} */ (fakeHost({ files: ['C:\\App\\child.exe'], width: 8 }));
@@ -1020,7 +1078,7 @@ test('a process-thread attribute list is laid out as Windows lays it, each kind 
     assert.equal(host.errors.at(-1), 24, 'ERROR_BAD_LENGTH');
     assert.equal(update(0x20000, 4), 1, 'the parent process');
     assert.equal(update(0x20000, 4), 0);
-    assert.equal(host.errors.at(-1), 5010, 'ERROR_OBJECT_NAME_EXISTS');
+    assert.equal(host.errors.at(-1), 698, 'ERROR_OBJECT_NAME_EXISTS');
     assert.equal(update(0x20002, 15), 0, 'a handle list of part of a handle');
     assert.equal(update(0x20002, 16), 1);
     assert.equal(update(0x30003, 12), 1, 'group affinity');

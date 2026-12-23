@@ -69,6 +69,9 @@ export const THREAD_COLUMNS = [
     'stackUsed', 'stackSize',
 ];
 export const THREAD_ROWS = 512;
+/** Host ms a slice may hold the engine's thread before it is told of (`heldLong`): a third of
+ * the shortest frame a game is to have. */
+export const HELD_LONG_MS = 5;
 export const SLOW_SLICE_COLUMNS = ['heldNs', 'instructions', 'from', 'at', 'thread'];
 /** A thread's state as the table stores it. */
 export const THREAD_STATES = ['ready', 'running', 'blocked', 'terminated'];
@@ -398,6 +401,9 @@ function isOpen(remotes, index){
  * @param {(thread: any, reason: string | null, value: number) => void} [options.onResume]
  *        Told what a parked thread is resumed with, and from which wait.
  * @param {() => number} [options.wall]  The host's clock, for how long a slice held the machine.
+ * @param {(thread: any, ms: number, instructions: number, from: number) => void} [options.heldLong]
+ *        Told, as it ends, of every slice that held this thread `HELD_LONG_MS` or longer: whose
+ *        it was, how long, what it retired and where it began.
  * @param {() => void} [options.refreshClock]  Brings the guest's clock up to the host's: called
  *        every `CROSSINGS_PER_CLOCK` crossings of a slice, as between slices.
  * @param {() => boolean} [options.hostAnswering]  Whether a host call is still to answer
@@ -425,6 +431,7 @@ export function createScheduler(options){
     const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
     const soloQuantum = options.soloQuantum ?? quantum * 10;
     const turnMs = options.turnMs ?? 0;
+    const heldLong = options.heldLong ?? null;
     const hostAnswering = options.hostAnswering ?? (()=>false);
     // The run's tables, never memory of its own: whoever builds a scheduler places them.
     const { pages, counters } = options;
@@ -1242,6 +1249,11 @@ export function createScheduler(options){
         {
             heaviestSlice = instructions;
             heaviestFrom = from;
+        }
+        // Another executor's slice held its own thread, not this one.
+        if (held >= HELD_LONG_MS && !remote)
+        {
+            heldLong?.(next, held, instructions, from);
         }
         const slowest = slowSlices[slowSlices.length - 1];
         const kept = slowSlices.length < SLOW_SLICES_KEPT || held > slowest.ms;

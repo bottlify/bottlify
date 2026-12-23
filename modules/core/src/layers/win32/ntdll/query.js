@@ -26,6 +26,9 @@ import { blockLayouts } from '../kernel32/teb.js';
 import { STATUS } from './status.js';
 import { verifyVersion, windowsVersion } from '../kernel32/versions.js';
 import { RTL_THREAD_ERROR_MODES } from '../kernel32/error-mode.js';
+import { allows } from '../kernel32/access.js';
+import { PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION }
+    from '../kernel32/process-target.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct as layoutOf } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
@@ -106,6 +109,13 @@ const systemThread = layoutOf([['TIMES', 'i64', 3], ['WAIT_TIME', 'u32'],
 /** KTHREAD_STATE: the idle thread runs; every other one waits. */
 const THREAD_STATE_RUNNING = 2;
 const THREAD_STATE_WAITING = 5;
+/**
+ * The classes PROCESS_QUERY_LIMITED_INFORMATION reads: basic, quotas, counters, times, hard-error
+ * mode, priority class and boost, handle count, WOW64, names, device map, I/O and page priority,
+ * image information and cycle time. Every other needs PROCESS_QUERY_INFORMATION.
+ */
+const LIMITED_PROCESS_CLASSES = new Set([0, 1, 2, 3, 4, 12, 18, 20, 22, 26, 27, 28, 33, 37, 38,
+    39, 43]);
 const PROCESS_BASIC_INFORMATION = 0;
 const PROCESS_DEBUG_PORT = 7;
 /** A handle to the debug object that debugs a process; its NoDebugInherit, inverted. */
@@ -122,6 +132,10 @@ const PROCESS_IMAGE_FILE_NAME = 27;
 /** SECTION_IMAGE_INFORMATION of the process's own image. */
 const PROCESS_IMAGE_INFORMATION = 37;
 const PROCESS_IMAGE_FILE_NAME_WIN32 = 43;
+const IMAGE_NAME_CLASSES = new Set([PROCESS_IMAGE_FILE_NAME, PROCESS_IMAGE_FILE_NAME_WIN32]);
+/** PROCESS_PRIORITY_CLASS: whether it is in the foreground, and its class. */
+const PROCESS_PRIORITY_CLASS = 18;
+const PRIORITY_CLASS_NORMAL = 2;
 
 /**
  * The process's execute flags: data runs as code, and that cannot be changed.
@@ -326,9 +340,10 @@ const NORMAL_BASE_PRIORITY = 8;
  * @property {(handle: number) => number | null} [handleFlags]  A handle's
  *           HANDLE_FLAG_* flags, null for no handle (the handle table's `flags`).
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {() => { win32: string, native: string }} [imagePath]  The program's
- *           path, and as the object manager names it: ProcessImageFileName's
- *           answers. Without it those classes are unknown.
+ * @property {(child?: any) => { win32: string, native: string }} [imagePath]  The program's
+ *           path, or a child's from its record, and as the object manager names it
+ *           (`\\Device\\HarddiskVolume1\\...`): ProcessImageFileName's answers.
+ *           Without it those classes are unknown.
  * @property {() => SystemProcess[]} [processes]  The processes a Toolhelp
  *           snapshot lists, this one first. Without it SystemProcessInformation
  *           is an unknown class.
@@ -336,8 +351,8 @@ const NORMAL_BASE_PRIORITY = 8;
  *           process's processors and its affinity, kernel32's own.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose thread and
  *           process blocks are the x64 ones; absent, 4.
- * @property {(handle: number) => any} [processOf]  The child's record a process
- *           handle names; null for this process or a handle that names none.
+ * @property {(handle: number) => any} [processOf]  The record a process handle
+ *           names, this process's own included; null for a handle that names none.
  * @property {(record: any, call: import('../kernel32/cross-process.js').CrossCall)
  *     => Promise<import('../kernel32/cross-process.js').CrossAnswer | null> | null} [askChild]
  *           A call made in a child, answered there.
@@ -724,12 +739,55 @@ export function createQueryFunctions(host){
     };
 
     /**
-     * What this process knows of a child it cannot ask.
+     * ProcessImageFileName and its Win32 form, of this process or a child's record.
+     *
+     * @param {any} child @param {number} wanted
+     * @param {number} buffer @param {number} length @param {number} returned
+     */
+    const imageName = (child, wanted, buffer, length, returned)=>{
+        const paths = host.imagePath?.(child);
+        return paths ? writeName(wanted === PROCESS_IMAGE_FILE_NAME ? paths.native : paths.win32,
+            buffer, length, returned) : STATUS.INVALID_INFO_CLASS;
+    };
+
+    /**
+     * ProcessPriorityClass: every process here runs at the normal class, as
+     * GetPriorityClass answers, and none is told apart as the foreground one.
+     *
+     * @param {number} buffer @param {number} length @param {number} returned
+     */
+    const priorityClass = (buffer, length, returned)=>{
+        writeU32If(returned, 2);
+        if (length !== 2)
+        {
+            return STATUS.INFO_LENGTH_MISMATCH;
+        }
+        guest.set8(buffer, 0);
+        guest.set8(buffer + 1, PRIORITY_CLASS_NORMAL);
+        return STATUS.SUCCESS;
+    };
+
+    /**
+     * What this process knows of a child it cannot ask. An ended one keeps its
+     * name and priority class; its image went with its memory.
      *
      * @param {any} child @param {number} wanted
      * @param {number} buffer @param {number} length @param {number} returned
      */
     const recorded = (child, wanted, buffer, length, returned)=>{
+        if (IMAGE_NAME_CLASSES.has(wanted))
+        {
+            return imageName(child, wanted, buffer, length, returned);
+        }
+        if (wanted === PROCESS_PRIORITY_CLASS)
+        {
+            return priorityClass(buffer, length, returned);
+        }
+        if (wanted === PROCESS_IMAGE_INFORMATION && child.completed)
+        {
+            return length === imageSize ? STATUS.PROCESS_IS_TERMINATING
+                : STATUS.INFO_LENGTH_MISMATCH;
+        }
         if (wanted !== PROCESS_BASIC_INFORMATION)
         {
             return STATUS.INVALID_INFO_CLASS;
@@ -1033,8 +1091,7 @@ export function createQueryFunctions(host){
         /**
          * A handle to a child is answered by the child, about itself, where it
          * runs; one that has ended, or that the run cannot ask, from what this
-         * process knows of it: its id, its parent and its exit status, the
-         * block it had gone with it.
+         * process knows of it (`recorded`), the block it had gone with it.
          */
         NtQueryInformationProcess: {
             sig: 'NTSTATUS NtQueryInformationProcess(HANDLE ProcessHandle, '
@@ -1043,32 +1100,39 @@ export function createQueryFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 const wanted = wholeAddress(infoClass);
-                // No handle names no process. Windows checks the class, then a
-                // fixed-size class's length, then the handle (Wine's info.c
-                // 1860, 2115, test_query_process_image_file_name).
-                if ((handle >>> 0) === 0)
+                const named = (handle >>> 0) === CURRENT_PROCESS ? null
+                    : host.processOf?.(handle >>> 0) ?? null;
+                // The run's record of this process is this process too.
+                const child = named && !named.current && named.id !== host.processId ? named : null;
+                const needed = LIMITED_PROCESS_CLASSES.has(wanted)
+                    ? PROCESS_QUERY_LIMITED_INFORMATION : PROCESS_QUERY_INFORMATION;
+                const refused = (handle >>> 0) === CURRENT_PROCESS ? null
+                    : named === null ? host.handleType?.(handle >>> 0)
+                        ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE
+                        : allows(host.handleAccess?.(handle >>> 0) ?? null, needed) ? null
+                            : STATUS.ACCESS_DENIED;
+                // Windows checks the class, then a fixed-size class's length, then
+                // the handle and its rights (Wine's info.c 1860, 2115,
+                // test_query_process_image_file_name).
+                if (refused !== null)
                 {
                     const fixed = new Map([[PROCESS_BASIC_INFORMATION, PROCESS_BASIC.SIZE],
-                        [PROCESS_IMAGE_INFORMATION, imageSize],
+                        [PROCESS_IMAGE_INFORMATION, imageSize], [PROCESS_PRIORITY_CLASS, 2],
                         [PROCESS_DEBUG_PORT, width], [PROCESS_DEBUG_OBJECT_HANDLE, width],
                         [PROCESS_DEBUG_FLAGS, 4], [PROCESS_EXECUTE_FLAGS, 4]]);
-                    const named = wanted === PROCESS_IMAGE_FILE_NAME
-                        || wanted === PROCESS_IMAGE_FILE_NAME_WIN32;
-                    if (!fixed.has(wanted) && !named)
+                    if (!fixed.has(wanted) && !IMAGE_NAME_CLASSES.has(wanted))
                     {
                         return STATUS.INVALID_INFO_CLASS;
                     }
                     return (length >>> 0) < (fixed.get(wanted) ?? 0)
-                        ? STATUS.INFO_LENGTH_MISMATCH : STATUS.INVALID_HANDLE;
+                        ? STATUS.INFO_LENGTH_MISMATCH : refused;
                 }
-                const child = (handle >>> 0) === CURRENT_PROCESS ? null
-                    : host.processOf?.(handle >>> 0) ?? null;
                 if (DEBUG_CLASSES.has(wanted) && host.debugState)
                 {
-                    return debugInformation(child && !child.current ? child : null, wanted,
+                    return debugInformation(child, wanted,
                         wholeAddress(buffer), length >>> 0, wholeAddress(returnLength));
                 }
-                if (child && !child.current)
+                if (child)
                 {
                     return childInformation(child, wanted, wholeAddress(buffer), length >>> 0,
                         wholeAddress(returnLength));
@@ -1135,13 +1199,15 @@ export function createQueryFunctions(host){
                     writeU32If(returned, imageSize);
                     return STATUS.SUCCESS;
                 }
-                if ((wanted === PROCESS_IMAGE_FILE_NAME || wanted === PROCESS_IMAGE_FILE_NAME_WIN32)
-                    && host.imagePath)
+                if (IMAGE_NAME_CLASSES.has(wanted))
                 {
-                    const paths = host.imagePath();
-                    return writeName(wanted === PROCESS_IMAGE_FILE_NAME ? paths.native
-                        : paths.win32, wholeAddress(buffer), length >>> 0,
-                    wholeAddress(returnLength));
+                    return imageName(null, wanted, wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
+                }
+                if (wanted === PROCESS_PRIORITY_CLASS)
+                {
+                    return priorityClass(wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 return STATUS.INVALID_INFO_CLASS;
             },

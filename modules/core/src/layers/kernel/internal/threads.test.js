@@ -816,6 +816,33 @@ test('the slices that held the machine longest are named, with where they ran', 
     assert.equal(report.overruns, 0, 'none of them ran past its instruction bound');
 });
 
+test('a slice that held the thread past five milliseconds is told of as it ends, each one', ()=>{
+    let tick = 0;
+    let cost = 4.9;
+    let eip = 0x4000;
+    const cpu = { ...fakeCpu(), runSlice: ()=>{
+        tick += cost;
+        eip += 0x10;
+        return 500;
+    }, eip: ()=>eip };
+    /** @type {any[]} */
+    const told = [];
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+        wall: ()=>tick, heldLong: (/** @type {any} */ thread, /** @type {number} */ ms,
+            /** @type {number} */ instructions, /** @type {number} */ from)=>
+            told.push([thread.name, Math.round(ms), instructions, from, tick]) });
+    sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
+    sched.runOnce();
+    assert.equal(told.length, 0, 'a slice under it is not told of');
+    cost = 6;
+    sched.runOnce();
+    cost = 20;
+    sched.runOnce();
+    assert.deepEqual(told.map(one=>one.slice(0, 4)), [['main', 6, 500, 0x4010],
+        ['main', 20, 500, 0x4020]], 'whose, how long, what it retired, where it began');
+    assert.ok(told[1][4] === tick, 'told at the slice\'s end');
+});
+
 test('the report says which thread the machine was spent on', ()=>{
     const cpu = { ...fakeCpu(), runSlice: ()=>100 };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });

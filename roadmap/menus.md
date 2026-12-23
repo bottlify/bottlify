@@ -52,8 +52,7 @@ of what opens and closes a menu. What it and the sequences of `msg.c` (`WmAltPre
   `MF_GRAYED`.
 - The item chosen has `MF_HILITE`, and `GetMenuBarInfo` says that the bar is followed, which item
   has the focus, and the window of its popup.
-- The capture goes before the popups close and `WM_CAPTURECHANGED` is sent, where ours is posted. An
-  empty popup hears `WM_UNINITMENUPOPUP` after `WM_EXITMENULOOP`.
+- An empty popup hears `WM_UNINITMENUPOPUP` after `WM_EXITMENULOOP`.
 - A bar whose menu was rebuilt with the same items has no layout until it is asked for: ours finds
   the old one by its inputs (`objects.js`, `sameInputs`).
 

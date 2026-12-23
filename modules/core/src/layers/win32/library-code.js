@@ -71,6 +71,10 @@ const OWN_CODE = {
     'ADVPACK.dll': {
         code: ()=>import('./advpack/functions.js'),
     },
+    'authz.dll': {
+        code: ()=>import('./authz/functions.js'),
+        needs: ['ADVAPI32.dll'],
+    },
     'AVIFIL32.dll': {
         code: ()=>import('./avifil32/functions.js'),
     },

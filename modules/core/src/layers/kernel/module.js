@@ -380,6 +380,11 @@ export function createKernelModule(){
                 /** @param {any} thread @param {string | null} reason @param {number} value */
                 onResume: (thread, reason, value)=>log.debug('kernel',
                     '{0} resumed from {1} with {2:x}', thread.name, reason ?? 'a park', value),
+                // Each slice too long for a frame, for `tools/read/long-frames.mjs`: its end is
+                // the record's time.
+                heldLong: (/** @type {any} */ thread, ms, instructions, from)=>log.debug(
+                    'kernel.slice', '{0} held {1} us, {2} instructions from {3:x}',
+                    thread.name ?? '?', Math.round(ms * 1000), instructions, from),
                 // A turn's length in instructions where the run names none.
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.

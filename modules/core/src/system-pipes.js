@@ -36,8 +36,9 @@ const STATUS_CANCELLED = 0xc0000120;
 
 /**
  * @param {import('@bottlify/cellar').MemoryHandle} run
- * @param {{ handle: number, type: string, object: any }[] | undefined} inherited
- *     the handles the process inherits, as its parent's CreateProcess found them
+ * @param {{ handle: number, type: string, object: any, consoleOnly?: boolean,
+ *     flags?: number }[] | undefined} inherited  the handles the process inherits, as
+ *     its parent's CreateProcess found them
  * @param {Map<string, any>} [table]  the run's named objects, where its pipes are named
  * @param {(api: string, detail: string) => void} [divergence]
  */
@@ -90,7 +91,8 @@ export function pipeHandlers(run, inherited, table = undefined, divergence = und
     /** @param {number} id @param {number | null} [access]  the rights it was opened with */
     const described = (id, access = null)=>({ id, access,
         .../** @type {NonNullable<ReturnType<typeof at>>} */ (at(id)).state() });
-    /** @type {(ReturnType<typeof described> & {handle: number, flags?: number})[]} */
+    /** @type {(ReturnType<typeof described> & {handle: number, flags?: number,
+     *     consoleOnly?: boolean})[]} */
     const inheritedEnds = [];
     if (inherited?.length)
     {
@@ -98,7 +100,7 @@ export function pipeHandlers(run, inherited, table = undefined, divergence = und
         let seen;
         for (const entry of inherited)
         {
-            const { type, object, flags } = /** @type {any} */ (entry);
+            const { type, object, flags, consoleOnly } = /** @type {any} */ (entry);
             const handle = entry.handle >>> 0;
             if (type !== 'pipe' || typeof object?.across !== 'function' || seen?.has(handle))
             {
@@ -109,7 +111,8 @@ export function pipeHandlers(run, inherited, table = undefined, divergence = und
             {
                 object.retain();
             }
-            inheritedEnds.push({ handle, flags, ...described(add(object)) });
+            inheritedEnds.push({ handle, flags, ...consoleOnly ? { consoleOnly } : {},
+                ...described(add(object)) });
         }
     }
     /**

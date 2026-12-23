@@ -217,11 +217,11 @@ machine's data. Run `node tools/run/play.mjs <bundle-id> (then open the page it 
 
 ### Do Wine's conformance tests pass in the engine?
 
-[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--browser] [--baseline FILE]`
+[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]`
 
 ```
-winetest build 4e819f054dd2d9ee855ee3f1e30d8c1bb8f80fcf, 2 at a time, 120 s each
-  kernel32:sync                pass            executed 355430 failures     0   11.7 s
+winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each
+  kernel32:sync                fail            executed 357048 failures     1   10.9 s
 ```
 
 From `node tools/run/wine-tests.mjs kernel32:sync`. One row a test: how it ended, the checks it executed and those that failed, and its time; report.md beside it groups the failing lines and, with --baseline, says what got worse.
@@ -514,6 +514,37 @@ crossing on both, calls a frame (over all frames) differing by a tenth and at le
 ```
 
 From `two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11`. A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.
+
+### What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?
+
+[`read/long-frames.mjs`](read/long-frames.mjs): `node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)`
+
+```
+$ long-frames.mjs tools/run/reports/game-<stamp> --from 78 --to 140
+78.0 to 140.0 s since the first frame, the engine's thread
+frames of 15 ms and more: 1868 of 2484, 55393 ms in all
+      ms  a long one  an ordinary  first in
+   29171       15.62         4.50      1509  guest: translated
+    8189        4.38         1.12        56  host call: drain exports.js
+    4243        2.27         1.77       189  event loop: idle
+    2072        1.11         0.39         9  engine: the loop itself
+    1141        0.61         0.60         9  host call: swapBuffers layer-config.js
+    1087        0.58         0.09        41  translator: forming
+...
+the longest frames: seconds since the first frame, ms, what it was in
+    115.09    162.2  guest: translated 74.4; event loop: idle 19.8; engine: the loop itself 17.4; guest: interpreted 12.5
+    101.72     91.7  translator: emitting 41.3; translator: forming 29.0; guest: translated 5.4; event loop: idle 5.1
+...
+slices of 5 ms and more: 211, 1400 ms in all
+      ms  a long one  first in
+     698        3.31       139  guest: translated
+     229        1.09        38  host call: drain exports.js
+     101        0.48        14  event loop: idle
+      61        0.29         7  host call: swapBuffers layer-config.js
+...
+```
+
+From `Doom 3's demo in game/demo_mars_city1, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 1 --run-seconds 150 --cpu-profile 145 --journal kernel.slice=debug on 97b349e1c with the instrument's own change, headless Chromium 1243, a 4-core cloud VM, 2026-12-23`. Each sample of the thread counts under one name: a collection, a wait by who waits, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same run without it began to play six seconds sooner. Read a load apart from play by --from and --to. Here 75 % of the frames are long by the program's own code, which is speed and not a hitch; the frame at 101.72 is the translator's, forming and emitting on this thread.
 
 ### Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?
 

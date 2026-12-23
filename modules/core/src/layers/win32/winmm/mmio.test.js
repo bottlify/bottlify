@@ -22,7 +22,7 @@ const MMIO_FINDCHUNK = 0x10;
 const MMIO_FINDRIFF = 0x20;
 const MMIO_FINDLIST = 0x40;
 const MMIO_CREATERIFF = 0x20;
-const MMIOERR_CHUNKNOTFOUND = 275;
+const MMIOERR_CHUNKNOTFOUND = 265;
 const MMIOERR_UNBUFFERED = 266;
 const MMIO_DEFAULTBUFFER = 8192;
 const SEEK_SET = 0;
@@ -59,7 +59,8 @@ function waveFile(){
 
 /**
  * @param {{ late?: boolean, allocator?: boolean, end?: number,
- *           call?: (entry: number, args: number[], thread?: unknown) => Promise<number> }}
+ *           call?: (entry: number, args: number[], thread?: unknown) => Promise<number>,
+ *           locate?: (name: string, search: boolean) => string }}
  *        [options]  `call` runs the program's code, for its own I/O procedures; `end` is
  *        where an allocation ends and nothing may lie past it: memory refuses a read
  *        across it.
@@ -80,6 +81,7 @@ function build(options = {}){
         handles,
         ...(options.call ? { call: options.call, callerThread: ()=>'the caller' } : {}),
         divergence: (api, detail)=>diverged.push(`${api}: ${detail}`),
+        ...(options.locate ? { locate: options.locate } : {}),
         ...(options.allocator === false ? {} : {
             allocate: memory.allocate,
             free: (/** @type {number} */ address)=>{
@@ -284,7 +286,87 @@ test('a buffer is the caller\'s, mmio\'s own, or none, and says which', ()=>{
         answer = open(0, 0, MMIO_READ | MMIO_ALLOCBUF);
         assert.deepEqual([answer.dwFlags, answer.cchBuffer],
             [MMIO_READ | MMIO_ALLOCBUF, MMIO_DEFAULTBUFFER], `${label}: the default size`);
+        answer = open(0, theirs, MMIO_READ | MMIO_ALLOCBUF);
+        assert.deepEqual([answer.dwFlags, answer.cchBuffer, answer.pchBuffer],
+            [MMIO_READ, MMIO_DEFAULTBUFFER, theirs], `${label}: the default size of the one given`);
     }
+});
+
+/** A volume that renames, as the real one does, onto no file that is there. @param {any} files */
+function renames(files){
+    files.rename = (/** @type {string} */ from, /** @type {string} */ to)=>{
+        if (!files.files[from] || files.files[to])
+        {
+            return false;
+        }
+        files.files[to] = files.files[from];
+        delete files.files[from];
+        return true;
+    };
+}
+
+test('a name is made whole as the file calls make it, searched for when opened bare', ()=>{
+    // Wine's mmio.c test_mmioOpen_create, test_mmio_parse.
+    /** @type {[string, boolean][]} */
+    const asked = [];
+    const { memory, files, fns } = build({
+        locate: (name, search)=>{
+            asked.push([name, search]);
+            return search && name === 'click.wav' ? 'C:\\click.wav' : `C:\\TEMP\\${name}`;
+        },
+    });
+    renames(files);
+    const [PARSE, DELETE, EXIST] = [0x100, 0x200, 0x4000];
+    const name = memory.allocate(256);
+    memory.writeMemory(name, new TextEncoder().encode('sound.wav\0'));
+    assert.equal(fns.mmioOpenA.handler([name, 0, PARSE]), 1);
+    assert.equal(memory.text(name), 'C:\\TEMP\\sound.wav');
+    const info = memory.allocate(INFO.size);
+    const long = 'x'.repeat(130);
+    const narrow = memory.put(long);
+    assert.equal(fns.mmioOpenA.handler([narrow, info, PARSE]), 0);
+    assert.equal(memory.u32(info + INFO.wErrorRet), 258, 'MMIOERR_OUTOFMEMORY');
+    assert.equal(memory.text(narrow), long, 'the ANSI call leaves a long name as it was');
+    const wide = memory.putWide(long);
+    assert.equal(fns.mmioOpenW.handler([wide, info, PARSE]), 0);
+    const cut = new Uint16Array(memory.bytes.slice(wide, wide + 256).buffer);
+    assert.equal(String.fromCharCode(...cut),
+        `C:\\TEMP\\${'x'.repeat(119)}\0`, 'the wide one cuts it to 127 characters');
+
+    const handle = fns.mmioOpenA.handler([memory.put('click.wav'), 0, MMIO_READ]);
+    assert.notEqual(handle, 0, 'a bare name found by the search');
+    assert.deepEqual(asked.at(-1), ['click.wav', true]);
+    fns.mmioClose.handler([handle, 0]);
+    fns.mmioClose.handler([fns.mmioOpenA.handler(
+        [memory.put('new.wav'), 0, MMIO_CREATE | MMIO_WRITE]), 0]);
+    assert.deepEqual(asked.at(-1), ['new.wav', false], 'one to be made is where the name says');
+    assert.equal(fns.mmioOpenA.handler([memory.put('click.wav'), info, EXIST]), 0);
+    assert.deepEqual(asked.at(-1), ['click.wav', false], 'so is one asked after');
+    assert.equal(fns.mmioRenameA.handler([memory.put('new.wav'), memory.put('old.wav'), 0, 0]), 0);
+    assert.equal(fns.mmioOpenA.handler([memory.put('new.wav'), info, DELETE]), 0);
+    assert.equal(memory.u32(info + INFO.wErrorRet), 257, 'MMIOERR_FILENOTFOUND');
+    assert.equal(fns.mmioOpenA.handler([memory.put('old.wav'), 0, DELETE]), 1,
+        'deleted, not opened');
+    assert.equal(files.stat('C:\\TEMP\\old.wav'), null);
+});
+
+test('a file mmio opens is shared as its mode says', ()=>{
+    // Wine's mmio.c test_mmioOpen_create.
+    const { memory, fns, files } = build();
+    /** @type {boolean[][]} */
+    const terms = [];
+    const open = files.open.bind(files);
+    files.open = (/** @type {string} */ path, /** @type {any} */ mode)=>{
+        terms.push([mode.shareRead, mode.shareWrite]);
+        return open(path, mode);
+    };
+    for (const share of [0, 0x10, 0x20, 0x30, 0x40])
+    {
+        fns.mmioClose.handler(
+            [fns.mmioOpenA.handler([memory.put('C:\\click.wav'), 0, MMIO_READ | share]), 0]);
+    }
+    assert.deepEqual(terms, [[true, true], [false, false], [true, false], [false, true],
+        [true, true]], 'compatibility, exclusive, deny write, deny read, deny none');
 });
 
 test('a program reads a chunk straight out of the buffer, advancing at its end', async()=>{
@@ -501,7 +583,7 @@ test('an installed I/O procedure is found by its code until it is removed', ()=>
     const record = memory.allocate(INFO.size);
     const name = memory.put('file+name.xyz+one.two');
     assert.equal(fns.mmioOpenA.handler([name, record, MMIO_READ]), 0);
-    assert.equal(memory.u32(record + INFO.wErrorRet), 260, 'MMIOERR_CANNOTOPEN');
+    assert.equal(memory.u32(record + INFO.wErrorRet), 259, 'MMIOERR_CANNOTOPEN');
     memory.setU32(record + INFO.fccIOProc, fourcc('XYZ '));
     assert.equal(fns.mmioOpenA.handler([memory.put('C:\\click.wav'), record, MMIO_READ]), 0);
     assert.equal(diverged.length, 2, 'and said so');
@@ -1105,7 +1187,7 @@ test('mmioFlush, and a close with bytes still in the buffer, send MMIOM_WRITEFLU
 
 test('a procedure that refuses the open leaves nothing open, and a wide one gets UTF-16', async()=>{
     const { memory, fns, freed, state } = withProcedure(riffImage());
-    const MMIOERR_CANNOTOPEN = 260;
+    const MMIOERR_CANNOTOPEN = 259;
     fns.mmioInstallIOProcW.handler([fourcc('XYZ '), PROCEDURE, MMIO_INSTALLPROC]);
     const record = memory.allocate(INFO.size);
     memory.setU32(record + INFO.fccIOProc, fourcc('XYZ '));
@@ -1148,15 +1230,7 @@ test('mmioSendMessage reaches the program\'s procedure, and a built-in one knows
 test('mmioRename renames a file on the volume, or asks the program\'s procedure to', async()=>{
     const MMIOERR_FILENOTFOUND = 257;
     const { memory, files, fns, state, freed } = withProcedure(riffImage());
-    /** @type {any} */ (files).rename = (/** @type {string} */ from, /** @type {string} */ to)=>{
-        if (!files.files[from] || files.files[to])
-        {
-            return false;
-        }
-        files.files[to] = files.files[from];
-        delete files.files[from];
-        return true;
-    };
+    renames(files);
     const wave = files.files['C:\\click.wav'];
     assert.equal(fns.mmioRenameA.handler(
         [memory.put('C:\\click.wav'), memory.put('C:\\clack.wav'), 0, 0]), 0);

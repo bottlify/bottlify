@@ -35,6 +35,9 @@ const GET_MODULE_HANDLE_EX_FROM_ADDRESS = 0x4;
 const LDR_UNCHANGED_REFCOUNT = 0x1;
 const LDR_PIN = 0x2;
 const LDR_ADDREF_DLL_PIN = 0x1;
+/** LdrLoadDll's characteristic that leaves the imports alone, and LoadLibraryEx's flag for it. */
+const LDR_DONT_RESOLVE_REFS = 0x2;
+const DONT_RESOLVE_DLL_REFERENCES = 0x1;
 /** LdrLockLoaderLock's: raise no exception, and only try. */
 const LDR_LOCK_RAISE_ON_ERRORS = 0x1;
 const LDR_LOCK_TRY_ONLY = 0x2;
@@ -280,11 +283,15 @@ export function createLoaderFunctions({
             sig: 'NTSTATUS LdrLoadDll(PWSTR SearchPath, PULONG DllCharacteristics, '
                 + 'PUNICODE_STRING DllName, PVOID *BaseAddress)',
             /** @param {number[]} args */
-            handler: ([path, , name, out])=>{
+            handler: ([path, characteristics, name, out])=>{
                 if (wholeAddress(out) === 0 || wholeAddress(name) === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
+                const asIs = wholeAddress(characteristics) !== 0
+                    && (guest.u32(wholeAddress(characteristics)) & LDR_DONT_RESOLVE_REFS) !== 0;
+                const flags = ((path & 1) !== 0 ? wholeAddress(path) & ~1 : 0)
+                    | (asIs ? DONT_RESOLVE_DLL_REFERENCES : 0);
                 const counted = terminated(wholeAddress(name), 2);
                 const asked = guest.wstr(counted, MAX_PATH_BYTES);
                 free(counted);
@@ -328,8 +335,8 @@ export function createLoaderFunctions({
                         guest.setPtr(wholeAddress(out), wholeAddress(base));
                         return STATUS.SUCCESS;
                     };
-                    const base = (path & 1) !== 0
-                        ? kernel32.LoadLibraryExW.handler([text, 0, wholeAddress(path) & ~1])
+                    const base = flags !== 0
+                        ? kernel32.LoadLibraryExW.handler([text, 0, flags])
                         : kernel32.LoadLibraryW.handler([text]);
                     return typeof base?.then === 'function' ? base.then(settle) : settle(base);
                 };

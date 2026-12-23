@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    classify, markdown, parseOutput, regressions, summarise, windowsOf,
+    WINETEST, baselineWidth, checkNode, checkPackage, classify, extractTest, markdown, parseArgs,
+    parseOutput, regressions, summarise, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
 /** @param {Partial<import('./wine-tests.mjs').ChildResult>} [extra] */
@@ -117,7 +118,7 @@ test('the markdown groups a failing line checked in a loop and compares with a b
         '1000:t: 10 tests executed (0 marked as todo, 0 as flaky, 3 failures), 0 skipped.',
     ].join('\n') }));
     const before = { ...now, failures: 7, status: 'fail' };
-    const text = markdown({ build: 'b', started: 's', tests: [now] },
+    const text = markdown({ build: 'b', width: 'i386', started: 's', tests: [now] },
         { failures: 20, baseline: { tests: [before] } });
     assert.match(text, /`a\.c:5` \(x2\): n=1/);
     assert.match(text, /\| lib:t \| - \| fail \| 10 \| 3 \| 0 \| 0 \| 0\.0 \| fail, 7 -> 3 \|/);
@@ -126,7 +127,7 @@ test('the markdown groups a failing line checked in a loop and compares with a b
 test('the names a test asked for and did not get are listed, but for the Wine probe', ()=>{
     const report = summarise('lib', 't', result({
         missing: ['ntdll.dll!wine_server_call', 'msvcrt.dll!_get_environ'] }));
-    const text = markdown({ build: 'b', started: 's', tests: [report] },
+    const text = markdown({ build: 'b', width: 'i386', started: 's', tests: [report] },
         { failures: 20, baseline: null });
     assert.match(text, /## Asked for by name and not found\n\n- lib:t: msvcrt\.dll!_get_environ\n/);
 });
@@ -173,4 +174,120 @@ test('each library runs on the Windows its tests are written for', ()=>{
     assert.equal(windowsOf('combase'), 'win10', 'only Windows 10 has it');
     assert.equal(windowsOf('shcore'), 'win10');
     assert.equal(windowsOf('windows.gaming.input'), 'win10', 'the Windows Runtime\'s');
+});
+
+/**
+ * A winetest of one test program: a TESTRES resource by name, in one section.
+ *
+ * @param {32 | 64} bits @param {string} name @param {number[]} program
+ */
+function winetestOfOne(bits, name, program){
+    const file = Buffer.alloc(0x600);
+    const wide = bits === 64;
+    file.write('MZ');
+    file.writeUInt32LE(0x40, 0x3c);
+    file.write('PE\0\0', 0x40, 'latin1');
+    file.writeUInt16LE(wide ? 0x8664 : 0x14c, 0x44);
+    file.writeUInt16LE(1, 0x46);
+    const optionalSize = wide ? 0xf0 : 0xe0;
+    file.writeUInt16LE(optionalSize, 0x54);
+    const optional = 0x58;
+    file.writeUInt16LE(wide ? 0x20b : 0x10b, optional);
+    file.writeUInt32LE(0x1000, optional + 32);
+    file.writeUInt32LE(0x200, optional + 36);
+    file.writeUInt32LE(0x2000, optional + 56);
+    file.writeUInt32LE(0x200, optional + 60);
+    const directories = optional + (wide ? 112 : 96);
+    file.writeUInt32LE(16, directories - 4);
+    file.writeUInt32LE(0x1000, directories + 16);
+    file.writeUInt32LE(0x400, directories + 20);
+    const section = optional + optionalSize;
+    file.write('.rsrc', section);
+    file.writeUInt32LE(0x400, section + 8);
+    file.writeUInt32LE(0x1000, section + 12);
+    file.writeUInt32LE(0x400, section + 16);
+    file.writeUInt32LE(0x200, section + 20);
+
+    // Three directories of one entry each - type, name, language - then the data entry.
+    const at = 0x200;
+    const text = (/** @type {number} */ offset, /** @type {string} */ value)=>{
+        file.writeUInt16LE(value.length, at + offset);
+        file.write(value, at + offset + 2, 'utf16le');
+    };
+    file.writeUInt16LE(1, at + 12);
+    file.writeUInt32LE((0x80000000 | 0x80) >>> 0, at + 16);
+    file.writeUInt32LE((0x80000000 | 0x18) >>> 0, at + 20);
+    file.writeUInt16LE(1, at + 0x18 + 12);
+    file.writeUInt32LE((0x80000000 | 0xa0) >>> 0, at + 0x18 + 16);
+    file.writeUInt32LE((0x80000000 | 0x30) >>> 0, at + 0x18 + 20);
+    file.writeUInt16LE(1, at + 0x30 + 14);
+    file.writeUInt32LE(0x409, at + 0x30 + 16);
+    file.writeUInt32LE(0x48, at + 0x30 + 20);
+    file.writeUInt32LE(0x1100, at + 0x48);
+    file.writeUInt32LE(program.length, at + 0x4c);
+    text(0x80, 'TESTRES');
+    text(0xa0, name);
+    Buffer.from(program).copy(file, at + 0x100);
+    return new Uint8Array(file);
+}
+
+test('a test program is lifted out of the winetest of either width', async()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const winetest = winetestOfOne(bits, 'VERSION_TEST.EXE', [0x4d, 0x5a, bits]);
+        assert.deepEqual([...await extractTest(winetest, 'version') ?? []], [0x4d, 0x5a, bits]);
+        assert.equal(await extractTest(winetest, 'msvcrt'), null);
+    }
+});
+
+test('--x64 takes the x86-64 winetest, and keeps its programs apart from the i386 ones', ()=>{
+    const i386 = parseArgs(['version']);
+    const x64 = parseArgs(['--x64', 'version']);
+    assert.match(i386.winetest ?? '', /winetest\.exe$/);
+    assert.match(x64.winetest ?? '', /winetest64\.exe$/);
+    assert.equal(i386.winetestUrl, WINETEST.i386.url);
+    assert.equal(x64.winetestUrl, WINETEST.x64.url);
+    assert.notEqual(i386.build.extracted, x64.build.extracted,
+        'one name in both widths is two programs');
+    assert.deepEqual(x64.specs, ['version']);
+    assert.equal(parseArgs(['--x64', '--winetest', 'mine.exe']).winetest, 'mine.exe');
+});
+
+test('--raw names where each test\'s output is kept, and is no library', ()=>{
+    const options = parseArgs(['--raw', 'kept', 'version']);
+    assert.equal(options.raw, 'kept');
+    assert.deepEqual(options.specs, ['version']);
+    assert.equal(parseArgs(['version']).raw, undefined);
+});
+
+test('a winetest of the other width than asked for is refused, by what it is', async()=>{
+    const i386 = await widthOf(winetestOfOne(32, 'VERSION_TEST.EXE', [1]));
+    const x64 = await widthOf(winetestOfOne(64, 'VERSION_TEST.EXE', [1]));
+    assert.deepEqual([i386, x64], ['i386', 'x86-64']);
+    checkPackage('winetest.exe', i386, WINETEST.i386);
+    checkPackage('winetest64.exe', x64, WINETEST.x64);
+    assert.throws(()=>checkPackage('mine.exe', x64, WINETEST.i386),
+        /mine\.exe holds x86-64 tests, not i386 ones: run with --x64/);
+    assert.throws(()=>checkPackage('mine.exe', i386, WINETEST.x64),
+        /mine\.exe holds i386 tests, not x86-64 ones: run without --x64/);
+});
+
+test('a baseline of the other width is refused, and one without a width is taken as i386', ()=>{
+    assert.equal(baselineWidth({ width: 'x86-64' }, 'x86-64'), 'x86-64');
+    assert.equal(baselineWidth({}, 'i386'), 'i386');
+    assert.throws(()=>baselineWidth({ width: 'i386' }, 'x86-64'), /baseline is of i386/);
+    assert.throws(()=>baselineWidth({}, 'x86-64'), /says no width and is taken as i386/);
+});
+
+test('the report says the width its tests ran at', ()=>{
+    const text = markdown({ build: 'abc', width: 'x86-64', started: 'now', tests: [] },
+        { failures: 5, baseline: null });
+    assert.match(text, /Tests from Wine build abc, x86-64, started now\./);
+});
+
+test('a node older than package.json asks for is refused, with both versions', ()=>{
+    checkNode('24.0.0', '>=24');
+    checkNode('25.1.0', '>=24');
+    assert.throws(()=>checkNode('22.24.0', '>=24'), /node 22\.24\.0.*>=24/);
+    assert.throws(()=>checkNode('24.0.0', '^24 || 26'), /cannot be read/);
 });
