@@ -4469,6 +4469,11 @@ export function createWin32Module(){
                         byBase: base=>modules.byBase(base),
                         setLastError: setError,
                         imagePath: ()=>modules.imagePath(),
+                        pathThere: path=>{
+                            // A drive in the device namespace is the drive.
+                            const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
+                            return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
+                        },
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
                         nativePath: nativePathOf,
