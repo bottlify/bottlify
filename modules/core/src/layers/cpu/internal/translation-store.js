@@ -33,7 +33,8 @@ import { forgetLater } from '../../cache/store.js';
 /**
  * What a store holds and what it counted this run (`stats`): the records it
  * knows the names of, the bytes and the memory they take in the run's cache,
- * lookups answered and missed, puts kept and refused for room, records whose
+ * lookups answered and missed, puts kept, refused for room and left to another writer
+ * of the same record (`keptElsewhere`), records whose
  * frame did not read (each dropped, a miss), and why it stopped answering,
  * where a call failed (`brokenBy`); `persistent`, whether what it keeps is the
  * next run's.
@@ -46,8 +47,8 @@ import { forgetLater } from '../../cache/store.js';
  * diagnostics.
  *
  * @typedef {{ records: number, bytes: number, hotBytes: number, hits: number,
- *     misses: number, puts: number, refused: number, unreadable: number,
- *     persistent: boolean, broken: boolean, brokenBy: string | null,
+ *     misses: number, puts: number, refused: number, keptElsewhere: number,
+ *     unreadable: number, persistent: boolean, broken: boolean, brokenBy: string | null,
  *     opened: { records: number },
  *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
  *         missedNeverPut: number, keys: number, untraced: number } | null }} StoreStats
@@ -288,7 +289,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     const prefix = recordsPrefixOf(name);
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
-    const counts = { hits: 0, misses: 0, puts: 0, refused: 0, unreadable: 0 };
+    const counts = { hits: 0, misses: 0, puts: 0, refused: 0, keptElsewhere: 0, unreadable: 0 };
     /** The first `TRACED_KEYS` put or missed: how often put, whether kept yet,
      * whether missed (`sharing`).
      * @type {Map<string, { puts: number, kept: boolean, missed: boolean }> | null} */
@@ -330,15 +331,19 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     const breakOn = (what, e)=>{
         brokenBy ??= `${what}: ${e?.message ?? e}`;
     };
-    /** @param {boolean} written @param {ReturnType<typeof traceOf>} [one] */
+    /**
+     * @param {boolean | null} written  as `cacheWrites` answers: null for no room, false where
+     *     another writer has the name, whose record is as good
+     * @param {ReturnType<typeof traceOf>} [one]
+     */
     const kept = (written, one)=>{
         if (one)
         {
-            one.kept = written;
+            one.kept = written === true;
         }
         if (!written)
         {
-            counts.refused++;
+            counts[written === null ? 'refused' : 'keptElsewhere']++;
             return false;
         }
         counts.puts++;
@@ -346,7 +351,8 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         return true;
     };
     /** @param {string} recordName @param {Uint8Array} framed */
-    const keep = (recordName, framed)=>kept(writes.put(bodyOf(recordName), framed));
+    const keep = (recordName, framed)=>keepWith(recordName, framed.length,
+        view=>view.set(framed));
     /** @param {string} recordName @param {number} length @param {(view: Uint8Array) => void} write */
     const keepWith = (recordName, length, write)=>kept(
         writes.write(bodyOf(recordName), length, write));
@@ -493,7 +499,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         recordIndex: home.join?.()?.shared,
         nameOf: key=>bodyOf(fileNameOf(key)),
         recorded(key, written){
-            kept(written, putting(key));
+            kept(written || null, putting(key));
         },
         async warm(key){
             if (seedsTaking > 0)
@@ -549,7 +555,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             const room = writes.room(bodyOf(fileNameOf(key)), length);
             if (room === null)
             {
-                kept(false, one);
+                kept(null, one);
                 return null;
             }
             if (room === false)
@@ -557,7 +563,9 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 // Another writer's put of it is under way: counted (`putAgain`), not refused.
                 return false;
             }
-            return { view: room.view, done: written=>kept(room.done(written), one) };
+            // Given up by its writer, it is no other's either: not kept, as one with no room.
+            return { view: room.view, done: written=>kept(room.done(written) || (written ? false
+                : null), one) };
         },
         /**
          * @param {string} key @param {Uint8Array} bytes
@@ -574,11 +582,13 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             const one = putting(key);
             /** @param {import('../engine.js').Framed} framed */
             const save = framed=>{
-                if (!kept(writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write), one)
-                    && !lossSaid)
+                const written = writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write);
+                kept(written, one);
+                if (written === null && !lossSaid)
                 {
                     lossSaid = true;
-                    said(`the translation store did not write ${key}: no room in the run's cache`);
+                    said(`the translation store did not write ${key}: no room for its`
+                        + ` ${framed.length} bytes in the run's cache`);
                 }
             };
             try

@@ -379,7 +379,7 @@ test('a module the run\'s cache has no room for is a loss, said once', async t=>
     await client.store.put('module', new Uint8Array(2 << 20).map(()=>
         (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24));
     assert.equal(said.length, 1);
-    assert.match(said[0], /did not write module: no room in the run's cache/);
+    assert.match(said[0], /did not write module: no room for its \d+ bytes in the run's cache/);
     assert.equal(client.counts.refused, 1);
     assert.equal(store.getNow('module'), null);
 });
@@ -612,3 +612,19 @@ test('allocation for requesting an inflation room', async t=>{
     assert.ok(heap < 720, `${heap} B/request`);
 });
 
+test('a record another writer came first with, in a room given an executor, is no loss', ()=>{
+    /** @type {string[]} */
+    const said = [];
+    /** @type {boolean[]} */
+    const done = [];
+    const store = /** @type {any} */ ({ roomFor: ()=>({ view: new Uint8Array(8),
+        done: (/** @type {boolean} */ written)=>{
+            done.push(written);
+            return false;
+        } }) });
+    const { handlers } = answerStoreAsks({ store, failed: detail=>said.push(detail) });
+    handlers.room('a', 8);
+    handlers.recorded('a', true);
+    handlers.recorded('a', true);
+    assert.deepEqual([done, said], [[true], []], 'finished once, nothing said');
+});
