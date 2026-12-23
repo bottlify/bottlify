@@ -535,6 +535,20 @@ function addChannel(source, at, count, frames, into, share){
             frames[to] += (float ? FLOAT[0] : bits / 0x80000000) * share;
         }
     }
+    else
+    {
+        // Wider than a number's 32-bit halves: DirectSound takes any whole number of bytes.
+        const half = 2 ** (width * 8 - 1);
+        for (let to = into; to < end; to += 2, at += stride)
+        {
+            let value = 0;
+            for (let index = width - 1; index >= 0; index--)
+            {
+                value = value * 256 + bytes[(at + index) & mask];
+            }
+            frames[to] += (value >= half ? value - 2 * half : value) / half * share;
+        }
+    }
 }
 
 /**
