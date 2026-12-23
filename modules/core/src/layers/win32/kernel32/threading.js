@@ -968,7 +968,8 @@ export function createThreadingFunctions(host){
      * A routine of `sync-guest.js` at the process's width, or the trap alone where
      * there is no table for it to read: an export's guest code.
      *
-     * @param {keyof typeof SYNC_CODE} name
+     * @param {'WaitForSingleObject' | 'SetEvent' | 'ResetEvent' | 'ReleaseMutex'
+     *     | 'ReleaseSemaphore'} name
      */
     const syncInGuest = name=>({
         guestLong: true,

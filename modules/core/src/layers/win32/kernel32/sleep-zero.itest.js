@@ -5,9 +5,7 @@
  */
 
 /**
- * Sleep's guest code (`sleepCode`), run by the real processor: Sleep(0) with
- * the kernel's word saying no thread waits to run returns there, and every
- * other call goes to the host as it was made. Then two threads handing a
+ * Sleep's guest code (`sync-guest.js`) in 32-bit programs: two threads handing a
  * token back and forth, each spinning on Sleep(0) until it is its turn, on one
  * executor and on three, built with Sleep, with SleepEx(0, FALSE) - the same
  * guest code over two arguments - and with SleepEx(0, TRUE), which only the
@@ -17,105 +15,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCorkHost } from '../../cpu/internal/cork-host.js';
-import { runToHalt } from '../../cpu/internal/halt.fixture.js';
-import * as cork from '../../../../../cork/src/index.js';
 import { createApp } from '../../../app.js';
 import { assemble, buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
-import { sleepCode } from './process.js';
-import { testAccount } from '../../cpu/testing.fixture.js';
-
-const PROGRAM = 0x8000;
-const SLEEP = 0x8200;
-/** Where the routine leaves for the host: a halt, so the test can see it got there. */
-const TRAP = 0x8400;
-const WORD = 0x100000;
-const STACK = 0x300000;
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ];
-
-test('Sleep(0) with no thread waiting to run returns in the guest; every other call is the'
-    + ' host\'s', async()=>{
-    const host = createCorkHost({ memoryBudget: testAccount(),
-        engine: cork,
-        memorySize: 64 * 1024 * 1024,
-        trapPort: 0xb077,
-        entryVector: 0x7000,
-        initialStack: STACK,
-        cork: { sliceMs: Infinity },
-    });
-    host.writePhysical(SLEEP, sleepCode(SLEEP, TRAP, WORD));
-    host.writePhysical(TRAP, new Uint8Array([0xf4]));
-    host.writePhysical(PROGRAM, new Uint8Array([0xf4]));
-    host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
-    runToHalt(host, 1000);
-
-    /**
-     * Calls the routine with the kernel's word at `waiting`, from a fresh
-     * stack, and says whether it answered or left for the host.
-     *
-     * @param {number} milliseconds @param {number} waiting
-     */
-    const sleep = (milliseconds, waiting)=>{
-        host.writePhysical(WORD, new Uint8Array(u32(waiting)));
-        const code = [0x68, ...u32(milliseconds), 0xe8, ...u32((SLEEP - (PROGRAM + 10)) | 0), 0xf4];
-        host.writePhysical(PROGRAM, new Uint8Array(code));
-        host.writeReg32('eip', PROGRAM);
-        host.writeReg32('esp', STACK);
-        host.writeReg32('eax', 0x5a5a5a5a);
-        host.wake();
-        runToHalt(host, 1000);
-        if (host.readReg32('eip') === TRAP + 1)
-        {
-            assert.equal(host.readReg32('esp'), STACK - 8,
-                'the host is reached with the call as it was made');
-            return 'host';
-        }
-        assert.equal(host.readReg32('eip'), PROGRAM + code.length);
-        assert.equal(host.readReg32('esp'), STACK, 'its argument popped');
-        return host.readReg32('eax');
-    };
-
-    assert.equal(sleep(0, 0), 0, 'no thread waiting: back at once');
-    assert.equal(sleep(0, 1), 'host', 'a thread waiting to run is given the turn by the host');
-    assert.equal(sleep(0, 7), 'host');
-    assert.equal(sleep(1, 0), 'host', 'a time to sleep is the host\'s');
-    assert.equal(sleep(0xffffffff, 0), 'host');
-
-    // SleepEx's: the same over its two arguments, both popped.
-    const SLEEP_EX = SLEEP + 0x40;
-    host.writePhysical(SLEEP_EX, sleepCode(SLEEP_EX, TRAP, WORD, true));
-    /** @param {number} milliseconds @param {number} alertable @param {number} waiting */
-    const sleepEx = (milliseconds, alertable, waiting)=>{
-        host.writePhysical(WORD, new Uint8Array(u32(waiting)));
-        const code = [0x68, ...u32(alertable), 0x68, ...u32(milliseconds),
-            0xe8, ...u32((SLEEP_EX - (PROGRAM + 15)) | 0), 0xf4];
-        host.writePhysical(PROGRAM, new Uint8Array(code));
-        host.writeReg32('eip', PROGRAM);
-        host.writeReg32('esp', STACK);
-        host.writeReg32('eax', 0x5a5a5a5a);
-        host.wake();
-        runToHalt(host, 1000);
-        if (host.readReg32('eip') === TRAP + 1)
-        {
-            assert.equal(host.readReg32('esp'), STACK - 12,
-                'the host is reached with the call as it was made');
-            return 'host';
-        }
-        assert.equal(host.readReg32('eip'), PROGRAM + code.length);
-        assert.equal(host.readReg32('esp'), STACK, 'both arguments popped');
-        return host.readReg32('eax');
-    };
-    assert.equal(sleepEx(0, 0, 0), 0, 'SleepEx(0, FALSE), no thread waiting: zero, at once');
-    assert.equal(sleepEx(0, 0, 1), 'host');
-    assert.equal(sleepEx(0, 1, 0), 'host', 'an alertable one has routines to run: the host\'s');
-    assert.equal(sleepEx(5, 0, 0), 'host');
-    assert.equal(sleepEx(0xffffffff, 1, 0), 'host');
-    host.stop();
-});
 
 const ROUNDS = 2000;
 const WORKER_AT = 0x200;

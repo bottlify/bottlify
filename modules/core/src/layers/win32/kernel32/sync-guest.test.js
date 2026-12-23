@@ -30,6 +30,7 @@ const { EVENT_SLOTS } = sources;
 const TABLE = DATA;
 const WORDS = DATA + 0x100;
 const PREVIOUS = DATA + 0x200;
+const READY = DATA + 0x208;
 const THREADS = [DATA + 0x400, DATA + 0x800];
 const HANDLES = 32;
 /** Where a 32-bit thread's last error is. */
@@ -40,9 +41,11 @@ const THREAD_ID = [0x24, 0x48];
 const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
     Object.entries(COMPILED).map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
-        return [name, { ...record, code: compiledAt(record, 0, 0, { HANDLE_WORDS: TABLE }) }];
+        return [name, { ...record, code: compiledAt(record, 0, 0,
+            name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE }) }];
     }));
 sources.HANDLE_WORDS[0] = TABLE;
+sources.READY_WORD[0] = READY;
 const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
     /** @type {any} */ (placedOf(64)));
 /** The host's stand-in: here only that it was reached. */
@@ -232,6 +235,26 @@ test('a handle with no word of its own, NULL and what is no handle of the table\
         for (const handle of [EVENT_SLOTS * 4, 0xffffffff, 0xfffffff6])
         {
             assert.equal(of(name, handle, MIRROR.CLEAR, ...rest)[0], 'host', name);
+        }
+    }
+});
+
+test('a sleep of zero with no thread waiting to run is over; any other is the host\'s', ()=>{
+    for (const ready of [0, 1, 7])
+    {
+        const memory = /** @type {[number, number[]][]} */ ([[READY, [ready, 0, 0, 0]]]);
+        for (const time of [0, 1, 0xffffffff])
+        {
+            const slept = same('Sleep', { stack: [time], memory }, HANDED);
+            assert.equal(slept.handedOver, ready !== 0 || time !== 0, `Sleep(${time})`);
+            for (const alertable of [0, 1, 0x100])
+            {
+                const { handedOver, eax } = same('SleepEx', { stack: [time, alertable], memory },
+                    HANDED);
+                assert.equal(handedOver, ready !== 0 || time !== 0 || alertable !== 0,
+                    `SleepEx(${time}, ${alertable})`);
+                assert.equal(eax, handedOver ? HANDED.host() : 0);
+            }
         }
     }
 });

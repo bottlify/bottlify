@@ -11,12 +11,13 @@
  * a mutex between two threads, each known by its own block; and threads on
  * several executors counting under one. The same program with every call in
  * the host (`win32.handleWords: false`) must end alike, the guest's crossing
- * fewer.
+ * fewer. Then the calls that change nothing beside them: a sleep of zero, the
+ * pseudo-handles, GetVersion and MulDiv.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { at, held, random, run, widthProgram } from '../common/width-program.fixture.js';
+import { at, held, random, run, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
 
 const CROSSED = /!(WaitForSingleObject|SetEvent|ResetEvent|ReleaseMutex|ReleaseSemaphore)$/;
 const IN_HOST = { win32: { handleWords: false } };
@@ -237,5 +238,104 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal(inHost.code, folded([THREADS * ROUNDS, WAIT_TIMEOUT]));
         assert.ok(inGuest.calls < inHost.calls, `${inGuest.calls} calls crossed with the guest's`
             + ` answers, ${inHost.calls} without`);
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`two threads spin on a sleep of zero for each other's word, in the guest while none waits`
+        + ` to run, at ${bits} bits`, { timeout: 120_000 }, async()=>{
+        const ROUNDS = 1000;
+        /** Each waits for the other's count to pass its own, then adds to its own. */
+        const program = (/** @type {string} */ sleep, /** @type {number[]} */ args)=>widthProgram(
+            bits, {
+                imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'Sleep',
+                    'SleepEx', 'ExitProcess'] },
+                data: { ping: 8, pong: 8, thread: 8, left: 8 },
+                routines: { other: { args: 1, body: w=>{
+                    w.label('turn');
+                    w.jump('jmp', 'look');
+                    w.label('sleep');
+                    w.call(sleep, args);
+                    w.label('look');
+                    w.compareWords('ping', 'pong');
+                    w.jump('jz', 'sleep');
+                    w.add('pong', 1);
+                    w.compare('pong', 0, ROUNDS);
+                    w.jump('jnz', 'turn');
+                } } },
+            }, w=>{
+                w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+                w.keep('thread');
+                w.store('left', 0, ROUNDS);
+                w.label('turn');
+                w.add('ping', 1);
+                w.jump('jmp', 'look');
+                w.label('sleep');
+                w.call(sleep, args);
+                w.label('look');
+                w.compareWords('ping', 'pong');
+                w.jump('jnz', 'sleep');
+                w.add('left', -1);
+                w.jump('jnz', 'turn');
+                w.call('WaitForSingleObject', [held('thread'), FOREVER]);
+                w.foldWord('ping');
+                w.foldWord('pong');
+                w.exit();
+            });
+        const slept = /!Sleep(Ex)?$/;
+        // An alertable sleep is always the host's: the path to compare with.
+        const inHost = await run(program('SleepEx', [0, 1]), slept, { cpu: { cores: 1 } });
+        assert.equal(inHost.code, folded([ROUNDS, ROUNDS]));
+        assert.ok(inHost.calls >= ROUNDS, `${inHost.calls} crossed`);
+        for (const [name, args] of /** @type {[string, number[]][]} */ ([['Sleep', [0]],
+            ['SleepEx', [0, 0]]]))
+        {
+            const executable = program(name, args);
+            const one = await run(executable, slept, { cpu: { cores: 1 } });
+            assert.equal(one.code, inHost.code, `${name}, one executor`);
+            assert.ok(one.calls >= ROUNDS - 1, `${name}: the other thread waits to run, and is`
+                + ` given the turn by the host: ${one.calls}`);
+            const three = await run(executable, slept, { cpu: { cores: 3 } });
+            assert.equal(three.code, inHost.code, `${name}, three executors`);
+            assert.ok(three.calls < ROUNDS / 10, `${name}: ${three.calls} crossed, none waiting`);
+        }
+    });
+
+    test(`the pseudo-handles, GetVersion and MulDiv never cross and are what Windows answers at`
+        + ` ${bits} bits`, { timeout: 60_000 }, async()=>{
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['GetCurrentProcess', 'GetCurrentThread', 'GetVersion',
+                'MulDiv', 'DuplicateHandle', 'WaitForSingleObject', 'ExitProcess'] },
+            data: { process: 8, thread: 8, copy: 8, scaled: 8 },
+        }, w=>{
+            for (const [name, into] of [['GetCurrentProcess', 'process'],
+                ['GetCurrentThread', 'thread']])
+            {
+                w.call(name);
+                w.keep(into);
+                w.foldWord(into);
+                w.foldWord(into, 4);
+            }
+            // DuplicateHandle(process, thread, process, &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)
+            w.call('DuplicateHandle', [held('process'), held('thread'), held('process'),
+                at('copy'), 0, 0, 2]);
+            w.fold();
+            w.call('WaitForSingleObject', [held('copy'), 0]);
+            w.fold();
+            w.call('MulDiv', [-7, 3, 2]);
+            w.keep('scaled');
+            w.foldWord('scaled');
+            w.call('GetVersion');
+            w.fold();
+            w.exit();
+        });
+        const windows = { major: 5, minor: 1, build: 2600 };
+        const high = bits === 64 ? 0xffffffff : 0;
+        const { code, calls } = await run(executable,
+            /!(GetCurrentProcess|GetCurrentThread|GetVersion|MulDiv)$/);
+        assert.equal(calls, 0);
+        assert.equal(code, folded([-1, high, -2, high, 1, WAIT_TIMEOUT, -11,
+            windows.major | windows.minor << 8 | windows.build << 16]));
     });
 }

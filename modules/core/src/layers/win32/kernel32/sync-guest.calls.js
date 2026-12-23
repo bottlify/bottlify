@@ -46,6 +46,20 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'compareExchange', 'host'],
         wide: true,
     },
+    Sleep: {
+        convention: 'stdcall',
+        params: ['u32'],
+        returns: 'u32',
+        uses: ['u32', 'host'],
+        wide: true,
+    },
+    SleepEx: {
+        convention: 'stdcall',
+        params: ['u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'host'],
+        wide: true,
+    },
 });
 
 export const COMPILED = declareGuestCode('layers/win32/kernel32/sync-guest.js', FUNCTIONS, {

@@ -20,9 +20,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { at, held, run, widthProgram } from '../common/width-program.fixture.js';
+import { at, held, run, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
 
-/** @typedef {import('../common/width-program.fixture.js').Writer} Writer */
+/** @typedef {import('../../../../../../tools/fixtures/width-program.mjs').Writer} Writer */
 
 const PEEKS = /!PeekMessage[AW]$/;
 const IN_HOST = { win32: { userWords: false } };

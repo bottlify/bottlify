@@ -1897,7 +1897,9 @@ test('waits, sets and releases place the code of the process\'s width, their tab
             },
             guest: guestOver(memory, pointerSize),
         })));
-        for (const [name, record] of Object.entries(compiled))
+        // Sleep and SleepEx, which read another word, are the process functions'.
+        for (const [name, record] of Object.entries(compiled)
+            .filter(([, { tables }])=>'HANDLE_WORDS' in tables))
         {
             assert.equal(fns[name].guestLong, true, `${name}: placed in a 64-bit process too`);
             const at = fns[name].guest({ register: ()=>0x7000_0000 });

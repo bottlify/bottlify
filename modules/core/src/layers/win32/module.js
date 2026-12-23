@@ -6902,7 +6902,7 @@ export function createWin32Module(){
             });
 
             // SleepEx(0, FALSE) is Sleep(0), and answered where Sleep's guest code
-            // answers it (`sleepCode`): the entry is the alertable waits', the word
+            // answers it (`sync-guest.js`): the entry is the alertable waits', the word
             // it reads the process functions'.
             const sleep = libraries['KERNEL32.dll'].Sleep;
             const sleepEx = libraries['KERNEL32.dll'].SleepEx;
@@ -6911,6 +6911,7 @@ export function createWin32Module(){
                 libraries['KERNEL32.dll'].SleepEx = {
                     ...sleepEx,
                     guest: (/** @type {any} */ builder)=>sleep.guestEx(builder, sleepEx),
+                    guestLong: true,
                 };
             }
 

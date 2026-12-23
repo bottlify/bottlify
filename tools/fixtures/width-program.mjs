@@ -5,14 +5,14 @@
  */
 
 /**
- * A program written once and built for either width, for the gates of
- * guest code: calls by name with numbers, data and values kept,
- * each answer in EAX, folded into EDI, which neither convention gives away
- * and the program exits with. For tests alone.
+ * A program written once and built for either width, for the gates of guest
+ * code: calls by name with numbers, data and values kept, each answer folded in
+ * its order into EDI, which neither convention gives away and the program exits
+ * with. What the system hands a program's own routines is `call-program.mjs`'s.
  */
 
-import { createApp } from '../../../app.js';
-import { assemble, buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
+import { createApp } from '../../modules/core/src/app.js';
+import { assemble, buildExe } from './make-pe.mjs';
 
 /** @param {number} value @returns {number[]} */
 export const u32 = value=>[

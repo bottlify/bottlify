@@ -189,3 +189,9 @@ test('a 64-bit process places each conversion\'s x86-64 (`long`), its trap fille
         assert.notDeepEqual(code, fn.code(builder), `${name}: the x86-64, not the i386`);
     }
 });
+
+test('the pseudo-handles are the numbers Windows gives them, a handle wide', ()=>{
+    // `same` holds RAX to the whole -1 and -2 at 64 bits.
+    assert.equal(same('GetCurrentProcess', {}).eax >>> 0, 0xffffffff);
+    assert.equal(same('GetCurrentThread', {}).eax >>> 0, 0xfffffffe);
+});

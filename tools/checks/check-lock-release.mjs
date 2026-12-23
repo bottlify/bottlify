@@ -44,7 +44,7 @@ import {
     LONG_COMPARE_EXCHANGE_CODE, LONG_DECREMENT_CODE, LONG_EXCHANGE_ADD_CODE, LONG_EXCHANGE_CODE,
     LONG_INCREMENT_CODE,
 } from '../../modules/core/src/layers/win32/kernel32/interlocked.js';
-import { queryPerformanceCounterCode, sleepCode }
+import { queryPerformanceCounterCode }
     from '../../modules/core/src/layers/win32/kernel32/process.js';
 import { executeOnceCode, sleepCsCode, sleepSrwCode }
     from '../../modules/core/src/layers/win32/kernel32/slimsync.js';
@@ -124,7 +124,6 @@ const routines = [
     ['InterlockedExchange', EXCHANGE_CODE],
     ['InterlockedIncrement', INCREMENT_CODE],
     ['QueryPerformanceCounter', queryPerformanceCounterCode(AT, TRAP, 0x60000)],
-    ['Sleep', sleepCode(AT, TRAP, 0x61000)],
     ['SleepConditionVariableSRW', sleepSrwCode(AT, { sleep: TRAP, timedOut: TRAP + 8,
         shared: TRAP + 16, exclusive: TRAP + 24 })],
     ['SleepConditionVariableCS', sleepCsCode(AT, { sleep: TRAP, timedOut: TRAP + 8,

@@ -191,6 +191,35 @@ export const MULDIV_CODE = assemble([
 ]);
 
 /**
+ * MulDiv's x86-64: the same rounding over the whole product in a register, whose
+ * magnitude of at most 2^62 and half the divisor cannot overflow one.
+ */
+export const MULDIV_LONG_CODE = assemble([
+    [0x45, 0x85, 0xc0],                             // test r8d, r8d: the divisor
+    { jump: [0x74], to: 'fail', short: true },      // jz
+    [0x48, 0x63, 0xc1, 0x48, 0x63, 0xd2],           // movsxd rax, ecx; movsxd rdx, edx
+    [0x48, 0x0f, 0xaf, 0xc2],                       // imul rax, rdx
+    [0x49, 0x63, 0xc8],                             // movsxd rcx, r8d
+    [0x49, 0x89, 0xc1, 0x49, 0x31, 0xc9],           // mov r9, rax; xor r9, rcx: the sign
+    [0x48, 0x89, 0xc2],                             // mov rdx, rax
+    [0x48, 0xf7, 0xd8, 0x48, 0x0f, 0x48, 0xc2],     // neg rax; cmovs rax, rdx: its magnitude
+    [0x48, 0x89, 0xca],                             // mov rdx, rcx
+    [0x48, 0xf7, 0xd9, 0x48, 0x0f, 0x48, 0xca],     // neg rcx; cmovs rcx, rdx
+    [0x48, 0x89, 0xca, 0x48, 0xd1, 0xea],           // mov rdx, rcx; shr rdx, 1: the half
+    [0x48, 0x01, 0xd0],                             // add rax, rdx
+    [0x31, 0xd2, 0x48, 0xf7, 0xf1],                 // xor edx, edx; div rcx
+    [0x48, 0x3d, 0xff, 0xff, 0xff, 0x7f],           // cmp rax, 2^31 - 1
+    { jump: [0x77], to: 'fail', short: true },      // ja
+    [0x4d, 0x85, 0xc9],                             // test r9, r9
+    { jump: [0x79], to: 'done', short: true },      // jns
+    [0x48, 0xf7, 0xd8],                             // neg rax
+    'done',
+    [0xc3],                                         // ret
+    'fail',
+    [0x48, 0x83, 0xc8, 0xff, 0xc3],                 // or rax, -1; ret
+]);
+
+/**
  * MulDiv's answer, as its code computes it.
  *
  * @param {number} number @param {number} numerator @param {number} denominator
@@ -1323,6 +1352,7 @@ export function createSystemFunctions(host){
         MulDiv: {
             sig: 'int MulDiv(int nNumber, int nNumerator, int nDenominator)',
             code: ()=>MULDIV_CODE,
+            long: ()=>MULDIV_LONG_CODE,
             /** @param {number[]} args */
             handler: ([number, numerator, denominator])=>mulDiv(number, numerator, denominator),
         },

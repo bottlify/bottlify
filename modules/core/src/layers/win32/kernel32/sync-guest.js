@@ -11,6 +11,7 @@
  * and of which kind. A word is changed with `lock cmpxchg`, one written back
  * as it was too, which orders the caller's memory as the host's crossing did.
  * What has to wait, is refused or is kept by the host goes there as it was made.
+ * Sleep and SleepEx beside them: a time of zero with no thread to give the turn to.
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
@@ -52,6 +53,8 @@ const ERROR_INVALID_HANDLE = 6;
  * copy of this table where the code is placed.
  */
 export const HANDLE_WORDS = new Uint32Array(1);
+/** The kernel's word of how many threads wait to run with no executor: its address, the same way. */
+export const READY_WORD = new Uint32Array(1);
 
 /**
  * DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)
@@ -267,4 +270,37 @@ export function ReleaseSemaphore({ u32, setU32, compareExchange, host }, handle,
         setU32(previous, state);
     }
     return 1;
+}
+
+/**
+ * VOID Sleep(DWORD dwMilliseconds): zero gives the rest of the turn to a thread
+ * waiting to run, and with none is back at once. Call of Duty 4's threads waited
+ * on each other so, 16.8 million calls a run, four of five of its crossings.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} milliseconds
+ * @returns {u32}
+ */
+export function Sleep({ u32, host }, milliseconds){
+    if (milliseconds !== 0 || u32(READY_WORD[0]) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable): Sleep, but an alertable
+ * one, which has the thread's queued routines to run, is the host's.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} milliseconds @param {u32} alertable
+ * @returns {u32}
+ */
+export function SleepEx({ u32, host }, milliseconds, alertable){
+    if ((milliseconds | alertable) !== 0 || u32(READY_WORD[0]) !== 0)
+    {
+        return host();
+    }
+    return 0;
 }
