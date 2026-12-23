@@ -160,13 +160,16 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    that misses every turn is interpreted for eight turns and until the new code is there, then never
    leaves for this again. It does not go back to flat by itself: one that did could change sides for
    ever. A relink may, when no frame is off its home any more.
-2. **What tells the two apart.** `flat` is a field of a region's record and `-f` a part of its store
-   key already, but every place that forms asks the process (`!rt.mapped`, seven of them); they would
-   ask the key. A module is flat or not as a whole, so a batch and a relink's chunk take regions of
-   one kind. The entry hash holds one function an entry, whichever is published. A flat function is
-   true for any process of the layout and at any time, because what the constant misses is said by the
-   page's flag, set before the frame moves: that is so today. Executors keep marks of their own; one
-   that lags runs flat code that is still right, and misses its own eight times.
+2. **What tells the two apart.** `flat` is a field of a region's record and `-f` a part of its
+   store key already, but every place that forms asks the process (`!rt.mapped`, seven of them);
+   they would ask the key. A module's mode is an option of the whole module, and batches, relinks
+   and merges put regions together by who calls whom: parted by kind, callers and callees would
+   lie in two modules. So a module takes both kinds: the emitter has two contexts over one module,
+   and a job says which is its own. The entry hash holds one function an entry, whichever is
+   published. A flat function is true for any process of the layout and at any time, because what
+   the constant misses is said by the page's flag, set before the frame moves: that is so today.
+   Executors keep marks of their own; one that lags runs flat code that is still right, and misses
+   its own eight times.
 3. **The process switch goes.** `run-strays.js`, `runLeft` by strays and `HOMES_WAIT_MS` with it: a
    miss is the region's. What stays: a process that got no run is made with every key on the table,
    and `runHoled` / `runWhole` choose tested or untested reads, not the table. No drop of the whole
