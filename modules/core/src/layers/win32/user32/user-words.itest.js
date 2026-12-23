@@ -96,6 +96,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`seeded cursor programs answer alike in the guest and in the host at ${bits} bits`,
         { timeout: 300_000 }, async()=>{
+            /** What each ended with: the fold of its answers, no two the same. */
+            const codes = new Set();
             for (const seed of [1, 2, 3, 4])
             {
                 const executable = cursorProgram(seed, 400, bits);
@@ -106,7 +108,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 assert.ok(inHost.shown.length > 4, `seed ${seed}: shown and hidden`);
                 assert.ok(inGuest.calls * 2 < inHost.calls, `seed ${seed}: ${inGuest.calls} calls`
                     + ` crossed with the guest's answers, ${inHost.calls} without`);
+                codes.add(inGuest.code);
             }
+            assert.equal(codes.size, 4);
         });
 }
 

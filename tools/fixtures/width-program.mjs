@@ -13,6 +13,9 @@
 
 import { createApp } from '../../modules/core/src/app.js';
 import { assemble, buildExe } from './make-pe.mjs';
+import { FRAME, widthCode } from './width-code.mjs';
+
+export { FRAME };
 
 /** @param {number} value @returns {number[]} */
 export const u32 = value=>[
@@ -28,15 +31,14 @@ export const random = seed=>{
     };
 };
 
-/** Where a value lies: a data entry by name, or eight bytes of the main routine's own frame. */
-export const FRAME = Object.freeze({ frame: true });
-/** What one is given as: its address, or the pointer it holds. */
+/** What a place is given as, a data entry or eight bytes of the main routine's own frame. */
 export const at = (/** @type {Place} */ place)=>({ address: place });
-export const held = (/** @type {string} */ name)=>({ value: name });
+/** What a data entry holds. */
+export const held = (/** @type {string} */ name)=>({ of: name });
 
 /**
  * @typedef {string | typeof FRAME} Place
- * @typedef {number | { address: Place } | { value: string }} Argument
+ * @typedef {number | { address: Place } | { of: string }} Argument
  * @typedef {Object} Writer
  * @property {boolean} long
  * @property {(name: string, args?: Argument[]) => void} call
@@ -69,10 +71,10 @@ export const held = (/** @type {string} */ name)=>({ value: name });
 export function widthProgram(bits, { imports, data = {}, text = {}, routines = {} }, main){
     const long = bits === 64;
     const ROUTINES_AT = 0x8000;
-    const ROUTINE = 0x400;
+    const ROUTINE = 0x800;
     const names = Object.keys(routines);
     return buildExe({
-        bits, imports, codeSize: 0x10000,
+        bits, imports, codeSize: ROUTINES_AT + names.length * ROUTINE,
         data: { ...Object.fromEntries(Object.entries(data)
             .map(([name, size])=>[name, new Array(size).fill(0)])),
         ...Object.fromEntries(Object.entries(text)
@@ -80,136 +82,65 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
         code: ({ iat, at: placed, code })=>{
             const addressOf = (/** @type {string} */ name)=>(names.includes(name)
                 ? code(ROUTINES_AT + names.indexOf(name) * ROUTINE) : placed(name));
-            const written = (/** @type {number} */ from, /** @type {(w: Writer) => void} */ body)=>{
-                /** @type {any[]} */
-                const parts = [];
-                let size = 0;
-                const put = (/** @type {number[]} */ ...bytes)=>{
-                    parts.push(...bytes);
-                    size += bytes.length;
-                };
-                /** An operand in the frame: [ebp+disp32], or rbp, by the same ModRM's mod. */
-                const inFrame = (/** @type {number[]} */ op, /** @type {number} */ offset)=>
-                    put(...op.slice(0, -1), op[op.length - 1] | 0x80, ...u32(offset));
-                /** An operand by its place, RIP-relative at 64 bits: `after`, the bytes past it. */
-                const operand = (/** @type {number[]} */ op, /** @type {number} */ to, after = 0)=>{
-                    put(...op);
-                    put(...u32(long ? to - (code(from + size) + 4 + after) : to));
-                };
-                const operandAt = (/** @type {number[]} */ op, /** @type {Place} */ place,
-                    /** @type {number} */ offset, after = 0)=>(typeof place === 'string'
-                    ? operand(op, placed(place) + offset, after) : inFrame(op, offset));
-                const REGISTERS = [[0xb9, 0x0d, 0x48], [0xba, 0x15, 0x48], [0xb8, 0x05, 0x4c],
-                    [0xb9, 0x0d, 0x4c]];
+            /**
+             * Its code, `room` bytes at most; the main routine keeps a frame and a fold.
+             *
+             * @param {(w: Writer) => void} body @param {number} room
+             */
+            const written = (body, room, keepsFrame = false)=>{
+                const { parts, put, load, on, call, keep } = widthCode({ long, at: placed, iat });
+                /** Memory at a place, as `on` takes it. */
+                const spot = (/** @type {Place} */ place, offset = 0)=>(typeof place === 'string'
+                    ? placed(place) + offset : { ...FRAME, offset });
+                const valueOf = (/** @type {Argument} */ arg)=>(typeof arg === 'number' ? arg >>> 0
+                    : 'of' in arg ? arg : typeof arg.address === 'string' ? addressOf(arg.address)
+                        : FRAME);
+                /** EAX and a dword there: `mov eax, [there]`, `cmp eax, [there]`. */
+                const [MOVE, COMPARE] = [[0x8b], [0x3b]];
                 /** @type {Writer} */
                 const w = {
                     long,
-                    call(name, args = []){
-                        if (!long)
-                        {
-                            for (const arg of [...args].reverse())
-                            {
-                                if (typeof arg === 'number')
-                                {
-                                    put(0x68, ...u32(arg));
-                                }
-                                else if ('address' in arg && typeof arg.address === 'string')
-                                {
-                                    put(0x68, ...u32(addressOf(arg.address)));
-                                }
-                                else if ('address' in arg)
-                                {
-                                    put(0x55); // push ebp
-                                }
-                                else
-                                {
-                                    put(0xff, 0x35, ...u32(placed(arg.value)));
-                                }
-                            }
-                        }
-                        // The stack's arguments first: they go through RAX.
-                        else for (let i = args.length - 1; i >= 0; i--)
-                        {
-                            const arg = args[i];
-                            const [move, modrm, rex] = i < 4 ? REGISTERS[i] : [0xb8, 0x05, 0x48];
-                            if (typeof arg !== 'number' && 'address' in arg
-                                && typeof arg.address !== 'string')
-                            {
-                                inFrame([rex, 0x8d, modrm], 0);
-                            }
-                            else if (typeof arg !== 'number')
-                            {
-                                operand([rex, 'address' in arg ? 0x8d : 0x8b, modrm],
-                                    'address' in arg ? addressOf(/** @type {string} */ (arg.address))
-                                        : placed(arg.value));
-                            }
-                            else
-                            {
-                                // mov r32, imm32, which clears the register's upper half.
-                                put(...i >= 2 && i < 4 ? [0x41] : [], move, ...u32(arg));
-                            }
-                            if (i >= 4)
-                            {
-                                put(0x48, 0x89, 0x44, 0x24, 0x20 + (i - 4) * 8);
-                            }
-                        }
-                        operand([0xff, 0x15], iat(name));
-                    },
+                    call: (name, args = [])=>call(name, ...args.map(valueOf)),
                     // imul edi, edi, 31; add edi, eax
                     fold: ()=>put(0x6b, 0xff, 0x1f, 0x01, 0xc7),
-                    foldWord(place, offset = 0){
-                        operandAt([0x8b, 0x05], place, offset);
+                    foldWord(place, offset){
+                        on(spot(place, offset), MOVE, 0);
                         w.fold();
                     },
                     foldSame(one, other){
-                        operand([0x8b, 0x05], placed(one));
-                        operand([0x3b, 0x05], placed(other));
+                        w.compareWords(one, other);
                         put(0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0); // sete al; movzx eax, al
                         w.fold();
                     },
                     copy(source, offset, into){
-                        operandAt([0x8b, 0x05], source, offset);
-                        operand([0x89, 0x05], placed(into));
+                        on(spot(source, offset), MOVE, 0);
+                        on(placed(into), [0x89], 0);
                     },
-                    store(place, offset, value){
-                        operandAt([0xc7, 0x05], place, offset, 4);
-                        put(...u32(value));
-                    },
-                    keep: (name, offset = 0)=>operand([...long ? [0x48] : [], 0x89, 0x05],
-                        placed(name) + offset),
-                    load: name=>operand([...long ? [0x48] : [], 0x8b, 0x05], placed(name)),
-                    // lea rax, [name] / mov eax, name
-                    address: name=>operand(long ? [0x48, 0x8d, 0x05] : [0xb8], addressOf(name)),
-                    add(name, value){
-                        operand([0x81, 0x05], placed(name), 4);
-                        put(...u32(value));
-                    },
-                    label: label=>void parts.push({ label }),
-                    jump(jump, to){
-                        parts.push({ jump, to });
-                        size += jump === 'jmp' ? 5 : 6;
-                    },
+                    store: (place, offset, value)=>
+                        on(spot(place, offset), [0xc7], 0, ...u32(value)),
+                    keep: (name, offset = 0)=>keep(placed(name) + offset),
+                    load: name=>load(0, held(name)),
+                    address: name=>load(0, addressOf(name)),
+                    add: (name, value)=>on(placed(name), [0x81], 0, ...u32(value)),
+                    label: label=>put({ label }),
+                    jump: (jump, to)=>put({ jump, to }),
                     test: ()=>put(0x85, 0xc0),
-                    compare(name, offset, value){
-                        operand([0x81, 0x3d], placed(name) + offset, 4);
-                        put(...u32(value));
-                    },
+                    compare: (name, offset, value)=>
+                        on(placed(name) + offset, [0x81], 7, ...u32(value)),
                     compareWords(one, other){
-                        operand([0x8b, 0x05], placed(one));
-                        operand([0x3b, 0x05], placed(other));
+                        on(placed(one), MOVE, 0);
+                        on(placed(other), COMPARE, 0);
                     },
                     exit(){
-                        put(...long ? [0x89, 0xf9] : [0x57]);
-                        operand([0xff, 0x15], iat('ExitProcess'));
+                        put(...long ? [0x89, 0xf9] : [0x57]); // mov ecx, edi / push edi
+                        load(0, iat('ExitProcess'));
+                        put(0xff, 0x10);
                     },
                 };
                 // The home space, room for twelve arguments and the frame's eight bytes, RSP a
                 // multiple of 16 at a call.
-                if (long)
-                {
-                    put(0x48, 0x83, 0xec, 0x68);
-                }
-                if (from === 0)
+                put(...long ? [0x48, 0x83, 0xec, 0x68] : []);
+                if (keepsFrame)
                 {
                     // sub esp, 8; mov ebp, esp / lea rbp, [rsp+96]; xor edi, edi
                     put(...long ? [0x48, 0x8d, 0x6c, 0x24, 0x60] : [0x83, 0xec, 0x08, 0x89, 0xe5],
@@ -217,13 +148,13 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                 }
                 body(w);
                 const bytes = assemble(parts);
-                if (bytes.length !== size)
+                if (bytes.length > room)
                 {
-                    throw new Error(`width program: ${size} bytes counted, ${bytes.length} made`);
+                    throw new Error(`width program: ${bytes.length} bytes in ${room}`);
                 }
                 return bytes;
             };
-            const head = written(0, main);
+            const head = written(main, ROUTINES_AT, true);
             const image = new Array(ROUTINES_AT + names.length * ROUTINE).fill(0xcc);
             head.forEach((byte, i)=>{
                 image[i] = byte;
@@ -232,7 +163,7 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                 const from = ROUTINES_AT + index * ROUTINE;
                 // add rsp, 104; xor eax, eax; ret, a stdcall one's arguments popped
                 const { args, body } = routines[name];
-                const bytes = [...written(from, body),
+                const bytes = [...written(body, ROUTINE - 8),
                     ...long ? [0x48, 0x83, 0xc4, 0x68] : [], 0x31, 0xc0,
                     ...long ? [0xc3] : [0xc2, args * 4, 0x00]];
                 bytes.forEach((byte, i)=>{

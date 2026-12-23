@@ -116,13 +116,17 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`seeded programs over events, mutexes and semaphores answer alike at ${bits} bits`,
         { timeout: 300_000 }, async()=>{
+            /** What each ended with: the fold of its answers, no two the same. */
+            const codes = new Set();
             for (const seed of [1, 2, 3, 4, 5, 6])
             {
                 const { inGuest, inHost } = await bothPaths(syncProgram(seed, 300, bits),
                     `seed ${seed}`);
                 assert.ok(inGuest.calls * 2 < inHost.calls, `seed ${seed}: ${inGuest.calls} calls`
                     + ` crossed with the guest's answers, ${inHost.calls} without`);
+                codes.add(inGuest.code);
             }
+            assert.equal(codes.size, 6);
         });
 
     test(`a mutex is its owner's alone, whichever thread asks, at ${bits} bits`,

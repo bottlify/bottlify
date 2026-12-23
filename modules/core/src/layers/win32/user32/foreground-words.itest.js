@@ -78,6 +78,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`seeded window programs answer alike in the guest and in the host at ${bits} bits`,
         { timeout: 120_000 }, async()=>{
+            /** What each ended with: the fold of its answers, no two the same. */
+            const codes = new Set();
             for (const seed of [1, 2, 3, 4])
             {
                 const executable = windowsProgram(seed, 150, bits);
@@ -86,7 +88,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 assert.equal(inGuest.code, inHost.code, `seed ${seed}: the answers differ`);
                 assert.ok(inGuest.calls * 2 < inHost.calls, `seed ${seed}: ${inGuest.calls} calls`
                     + ` crossed with the guest's answers, ${inHost.calls} without`);
+                codes.add(inGuest.code);
             }
+            assert.equal(codes.size, 4);
         });
 }
 

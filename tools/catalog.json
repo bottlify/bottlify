@@ -2044,6 +2044,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/width-code.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/width-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
