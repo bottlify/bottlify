@@ -20,6 +20,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ReleaseSemaphore: {
         convention: 'stdcall',
+        sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
         params: ['u32', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'host'],

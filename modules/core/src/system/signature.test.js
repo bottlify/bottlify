@@ -22,6 +22,26 @@ test('each parameter has the kind its typedef names, and its dwords of the 32-bi
     assert.deepEqual(parametersOf('LPCSTR fmt, ...').map(p=>p.kind), ['ptr']);
 });
 
+test('an enumeration is a dword, a P or an H first in its name notwithstanding', ()=>{
+    for (const type of ['PROCESSINFOCLASS', 'HEAP_INFORMATION_CLASS', 'POWER_REQUEST_TYPE',
+        'PixelFormat', 'GpMatrixOrder', 'SE_OBJECT_TYPE'])
+    {
+        assert.equal(kindOf(`${type} one`), 'i32', type);
+        assert.deepEqual(pointersOf(`HANDLE h, ${type} one`, { addresses: true }), [], type);
+    }
+    assert.equal(kindOf('HLINE line'), 'u32');
+    assert.deepEqual(['COORD at', 'BLENDFUNCTION blend'].map(kindOf), ['struct', 'struct']);
+});
+
+test('the C library\'s and the host\'s opaque types have the kind the headers give them', ()=>{
+    assert.deepEqual(['_locale_t locale', 'jmp_buf env', 'wint_t c', 'time_t t', '__time64_t t',
+        'SOCKET s', 'SC_HANDLE h', 'MSIHANDLE h'].map(kindOf),
+    ['ptr', 'ptr', 'u16', 'iptr', 'i64', 'handle', 'handle', 'u32']);
+    assert.equal(resultKindOf('void operator'), 'void');
+    assert.deepEqual(parametersOf('cef_thread_id_t id, void *task, int64 delay_ms')
+        .map(p=>p.words), [1, 1, 2]);
+});
+
 test('a result has a kind too, void its own', ()=>{
     assert.equal(resultKindOf('void'), 'void');
     assert.equal(resultKindOf('LPVOID WINAPI'), 'ptr');
@@ -38,7 +58,7 @@ test('the address places count each wide parameter before them as the stack has 
 test('a routine of the program\'s is an address, however its type is named', ()=>{
     for (const type of ['WNDPROC', 'FONTENUMPROCA', 'LOCALE_ENUMPROCEX', 'DATEFMT_ENUMPROCEXEX',
         'WAITORTIMERCALLBACK', 'RTL_WAITORTIMERCALLBACKFUNC', 'ACMDRIVERENUMCB', '_onexit_t',
-        'terminate_function', 'PAPCFUNC'])
+        'terminate_function', 'PAPCFUNC', 'EnumerateMetafileProc', 'DrawImageAbort'])
     {
         assert.deepEqual(pointersOf(`DWORD flags, ${type} routine`, { addresses: true }), [1],
             type);

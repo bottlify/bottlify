@@ -13,6 +13,7 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     sqrt: {
         convention: 'cdecl',
+        sig: 'double sqrt(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -27,6 +28,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     sin: {
         convention: 'cdecl',
+        sig: 'double sin(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -41,6 +43,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     cos: {
         convention: 'cdecl',
+        sig: 'double cos(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -55,6 +58,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     tan: {
         convention: 'cdecl',
+        sig: 'double tan(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -69,6 +73,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     asin: {
         convention: 'cdecl',
+        sig: 'double asin(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -83,6 +88,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     acos: {
         convention: 'cdecl',
+        sig: 'double acos(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -97,6 +103,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     atan: {
         convention: 'cdecl',
+        sig: 'double atan(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -111,6 +118,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     atan2: {
         convention: 'cdecl',
+        sig: 'double atan2(double y, double x)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: [],
@@ -125,6 +133,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     exp: {
         convention: 'cdecl',
+        sig: 'double exp(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -139,6 +148,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     log: {
         convention: 'cdecl',
+        sig: 'double log(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -153,6 +163,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     log10: {
         convention: 'cdecl',
+        sig: 'double log10(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -167,6 +178,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     pow: {
         convention: 'cdecl',
+        sig: 'double pow(double x, double y)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: ['host'],
@@ -181,6 +193,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     fmod: {
         convention: 'cdecl',
+        sig: 'double fmod(double x, double y)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: [],
@@ -195,6 +208,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     sinh: {
         convention: 'cdecl',
+        sig: 'double sinh(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -209,6 +223,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     cosh: {
         convention: 'cdecl',
+        sig: 'double cosh(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -223,6 +238,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     tanh: {
         convention: 'cdecl',
+        sig: 'double tanh(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -237,6 +253,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     _hypot: {
         convention: 'cdecl',
+        sig: 'double _hypot(double x, double y)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: ['host'],
@@ -251,6 +268,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ldexp: {
         convention: 'cdecl',
+        sig: 'double ldexp(double x, int exponent)',
         params: ['f64', 'i32'],
         returns: 'f64',
         uses: ['host'],
@@ -258,6 +276,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     frexp: {
         convention: 'cdecl',
+        sig: 'double frexp(double x, int *exponent)',
         params: ['f64', 'ptr'],
         returns: 'f64',
         uses: ['setU32'],
@@ -265,6 +284,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     modf: {
         convention: 'cdecl',
+        sig: 'double modf(double x, double *whole)',
         params: ['f64', 'ptr'],
         returns: 'f64',
         uses: ['setF64'],
@@ -321,6 +341,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     powf: {
         convention: 'cdecl',
+        sig: 'float powf(float x, float y)',
         params: ['f32', 'f32'],
         returns: 'f32',
         uses: ['host'],
@@ -328,6 +349,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     round: {
         convention: 'cdecl',
+        sig: 'double round(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['doubleHigh'],
@@ -335,6 +357,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     roundf: {
         convention: 'cdecl',
+        sig: 'float roundf(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['floatBits'],
@@ -342,6 +365,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     trunc: {
         convention: 'cdecl',
+        sig: 'double trunc(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: [],
@@ -349,6 +373,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     truncf: {
         convention: 'cdecl',
+        sig: 'float truncf(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: [],
@@ -356,6 +381,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     lround: {
         convention: 'cdecl',
+        sig: 'long lround(double x)',
         params: ['f64'],
         returns: 'i32',
         uses: ['host'],
@@ -363,6 +389,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     lroundf: {
         convention: 'cdecl',
+        sig: 'long lroundf(float x)',
         params: ['f32'],
         returns: 'i32',
         uses: ['host'],
@@ -370,6 +397,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     copysign: {
         convention: 'cdecl',
+        sig: 'double copysign(double x, double y)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: ['doubleHigh'],
@@ -377,6 +405,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     copysignf: {
         convention: 'cdecl',
+        sig: 'float copysignf(float x, float y)',
         params: ['f32', 'f32'],
         returns: 'f32',
         uses: ['floatBits'],
@@ -384,6 +413,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     fmax: {
         convention: 'cdecl',
+        sig: 'double fmax(double x, double y)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: ['doubleHigh'],
@@ -391,6 +421,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     fmin: {
         convention: 'cdecl',
+        sig: 'double fmin(double x, double y)',
         params: ['f64', 'f64'],
         returns: 'f64',
         uses: ['doubleHigh'],
@@ -398,6 +429,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     fmaxf: {
         convention: 'cdecl',
+        sig: 'float fmaxf(float x, float y)',
         params: ['f32', 'f32'],
         returns: 'f32',
         uses: ['floatBits'],
@@ -405,6 +437,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     fminf: {
         convention: 'cdecl',
+        sig: 'float fminf(float x, float y)',
         params: ['f32', 'f32'],
         returns: 'f32',
         uses: ['floatBits'],
@@ -412,6 +445,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     log2: {
         convention: 'cdecl',
+        sig: 'double log2(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -419,6 +453,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     log2f: {
         convention: 'cdecl',
+        sig: 'float log2f(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -426,6 +461,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     exp2: {
         convention: 'cdecl',
+        sig: 'double exp2(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -433,6 +469,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     exp2f: {
         convention: 'cdecl',
+        sig: 'float exp2f(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -440,6 +477,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     log1p: {
         convention: 'cdecl',
+        sig: 'double log1p(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -447,6 +485,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     log1pf: {
         convention: 'cdecl',
+        sig: 'float log1pf(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -454,6 +493,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     expm1: {
         convention: 'cdecl',
+        sig: 'double expm1(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -461,6 +501,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     expm1f: {
         convention: 'cdecl',
+        sig: 'float expm1f(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -468,6 +509,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     asinh: {
         convention: 'cdecl',
+        sig: 'double asinh(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -475,6 +517,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     asinhf: {
         convention: 'cdecl',
+        sig: 'float asinhf(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -482,6 +525,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     acosh: {
         convention: 'cdecl',
+        sig: 'double acosh(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -489,6 +533,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     acoshf: {
         convention: 'cdecl',
+        sig: 'float acoshf(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -496,6 +541,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     atanh: {
         convention: 'cdecl',
+        sig: 'double atanh(double x)',
         params: ['f64'],
         returns: 'f64',
         uses: ['host'],
@@ -503,6 +549,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     atanhf: {
         convention: 'cdecl',
+        sig: 'float atanhf(float x)',
         params: ['f32'],
         returns: 'f32',
         uses: ['host'],
@@ -510,6 +557,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ilogb: {
         convention: 'cdecl',
+        sig: 'int ilogb(double x)',
         params: ['f64'],
         returns: 'i32',
         uses: ['host'],
@@ -517,6 +565,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ilogbf: {
         convention: 'cdecl',
+        sig: 'int ilogbf(float x)',
         params: ['f32'],
         returns: 'i32',
         uses: ['host'],
@@ -524,6 +573,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     modff: {
         convention: 'cdecl',
+        sig: 'float modff(float x, float *whole)',
         params: ['f32', 'ptr'],
         returns: 'f32',
         uses: ['host', 'setF32'],

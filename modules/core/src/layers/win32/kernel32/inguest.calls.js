@@ -13,6 +13,8 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     MultiByteToWideChar: {
         convention: 'stdcall',
+        sig: 'int MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCCH lpMultiByteStr, '
+            + 'int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar)',
         params: ['u32', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
         returns: 'i32',
         uses: ['u8', 'setU16', 'host'],
@@ -20,13 +22,17 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     WideCharToMultiByte: {
         convention: 'stdcall',
-        params: ['u32', 'u32', 'ptr', 'u32', 'ptr', 'u32', 'u32', 'ptr'],
+        sig: 'int WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWCH lpWideCharStr, '
+            + 'int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte, LPCCH lpDefaultChar, '
+            + 'LPBOOL lpUsedDefaultChar)',
+        params: ['u32', 'u32', 'ptr', 'u32', 'ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
         uses: ['u16', 'setU8', 'setU32', 'host'],
         wide: true,
     },
     FlushInstructionCache: {
         convention: 'stdcall',
+        sig: 'BOOL FlushInstructionCache(HANDLE hProcess, LPCVOID lpBaseAddress, SIZE_T dwSize)',
         params: ['u32', 'ptr', 'u32'],
         returns: 'i32',
         uses: [],

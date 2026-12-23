@@ -20,7 +20,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { UIA_IDS } from './ids.js';
-import { signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057;
@@ -53,7 +53,10 @@ const VARIANT_SIZE = 16;
  */
 const NUMBERS = new Map(UIA_IDS.map(([type, guid, id])=>[`${type}:${guid}`, id]));
 
-/** @param {UiaHost} host */
+/**
+ * @param {UiaHost} host
+ * @returns {Record<string, { sig: string, handler: (...args: any[]) => any }>}
+ */
 export function createUiaFunctions(host){
     const { guest } = host;
 
@@ -76,9 +79,9 @@ export function createUiaFunctions(host){
     reserved.mixed.addRef();
     reserved.notSupported.addRef();
 
-    /** @param {'mixed' | 'notSupported'} which */
-    const reservedValue = which=>({
-        argBytes: 4,
+    /** @param {string} sig @param {'mixed' | 'notSupported'} which */
+    const reservedValue = (sig, which)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([out])=>{
             if (!out)
@@ -151,18 +154,14 @@ export function createUiaFunctions(host){
     ] };
 
     /**
-     * An event raised: S_OK, as no client listens.
+     * Events raised, each S_OK, as no client listens.
      *
-     * @param {number} argBytes
-     * @param {{ floats?: Record<number, 'f64'>, structs?: Record<number, number> }} [marshal]
-     *     A double or a VARIANT by value, as a 64-bit caller passes it.
+     * @param {string[]} sigs
+     * @returns {Record<string, { sig: string, handler: (args: number[]) => number }>}
      */
-    const raised = (argBytes, marshal = {})=>({
-        argBytes,
-        ...marshal,
+    const raised = sigs=>Object.fromEntries(sigs.map(sig=>[partsOf(sig).name, { sig,
         /** @param {number[]} args */
-        handler: ([provider])=>(!provider ? E_INVALIDARG : S_OK),
-    });
+        handler: ([provider])=>(!provider ? E_INVALIDARG : S_OK) }]));
 
     return {
         UiaLookupId: {
@@ -187,12 +186,12 @@ export function createUiaFunctions(host){
         /** None ever is. */
         UiaClientsAreListening: { sig: 'BOOL UiaClientsAreListening(void)', handler: ()=>0 },
 
-        UiaGetReservedMixedAttributeValue: signed(
+        UiaGetReservedMixedAttributeValue: reservedValue(
             'HRESULT UiaGetReservedMixedAttributeValue(IUnknown **punkMixedAttributeValue)',
-            reservedValue('mixed')),
-        UiaGetReservedNotSupportedValue: signed(
+            'mixed'),
+        UiaGetReservedNotSupportedValue: reservedValue(
             'HRESULT UiaGetReservedNotSupportedValue(IUnknown **punkNotSupportedValue)',
-            reservedValue('notSupported')),
+            'notSupported'),
 
         /**
          * A provider of the window's own: its handle as NativeWindowHandle,
@@ -232,44 +231,27 @@ export function createUiaFunctions(host){
             handler: args=>(void args, 0),
         },
 
-        UiaRaiseAutomationEvent: signed(
-            'HRESULT UiaRaiseAutomationEvent(IRawElementProviderSimple *, '
-                + 'EVENTID)',
-            raised(8)),
-        UiaRaiseAutomationPropertyChangedEvent: signed(
-            'HRESULT UiaRaiseAutomationPropertyChangedEvent(provider, '
-                + 'PROPERTYID, VARIANT, VARIANT)',
-            raised(8 + 2 * VARIANT_SIZE,
-                { structs: { 2: 4, 6: 4 } })),
-        UiaRaiseStructureChangedEvent: signed(
-            'HRESULT UiaRaiseStructureChangedEvent(provider, '
-                + 'StructureChangeType, int *, int)',
-            raised(16)),
-        UiaRaiseAsyncContentLoadedEvent: signed(
-            'HRESULT UiaRaiseAsyncContentLoadedEvent(provider, '
-                + 'AsyncContentLoadedState, double)',
-            raised(16, { floats: { 2: 'f64' } })),
-        UiaRaiseNotificationEvent: signed(
-            'HRESULT UiaRaiseNotificationEvent(provider, '
-                + 'kind, processing, BSTR, BSTR)',
-            raised(20)),
-        UiaRaiseTextEditTextChangedEvent: signed(
-            'HRESULT UiaRaiseTextEditTextChangedEvent(provider, '
-                + 'TextEditChangeType, SAFEARRAY *)',
-            raised(12)),
-        UiaRaiseChangesEvent: signed(
-            'HRESULT UiaRaiseChangesEvent(provider, int, '
-                + 'UiaChangeInfo *)',
-            raised(12)),
-        UiaRaiseActiveTextPositionChangedEvent: signed(
-            'HRESULT UiaRaiseActiveTextPositionChangedEvent(provider, '
-                + 'ITextRangeProvider *)',
-            raised(8)),
-
-        /** None is connected. */
-        UiaDisconnectProvider: signed(
-            'HRESULT UiaDisconnectProvider(IRawElementProviderSimple *)',
-            raised(4)),
+        ...raised([
+            'HRESULT UiaRaiseAutomationEvent(IRawElementProviderSimple *provider, EVENTID id)',
+            'HRESULT UiaRaiseAutomationPropertyChangedEvent(IRawElementProviderSimple *provider, '
+                + 'PROPERTYID id, VARIANT oldValue, VARIANT newValue)',
+            'HRESULT UiaRaiseStructureChangedEvent(IRawElementProviderSimple *provider, '
+                + 'StructureChangeType structureChangeType, int *pRuntimeId, int cRuntimeIdLen)',
+            'HRESULT UiaRaiseAsyncContentLoadedEvent(IRawElementProviderSimple *provider, '
+                + 'AsyncContentLoadedState asyncContentLoadedState, double percentComplete)',
+            'HRESULT UiaRaiseNotificationEvent(IRawElementProviderSimple *provider, '
+                + 'NotificationKind notificationKind, '
+                + 'NotificationProcessing notificationProcessing, BSTR displayString, '
+                + 'BSTR activityId)',
+            'HRESULT UiaRaiseTextEditTextChangedEvent(IRawElementProviderSimple *provider, '
+                + 'TextEditChangeType textEditChangeType, SAFEARRAY *pChangedData)',
+            'HRESULT UiaRaiseChangesEvent(IRawElementProviderSimple *provider, '
+                + 'int eventIdCount, UiaChangeInfo *pUiaChanges)',
+            'HRESULT UiaRaiseActiveTextPositionChangedEvent(IRawElementProviderSimple *provider, '
+                + 'ITextRangeProvider *textRange)',
+            // None is connected.
+            'HRESULT UiaDisconnectProvider(IRawElementProviderSimple *pProvider)',
+        ]),
         UiaDisconnectAllProviders: {
             sig: 'HRESULT UiaDisconnectAllProviders(void)',
             handler: ()=>S_OK,

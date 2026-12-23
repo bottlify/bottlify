@@ -11,7 +11,7 @@
  *
  *   - `unsigned`: exports a program calls whose spec has no `sig`, by library. The bridge knows
  *     nothing of their arguments but the bytes, so a 64-bit caller's pointer past 4 GiB arrives
- *     cut to a dword. An export several libraries publish is counted once, in the first of them.
+ *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
  *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
@@ -45,7 +45,7 @@ export function untypedOf(sig){
 }
 
 /**
- * The exports a program calls that say too little, by the library that publishes each first.
+ * The exports a program calls that say too little, by the library that publishes each.
  *
  * @param {Record<string, Record<string, any> | undefined>} libraries
  * @returns {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]> }}
@@ -53,15 +53,6 @@ export function untypedOf(sig){
 export function exportsOf(libraries){
     /** @type {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]> }} */
     const found = { unsigned: {}, untyped: {} };
-    const seen = { unsigned: new Set(), untyped: new Set() };
-    /** @param {'unsigned' | 'untyped'} kind @param {string} library @param {string} name */
-    const add = (kind, library, name)=>{
-        if (!seen[kind].has(name))
-        {
-            seen[kind].add(name);
-            (found[kind][library] ??= []).push(name);
-        }
-    };
     for (const [library, specs] of Object.entries(libraries))
     {
         for (const [name, spec] of Object.entries(specs ?? {}))
@@ -72,11 +63,11 @@ export function exportsOf(libraries){
             }
             if (spec.sig === undefined)
             {
-                add('unsigned', library, name);
+                (found.unsigned[library] ??= []).push(name);
             }
             else if (untypedOf(spec.sig).length > 0)
             {
-                add('untyped', library, `${name} (${untypedOf(spec.sig).join('; ')})`);
+                (found.untyped[library] ??= []).push(`${name} (${untypedOf(spec.sig).join('; ')})`);
             }
         }
     }
@@ -119,8 +110,8 @@ export function patches(){
 const countsOf = found=>Object.fromEntries(Object.entries(found).map(([kind, by])=>[kind,
     Object.fromEntries(Object.keys(by).sort().map(key=>[key, by[key].length]))]));
 
-/** @param {Record<string, number>} by */
-const total = by=>Object.values(by).reduce((sum, count)=>sum + count, 0);
+/** How many names there are, one several libraries publish once. @param {Record<string, string[]>} by */
+const total = by=>new Set(Object.values(by).flat()).size;
 
 /**
  * A line for each count that is not its baseline's: one that rose, and one that fell and is
@@ -178,8 +169,8 @@ if (isMain(import.meta.url))
         }
         writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 4)}\n`);
     }
-    const summary = `${total(counts.unsigned)} exports without a signature, ${
-        total(counts.untyped)} with a type of no kind, ${total(counts.patches)
+    const summary = `${total(found.unsigned)} exports without a signature, ${
+        total(found.untyped)} with a type of no kind, ${total(found.patches)
     } patches of width on a parameter`;
     const wrong = compare(counts, baseline);
     if (wrong.length > 0)

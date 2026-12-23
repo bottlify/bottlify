@@ -484,9 +484,12 @@ export function guestExport(compiled, fallback){
     // signed one (no `returns`) by its sign. One source, the function's own.
     const returns = compiled.returns === 'ptr' ? 'pointer'
         : compiled.returns === 'u32' ? 'u32' : undefined;
-    const declared = { ...Object.keys(floats).length > 0 ? { floats } : {},
-        ...quadwords.length > 0 ? { quadwords } : {},
-        ...addresses.length > 0 ? { addresses } : {}, ...returns ? { returns } : {} };
+    // A C prototype says all of it; what has none - a method, a routine of the engine's - is
+    // declared by the types it was compiled for.
+    const declared = { ...compiled.sig !== undefined ? { sig: compiled.sig }
+        : { argBytes, ...Object.keys(floats).length > 0 ? { floats } : {},
+            ...quadwords.length > 0 ? { quadwords } : {},
+            ...addresses.length > 0 ? { addresses } : {} }, ...returns ? { returns } : {} };
     /**
      * A width's code with its jump to the trap filled in, where it has one.
      *
@@ -509,7 +512,7 @@ export function guestExport(compiled, fallback){
         // convention is one, and `this` is in RCX either way.)
         const trap = builder.register({
             convention: convention === 'thiscall' ? 'stdcall' : convention,
-            argBytes, ...declared, handler: fallback.handler });
+            ...declared, handler: fallback.handler });
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
@@ -521,7 +524,7 @@ export function guestExport(compiled, fallback){
         return bytes;
     };
     return {
-        convention, argBytes, ...declared,
+        convention, ...declared,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>bound(32, builder),
         ...compiled.wide ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             bound(64, builder) } : {},

@@ -26,7 +26,6 @@
 
 import { COMMENT_OPCODE, END_TOKEN, MOST_TOKENS, tokensAfter } from '../common/shader-tokens.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 const OP_DCL = 31;
 const OP_DEFB = 47;
@@ -158,11 +157,11 @@ export function createShaderSemantics(host){
     const D3DERR_INVALIDCALL = 0x8876086c;
     const D3DXERR_INVALIDDATA = 0x88760b59;
     /**
-     * @param {boolean} output
-     * @returns {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }}
+     * @param {string} sig @param {boolean} output
+     * @returns {{ sig: string, handler: (args: number[]) => number }}
      */
-    const entry = output=>({
-        argBytes: 12,
+    const entry = (sig, output)=>({
+        sig,
         handler: ([code, semantics, count])=>{
             if ((code >>> 0) === 0)
             {
@@ -191,14 +190,10 @@ export function createShaderSemantics(host){
         },
     });
     return {
-        D3DXGetShaderInputSemantics: signed(
-            'HRESULT D3DXGetShaderInputSemantics(const DWORD *pFunction, '
-                + 'D3DXSEMANTIC *pSemantics, UINT *pCount)',
-            entry(false)),
-        D3DXGetShaderOutputSemantics: signed(
-            'HRESULT D3DXGetShaderOutputSemantics(const DWORD *pFunction, '
-                + 'D3DXSEMANTIC *pSemantics, UINT *pCount)',
-            entry(true)),
+        D3DXGetShaderInputSemantics: entry('HRESULT D3DXGetShaderInputSemantics('
+            + 'const DWORD *pFunction, D3DXSEMANTIC *pSemantics, UINT *pCount)', false),
+        D3DXGetShaderOutputSemantics: entry('HRESULT D3DXGetShaderOutputSemantics('
+            + 'const DWORD *pFunction, D3DXSEMANTIC *pSemantics, UINT *pCount)', true),
         /**
          * The version token, the bytecode's first word, as it stands: it is not
          * checked to be a shader, and a null pointer answers 0 rather than faulting.

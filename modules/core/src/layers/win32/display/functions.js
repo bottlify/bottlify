@@ -18,7 +18,6 @@
 import { processAwareness, setProcessAwareness } from '../user32/dpi.js';
 import { struct } from '../../../system/layout.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { signed } from '../../../system/signature.js';
 
 const S_OK = 0;
 
@@ -333,10 +332,10 @@ export function createSessionInformationFunctions(host){
     /**
      * WTSQuerySessionInformation in either width.
      *
-     * @param {boolean} wide
+     * @param {string} sig @param {boolean} wide
      */
-    const querySession = wide=>({
-        argBytes: 20,
+    const querySession = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([, session, kind, out, returned])=>{
             if (!out || !returned
@@ -376,10 +375,10 @@ export function createSessionInformationFunctions(host){
      * session and the console's, their names after the array, all one block
      * WTSFreeMemory gives back.
      *
-     * @param {boolean} wide
+     * @param {string} sig @param {boolean} wide
      */
-    const enumerateSessions = wide=>({
-        argBytes: 20,
+    const enumerateSessions = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([, reserved, version, out, count])=>{
             if ((reserved >>> 0) !== 0 || (version >>> 0) !== 1 || !out || !count)
@@ -417,25 +416,19 @@ export function createSessionInformationFunctions(host){
          * The console session, 1, active, the machine's one user's; the
          * buffer is WTSFreeMemory's to give back.
          */
-        WTSQuerySessionInformationA: signed(
-            'BOOL WTSQuerySessionInformation(HANDLE hServer, '
-                + 'DWORD SessionId, WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, '
-                + 'DWORD *pBytesReturned)',
-            querySession(false)),
-        WTSQuerySessionInformationW: signed(
-            'BOOL WTSQuerySessionInformationW(HANDLE hServer, '
-                + 'DWORD SessionId, WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, '
-                + 'DWORD *pBytesReturned)',
-            querySession(true)),
+        WTSQuerySessionInformationA: querySession('BOOL WTSQuerySessionInformation('
+            + 'HANDLE hServer, DWORD SessionId, WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, '
+            + 'DWORD *pBytesReturned)', false),
+        WTSQuerySessionInformationW: querySession('BOOL WTSQuerySessionInformationW('
+            + 'HANDLE hServer, DWORD SessionId, WTS_INFO_CLASS WTSInfoClass, LPTSTR *ppBuffer, '
+            + 'DWORD *pBytesReturned)', true),
 
-        WTSEnumerateSessionsA: signed(
-            'BOOL WTSEnumerateSessions(HANDLE hServer, '
-                + 'DWORD Reserved, DWORD Version, PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)',
-            enumerateSessions(false)),
-        WTSEnumerateSessionsW: signed(
-            'BOOL WTSEnumerateSessionsW(HANDLE hServer, '
-                + 'DWORD Reserved, DWORD Version, PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)',
-            enumerateSessions(true)),
+        WTSEnumerateSessionsA: enumerateSessions('BOOL WTSEnumerateSessions(HANDLE hServer, '
+            + 'DWORD Reserved, DWORD Version, PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)',
+        false),
+        WTSEnumerateSessionsW: enumerateSessions('BOOL WTSEnumerateSessionsW(HANDLE hServer, '
+            + 'DWORD Reserved, DWORD Version, PWTS_SESSION_INFO *ppSessionInfo, DWORD *pCount)',
+        true),
 
         /**
          * The token of the user signed in to the session: the console's, which

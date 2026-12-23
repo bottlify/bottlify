@@ -1079,8 +1079,10 @@ export function createWin32Module(){
                     },
                 },
                 // NVAPI_OK: started, and nothing it offers.
-                NvAPI_Initialize: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
-                NvAPI_Unload: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
+                NvAPI_Initialize: { sig: 'NvAPI_Status NvAPI_Initialize()', convention: 'cdecl',
+                    handler: ()=>0 },
+                NvAPI_Unload: { sig: 'NvAPI_Status NvAPI_Unload()', convention: 'cdecl',
+                    handler: ()=>0 },
             });
 
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */

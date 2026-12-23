@@ -18,7 +18,8 @@
 /** Integer types of eight bytes, and the eight-byte structures passed whole in one slot. */
 const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
     'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
-    '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'LUID', 'CY', 'CURRENCY', 'POINT', 'POINTL',
+    '__int64', 'int64_t', 'uint64_t', 'int64', '__time64_t', 'GROUPID', 'FILETIME', 'LUID',
+    'CY', 'CURRENCY', 'POINT', 'POINTL',
     'SIZE', 'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
     // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
     'uint64', 'SteamAPICall_t', 'CSteamID', 'CGameID']);
@@ -216,6 +217,49 @@ function parameterLayout(params){
     return { layout, words: word };
 }
 
+/** The enumerations passed by value, a C int each: a name with a P or an H first is none. */
+const ENUMS = [
+    'ACL_INFORMATION_CLASS', 'APTTYPE', 'ASSOCKEY', 'ASSOCSTR', 'ATOM_INFORMATION_CLASS',
+    'AsyncContentLoadedState', 'CALLCONV', 'COMPUTER_NAME_FORMAT', 'CRED_MARSHAL_TYPE',
+    'ColorAdjustType', 'ColorChannelFlags', 'ColorMatrixFlags', 'CombineMode',
+    'CompositingMode', 'CompositingQuality', 'D3DFORMAT', 'D3DPOOL',
+    'D3DX10_IMAGE_FILE_FORMAT', 'D3DX11_IMAGE_FILE_FORMAT', 'D3DXCLEANTYPE',
+    'D3DXIMAGE_FILEFORMAT', 'DEBUGOBJECTINFOCLASS', 'DEP_SYSTEM_POLICY_TYPE', 'DI_FUNCTION',
+    'DPI_AWARENESS', 'DWRITE_FACTORY_TYPE', 'DitherType', 'EAllocationType',
+    'EFaultRepRetVal', 'EVENT_INFORMATION_CLASS', 'EVENT_INFO_CLASS', 'EVENT_TYPE',
+    'EXCEPTION_DISPOSITION', 'EXTENDED_NAME_FORMAT', 'EmfPlusRecordType', 'EmfType',
+    'FILE_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS', 'FINDEX_INFO_LEVELS',
+    'FINDEX_SEARCH_OPS', 'FS_INFORMATION_CLASS', 'FlushIntention', 'GpCoordinateSpace',
+    'GpDashCap', 'GpDashStyle', 'GpFillMode', 'GpHatchStyle', 'GpLineCap', 'GpLineJoin',
+    'GpMatrixOrder', 'GpPenAlignment', 'GpTestControlEnum', 'GpUnit', 'GpWrapMode',
+    'HEAP_INFORMATION_CLASS', 'HTTP_SERVICE_CONFIG_ID', 'HistogramFormat',
+    'INTERNETFEATURELIST', 'IO_COMPLETION_INFORMATION_CLASS', 'InterpolationMode',
+    'JOBOBJECTINFOCLASS', 'KEY_INFORMATION_CLASS', 'KEY_VALUE_INFORMATION_CLASS',
+    'LOGICAL_PROCESSOR_RELATIONSHIP', 'LinearGradientMode', 'LogSeverity',
+    'MC_COLOR_TEMPERATURE', 'MC_DRIVE_TYPE', 'MC_GAIN_TYPE', 'MC_POSITION_TYPE',
+    'MC_SIZE_TYPE', 'MEMORY_INFORMATION_CLASS', 'MEMORY_RESERVE_TYPE',
+    'MEMORY_RESOURCE_NOTIFICATION_TYPE', 'MF_FILE_ACCESSMODE', 'MF_FILE_FLAGS',
+    'MF_FILE_OPENMODE', 'MIB_IF_TABLE_LEVEL', 'MINIDUMP_TYPE', 'MUTANT_INFORMATION_CLASS',
+    'MatrixOrder', 'MediaEventType', 'MetafileFrameUnit', 'NotificationKind',
+    'NotificationProcessing', 'NvAPI_Status', 'OBJECT_INFORMATION_CLASS',
+    'POLICY_INFORMATION_CLASS', 'POWER_DATA_ACCESSOR', 'POWER_INFORMATION_LEVEL',
+    'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'PROCESSINFOCLASS',
+    'PROCESS_INFORMATION_CLASS', 'PROCESS_MITIGATION_POLICY', 'PROPERTYID',
+    'PROPVAR_COMPARE_FLAGS', 'PROPVAR_COMPARE_UNIT', 'PaletteType', 'PixelOffsetMode',
+    'QUEUE_USER_APC_FLAGS', 'REGKIND', 'RotateFlipType', 'SC_ENUM_TYPE', 'SC_STATUS_TYPE',
+    'SECTION_INFORMATION_CLASS', 'SECTION_INHERIT', 'SECURITY_IMPERSONATION_LEVEL',
+    'SEMAPHORE_INFORMATION_CLASS', 'SE_OBJECT_TYPE', 'SFBS_FLAGS', 'SHREGDEL_FLAGS',
+    'SHREGENUM_FLAGS', 'SHSTOCKICONID', 'SHUTDOWN_ACTION', 'STREAM_INFO_LEVELS',
+    'SYSDBG_COMMAND', 'SYSKIND', 'SYSTEM_INFORMATION_CLASS', 'SmoothingMode', 'Status',
+    'StringAlignment', 'StringDigitSubstitute', 'StringTrimming', 'StructureChangeType',
+    'TCPIP_OWNER_MODULE_INFO_CLASS', 'TCP_TABLE_CLASS', 'THEMESIZE', 'THREADINFOCLASS',
+    'THREAD_INFORMATION_CLASS', 'TIMER_INFORMATION_CLASS', 'TIMER_TYPE',
+    'TOKEN_INFORMATION_CLASS', 'TOKEN_TYPE', 'TRUSTEE_FORM', 'TextEditChangeType',
+    'TextRenderingHint', 'UDP_TABLE_CLASS', 'URLIS', 'Unit', 'WAIT_TYPE',
+    'WELL_KNOWN_SID_TYPE', 'WER_REGISTER_FILE_TYPE', 'WSAESETSERVICEOP', 'WTS_INFO_CLASS',
+    'WarpMode', 'WrapMode', '_FP_OPERATION_CODE', '_crt_app_type', '_crt_argv_mode',
+];
+
 /**
  * Pointer-sized types whose value is an address or an unsigned size: a 64-bit
  * process's RAX holds it zero-extended. Any type written with a `*` is one too,
@@ -232,7 +276,9 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
     'PTOP_LEVEL_EXCEPTION_FILTER',
     '_onexit_t', '_se_translator_function', '_tls_callback_type', 'terminate_function',
     'unexpected_function',
-    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list',
+    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE',
+    '_locale_t', 'jmp_buf', 'DEVINSTID_A', 'LMSTR', 'RPC_CSTR', 'RPC_WSTR',
+    'RPC_AUTH_IDENTITY_HANDLE', 'SQLPOINTER', 'PVECTORED_EXCEPTION_HANDLER', 'va_list',
     // d3dx9: `typedef const char *D3DXHANDLE`, a name given where a handle is.
     'SNB', 'D3DXHANDLE']);
 
@@ -240,12 +286,13 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
  * The types of a routine of the program's by how Windows' headers name them: WNDPROC, an
  * ...ENUMPROCA, LOCALE_ENUMPROCEX, WAITORTIMERCALLBACK, ACMDRIVERENUMCB.
  */
-const ROUTINE = /(?:PROC(?:[AW]|EX|EXEX)?|CALLBACK(?:FUNC)?|(?:ENUM|FETCH)CB)$/;
+const ROUTINE = new RegExp(String.raw`(?:PROC(?:[AW]|EX|EXEX)?|[a-z]Proc|CALLBACK(?:FUNC)?`
+    + '|(?:ENUM|FETCH)CB|ImageAbort|WMIDPREQUEST|_ENUMERATOR)$');
 
 /** Words a signature's return type may carry that are not its type. */
 const NOT_TYPE = new RegExp(String.raw`\b(WINAPI|CALLBACK|APIENTRY|__stdcall|__cdecl|CDECL|`
-    + String.raw`STDMETHODCALLTYPE|const|CONST|struct|unsigned|signed|static|inline|extern|NTAPI|`
-    + String.raw`NTSYSAPI|WINBASEAPI|WINUSERAPI)\b`, 'g');
+    + String.raw`STDMETHODCALLTYPE|operator|const|CONST|struct|unsigned|signed|static|inline|`
+    + String.raw`extern|NTAPI|NTSYSAPI|WINBASEAPI|WINUSERAPI)\b`, 'g');
 
 /**
  * A size result is sign-extended (decision A278): handlers answer
@@ -307,8 +354,7 @@ export function returnsPointer(written){
  * Windows headers (PDWORD, PSID_IDENTIFIER_AUTHORITY, PTP_POOL) but for these.
  */
 const NOT_POINTERS = new Set(['POINT', 'POINTL', 'POINTS', 'PROPVARIANT', 'PROPID', 'PROPERTYKEY',
-    'POWER_PLATFORM_ROLE', 'POWER_REQUEST_TYPE', 'POWER_INFORMATION_LEVEL', 'POWER_DATA_ACCESSOR',
-    'PROCESS_DPI_AWARENESS', 'PDH_STATUS', 'LPARAM']);
+    'PROCESS_DPI_AWARENESS', 'PDH_STATUS', 'LPARAM', ...ENUMS]);
 
 /**
  * Results typed as a handle that are, in Windows as here, the address of what
@@ -330,7 +376,7 @@ export const ADDRESS_HANDLES = new Map([
 
 /** Pointer-sized types that are a size or a number, not an address: wide, but no pointer. */
 const SIZES = new Set(['size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t',
-    'WPARAM']);
+    'WPARAM', 'LOG_CONF', 'RES_DES']);
 
 /**
  * The dwords of a signature's parameters, in the 32-bit layout, that hold an
@@ -427,30 +473,45 @@ export function outsOf(list){
 
 /** @type {[Kind, string[]][]} */
 const KIND_TYPES = [
-    ['u8', ['BYTE', 'UCHAR', 'BOOLEAN', 'uint8_t', 'UINT8', 'u_char']],
+    ['u8', ['BYTE', 'UCHAR', 'BOOLEAN', 'uint8_t', 'UINT8', 'u_char', 'bool']],
     ['i8', ['CHAR', 'char', 'INT8', 'int8_t', 'CCHAR']],
     ['u16', ['WORD', 'USHORT', 'WCHAR', 'wchar_t', 'ATOM', 'LANGID', 'uint16_t', 'UINT16',
-        'u_short', 'VARTYPE', 'VARIANT_BOOL']],
-    ['i16', ['SHORT', 'short', 'INT16', 'int16_t']],
+        'u_short', 'VARTYPE', 'wint_t', 'wctype_t', 'CLIPFORMAT', 'ADDRESS_FAMILY',
+        'INTERNET_PORT', 'RTL_ATOM', 'SECURITY_DESCRIPTOR_CONTROL', 'TCOMP', 'SQLUSMALLINT']],
+    ['i16', ['SHORT', 'short', 'INT16', 'int16_t', 'VARIANT_BOOL', 'SQLSMALLINT', 'SQLRETURN']],
     ['u32', ['DWORD', 'UINT', 'ULONG', 'UINT32', 'DWORD32', 'ULONG32', 'uint32_t', 'u_int',
         'u_long', 'COLORREF', 'LCID', 'LCTYPE', 'CALID', 'ACCESS_MASK', 'REGSAM',
         'SECURITY_INFORMATION', 'MMRESULT', 'MCIERROR', 'D3DCOLOR', 'GLenum', 'GLuint',
-        'GLbitfield', 'FOURCC', 'DISPID', 'MEMBERID', 'PROPID']],
+        'GLbitfield', 'FOURCC', 'HREFTYPE', 'PROPID', 'ALG_ID', 'ARGB', 'ASSOCF',
+        'CALTYPE', 'CONFIGRET', 'DEVINST', 'DEVPROPTYPE', 'EXECUTION_STATE', 'GEOCLASS', 'GEOTYPE',
+        'GROUP', 'GraphicsContainer', 'HCALL', 'HLINE', 'HLINEAPP', 'GraphicsState', 'IPAddr',
+        'LGRPID', 'MCIDEVICEID', 'MSIHANDLE', 'NETIO_STATUS', 'NETIOAPI_API', 'NET_API_STATUS',
+        'NET_IFINDEX', 'NET_IF_COMPARTMENT_ID', 'OLE_COLOR', 'RESOURCEID', 'SFGAOF', 'SHCONTF',
+        'SRRFLAGS']],
     ['i32', ['INT', 'LONG', 'BOOL', 'int', 'long', 'HRESULT', 'NTSTATUS', 'LSTATUS', 'INT32',
-        'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE']],
+        'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE', 'DISPID', 'MEMBERID',
+        'clock_t', 'socklen_t', 'PixelFormat', 'EVENTID', 'GEOID', 'PDH_STATUS', 'RPC_STATUS',
+        'SECURITY_STATUS', 'SQLINTEGER', 'cef_thread_id_t', ...ENUMS]],
     ['u64', ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
         'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
         'SteamAPICall_t', 'CSteamID', 'CGameID']],
     ['i64', ['LONGLONG', 'INT64', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
-        'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY']],
+        'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID']],
     ['f32', [...SINGLE]],
     ['f64', [...DOUBLE]],
     ['size', [...SIZES]],
     ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
-        'OAHWND', 'OAEVENT', 'SHANDLE_PTR']],
-    ['handle', ['HANDLE']],
+        // A time_t is a pointer's width: 32 bits in the 32-bit C runtime, 64 in the 64-bit one.
+        'OAHWND', 'OAEVENT', 'SHANDLE_PTR', 'time_t']],
+    // Those the host makes up, whether a header calls them a HANDLE, a void * or a UINT_PTR.
+    ['handle', ['HANDLE', 'BCRYPT_ALG_HANDLE', 'BCRYPT_HANDLE', 'BCRYPT_HASH_HANDLE',
+        'BCRYPT_KEY_HANDLE', 'CO_MTA_USAGE_COOKIE', 'DLL_DIRECTORY_COOKIE',
+        'DPI_AWARENESS_CONTEXT', 'LSA_HANDLE', 'SAFER_LEVEL_HANDLE', 'SC_HANDLE', 'SC_LOCK',
+        'SERVICE_STATUS_HANDLE', 'SOCKET', 'SQLHANDLE', 'SQLHDBC', 'SQLHENV', 'SQLHSTMT',
+        'SQLHWND', 'WSAEVENT']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
-    ['struct', ['FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL', ...STRUCT.keys()]],
+    ['struct', ['FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL', 'COORD', 'BLENDFUNCTION',
+        'HTTPAPI_VERSION', 'div_t', ...STRUCT.keys()]],
 ];
 
 /**
@@ -575,6 +636,8 @@ export function resultKindOf(written){
  * @property {number[]} sizes  The dwords that hold a `size_t`, taken whole.
  * @property {Record<number, 'iptr' | 'uptr'>} numbers  Each other pointer-sized integer's dword
  *     (LONG_PTR, WPARAM), taken whole by its sign.
+ * @property {Record<number, DwordKind>} dwords  Each dword that is not a signed one, with the kind
+ *     it is taken as.
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
@@ -592,7 +655,7 @@ export const answersAddress = name=>name.startsWith('??0')
 
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
-    'addresses', 'sizes', 'numbers', 'returns']);
+    'addresses', 'sizes', 'numbers', 'dwords', 'returns']);
 
 /**
  * A signature in its parts: the result's type as written, the name, and the
@@ -650,6 +713,32 @@ function numbersOf(params, shift){
         word += words;
     }
     return numbers;
+}
+
+/** @typedef {'u32' | 'handle' | 'u16' | 'i16' | 'u8' | 'i8'} DwordKind */
+
+/** The kinds of a dword that is no signed 32-bit integer: unsigned, or narrower than its slot. */
+const DWORDS = new Set(['u32', 'handle', 'u16', 'i16', 'u8', 'i8']);
+
+/**
+ * The dwords whose kind says more than their 32 bits: how much of the slot is the value - a
+ * caller leaves the rest of a WORD's as it was - and by what sign.
+ *
+ * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
+ */
+function dwordsOf(params, shift){
+    /** @type {Record<number, DwordKind>} */
+    const dwords = {};
+    let word = shift;
+    for (const { kind, words } of parametersOf(params))
+    {
+        if (kind !== null && DWORDS.has(kind))
+        {
+            dwords[word] = /** @type {DwordKind} */ (kind);
+        }
+        word += words;
+    }
+    return dwords;
 }
 
 /** @type {Map<string, Shape>} */
@@ -720,6 +809,7 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
         addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
         sizes: placed(pointerWords(args, false, true)),
         numbers: numbersOf(params, shift),
+        dwords: dwordsOf(params, shift),
     };
     if (resultOf(result) === 'address')
     {
@@ -766,9 +856,9 @@ export function shapeOf(spec, form){
     {
         applyFields(derived, declarationOf(spec.sig, form));
     }
-    if (form?.thiscall)
+    if (form?.thiscall || form?.method)
     {
-        // A decorated name with no signature beside it has its `this` all the same.
+        // One with no signature, a decorated name or a count, has its `this` all the same.
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
     }
     if (derived.returns === undefined && form?.name !== undefined && answersAddress(form.name))
@@ -790,6 +880,8 @@ export function shapeOf(spec, form){
         derived.addresses = derived.addresses?.filter(at=>at < words);
         derived.sizes = derived.sizes?.filter(at=>at < words);
         derived.numbers = Object.fromEntries(Object.entries(derived.numbers ?? {})
+            .filter(([at])=>Number(at) < words));
+        derived.dwords = Object.fromEntries(Object.entries(derived.dwords ?? {})
             .filter(([at])=>Number(at) < words));
     }
     applyFields(derived, spec);
