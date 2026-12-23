@@ -33,8 +33,11 @@ const le32 = value=>[0, 8, 16, 24].map(shift=>value >>> shift & 0xff);
  *
  * @param {object} [config] @param {number} [ramSize] @param {object} [imports]
  * @param {number} [stateAt]
+ * @param {(code: Uint8Array) => Uint8Array} [copied]  what the host hands for a copy of code
  */
-function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefined){
+function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefined,
+    copied = undefined)
+{
     const layout = ownLayout({ ramSize, hashSlots: 1 << 16,
         ...stateAt === undefined ? {} : { ramBase: 0, stateAt } });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
@@ -47,6 +50,8 @@ function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefin
     const runtime = createCorkRuntime({
         memory, layout, config,
         read: address=>bytes()[layout.ramBase + address],
+        ...copied === undefined ? {} : { readBytes: (start, end)=>copied(
+            bytes().slice(layout.ramBase + start, layout.ramBase + end)) },
         imports: { trap: ()=>0, rdtsc: ()=>0, ...imports },
         // A page's rewrites all at one moment: what makes it volatile is how
         // many there were, never how long a busy machine took between them.
@@ -5120,6 +5125,40 @@ test('a region the worker forms otherwise from bytes nobody wrote is emitted her
     assert.equal(exit.kind, 'halt');
     assert.equal(m.reg(1), 0);
 });
+
+test('a region formed otherwise from its own copy is asked for again, and said when it is so twice',
+    async()=>{
+        // A copy of zeros of bytes nobody wrote, as a machine of 2 GiB handed them: barren for
+        // good, hot code was interpreted and nothing said so.
+        for (const wrong of [1, Infinity])
+        {
+            let copies = 0;
+            /** @type {string[]} */
+            const said = [];
+            const m = machine({ onLoss: (/** @type {string} */ detail)=>said.push(detail) },
+                undefined, {}, undefined, code=>(copies++ < wrong ? code.fill(0) : code));
+            m.write(CODE, COUNTDOWN);
+            m.runtime.noteHot(CODE, 0, 64);
+            for (let turn = 0; turn < 8; turn++)
+            {
+                await m.runtime.translatePending();
+            }
+            assert.ok(copies > 0, 'its bytes were copied');
+            const d = /** @type {any} */ (m.runtime.diagnostics());
+            assert.equal(d.askedAgain, 1);
+            if (wrong === 1)
+            {
+                assert.ok(m.runtime.entryOf(CODE) >= 0, 'translated from a copy that is right');
+                assert.deepEqual([d.barren, said], [0, []]);
+            }
+            else
+            {
+                assert.equal(d.barren, 1, 'not asked for without end');
+                assert.equal(said.length, 1);
+                assert.match(said[0], /1000/);
+            }
+        }
+    });
 
 test('a region a run took from the store and never entered is forgotten; one it made stays',
     async()=>{

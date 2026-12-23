@@ -454,6 +454,11 @@ export function createPublish(state){
             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
 
+    /** The keys asked for again because a copy of their bytes was wrong, and whether one that
+     * was so twice was said. @type {Set<number>} */
+    const misread = new Set();
+    let misreadSaid = false;
+
     /**
      * An emitted batch: its module instantiated once, kept under its own key
      * with a record per region naming it, and every region published from it.
@@ -477,8 +482,9 @@ export function createPublish(state){
         for (let i = 0; i < metas.length; i++)
         {
             const result = batch.results[i];
-            const job = !result.ok && result.message === 'changed'
-                && metas[i].stamp === stamp(metas[i].region.pages) ? emitJob(metas[i]) : null;
+            const unwritten = !result.ok && result.message === 'changed'
+                && metas[i].stamp === stamp(metas[i].region.pages);
+            const job = unwritten ? emitJob(metas[i]) : null;
             if (job !== null)
             {
                 // The worker formed it otherwise though nobody wrote its bytes: the
@@ -490,8 +496,25 @@ export function createPublish(state){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
+            else if (unwritten && !misread.has(keyOf(metas[i].region.entry, metas[i].entryTop)))
+            {
+                // Its own copy forms otherwise too, though nobody wrote the code: the copy is
+                // wrong, and another is taken.
+                const { region: { entry }, entryTop } = metas[i];
+                misread.add(keyOf(entry, entryTop));
+                inFlight.delete(keyOf(entry, entryTop));
+                counts.askedAgain++;
+                rt.runtimeApi?.noteHot(entry, entryTop, 256);
+            }
             else if (!result.ok)
             {
+                if (unwritten && !misreadSaid)
+                {
+                    misreadSaid = true;
+                    settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
+                        + ' to the interpreter: a copy of its bytes twice formed otherwise than'
+                        + ' the code, which nobody wrote');
+                }
                 refused[`emit at ${metas[i].region.entry.toString(16)}: ${result.message}`] = 1;
                 // Done with, as a region the emitter took is: left in flight,
                 // a candidate the emitter failed on was sent again once overdue
