@@ -144,7 +144,7 @@ testAtWidths('EM_STREAMIN reads the stream through its callback, RTF as its text
     const { definitions, record, send, view, STREAM, allocated, released } = richEdit(rtf, 7,
         width);
     assert.deepEqual(definitions.map(each=>each.name), RICHEDIT_CLASSES);
-    assert.equal(await send(EM_STREAMIN, SF_RTF, STREAM), 'Read me.\r\nThen agree.'.length);
+    assert.equal(await send(EM_STREAMIN, SF_RTF, STREAM), 'Read me.\nThen agree.'.length);
     assert.equal(record.title, 'Read me.\r\nThen agree.');
     assert.equal(view.getUint32(STREAM + EDITSTREAM[width].error, true), 0, 'no error');
     assert.deepEqual([...released].sort(), [...allocated].sort(),
@@ -282,7 +282,31 @@ testAtWidths('EM_STREAMOUT writes RTF that EM_STREAMIN reads back', async width=
     assert.equal(bytes.at(-1), 0);
     const back = richEdit(bytes, 50, width);
     await back.send(EM_STREAMIN, SF_RTF, back.STREAM);
-    assert.equal(back.record.title, `${title}\r\n`, 'and the last paragraph\'s own end');
+    assert.equal(back.record.title, title);
+
+    // Saved and opened again and again, a text does not grow, its last line ended or not.
+    for (const text of [title, 'one line', 'two\r\nlines', 'ended\r\n', '\r\n', ''])
+    {
+        const saved = await streamedOut(width, text, SF_RTF);
+        const opened = richEdit(saved.bytes, 50, width);
+        await opened.send(EM_STREAMIN, SF_RTF, opened.STREAM);
+        assert.equal(opened.record.title, text);
+        assert.deepEqual((await streamedOut(width, opened.record.title, SF_RTF)).bytes,
+            saved.bytes);
+    }
+});
+
+test('the \\par that ends a whole document is no line of it, and is one in a selection', async()=>{
+    // Wine's editor tests of both libraries, test_EM_STREAMIN.
+    const read = async(/** @type {string} */ rtf, /** @type {number} */ format)=>{
+        const { record, send, STREAM } = richEdit(latin1(rtf));
+        return [await send(EM_STREAMIN, format, STREAM), record.title];
+    };
+    assert.deepEqual(await read('{\\rtf1 Some}', SF_RTF), [4, 'Some']);
+    assert.deepEqual(await read('{\\rtf1 Some\\par}', SF_RTF), [4, 'Some']);
+    assert.deepEqual(await read('{\\rtf1 Some\\par\\par}', SF_RTF), [5, 'Some\r\n']);
+    assert.deepEqual(await read('{\\rtf1 Some\\par}', SF_RTF | SFF_SELECTION), [5, 'Some\r\n']);
+    assert.deepEqual(await read('a\r\nb', SF_TEXT), [4, 'a\r\nb'], 'plain text by its bytes');
 });
 
 test('streamed RTF ends the last paragraph only where it is chosen', async()=>{
