@@ -273,6 +273,8 @@ const EMITTED = {
     241: '6498a879e6ae2951',
     // A loop with an entry test in it goes two turns a wasm turn as any other.
     242: '4a692567d6edda63',
+    // A 32-bit rep counts one and looks at no budget.
+    243: '4a692567d6edda63',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
