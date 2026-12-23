@@ -3419,6 +3419,39 @@ test('CopyImage\'s bitmap copy takes the form its flags ask and the size given',
     assert.equal(gdi.copyBitmap(hdc, 0, 0, 0), 0, 'no bitmap, no copy');
 });
 
+test('a DIB loaded as a section keeps its depth, its colours and its indices', ()=>{
+    // LoadImage's documentation of LR_CREATEDIBSECTION: "a DIB section bitmap rather than a
+    // compatible bitmap", "without mapping it to the colors of the display device". A setup
+    // reads the colour count from GetObject and asks GetDIBColorTable for as many.
+    const { fns, memory, gdi, hdc: screen } = withDC();
+    const INFO = STRUCT;
+    const COLOURS = OUT + 0x100;
+    const [WIDTH, HEIGHT, USED] = [6, 2, 3];
+    // biClrUsed 3 of an 8-bit image: the section's table is whole, the rest of it black.
+    memory.putU32s(INFO, [40, WIDTH, HEIGHT, 8 << 16 | 1, 0, 0, 0, 0, USED, 0,
+        0x112233, 0x112233, 0x445566]);
+    const rows = [[2, 1, 0, 1, 2, 1, 0, 0], [1, 1, 2, 2, 0, 0, 0, 0]];
+    const bits = INFO + 40 + USED * 4;
+    memory.bytes.set(rows.flat(), bits);
+    const hdc = fns.CreateCompatibleDC.handler([screen]);
+    /** @param {number} section */
+    const read = section=>{
+        assert.equal(fns.GetObjectA.handler([section, 84, OUT]), 84, 'a DIBSECTION');
+        const used = memory.u32(OUT + 24 + 32);
+        fns.SelectObject.handler([hdc, section]);
+        assert.equal(fns.GetDIBColorTable.handler([hdc, 0, used, COLOURS]), 256);
+        const at = memory.u32(OUT + 20);
+        return { used, depth: memory.u32(OUT + 16) >>> 16,
+            rows: [...memory.bytes.slice(at, at + 16)],
+            colours: [0, 1, 2, 3].map(index=>memory.u32(COLOURS + index * 4)) };
+    };
+    const expected = { used: 256, depth: 8, rows: rows.flat(),
+        colours: [0x112233, 0x112233, 0x445566, 0] };
+    assert.deepEqual(read(gdi.sectionFromDib(INFO, bits)), expected,
+        'two entries of one colour are two indices still');
+    assert.equal(gdi.sectionFromDib(INFO + 4, bits), 0, 'what is no header makes none');
+});
+
 test('a bitmap made of bits this layer holds reads back those bits', ()=>{
     const { fns, memory, gdi } = setup();
     const bits = Uint8Array.of(0xa5, 0x00, 0x5a, 0x00);

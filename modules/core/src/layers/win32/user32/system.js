@@ -2130,10 +2130,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
     });
 
+    /** A bitmap of a DIB: its header's address, its pixels'. @typedef {(info: number, bits: number) => number} DibMaker */
+
     /**
-     * LoadImage in either spelling: a cursor or an icon out of a module's
-     * resources; a bitmap is a device bitmap, or with LR_CREATEDIBSECTION a
-     * DIB section of the resource's own depth.
+     * LoadImage in either spelling, out of a module's resources or a file: a bitmap is a device's,
+     * or with LR_CREATEDIBSECTION a section of the image's own depth and colours.
      *
      * @param {number} instance @param {number} name @param {number} type
      * @param {boolean} wide @param {number} [flags]  fuLoad.
@@ -2155,24 +2156,27 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return (flags & LR_LOADFROMFILE) !== 0
                     ? loadCursorFile(readText(host, name >>> 0, wide, MAX_PATH))
                     : loadResourceObject(host, 'cursor', RT_GROUP_CURSOR, instance, name, wide);
-            case IMAGE_BITMAP:
+            case IMAGE_BITMAP: {
+                const LR_CREATEDIBSECTION = 0x2000;
+                const asSection = (flags & LR_CREATEDIBSECTION) !== 0;
+                const make = asSection ? host.sectionFromDib : host.bitmapFromDib;
                 return andThen((flags & LR_LOADFROMFILE) !== 0
-                    ? loadBitmapFile(readText(host, name >>> 0, wide, MAX_PATH))
-                    : loadBitmap(instance, name, wide), loaded=>{
-                    const LR_CREATEDIBSECTION = 0x2000;
-                    if ((flags & LR_CREATEDIBSECTION) === 0 || (loaded >>> 0) === 0
-                        || !host.copyBitmap)
+                    ? loadBitmapFile(readText(host, name >>> 0, wide, MAX_PATH), make)
+                    : loadBitmap(instance, name, wide, make), loaded=>{
+                    const made = (loaded >>> 0) === 0 ? null : host.bitmapSize?.(loaded >>> 0);
+                    const across = (size | 0) > 0 ? size | 0 : made?.width;
+                    const down = (height | 0) > 0 ? height | 0 : made?.height;
+                    if (!made || across === undefined || down === undefined
+                        || (across === made.width && down === made.height))
                     {
                         return loaded;
                     }
-                    const section = host.copyBitmap(loaded >>> 0, 0, 0, LR_CREATEDIBSECTION) >>> 0;
-                    if (section === 0)
-                    {
-                        return loaded;
-                    }
+                    const stretched = host.copyBitmap?.(loaded >>> 0, across, down,
+                        flags & LR_CREATEDIBSECTION) ?? 0;
                     host.deleteObject?.(loaded >>> 0);
-                    return section;
+                    return stretched;
                 });
+            }
             default:
                 return 0;
         }
@@ -2186,21 +2190,22 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * file is only read: what comes back is a bitmap of its own, and the DIB
      * is copied into guest memory just long enough to make it.
      *
-     * @param {string} path
+     * @param {string} path @param {DibMaker | undefined} [make]  the kind of bitmap
      * @returns {number | Promise<number>}
      */
-    const loadBitmapFile = path=>{
-        const { files, allocate, release, bitmapFromDib } = host;
+    const loadBitmapFile = (path, make = host.bitmapFromDib)=>{
+        const { files, allocate, release } = host;
         const FILE_HEADER = 14;
         // The file straight to the block the bitmap is made from, two bytes
         // in: its DIB, behind the file header, is then on a dword.
         const PAD = 2;
         return (files && readNamed(files, path, (node, size)=>{
             const holdsDib = size > FILE_HEADER + 12;
-            const block = holdsDib && allocate && bitmapFromDib ? allocate(PAD + size) : 0;
+            const block = holdsDib && allocate && make !== undefined
+                ? allocate(PAD + size) : 0;
             const file = block + PAD;
             /** @param {number} count */
-            const make = count=>{
+            const read = count=>{
                 host.setLastError?.(0);
                 const dib = file + FILE_HEADER;
                 if (count < size || guest.u16(file) !== 0x4d42
@@ -2209,7 +2214,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const offBits = guest.u32(file + 10);
-                return /** @type {NonNullable<typeof bitmapFromDib>} */ (bitmapFromDib)(dib,
+                return /** @type {DibMaker} */ (make)(dib,
                     offBits > FILE_HEADER ? file + offBits : packedBits(dib));
             };
             if (block === 0)
@@ -2221,7 +2226,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             let made;
             try
             {
-                made = whenRead(files.readInto(node, 0, size, guestPut(guest, file)), make);
+                made = whenRead(files.readInto(node, 0, size, guestPut(guest, file)), read);
             }
             finally
             {
@@ -2409,8 +2414,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * null instance) are not here, and a program is told there is none.
      *
      * @param {number} instance @param {number} name @param {boolean} wide
+     * @param {DibMaker} [make]  the kind of bitmap
      */
-    const loadBitmap = (instance, name, wide)=>{
+    const loadBitmap = (instance, name, wide, make = host.bitmapFromDib)=>{
         const RT_BITMAP = 2;
         const module = wholeAddress(instance);
         const raw = wholeAddress(name);
@@ -2422,12 +2428,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const found = /** @type {{ rva: number } | null | undefined} */ (
             host.findResource?.(module, RT_BITMAP, key));
         const base = host.moduleBase?.(module) ?? 0;
-        if (!found || base === 0 || !host.bitmapFromDib)
+        if (!found || base === 0 || !make)
         {
             return 0;
         }
         const info = base + found.rva;
-        return host.bitmapFromDib(info, packedBits(info));
+        return make(info, packedBits(info));
     };
 
     /**

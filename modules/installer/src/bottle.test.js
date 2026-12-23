@@ -25,6 +25,9 @@ const KEY_ALL_ACCESS = 0xf003f;
 const [KEY, VALUE] = ['SOFTWARE\\Made\\Program', 'SetupPath'];
 const PROGRAM = 'program.exe';
 
+/** Each machine, and its Program Files for a 32-bit setup. @type {['x86' | 'amd64', string][]} */
+const MACHINES = [['x86', 'Program Files'], ['amd64', 'Program Files (x86)']];
+
 /** @param {number} value */
 const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
 /** @param {string} text */
@@ -38,7 +41,7 @@ const ansi = text=>[...Buffer.from(`${text}\0`, 'latin1')];
  * @param {Places} places @param {string} name @param {(number | number[])[]} args
  */
 const call = ({ iat }, name, args)=>[
-    ...args.toReversed().flatMap(arg=>(Array.isArray(arg) ? arg : [0x68, ...u32(arg)])),
+    ...[...args].reverse().flatMap(arg=>(Array.isArray(arg) ? arg : [0x68, ...u32(arg)])),
     0xff, 0x15, ...u32(iat(name))];
 /** push dword [address] @param {number} address */
 const held = address=>[0xff, 0x35, ...u32(address)];
@@ -88,17 +91,14 @@ const setup = buildExe({
 });
 
 /** A file handle over bytes, as far as the fetcher reads one. @param {Uint8Array} bytes */
-const heldInMemory = bytes=>({
-    read: async(/** @type {Uint8Array} */ into, /** @type {number} */ offset,
-        /** @type {number} */ length, /** @type {number} */ position)=>{
-        const part = bytes.subarray(position, position + length);
-        into.set(part, offset);
-        return { bytesRead: part.length, buffer: into };
-    },
-});
+const heldInMemory = bytes=>({ read: async(/** @type {any[]} */ ...given)=>{
+    const [into, offset, length, position] = given;
+    const part = bytes.subarray(position, position + length);
+    into.set(part, offset);
+    return { bytesRead: part.length, buffer: into };
+} });
 
-for (const [machine, folder] of /** @type {['x86' | 'amd64', string][]} */ (
-    [['x86', 'Program Files'], ['amd64', 'Program Files (x86)']]))
+for (const [machine, folder] of MACHINES)
 {
     test(`a path a setup writes of its program is where the bottle has it, ${machine}`,
         { timeout: 60000 }, async t=>{
