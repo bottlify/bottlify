@@ -18,6 +18,10 @@
  * with a floor and a ceiling (§12.6).
  */
 
+import { UPTIME_MS, SYSTEM_MS, MACHINE_MS } from '../../../system/guest-time.js';
+
+/** @typedef {import('../../../system/guest-time.js').ClockReading} ClockReading */
+
 /** When a run on the virtual clock starts, the same for every one: 2026-01-01, UTC. */
 const VIRTUAL_EPOCH = 1767225600000;
 
@@ -74,66 +78,83 @@ export function createClock({
     /** The date at guest time 0, and the guest time it was last held to the host's at. */
     const dated = new Float64Array([startedAt, -Infinity]);
     const [EPOCH, HELD] = [0, 1];
-    /**
-     * The guest's time, and how much of it was credited and skipped. In an array: the clock
-     * moves at every turn, and a variable a closure moves is a number boxed each time.
-     */
-    const ms = new Float64Array(3);
-    const [VIRTUAL, CREDITED, SKIPPED] = [0, 1, 2];
+    // A move and its host reading go to every mirror together.
+    const ms = new Float64Array(5);
+    ms[MACHINE_MS] = NaN;
+    const [CREDITED, SKIPPED] = [3, 4];
     let capped = 0;
     let ignored = 0;
     let overtaken = 0;
     /** @type {number | null} */
     let suspendedAt = null;
     /**
-     * Told after every move of the clock, so whoever mirrors it for the guest
-     * to read without a call writes the value a call would have answered.
-     *
-     * @type {(() => void)[]}
+     * The guest's date follows its uptime. On a sleep or a clock adjustment
+     * only the date returns to the host's, even if it went back.
+     * @returns {ClockReading}
      */
+    const reading = ()=>{
+        const at = ms[UPTIME_MS];
+        if (date !== null && at - dated[HELD] >= DATE_LOOK_MS)
+        {
+            dated[HELD] = at;
+            const off = date() - (dated[EPOCH] + at);
+            if (Math.abs(off) > DATE_OFF_MS)
+            {
+                dated[EPOCH] += off;
+            }
+        }
+        ms[SYSTEM_MS] = dated[EPOCH] + at;
+        return ms;
+    };
+    /** @type {((times: ClockReading) => void)[]} */
     const moved = [];
     const tell = ()=>{
+        const times = reading();
         for (let at = 0; at < moved.length; at++)
         {
-            moved[at]();
+            moved[at](times);
         }
     };
 
     return {
         /**
-         * Asks to be told whenever virtual time moves. Every move goes
-         * through `advance`, `skipTo` and `resume`, so a mirror kept this way
-         * is never stale by more than the call that is moving it.
+         * The counter and its mirrors must agree before the clock's caller
+         * gives control back to the program.
          *
-         * @param {() => void} listener
+         * @param {(times: ClockReading) => void} listener
          */
         whenMoved(listener){
             moved.push(listener);
         },
 
-        /** Milliseconds of guest time since boot. */
-        virtualTime: ()=>ms[VIRTUAL],
-
         /**
-         * The guest's wall clock, in milliseconds since 1970: carried by guest time, so two
-         * samples are as far apart as the program's own clock says. A second and more off
-         * the host's date - the machine slept, which its counter may not count, the page
-         * stood still, or the date was set - it is the host's again, forward or back, as
-         * Windows' is after a wake; the counters go on as they were.
+         * Time between slices counts too, or the guest falls behind its sound
+         * device. Cap a stall but credit an intentional wait in full. Apply
+         * fractions here so no boxed interval crosses a call every turn.
+         * @param {() => number} source @param {number} cap  milliseconds
+         * @returns {(limit?: number) => void} Credit the clock up to the given limit.
          */
-        wallClock(){
-            const at = ms[VIRTUAL];
-            if (date !== null && at - dated[HELD] >= DATE_LOOK_MS)
-            {
-                dated[HELD] = at;
-                const off = date() - (dated[EPOCH] + at);
-                if (Math.abs(off) > DATE_OFF_MS)
+        creditFrom(source, cap){
+            const last = new Float64Array([source()]);
+            return (limit = cap)=>{
+                const at = source();
+                const credit = Math.min(limit, at - last[0]);
+                last[0] = at;
+                if (credit > 0)
                 {
-                    dated[EPOCH] += off;
+                    ms[UPTIME_MS] += credit;
+                    ms[MACHINE_MS] = source === machineNow ? at : NaN;
+                    tell();
                 }
-            }
-            return dated[EPOCH] + at;
+            };
         },
+
+        /** Milliseconds of guest time since boot. */
+        virtualTime: ()=>ms[UPTIME_MS],
+
+        reading,
+        /** The guest's date in milliseconds since 1970. */
+        wallClock: ()=>reading()[SYSTEM_MS],
 
         /**
          * The guest ran for real: advance its clock by the wall time that passed.
@@ -141,7 +162,8 @@ export function createClock({
          * @param {number} elapsedMs
          */
         advance(elapsedMs){
-            ms[VIRTUAL] += elapsedMs;
+            ms[UPTIME_MS] += elapsedMs;
+            ms[MACHINE_MS] = NaN;
             tell();
         },
 
@@ -162,14 +184,16 @@ export function createClock({
          * @returns {number} how far the clock actually moved
          */
         skipTo(targetMs){
-            const limit = Math.min(targetMs, now() - startedAt);
-            const jump = Math.max(0, limit - ms[VIRTUAL]);
+            const at = now();
+            const limit = Math.min(targetMs, at - startedAt);
+            const jump = Math.max(0, limit - ms[UPTIME_MS]);
             if (jump === 0)
             {
                 overtaken++;
                 return 0;
             }
-            ms[VIRTUAL] += jump;
+            ms[UPTIME_MS] += jump;
+            ms[MACHINE_MS] = now === machineNow ? at : NaN;
             tell();
             ms[SKIPPED] += jump;
             return jump;
@@ -190,7 +214,8 @@ export function createClock({
             {
                 return 0;
             }
-            const elapsed = now() - suspendedAt;
+            const at = now();
+            const elapsed = at - suspendedAt;
             suspendedAt = null;
 
             // Too short to matter: crediting sub-millisecond noise on every trap
@@ -209,15 +234,16 @@ export function createClock({
             {
                 capped++;
             }
-            ms[VIRTUAL] += credit;
+            ms[UPTIME_MS] += credit;
             ms[CREDITED] += credit;
+            ms[MACHINE_MS] = now === machineNow ? at : NaN;
             tell();
             return credit;
         },
 
         diagnostics(){
             return {
-                virtualMs: Math.round(ms[VIRTUAL]),
+                virtualMs: Math.round(ms[UPTIME_MS]),
                 wallMs: Math.round(now() - startedAt),
                 creditedMs: Math.round(ms[CREDITED]),
                 // Frequent capping means the host is stalling for longer than the

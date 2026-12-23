@@ -27,6 +27,53 @@ test('the guest clock advances with the guest', ()=>{
     assert.equal(clock.virtualTime(), 32);
 });
 
+test('all mirrors read the same uptime and date through a host clock adjustment', ()=>{
+    const host = fakeHostClock();
+    const clock = createClock({ now: host.now, date: host.now });
+    const first = clock.reading();
+    assert.equal(first[0], 0);
+    assert.equal(first[1], 1000);
+    let mirrors = 0;
+    for (let at = 0; at < 2; at++)
+    {
+        clock.whenMoved(times=>{
+            assert.equal(times, first);
+            assert.equal(times[0], clock.virtualTime());
+            assert.equal(times[1], clock.wallClock());
+            mirrors++;
+        });
+    }
+    clock.advance(0.75);
+    assert.equal(first[1], 1000.75);
+    host.pass(30_000);
+    clock.advance(100);
+    assert.equal(first[0], 100.75);
+    assert.equal(first[1], 31_000);
+    assert.equal(mirrors, 4);
+});
+
+test('each wall interval moves the guest once, capped except for an intentional wait', ()=>{
+    const host = fakeHostClock();
+    const clock = createClock({ now: host.now });
+    host.pass(30);
+    const credit = clock.creditFrom(host.now, 250);
+    /** @type {number[]} */
+    const told = [];
+    clock.whenMoved(()=>told.push(clock.virtualTime()));
+    host.pass(3.125);
+    credit();
+    host.pass(4);
+    credit();
+    credit();
+    host.pass(2000);
+    credit();
+    host.pass(2000);
+    credit(Infinity);
+    host.pass(-10);
+    credit();
+    assert.deepEqual(told, [3.125, 7.125, 257.125, 2257.125]);
+});
+
 test('time spent in our code is credited to the guest', ()=>{
     const host = fakeHostClock();
     const clock = createClock({ now: host.now });
