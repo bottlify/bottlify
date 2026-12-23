@@ -2266,8 +2266,8 @@ export function createCorkHost(config){
      * thread on another executor (3.4 M of 157 M reads in a probe). A long one
      * - a texture, a file read - has no such reader and keeps the copy.
      *
-     * @param {Uint8Array} bytes @param {number} offset
-     * @param {number} length @param {number} address
+     * @param {Uint8Array} bytes  not a view of the RAM that overlaps the target (`shift`)
+     * @param {number} offset @param {number} length @param {number} address
      */
     const copyIn = (bytes, offset, length, address)=>{
         if (length > WORDWISE_BYTES || (address & 3) !== 0)
@@ -2288,6 +2288,41 @@ export function createCorkHost(config){
         for (; at < length; at++)
         {
             ram[address + at] = bytes[offset + at];
+        }
+    };
+    /**
+     * Bytes moved within the RAM, whatever overlaps: a short move to an aligned
+     * place a dword at a time as `copyIn`'s, from the end the bytes move toward, so
+     * none is written over before it is read; any other by the array's own memmove.
+     *
+     * @param {number} to @param {number} from @param {number} length  both ends held
+     */
+    const shift = (to, from, length)=>{
+        if (length > WORDWISE_BYTES || (to & 3) !== 0)
+        {
+            ram.copyWithin(to, from, from + length);
+            return;
+        }
+        const whole = length & ~3;
+        if (to > from)
+        {
+            for (let at = length - 1; at >= whole; at--)
+            {
+                ram[to + at] = ram[from + at];
+            }
+            for (let at = whole - 4; at >= 0; at -= 4)
+            {
+                dataWords[(to + at) / 4] = ramData.getInt32(from + at, true);
+            }
+            return;
+        }
+        for (let at = 0; at < whole; at += 4)
+        {
+            dataWords[(to + at) / 4] = ramData.getInt32(from + at, true);
+        }
+        for (let at = whole; at < length; at++)
+        {
+            ram[to + at] = ram[from + at];
         }
     };
     // A dword's bytes for the store that cannot go as one word: written
@@ -4106,6 +4141,47 @@ export function createCorkHost(config){
         invalidate(address, length);
     };
 
+    /**
+     * memmove inside the guest's memory: pieces that lie in one frame at both ends,
+     * the last first where the bytes move up onto themselves.
+     *
+     * @param {number} to @param {number} from @param {number} length  checked by the caller
+     */
+    const moveData = (to, from, length)=>{
+        const target = hostAt(to);
+        const source = hostAt(from);
+        if (mapped)
+        {
+            writesBacked(target, target + length);
+        }
+        countWrite(length);
+        const up = target > source && target < source + length;
+        for (let done = 0; done < length;)
+        {
+            const left = length - done;
+            // How far each end is from its frame's edge, on the side still to go.
+            const size = mmuWord < 0 ? left : up
+                ? Math.min(left, (target + left - 1) % 0x10000 + 1,
+                    (source + left - 1) % 0x10000 + 1)
+                : Math.min(left, 0x10000 - (target + done) % 0x10000,
+                    0x10000 - (source + done) % 0x10000);
+            const offset = up ? left - size : done;
+            const at = placed(target + offset);
+            const bytes = placed(source + offset);
+            reach(at + size);
+            if (!holds(bytes, size) || acrossEngine(at, size))
+            {
+                copyPiece(padded(bytes, size), 0, size, at);
+            }
+            else
+            {
+                shift(at, bytes, size);
+            }
+            done += size;
+        }
+        invalidate(target, length);
+    };
+
     /** @type {Record<string, any>} */
     const host = {
         /** The translator's runtime, for the layer's sampler and diagnostics. */
@@ -4461,6 +4537,7 @@ export function createCorkHost(config){
         writePhysical: writeBlock,
         writePhysicalInto,
         writeData: writeBlock,
+        moveData,
         /**
          * A dword the host stores into data: one word into the RAM, nothing
          * made for it, where it lies whole in the RAM clear of the engine's
@@ -5398,13 +5475,14 @@ export function createCorkHost(config){
                 name);
         host.traced = trace.overlaps;
         for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
-            'fillData', 'wrote', 'markWritten'])
+            'fillData', 'moveData', 'wrote', 'markWritten'])
         {
             const access = host[name];
             host[name] = (/** @type {any[]} */ ...args)=>{
-                const length = name === 'writeU32Data' ? 4 : name === 'fillData' ? args[2]
-                    : name === 'writePhysical' || name === 'writeData'
-                        ? args[3] ?? args[1].length - (args[2] ?? 0) : args[1];
+                const length = name === 'writeU32Data' ? 4
+                    : name === 'fillData' || name === 'moveData' ? args[2]
+                        : name === 'writePhysical' || name === 'writeData'
+                            ? args[3] ?? args[1].length - (args[2] ?? 0) : args[1];
                 host.traceWrite(args[0], length, name, ()=>{
                     access(...args);
                     return true;
@@ -5419,7 +5497,7 @@ export function createCorkHost(config){
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
             'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32', 'writePhysical',
-            'writeData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
+            'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.
