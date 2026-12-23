@@ -1214,6 +1214,23 @@ export function createDirectDrawSeam(
         return pending.length === 0 ? run() : Promise.all(pending).then(run);
     };
 
+    /**
+     * A rectangle of a surface copied to the same place of another, as a Blt of no flags does.
+     *
+     * @param {any} from @param {any} to @param {import('../ddraw/objects.js').Rect} rect
+     * @returns {number | Promise<number>}
+     */
+    const copyRect = (from, to, rect)=>whenCurrent([from, to], ()=>{
+        const outcome = blt({ memory, rooms, dest: blitView(to), destRect: rect,
+            src: blitView(from), srcRect: rect, flags: 0 });
+        reportRefusal('Blt', to, from, outcome);
+        if (outcome === DD_OK)
+        {
+            to.changeUniquenessValue();
+        }
+        return outcome;
+    });
+
     /** @param {any} surface @returns {import('../ddraw/objects.js').Rect[] | undefined} */
     const clipListOf = surface=>{
         const clipper = surface.clipper;
@@ -2571,6 +2588,8 @@ export function createDirectDrawSeam(
     })];
 
     return {
+        copyRect,
+
         /**
          * HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv): the class
          * object for DirectDraw or DirectDraw7, which CoCreateInstance reaches

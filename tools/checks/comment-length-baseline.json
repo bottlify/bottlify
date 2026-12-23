@@ -177,7 +177,7 @@
  "modules/core/src/layers/graphics/d3dcompiler/sm4-ir.js": 7,
  "modules/core/src/layers/graphics/ddraw/blit.js": 7,
  "modules/core/src/layers/graphics/ddraw/caps.js": 5,
- "modules/core/src/layers/graphics/ddraw/objects.js": 9,
+ "modules/core/src/layers/graphics/ddraw/objects.js": 8,
  "modules/core/src/layers/graphics/ddraw/structs.js": 5,
  "modules/core/src/layers/graphics/figures.js": 3,
  "modules/core/src/layers/graphics/gdi/blit.js": 10,

@@ -1160,6 +1160,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
 - [`checks/check-cork-settings.mjs`](checks/check-cork-settings.mjs) - cork's settings, its docs and the core's EngineConfig are one table (`npm run check:boundaries`)
 - [`checks/check-garbage.mjs`](checks/check-garbage.mjs) - Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, sound, OpenGL, Direct3D 8 and 9? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list (`node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]`)
+- [`checks/check-live-heap.mjs`](checks/check-live-heap.mjs) - How many bytes of live heap does one held texture (with its levels) and one held shader cost the engine's thread and the graphics worker, and is it within the limit? (`node tools/checks/check-live-heap.mjs`)
 
 ### `generators/`
 

@@ -486,6 +486,8 @@ export function createGraphicsLibraries(
         // A first-generation device is asked of a surface, whose object the
         // DirectDraw seam knows; that seam is made next, beside these tables.
         ownerOf: surface=>ddraw().ownerOf(surface),
+        copyRect: /** @type {import('../d3d7/legacy.js').CopyRect} */ (
+            (from, to, rect)=>ddraw().copyRect(from, to, rect)),
     }));
     const ddraw = built('DDRAW.dll', ()=>createDirectDrawSeam({
         publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,

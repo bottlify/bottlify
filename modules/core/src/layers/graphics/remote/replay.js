@@ -25,8 +25,9 @@
 
 import { HostWait } from '../../../system/host-wait.js';
 import { GuestSpan } from '../internal/guest-span.js';
-import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
-    from './wire.js';
+import {
+    OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
+} from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { NumberList } from '../internal/number-list.js';
@@ -34,6 +35,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { createPort } from '../../../system/port.js';
+import { SmallMap, SmallSet } from '../../../system/small.js';
 import { buffersListed, watchingBuffers } from '../../../system/buffers.js';
 
 /**
@@ -269,6 +271,8 @@ function refsTo(target, count){
 
 /** No arguments to look through. */
 const NOTHING = /** @type {readonly unknown[]} */ (Object.freeze([]));
+/** What no object's `type` is. */
+const NO_TYPE = Symbol('no type');
 
 /** What a promise whose answer nobody reads is ended with. */
 const NOTHING_DONE = ()=>{};
@@ -310,6 +314,11 @@ function isDeviceObject(value){
     }
     if (DEVICE_OBJECTS.has(value))
     {
+        return true;
+    }
+    if (isCounted(value))
+    {
+        DEVICE_OBJECTS.add(value);
         return true;
     }
     // Asked of the same few objects on every call, each with a hundred
@@ -502,7 +511,7 @@ const ORIGIN = performance.timeOrigin;
  *     playedFirst: () => void,
  *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
- *     adopt: (object: object) => void }}
+ *     adopt: (object: object) => void, tell: (object: object, name: string) => void }}
  *     `allocated` records each allocation answer, including zero. For storage
  *     the device can lock, pass its byte count and call `freed` on release.
  *     `writing` sees every write about to be made into guest memory and
@@ -718,7 +727,7 @@ export function createRecording(options){
      * the lock covers where its arguments say -- null for the rest of the
      * block it lies in.
      *
-     * @type {WeakMap<object, Map<string, Locked>>}
+     * @type {WeakMap<object, SmallMap<string, Locked>>}
      */
     const lockedAt = new WeakMap();
     /**
@@ -726,14 +735,18 @@ export function createRecording(options){
      * lock on the texture names: a level is one lock, whichever of the two
      * takes it and whichever gives it back.
      *
-     * @type {WeakMap<object, Map<string, object>>}
+     * @type {WeakMap<object, SmallMap<string, object>>}
      */
     const levelsOf = new WeakMap();
     /** And the other way: the texture a level, a face or a volume is part of. @type {WeakMap<object, object>} */
     const containerOf = new WeakMap();
     /** The stand-ins of the caller's services, passed where the services were. @type {WeakSet<object>} */
     const services = new WeakSet();
-    /** The functions the caller put on the device's objects, its own. @type {WeakMap<object, Set<string>>} */
+    /**
+     * The functions the caller put on the device's objects, its own.
+     *
+     * @type {WeakMap<object, SmallSet<string>>}
+     */
     const owned = new WeakMap();
     /** The allocations held, by address, for the extent of a locked block. */
     const blocks = { starts: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
@@ -750,7 +763,7 @@ export function createRecording(options){
      * The parts of each object (`partOf`) an unlock has sent the bytes of:
      * a part not among them the played side has only as it was made.
      *
-     * @type {WeakMap<object, Set<string>>}
+     * @type {WeakMap<object, SmallSet<string>>}
      */
     const sentParts = new WeakMap();
     /**
@@ -1851,18 +1864,21 @@ export function createRecording(options){
     };
 
     /**
-     * A method of one of the device's objects as the caller calls it: made on
-     * the object, recorded and sent.
+     * A method of the device's objects as the caller calls it on a proxy: made on
+     * the object, recorded and sent. One for every object that has the method: made for
+     * each, the closures were kilobytes a surface, and a program has them by the ten thousand.
      *
-     * @param {object} target @param {string} name @param {Function} method
+     * @param {string} name @param {Function} method
      * @returns {(...args: any[]) => any}
      */
-    const methodOf = (target, name, method)=>{
+    const methodOf = (name, method)=>{
         // The guest already has this device's command block. Only the surfaces
         // it names need their proxies, whose pointers the guest's getters hand out.
         if (name === 'ringState')
         {
-            return write=>method.call(target, write, depth === 0 ? proxyOf : undefined);
+            return /** @this {any} */ function(/** @type {any} */ write){
+                return method.call(raws.get(this), write, depth === 0 ? proxyOf : undefined);
+            };
         }
         const unlocking = UNLOCKS.has(name);
         // A buffer's bytes go with its unlock; a texture's or a surface's
@@ -1870,10 +1886,6 @@ export function createRecording(options){
         const deferring = unlocking && name !== 'Unlock';
         const quiet = readsNothing(name);
         const locking = name.startsWith('Lock');
-        // A D3D8 or D3D9 buffer already holds the union of its writes.
-        // Part names cannot say which nested locks the renderer will read.
-        const bufferLocks = name === 'Lock' || name === 'Unlock'
-            ? /** @type {any} */ (target).locks : null;
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
@@ -1885,20 +1897,23 @@ export function createRecording(options){
         const reading = readsAs?.(name) ?? 'other';
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
-        /** @type {number | undefined} */
-        let number;
-        /** Each argument's place, for the shapes of the structures passed there. */
-        const kind = `${name}:${/** @type {any} */ (target).type ?? ''}`;
-        const sites = sitesByMethod.get(kind) ?? sitesByMethod.set(kind, []).get(kind)
-            ?? [];
+        /**
+         * Each argument's place, for the shapes of the structures passed there, and the
+         * type of object it is for.
+         *
+         * @type {import('./wire.js').Site[]}
+         */
+        let sites = [];
+        /** @type {any} */
+        let sitesType = NO_TYPE;
         /**
          * The call made of its arguments in `args`, a list kept for the next call (`listOf`):
          * what outlives the call takes a copy, and is made in a function of its own, since a
          * closure here has every call make a context for it.
          *
-         * @param {any[]} args @param {number} count @returns {any}
+         * @param {any} target @param {any[]} args @param {number} count @returns {any}
          */
-        const make = (args, count)=>{
+        const make = (target, args, count)=>{
             if (resetting && depth === 0)
             {
                 sendCrossings();
@@ -1911,7 +1926,7 @@ export function createRecording(options){
                     ? readbacks.get(unwrap(args[0])) : undefined;
             if (filling)
             {
-                return madeAfter(filling, call, args.slice());
+                return madeAfter(filling, proxyOf(target), call, args.slice());
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
@@ -1974,7 +1989,14 @@ export function createRecording(options){
             {
                 shipPending(target, name, args, source);
             }
-            number ??= /** @type {number} */ (numbers.get(target));
+            const number = /** @type {number} */ (numbers.get(target));
+            if (target.type !== sitesType)
+            {
+                sitesType = target.type;
+                const kind = `${name}:${sitesType ?? ''}`;
+                sites = sitesByMethod.get(kind) ?? [];
+                sitesByMethod.set(kind, sites);
+            }
             if (counting && typeof (/** @type {any} */ (target)).refCount === 'number')
             {
                 return countTo(target, number, method, applied);
@@ -2013,6 +2035,10 @@ export function createRecording(options){
                 applied = unwrapInto(applied, args, index);
             }
             handed.clear();
+            // A D3D8 or D3D9 buffer already holds the union of its writes.
+            // Part names cannot say which nested locks the renderer will read.
+            const bufferLocks = name === 'Lock' || name === 'Unlock'
+                ? /** @type {any} */ (target).locks : null;
             if (unlocking && bufferLocks)
             {
                 if (bufferLocks.writtenTo > 0)
@@ -2037,7 +2063,7 @@ export function createRecording(options){
                     }
                     if (ranges.length > 0)
                     {
-                        const parts = sentParts.get(target) ?? new Set();
+                        const parts = sentParts.get(target) ?? new SmallSet();
                         parts.add(part);
                         sentParts.set(target, parts);
                     }
@@ -2144,7 +2170,7 @@ export function createRecording(options){
                 const level = out?.surface ?? out?.volume;
                 if (level)
                 {
-                    const levels = levelsOf.get(target) ?? new Map();
+                    const levels = levelsOf.get(target) ?? new SmallMap();
                     const own = raws.get(level) ?? level;
                     levels.set(partOf(args), own);
                     levelsOf.set(target, levels);
@@ -2169,7 +2195,7 @@ export function createRecording(options){
                     || typeof (/** @type {any} */ (result))?.then === 'function');
             if (readOnly && !bufferLocks)
             {
-                const locks = lockedAt.get(target) ?? new Map();
+                const locks = lockedAt.get(target) ?? new SmallMap();
                 // Inside a lock to write of the same part, that one's bytes are still owed.
                 if (!locks.has(partOf(args)))
                 {
@@ -2204,7 +2230,7 @@ export function createRecording(options){
                     if (locking && typeof bits === 'number')
                     {
                         const length = lockedLength(name, args, arg);
-                        const locks = lockedAt.get(target) ?? new Map();
+                        const locks = lockedAt.get(target) ?? new SmallMap();
                         locks.set(partOf(args), { address: bits, length });
                         lockedAt.set(target, locks);
                         claimLock(name, args, bits, length);
@@ -2292,9 +2318,14 @@ export function createRecording(options){
         // Its arguments by name: `arguments`, or a rest of them, is a list a browser's V8 makes
         // at every call. One left out at the end and one given as undefined are the same here.
         /** @type {(...args: any[]) => any} */
-        const call = (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15,
-            more)=>
+        const call = /** @this {any} */ function(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11,
+            a12, a13, a14, a15, more)
         {
+            const target = raws.get(this);
+            if (target === undefined)
+            {
+                throw new TypeError(`remote: ${name} called on nothing the recording made`);
+            }
             if (more !== undefined)
             {
                 throw new RangeError(`remote: ${name} given more than ${GIVEN.length} arguments`);
@@ -2329,7 +2360,7 @@ export function createRecording(options){
             nested++;
             try
             {
-                return make(args, count);
+                return make(target, args, count);
             }
             finally
             {
@@ -2359,9 +2390,10 @@ export function createRecording(options){
     /**
      * A call made again once `filling` has ended.
      *
-     * @param {Promise<any>} filling @param {(...args: any[]) => any} call @param {any[]} args
+     * @param {Promise<any>} filling @param {any} proxy @param {(...args: any[]) => any} call
+     * @param {any[]} args
      */
-    const madeAfter = (filling, call, args)=>filling.then(()=>call(...args));
+    const madeAfter = (filling, proxy, call, args)=>filling.then(()=>call.apply(proxy, args));
 
     /**
      * What the played device answered, in the structures the caller handed over.
@@ -2464,42 +2496,34 @@ export function createRecording(options){
         });
     };
 
-    /**
-     * A proxy's handler, its own: what the proxy's methods are as the caller
-     * calls them is kept in it, found without a look-up by object.
-     *
-     * @returns {ProxyHandler<any>}
-     */
-    const handlerOf = ()=>{
-        /**
-         * Each method as the caller calls it, made once for each method the
-         * object has under that name.
-         *
-         * @type {Map<string, { of: Function, as: Function }>}
-         */
-        const made = new Map();
-        return {
-            get(target, key){
-                const value = Reflect.get(target, key);
-                if (typeof value === 'function' && typeof key === 'string')
-                {
-                    const known = made.get(key);
-                    if (known !== undefined && known.of === value)
-                    {
-                        return known.as;
-                    }
-                    if (owned.get(target)?.has(key))
-                    {
-                        return value;
-                    }
-                    const method = methodOf(target, key, value);
-                    made.set(key, { of: value, as: method });
-                    return method;
-                }
-                return typeof key === 'string' ? reached(target, key, value) : value;
-            },
-            set,
-        };
+    /** Each method as the caller calls it, by the object's own and its name. */
+    /** @type {WeakMap<Function, Map<string, Function>>} */
+    const methods = new WeakMap();
+    /** @param {string} name @param {Function} method */
+    const recordedAs = (name, method)=>{
+        let byName = methods.get(method);
+        if (byName === undefined)
+        {
+            byName = new Map();
+            methods.set(method, byName);
+        }
+        let as = byName.get(name);
+        if (as === undefined)
+        {
+            as = methodOf(name, method);
+            byName.set(name, as);
+        }
+        return as;
+    };
+
+    /** @type {NonNullable<ProxyHandler<any>['get']>} */
+    const get = (target, key)=>{
+        const value = Reflect.get(target, key);
+        if (typeof value === 'function' && typeof key === 'string')
+        {
+            return owned.get(target)?.has(key) ? value : recordedAs(key, value);
+        }
+        return typeof key === 'string' ? reached(target, key, value) : value;
     };
 
     /**
@@ -2532,7 +2556,7 @@ export function createRecording(options){
         {
             // The caller's own wrapping of a method, on its side alone:
             // what it calls through is recorded as it is called.
-            const keys = owned.get(target) ?? new Set();
+            const keys = owned.get(target) ?? new SmallSet();
             keys.add(key);
             owned.set(target, keys);
             return Reflect.set(target, key, value);
@@ -2547,13 +2571,15 @@ export function createRecording(options){
         }
         return Reflect.set(target, key, unwrap(value));
     };
+    /** Every proxy's handler. @type {ProxyHandler<any>} */
+    const handler = { get, set };
     /** @param {object} given */
     const proxyOf = given=>{
         const object = raws.get(given) ?? given;
         let proxy = proxies.get(object);
         if (!proxy)
         {
-            proxy = new Proxy(object, handlerOf());
+            proxy = new Proxy(object, handler);
             proxies.set(object, proxy);
             raws.set(proxy, object);
             const number = numbers.get(object);
@@ -2614,6 +2640,14 @@ export function createRecording(options){
         adopt(object){
             ADOPTED.add(object);
             numbers.set(object, next++);
+        },
+        tell(object, name){
+            writer.u8(OP.CALL);
+            writer.u32(/** @type {number} */ (numbers.get(object)));
+            writer.string(name);
+            writer.u8(0);
+            writer.u8(0);
+            called(WAIT.NONE, name);
         },
         drawsFrom(buffer, from, to){
             const base = buffer?.base;

@@ -181,6 +181,7 @@
     "src/system/port.js",
     "src/system/records.js",
     "src/system/signature.js",
+    "src/system/small.js",
     "src/system/text.js",
     "src/system/x86.js",
     "src/zstd.js"

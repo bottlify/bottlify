@@ -1531,6 +1531,16 @@
    ]
   },
   {
+   "path": "tools/checks/check-live-heap.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "How many bytes of live heap does one held texture (with its levels) and one held shader cost the engine's thread and the graphics worker, and is it within the limit?",
+   "command": "node tools/checks/check-live-heap.mjs",
+   "tests": [],
+   "parts": []
+  },
+  {
    "path": "tools/generators/x86-corpus.mjs",
    "category": "generators",
    "kind": "generator",

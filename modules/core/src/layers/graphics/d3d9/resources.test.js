@@ -463,7 +463,7 @@ test('releasing a context is an unlock after a write, so what GDI drew is taken 
     const unlock = surface.UnlockRect;
     // What a renderer tracking the level puts in place.
     surface.UnlockRect = ()=>{
-        const hr = unlock();
+        const hr = unlock.call(surface);
         unlocks += hr === D3D_OK ? 1 : 0;
         return hr;
     };

@@ -28,7 +28,8 @@
  * reads back with the resolved number rather than the zero that was asked for.
  */
 
-import { attachCom } from './com.js';
+import { SmallMap } from '../../../system/small.js';
+import { ComObject, attachCom } from './com.js';
 import {
     ALL_REMAINING, D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP,
     D3D10_MAP_FLAG_DO_NOT_WAIT, D3D10_RESOURCE_DIMENSION, D3D10_RESOURCE_MISC,
@@ -146,275 +147,290 @@ function mapAllowed(desc, mapType, isBuffer){
 }
 
 /**
+ * A buffer or a texture of Direct3D 10 and 11. A class, as `ComObject` says: a program holds
+ * them by the thousand.
+ */
+class Resource extends ComObject {
+    #options;
+    #isBuffer;
+    #subresources;
+    /** Subresource -> the map type it is held under. @type {SmallMap<number, number>} */
+    #mapped = new SmallMap();
+    #evictionPriority = 0;
+    #dcHeld = false;
+
+    /** @param {ResourceOptions} options */
+    constructor(options){
+        super();
+        this.#options = options;
+        this.#isBuffer = options.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
+        this.#subresources = this.#isBuffer ? 1
+            : options.desc.MipLevels * (options.desc.ArraySize ?? 1);
+        this.dimension = options.dimension;
+        this.desc = options.desc;
+    }
+
+    /**
+     * Where the bytes a map hands out are in guest memory, and how many,
+     * when they are there: what a recording sends of them (`remote/replay.js`).
+     */
+    get base(){
+        return this.#options.storage.guest?.(this)?.base;
+    }
+
+    get length(){
+        return this.#options.storage.guest?.(this)?.length;
+    }
+
+    /**
+     * @param {number} subresource
+     * @param {number} mapType
+     * @param {number} flags
+     * A subresource whose bytes live in guest memory hands out its address
+     * (`pData`) and how many bytes it has; one whose bytes are the host's
+     * hands those out (`data`).
+     *
+     * @param {{ data?: Uint8Array | null, rowPitch?: number, depthPitch?: number,
+     *     pData?: number, bytes?: number }} out
+     * @returns {number}
+     */
+    Map(subresource, mapType, flags, out){
+        out.data = null;
+        if (subresource >= this.#subresources
+            || !mapAllowed(this.desc, mapType, this.#isBuffer))
+        {
+            return E_INVALIDARG;
+        }
+        const pending = this.pendingReadback();
+        if (pending && (flags & D3D10_MAP_FLAG_DO_NOT_WAIT) !== 0)
+        {
+            return DXGI_ERROR_WAS_STILL_DRAWING;
+        }
+        if (pending)
+        {
+            // What the GPU is copying into it comes first. The seam waits
+            // before it maps; a device played elsewhere is mapped as asked.
+            return /** @type {any} */ (pending.then(()=>this.Map(subresource, mapType, flags,
+                out)));
+        }
+        const held = this.#options.storage.map(this, subresource);
+        this.#mapped.set(subresource, mapType);
+        out.data = held.data;
+        out.rowPitch = held.rowPitch;
+        out.depthPitch = held.depthPitch;
+        if (held.address !== undefined)
+        {
+            out.pData = held.address;
+            out.bytes = held.bytes;
+        }
+        return S_OK;
+    }
+
+    /**
+     * What a map has to wait for: a copy the GPU is still making into
+     * this resource. A caller that can wait, waits for it before `Map`.
+     *
+     * @returns {Promise<void> | null}
+     */
+    pendingReadback(){
+        return this.#options.storage.pending?.(this) ?? null;
+    }
+
+    /**
+     * Another storage in guest memory for a buffer whose bytes live there,
+     * which the guest's map moves the buffer onto for a DISCARD while the
+     * device's command ring still holds the unmap of the one before
+     * (`seam/d3d10-inguest.js`). Not Direct3D's: the seam's.
+     *
+     * @returns {number} its address, or 0 for none
+     */
+    AddStorage(){
+        return this.#isBuffer ? this.#options.storage.addStorage?.(this) ?? 0 : 0;
+    }
+
+    /**
+     * An unmap the guest made, from the device's command ring: the buffer
+     * is on that storage from here on. Not Direct3D's: the seam's.
+     *
+     * @param {number} base  the storage
+     * @param {number} mapType  what the guest mapped it as
+     */
+    UnmapStorage(base, mapType){
+        this.#options.storage.unmapStorage?.(this, base, mapType === D3D10_MAP.WRITE_DISCARD,
+            mapType === D3D10_MAP.WRITE_NO_OVERWRITE);
+    }
+
+    /** @param {number} subresource */
+    Unmap(subresource){
+        const mapType = this.#mapped.get(subresource);
+        if (mapType === undefined)
+        {
+            return;
+        }
+        this.#mapped.delete(subresource);
+        if (mapType !== D3D10_MAP.READ)
+        {
+            this.#options.storage.unmap(this, subresource,
+                mapType === D3D10_MAP.WRITE_DISCARD,
+                mapType === D3D10_MAP.WRITE_NO_OVERWRITE);
+        }
+    }
+
+    /**
+     * The surface's pixels opened to GDI (IDXGISurface1::GetDC): only a
+     * texture made GDI-compatible, of one subresource and one sample, in
+     * a format GDI draws as it is, and only once at a time and never
+     * while it is mapped (d3d10_1.c:712-744). Unless the program
+     * discards them, the pixels are what the GPU last drew, which
+     * `ready` waits for.
+     *
+     * @param {boolean} discard
+     * @returns {{ hr: number, data?: Uint8Array, rowPitch?: number,
+     *             ready?: Promise<void> | null }}
+     */
+    OpenDC(discard){
+        const gdi = ((this.desc.MiscFlags ?? 0) & D3D10_RESOURCE_MISC.GDI_COMPATIBLE) !== 0;
+        if (!gdi || this.#dcHeld || this.#mapped.size > 0 || this.#subresources !== 1
+            || !DC_FORMATS.has(this.#options.desc.Format)
+            || (this.#options.desc.SampleDesc?.Count ?? 1) !== 1)
+        {
+            return { hr: DXGI_ERROR_INVALID_CALL };
+        }
+        this.#dcHeld = true;
+        const ready = discard ? null : this.#options.storage.readBack?.(this) ?? null;
+        const held = this.#options.storage.map(this, 0);
+        return { hr: S_OK, data: held.data, rowPitch: held.rowPitch, ready };
+    }
+
+    /**
+     * GDI done with the pixels: what it drew goes to the GPU.
+     *
+     * @returns {number}
+     */
+    CloseDC(){
+        if (!this.#dcHeld)
+        {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        this.#dcHeld = false;
+        this.#options.storage.unmap(this, 0, false, false);
+        return S_OK;
+    }
+
+    /** @param {{ desc?: any }} out */
+    GetDesc(out){
+        if (!out)
+        {
+            return E_INVALIDARG;
+        }
+        out.desc = this.#options.desc;
+        return S_OK;
+    }
+
+    /** @param {{ type?: number }} out */
+    GetType(out){
+        out.type = this.#options.dimension;
+        return S_OK;
+    }
+
+    /** @param {{ device?: any }} out */
+    GetDevice(out){
+        this.#options.retainDevice();
+        out.device = this.#options.device();
+        return S_OK;
+    }
+
+    /**
+     * The share this object is one of, when it was made or opened shared
+     * (`sharing.js`).
+     *
+     * @type {import('./sharing.js').Share | null}
+     */
+    share = null;
+
+    /**
+     * IDXGIResource::GetSharedHandle: a legacy handle for a resource made
+     * shared, none for one that is not, and a refusal for one that only
+     * an NT handle names (test_shared_resource).
+     *
+     * @param {{ handle?: number }} out
+     * @returns {number}
+     */
+    GetSharedHandle(out){
+        const share = this.share;
+        if (share?.nt)
+        {
+            return E_INVALIDARG;
+        }
+        out.handle = share ? share.key : 0;
+        return S_OK;
+    }
+
+    /**
+     * What an NT handle made by IDXGIResource1::CreateSharedHandle names:
+     * the share's key, for a resource made with SHARED_NTHANDLE only.
+     *
+     * @returns {number | null}
+     */
+    ntShareKey(){
+        return this.share?.nt ? this.share.key : null;
+    }
+
+    /**
+     * @param {number} key @param {number} milliseconds
+     * @returns {number | Promise<number>}
+     */
+    AcquireSync(key, milliseconds){
+        return this.share?.mutex
+            ? acquireSync(this.share, this.#options.device(), key, milliseconds)
+            : DXGI_ERROR_INVALID_CALL;
+    }
+
+    /** @param {number} key @returns {number} */
+    ReleaseSync(key){
+        return this.share?.mutex ? releaseSync(this.share, this.#options.device(), key)
+            : DXGI_ERROR_INVALID_CALL;
+    }
+
+    /**
+     * Kept and read back: nothing here is ever evicted, so the priority
+     * orders nothing, but a program reads back what it set.
+     *
+     * @param {number} priority
+     */
+    SetEvictionPriority(priority){
+        this.#evictionPriority = priority >>> 0;
+    }
+
+    /** @returns {number} */
+    GetEvictionPriority(){
+        return this.#evictionPriority;
+    }
+
+    /**
+     * What DXGI says the resource is for: a back buffer's usage word as
+     * its swap chain gave it, and for anything else the two halves of the
+     * bind flags DXGI has names for.
+     *
+     * @returns {number}
+     */
+    GetUsage(){
+        if (this.#options.desc.DXGIUsage !== undefined)
+        {
+            return this.#options.desc.DXGIUsage;
+        }
+        const bind = this.#options.desc.BindFlags ?? 0;
+        return ((bind & D3D10_BIND.SHADER_RESOURCE) !== 0 ? DXGI_USAGE.SHADER_INPUT : 0)
+            | ((bind & D3D10_BIND.RENDER_TARGET) !== 0 ? DXGI_USAGE.RENDER_TARGET_OUTPUT : 0)
+            | ((bind & D3D11_BIND_UNORDERED_ACCESS) !== 0 ? DXGI_USAGE.UNORDERED_ACCESS : 0);
+    }
+}
+
+/**
  * @param {ResourceOptions} options
  */
 export function createResource(options){
-    const isBuffer = options.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
-    const subresources = isBuffer
-        ? 1
-        : options.desc.MipLevels * (options.desc.ArraySize ?? 1);
-    /** @type {Map<number, number>} subresource -> the map type it is held under */
-    const mapped = new Map();
-    let evictionPriority = 0;
-    let dcHeld = false;
-
-    return attachCom({
-        dimension: options.dimension,
-        desc: options.desc,
-
-        /**
-         * Where the bytes a map hands out are in guest memory, and how many,
-         * when they are there: what a recording sends of them (`remote/replay.js`).
-         */
-        get base(){
-            return options.storage.guest?.(this)?.base;
-        },
-        get length(){
-            return options.storage.guest?.(this)?.length;
-        },
-
-        /**
-         * @param {number} subresource
-         * @param {number} mapType
-         * @param {number} flags
-         * A subresource whose bytes live in guest memory hands out its address
-         * (`pData`) and how many bytes it has; one whose bytes are the host's
-         * hands those out (`data`).
-         *
-         * @param {{ data?: Uint8Array | null, rowPitch?: number, depthPitch?: number,
-         *     pData?: number, bytes?: number }} out
-         * @returns {number}
-         */
-        Map(subresource, mapType, flags, out){
-            out.data = null;
-            if (subresource >= subresources || !mapAllowed(options.desc, mapType, isBuffer))
-            {
-                return E_INVALIDARG;
-            }
-            const pending = this.pendingReadback();
-            if (pending && (flags & D3D10_MAP_FLAG_DO_NOT_WAIT) !== 0)
-            {
-                return DXGI_ERROR_WAS_STILL_DRAWING;
-            }
-            if (pending)
-            {
-                // What the GPU is copying into it comes first. The seam waits
-                // before it maps; a device played elsewhere is mapped as asked.
-                return /** @type {any} */ (pending.then(()=>this.Map(subresource, mapType, flags,
-                    out)));
-            }
-            const held = options.storage.map(this, subresource);
-            mapped.set(subresource, mapType);
-            out.data = held.data;
-            out.rowPitch = held.rowPitch;
-            out.depthPitch = held.depthPitch;
-            if (held.address !== undefined)
-            {
-                out.pData = held.address;
-                out.bytes = held.bytes;
-            }
-            return S_OK;
-        },
-
-        /**
-         * What a map has to wait for: a copy the GPU is still making into
-         * this resource. A caller that can wait, waits for it before `Map`.
-         *
-         * @returns {Promise<void> | null}
-         */
-        pendingReadback(){
-            return options.storage.pending?.(this) ?? null;
-        },
-
-        /**
-         * Another storage in guest memory for a buffer whose bytes live there,
-         * which the guest's map moves the buffer onto for a DISCARD while the
-         * device's command ring still holds the unmap of the one before
-         * (`seam/d3d10-inguest.js`). Not Direct3D's: the seam's.
-         *
-         * @returns {number} its address, or 0 for none
-         */
-        AddStorage(){
-            return isBuffer ? options.storage.addStorage?.(this) ?? 0 : 0;
-        },
-
-        /**
-         * An unmap the guest made, from the device's command ring: the buffer
-         * is on that storage from here on. Not Direct3D's: the seam's.
-         *
-         * @param {number} base  the storage
-         * @param {number} mapType  what the guest mapped it as
-         */
-        UnmapStorage(base, mapType){
-            options.storage.unmapStorage?.(this, base, mapType === D3D10_MAP.WRITE_DISCARD,
-                mapType === D3D10_MAP.WRITE_NO_OVERWRITE);
-        },
-
-        /** @param {number} subresource */
-        Unmap(subresource){
-            const mapType = mapped.get(subresource);
-            if (mapType === undefined)
-            {
-                return;
-            }
-            mapped.delete(subresource);
-            if (mapType !== D3D10_MAP.READ)
-            {
-                options.storage.unmap(this, subresource,
-                    mapType === D3D10_MAP.WRITE_DISCARD,
-                    mapType === D3D10_MAP.WRITE_NO_OVERWRITE);
-            }
-        },
-
-        /**
-         * The surface's pixels opened to GDI (IDXGISurface1::GetDC): only a
-         * texture made GDI-compatible, of one subresource and one sample, in
-         * a format GDI draws as it is, and only once at a time and never
-         * while it is mapped (d3d10_1.c:712-744). Unless the program
-         * discards them, the pixels are what the GPU last drew, which
-         * `ready` waits for.
-         *
-         * @param {boolean} discard
-         * @returns {{ hr: number, data?: Uint8Array, rowPitch?: number,
-         *             ready?: Promise<void> | null }}
-         */
-        OpenDC(discard){
-            const gdi = ((options.desc.MiscFlags ?? 0) & D3D10_RESOURCE_MISC.GDI_COMPATIBLE) !== 0;
-            if (!gdi || dcHeld || mapped.size > 0 || subresources !== 1
-                || !DC_FORMATS.has(options.desc.Format)
-                || (options.desc.SampleDesc?.Count ?? 1) !== 1)
-            {
-                return { hr: DXGI_ERROR_INVALID_CALL };
-            }
-            dcHeld = true;
-            const ready = discard ? null : options.storage.readBack?.(this) ?? null;
-            const held = options.storage.map(this, 0);
-            return { hr: S_OK, data: held.data, rowPitch: held.rowPitch, ready };
-        },
-
-        /**
-         * GDI done with the pixels: what it drew goes to the GPU.
-         *
-         * @returns {number}
-         */
-        CloseDC(){
-            if (!dcHeld)
-            {
-                return DXGI_ERROR_INVALID_CALL;
-            }
-            dcHeld = false;
-            options.storage.unmap(this, 0, false, false);
-            return S_OK;
-        },
-
-        /** @param {{ desc?: any }} out */
-        GetDesc(out){
-            if (!out)
-            {
-                return E_INVALIDARG;
-            }
-            out.desc = options.desc;
-            return S_OK;
-        },
-
-        /** @param {{ type?: number }} out */
-        GetType(out){
-            out.type = options.dimension;
-            return S_OK;
-        },
-
-        /** @param {{ device?: any }} out */
-        GetDevice(out){
-            options.retainDevice();
-            out.device = options.device();
-            return S_OK;
-        },
-
-        /**
-         * The share this object is one of, when it was made or opened shared
-         * (`sharing.js`).
-         *
-         * @type {import('./sharing.js').Share | null}
-         */
-        share: null,
-
-        /**
-         * IDXGIResource::GetSharedHandle: a legacy handle for a resource made
-         * shared, none for one that is not, and a refusal for one that only
-         * an NT handle names (test_shared_resource).
-         *
-         * @param {{ handle?: number }} out
-         * @returns {number}
-         */
-        GetSharedHandle(out){
-            const share = this.share;
-            if (share?.nt)
-            {
-                return E_INVALIDARG;
-            }
-            out.handle = share ? share.key : 0;
-            return S_OK;
-        },
-
-        /**
-         * What an NT handle made by IDXGIResource1::CreateSharedHandle names:
-         * the share's key, for a resource made with SHARED_NTHANDLE only.
-         *
-         * @returns {number | null}
-         */
-        ntShareKey(){
-            return this.share?.nt ? this.share.key : null;
-        },
-
-        /**
-         * @param {number} key @param {number} milliseconds
-         * @returns {number | Promise<number>}
-         */
-        AcquireSync(key, milliseconds){
-            return this.share?.mutex
-                ? acquireSync(this.share, options.device(), key, milliseconds)
-                : DXGI_ERROR_INVALID_CALL;
-        },
-
-        /** @param {number} key @returns {number} */
-        ReleaseSync(key){
-            return this.share?.mutex ? releaseSync(this.share, options.device(), key)
-                : DXGI_ERROR_INVALID_CALL;
-        },
-
-        /**
-         * Kept and read back: nothing here is ever evicted, so the priority
-         * orders nothing, but a program reads back what it set.
-         *
-         * @param {number} priority
-         */
-        SetEvictionPriority(priority){
-            evictionPriority = priority >>> 0;
-        },
-
-        /** @returns {number} */
-        GetEvictionPriority(){
-            return evictionPriority;
-        },
-
-        /**
-         * What DXGI says the resource is for: a back buffer's usage word as
-         * its swap chain gave it, and for anything else the two halves of the
-         * bind flags DXGI has names for.
-         *
-         * @returns {number}
-         */
-        GetUsage(){
-            if (options.desc.DXGIUsage !== undefined)
-            {
-                return options.desc.DXGIUsage;
-            }
-            const bind = options.desc.BindFlags ?? 0;
-            return ((bind & D3D10_BIND.SHADER_RESOURCE) !== 0 ? DXGI_USAGE.SHADER_INPUT : 0)
-                | ((bind & D3D10_BIND.RENDER_TARGET) !== 0 ? DXGI_USAGE.RENDER_TARGET_OUTPUT : 0)
-                | ((bind & D3D11_BIND_UNORDERED_ACCESS) !== 0 ? DXGI_USAGE.UNORDERED_ACCESS : 0);
-        },
-    }, {
+    return attachCom(new Resource(options), {
         interfaces: options.interfaces,
         // Asked through DXGI, a resource's parent is the device it belongs to.
         parent: options.device(),
@@ -789,59 +805,69 @@ function resolveBufferViewDesc(resource, desc, dimensions){
  * @property {ResourceStorage} storage
  */
 
+/** A view of a resource: a class, as `ComObject` says. */
+class View extends ComObject {
+    #options;
+
+    /** @param {ViewOptions} options */
+    constructor(options){
+        super();
+        this.#options = options;
+        this.dimensionName = options.dimensionName;
+        this.range = options.range;
+        /** What it views, for the runtime's own bookkeeping: no reference is taken. */
+        this.resource = options.resource;
+        /** An append or counter view's hidden count, as a binding last set it. */
+        this.hiddenCount = 0;
+        /** Whether that count is newer than the one the GPU holds. */
+        this.counterSet = false;
+    }
+
+    /** @param {number} count  ~0 keeps the count it has */
+    setInitialCount(count){
+        if (count !== 0xffffffff)
+        {
+            this.hiddenCount = count >>> 0;
+            this.counterSet = true;
+        }
+    }
+
+    /** @param {{ desc?: any }} out */
+    GetDesc(out){
+        if (!out)
+        {
+            return E_INVALIDARG;
+        }
+        out.desc = this.#options.desc;
+        return S_OK;
+    }
+
+    /**
+     * The one place a view does touch the resource's count: handing the
+     * resource back to a caller is a new reference for that caller, which
+     * is a different thing from the view holding one of its own.
+     *
+     * @param {{ resource?: any }} out
+     */
+    GetResource(out){
+        this.#options.resource.addRef();
+        out.resource = this.#options.resource;
+        return S_OK;
+    }
+
+    /** @param {{ device?: any }} out */
+    GetDevice(out){
+        this.#options.retainDevice();
+        out.device = this.#options.device();
+        return S_OK;
+    }
+}
+
 /**
  * @param {ViewOptions} options
  */
 export function createView(options){
-    return attachCom({
-        dimensionName: options.dimensionName,
-        range: options.range,
-        /** What it views, for the runtime's own bookkeeping: no reference is taken. */
-        resource: options.resource,
-        /** An append or counter view's hidden count, as a binding last set it. */
-        counter: 0,
-        /** Whether that count is newer than the one the GPU holds. */
-        counterSet: false,
-
-        /** @param {number} count  ~0 keeps the count it has */
-        setInitialCount(count){
-            if (count !== 0xffffffff)
-            {
-                this.counter = count >>> 0;
-                this.counterSet = true;
-            }
-        },
-
-        /** @param {{ desc?: any }} out */
-        GetDesc(out){
-            if (!out)
-            {
-                return E_INVALIDARG;
-            }
-            out.desc = options.desc;
-            return S_OK;
-        },
-
-        /**
-         * The one place a view does touch the resource's count: handing the
-         * resource back to a caller is a new reference for that caller, which
-         * is a different thing from the view holding one of its own.
-         *
-         * @param {{ resource?: any }} out
-         */
-        GetResource(out){
-            options.resource.addRef();
-            out.resource = options.resource;
-            return S_OK;
-        },
-
-        /** @param {{ device?: any }} out */
-        GetDevice(out){
-            options.retainDevice();
-            out.device = options.device();
-            return S_OK;
-        },
-    }, {
+    return attachCom(new View(options), {
         interfaces: [...(options.eleven ? [IID.ID3D11DeviceChild, IID.ID3D11View]
             : [IID.ID3D10DeviceChild, IID.ID3D10View]), options.iid, ...(options.also ?? [])],
         onFirstRef: view=>{

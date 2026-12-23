@@ -415,6 +415,20 @@ export function createDirect3D7(ddraw, services = {}){
 
     /** Each texture surface's adapter. @type {WeakMap<object, any>} */
     const textureAdapters = new WeakMap();
+    // A texture gone leaves the renderer, whichever devices there are: untold, its texture
+    // on the GPU and its record stayed for the rest of the run.
+    if (renderer)
+    {
+        ddraw.watchPixels?.({
+            readBack: ()=>null,
+            written: ()=>{},
+            freed: (/** @type {number} */ _buffer, /** @type {object} */ surface)=>{
+                const adapter = textureAdapters.get(surface);
+                textureAdapters.delete(surface);
+                adapter?.release();
+            },
+        });
+    }
 
     /**
      * @param {any} surface
@@ -461,6 +475,8 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
+            /** Its surface is gone. The renderer puts its own over it, and lets the GPU's go. */
+            release: ()=>0,
             /** @param {number} level @param {{ surface?: any }} out */
             GetSurfaceLevel(level, out){
                 if (!views[level])
@@ -1003,6 +1019,8 @@ export function createDirect3D7(ddraw, services = {}){
                 return surface && !(hardware && notTexture(surface))
                     ? refreshedTexture(surface) : null;
             },
+            /** Those bound now, for what the renderer lets go of: no texture still bound. */
+            values: ()=>[...textures.values()].map(surface=>textureAdapters.get(surface)),
         };
 
         /**
