@@ -1313,8 +1313,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         set pixelShader(value){
             boundPixelShader = value;
         },
-        vertexConstants: vertexConstants.floats,
-        pixelConstants: pixelConstants.floats,
+        vertexConstants,
+        pixelConstants,
     };
 
     /**

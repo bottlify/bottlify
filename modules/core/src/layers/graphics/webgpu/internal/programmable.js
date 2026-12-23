@@ -190,17 +190,34 @@ export function formConstants(file, shader, kept){
 }
 
 /**
- * A stage's uniform blocks in the order its module binds them (`moduleHeader`): the floats
- * formed, then the integers and the booleans, each only where the shader reads one.
+ * Whether a stage's draw reads just what its last draw of the frame did, so that the blocks
+ * laid then (`kept.blocks`) stand with nothing formed: the same shader, no constant set since,
+ * and the state behind the renderer's own registers as it was.
  *
- * @param {{ intBits: Float32Array, boolBits: Float32Array }} file
+ * @param {{ sets: number }} file @param {object} shader @param {KeptConstants} kept
+ * @param {{ serial: number }} arena @param {number | undefined} state  the state's version
+ */
+export const constantsStand = (file, shader, kept, arena, state)=>kept.laid.shader === shader
+    && state !== undefined && kept.laid.state === state && kept.laid.sets === file.sets
+    && kept.laid.file === file && kept.laid.serial === arena.serial;
+
+/**
+ * A stage's uniform blocks as its module binds them (`moduleHeader`): the floats formed, then
+ * the integers and the booleans, each only where the shader reads one.
+ * @param {{ intBits: Float32Array, boolBits: Float32Array, sets: number }} file
  * @param {{ readsInts?: boolean, readsBools?: boolean }} shader
  * @param {KeptConstants} kept
  * @param {Parameters<import('./kept-block.js').KeptBlock['lay']>[0]} arena
+ * @param {number} [state]  for `constantsStand`: without it the next draw forms them again
  * @returns {UniformBlock[]}  the stage's one list, filled again by its next draw
  */
-export function layConstants(file, shader, kept, arena){
-    const { blocks } = kept;
+export function layConstants(file, shader, kept, arena, state){
+    const { blocks, laid } = kept;
+    laid.shader = kept.floats.keep ? shader : null;
+    laid.file = file;
+    laid.sets = file.sets;
+    laid.state = state;
+    laid.serial = arena.serial;
     let count = 0;
     blocks[count++] = kept.floats.lay(arena);
     if (shader.readsInts)
@@ -229,19 +246,23 @@ const blocksOf = shader=>1 + (shader.readsInts ? 1 : 0) + (shader.readsBools ? 1
 
 /**
  * A stage's constant blocks as its draws lay them, one after another.
- *
  * @typedef {Object} KeptConstants
  * @property {KeptBlock} floats
  * @property {KeptBlock} ints
  * @property {KeptBlock} bools
  * @property {UniformBlock[]} blocks  what `layConstants` answers
+ * @property {{ shader: object | null, file: object | null, sets: number,
+ *     state: number | undefined, serial: number }} laid  what the last draw's were laid for:
+ *     its shader, the file and its `sets`, the state's version, the arena's frame
  * @property {Float32Array | null} leadingOf  the float file the views below are of
  * @property {Map<number, Float32Array>} leading  views of its first floats, by count
  */
 
 /** @param {boolean} [keep] @returns {KeptConstants} */
 export const keptConstants = keep=>({ floats: new KeptBlock(keep), ints: new KeptBlock(keep),
-    bools: new KeptBlock(keep), blocks: [], leadingOf: null, leading: new Map() });
+    bools: new KeptBlock(keep), blocks: [],
+    laid: { shader: null, file: null, sets: -1, state: undefined, serial: -1 },
+    leadingOf: null, leading: new Map() });
 
 /**
  * The first `count` floats of a file, as a view kept from draw to draw: a view made each time

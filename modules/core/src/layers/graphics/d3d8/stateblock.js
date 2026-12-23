@@ -112,15 +112,15 @@ const VERTEX_STATES = statesNamed(VERTEX_RENDER_STATES);
  * @property {{ buffer: any, base: number }} indices
  * @property {number} vertexShader
  * @property {number} pixelShader
- * @property {Float32Array} vertexConstants   The float files, four to a register.
- * @property {Float32Array} pixelConstants
+ * @property {import('../d3d9/shader.js').ConstantFile} vertexConstants
+ * @property {import('../d3d9/shader.js').ConstantFile} pixelConstants
  */
 
 /**
  * Each of a block's constant maps beside the file it is of.
  *
  * @param {StateBlock} block @param {StateView} view
- * @returns {[Map<number, Float32Array>, Float32Array][]}
+ * @returns {[Map<number, Float32Array>, import('../d3d9/shader.js').ConstantFile][]}
  */
 const constantFiles = (block, view)=>[
     [block.vertexConstants, view.vertexConstants],
@@ -192,7 +192,7 @@ export function fillBlock(type, view, uncaptured = new Set()){
             }
         }
         block.pixelShader = 0;
-        for (let register = 0; register < view.pixelConstants.length / 4; register++)
+        for (let register = 0; register < view.pixelConstants.floats.length / 4; register++)
         {
             block.pixelConstants.set(register, new Float32Array(4));
         }
@@ -205,7 +205,7 @@ export function fillBlock(type, view, uncaptured = new Set()){
         }
         block.vertexShader = 0;
         block.material = view.material;
-        for (let register = 0; register < view.vertexConstants.length / 4; register++)
+        for (let register = 0; register < view.vertexConstants.floats.length / 4; register++)
         {
             block.vertexConstants.set(register, new Float32Array(4));
         }
@@ -282,8 +282,8 @@ export function captureBlock(block, view){
     {
         for (const register of constants.keys())
         {
-            captureInto(constants, register, file.subarray(register * 4, register * 4 + 4),
-                Float32Array);
+            captureInto(constants, register, file.floats.subarray(register * 4,
+                register * 4 + 4), Float32Array);
         }
     }
     if (block.material !== undefined)
@@ -364,7 +364,7 @@ export function applyBlock(block, view){
     {
         for (const [register, values] of constants)
         {
-            file.set(values, register * 4);
+            file.setF(register, values, 1);
         }
     }
     if (block.material !== undefined)

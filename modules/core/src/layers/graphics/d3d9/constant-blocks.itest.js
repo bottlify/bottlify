@@ -118,8 +118,11 @@ const ELEMENTS = [
         UsageIndex: 0 },
 ];
 
-/** A matrix that moves by `step`. @param {number} step */
-const matrixOf = step=>[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, step, 0, 0, 1];
+/**
+ * A matrix that moves by `step`, and one that is no affine one, which a fog's range is told.
+ * @param {number} step @param {number} [w]
+ */
+const matrixOf = (step, w = 0)=>[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, w, step, 0, 0, 1];
 
 /** @param {number} seed */
 function random(seed){
@@ -140,7 +143,8 @@ const stateOf = below=>{
     if (kind < 2)
     {
         return { name: 'SetTransform',
-            args: [[D3DTS.WORLD, D3DTS.VIEW][below(2)], matrixOf(below(3))] };
+            args: [[D3DTS.WORLD, D3DTS.VIEW, D3DTS.PROJECTION][below(3)],
+                matrixOf(below(3), below(2))] };
     }
     if (kind === 2)
     {
@@ -183,7 +187,7 @@ function programOf(seed){
             {
                 calls.push({ name: 'Draw', args: [] });
             }
-            else if (roll < 45)
+            else if (roll < 42)
             {
                 const count = 1 + below(3);
                 // Now and then far up the file, which only an indexed read reaches.
@@ -191,14 +195,14 @@ function programOf(seed){
                     below(4) === 0 ? 200 + below(20) : below(SET_FLOATS),
                     Array.from({ length: count * 4 }, ()=>next() * 4 - 2), count] });
             }
-            else if (roll < 60)
+            else if (roll < 52)
             {
                 const count = 1 + below(2);
                 const start = below(17 - count);
                 calls.push({ name: `Set${stage}ShaderConstantI`, args: [start,
                     Array.from({ length: count * 4 }, word), count] });
             }
-            else if (roll < 75)
+            else if (roll < 62)
             {
                 const count = 1 + below(3);
                 const start = below(17 - count);
@@ -206,19 +210,19 @@ function programOf(seed){
                     Array.from({ length: count }, ()=>(below(3) === 0 ? word() : below(2))),
                     count] });
             }
-            else if (roll < 83)
+            else if (roll < 69)
             {
                 calls.push({ name: 'Shader', args: [stage, below(SHADERS[stage].length + 1)] });
             }
-            else if (roll < 88)
+            else if (roll < 73)
             {
                 calls.push({ name: 'Capture', args: [] });
             }
-            else if (roll < 94)
+            else if (roll < 78)
             {
                 calls.push({ name: 'Apply', args: [] });
             }
-            else if (roll < 97)
+            else if (roll < 95)
             {
                 calls.push(stateOf(below));
             }
@@ -530,6 +534,12 @@ async function play8(seed, keep){
     const file = new Float32Array(96 * 4);
     const bits = new Uint32Array(file.buffer);
     let through = false;
+    const captured = new Float32Array(file.length);
+    let capturedThrough = false;
+    /** @type {{ handle?: number }} */
+    const block = {};
+    ok(device.SetVertexShader(FVF_8));
+    ok(device.CreateStateBlock(D3DSBT.ALL, block));
     /** The registers the shader reads as set, or null for a draw without it. */
     const set = /** @type {(string[] | null)[]} */ ([]);
     for (let frame = 0; frame < 3; frame++)
@@ -559,6 +569,21 @@ async function play8(seed, keep){
             else if (roll === 4)
             {
                 ok(device.SetTransform(D3DTS.WORLD, matrixOf(below(3))));
+            }
+            else if (roll === 5)
+            {
+                if (below(3) === 0)
+                {
+                    ok(device.CaptureStateBlock(block.handle));
+                    captured.set(file);
+                    capturedThrough = through;
+                }
+                else
+                {
+                    ok(device.ApplyStateBlock(block.handle));
+                    file.set(captured);
+                    through = capturedThrough;
+                }
             }
             else
             {

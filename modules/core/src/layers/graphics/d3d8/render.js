@@ -57,8 +57,8 @@ import { D3DRS as D3DRS9, sampledOnes } from '../d3d9/constants.js';
 import { resourceId } from '../webgpu/internal/bindings.js';
 import { KeptBlock, UniformBlock } from '../webgpu/internal/kept-block.js';
 import {
-    createProgramCache, formConstants, keptConstants, layConstants, programKey, samplerDimension,
-    shapeKey, vertexLayoutOf,
+    constantsStand, createProgramCache, formConstants, keptConstants, layConstants, programKey,
+    samplerDimension, shapeKey, vertexLayoutOf,
 } from '../webgpu/internal/programmable.js';
 import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, HYBRID_LIGHTING, VERTEX_SAMPLER_BINDING, fixedVertexStage,
@@ -7715,19 +7715,39 @@ export function createRenderer(options){
         const { pixel, vertex, samplerPlan } = pieces;
         const samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
         const arena = ensureFrame().arena;
-        if (program.vertex)
+        // The fixed function's vertex stage reads the world, which no version tells.
+        const vertexState = program.vertex ? version : undefined;
+        if (!constantsStand(program.vertexConstants, vertex, keptVertex, arena, vertexState))
         {
-            const floats = formVertexConstants(model, program, vertex);
-            if (vertex.biasRegister !== undefined)
+            if (program.vertex)
             {
-                levelBiases(model, floats, vertex.biasRegister, D3DVERTEXTEXTURESAMPLER0);
+                const floats = formVertexConstants(model, program, vertex);
+                if (vertex.biasRegister !== undefined)
+                {
+                    levelBiases(model, floats, vertex.biasRegister, D3DVERTEXTEXTURESAMPLER0);
+                }
             }
+            else
+            {
+                formHybridConstants(model, vertex);
+            }
+            layConstants(program.vertexConstants, vertex, keptVertex, arena, vertexState);
         }
-        else
+        if (!constantsStand(program.pixelConstants, pixel, keptPixel, arena, version))
         {
-            formHybridConstants(model, vertex);
+            formPixelConstants(model, program, pixel);
+            layConstants(program.pixelConstants, pixel, keptPixel, arena, version);
         }
-        const vertexBlocks = layConstants(program.vertexConstants, vertex, keptVertex, arena);
+        return preparedThrough(pieces, keptVertex.blocks, keptPixel.blocks, samplerBindings);
+    };
+
+    /**
+     * The floats a pixel shader reads, formed: its file, and what the renderer adds past it.
+     *
+     * @param {RenderModel} model @param {ProgramState} program
+     * @param {import('../d3d9/wgsl.js').TranslatedShader} pixel
+     */
+    const formPixelConstants = (model, program, pixel)=>{
         const floats = formConstants(program.pixelConstants, pixel, keptPixel);
         if (pixel.bumpRegister !== undefined)
         {
@@ -7742,8 +7762,6 @@ export function createRenderer(options){
         {
             levelBiases(model, floats, pixel.biasRegister, 0);
         }
-        const pixelBlocks = layConstants(program.pixelConstants, pixel, keptPixel, arena);
-        return preparedThrough(pieces, vertexBlocks, pixelBlocks, samplerBindings);
     };
 
     /**

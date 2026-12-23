@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formConstants, keptConstants, layConstants, vertexLayoutOf } from './programmable.js';
+import {
+    constantsStand, formConstants, keptConstants, layConstants, vertexLayoutOf,
+} from './programmable.js';
 import { vertexBuffersOf } from './pipeline.js';
 import { createUniformArena } from '../../d3d8/render.js';
 import { roomy } from '../../../cache/testing.fixture.js';
@@ -129,4 +131,41 @@ test('an element wider than its stream\'s stride is still refused', ()=>{
     const { error } = vertexLayoutOf([{ Stream: 1, Offset: 0, Type: 3, Usage: 5, UsageIndex: 0 }],
         [{ location: 0, usage: 5, usageIndex: 0, register: 0 }], 12, ()=>8);
     assert.equal(error, 'element past the stride of 8');
+});
+
+test('a stage\'s constants stand until something it reads by is another', ()=>{
+    const arena = usedArena();
+    const file = createConstantFile(CONSTANT_FILE.vertex);
+    const other = createConstantFile(CONSTANT_FILE.vertex);
+    const shader = { constants: 2, ownConstants: 2, readsInts: true };
+    const kept = keptConstants();
+    /** @param {number | undefined} state */
+    const lay = state=>{
+        formConstants(file, shader, kept);
+        layConstants(file, shader, kept, arena, state);
+    };
+    const stands = (state = 1)=>constantsStand(file, shader, kept, arena, state);
+    assert.equal(stands(), false, 'nothing laid');
+    lay(1);
+    assert.equal(stands(), true);
+    assert.equal(stands(2), false, 'another state');
+    assert.equal(constantsStand(file, { ...shader }, kept, arena, 1), false, 'another shader');
+    assert.equal(constantsStand(other, shader, kept, arena, 1), false, 'another file');
+    // Every way to write the files.
+    for (const write of [()=>file.setF(9, [1, 2, 3, 4], 1), ()=>file.setI(0, [1, 2, 3, 4], 1),
+        ()=>file.setB(3, [1], 1), ()=>file.assign(other), ()=>file.clear()])
+    {
+        write();
+        assert.equal(stands(), false, `${write}`);
+        lay(1);
+        assert.equal(stands(), true);
+    }
+    arena.reset();
+    assert.equal(stands(), false, 'another frame');
+    lay(undefined);
+    assert.equal(constantsStand(file, shader, kept, arena, undefined), false, 'no version told');
+    const own = keptConstants(false);
+    formConstants(file, shader, own);
+    layConstants(file, shader, own, arena, 1);
+    assert.equal(constantsStand(file, shader, own, arena, 1), false, 'each draw its own');
 });

@@ -291,6 +291,9 @@ function captureConstants(floats, ints, bools, file){
     }
 }
 
+/** A boolean register's value, handed to its setter. */
+const ONE = [0];
+
 /**
  * @param {Map<number, Float32Array>} floats
  * @param {Map<number, Int32Array>} ints
@@ -300,15 +303,16 @@ function captureConstants(floats, ints, bools, file){
 function applyConstants(floats, ints, bools, file){
     for (const [register, values] of floats)
     {
-        file.floats.set(values, register * 4);
+        file.setF(register, values, 1);
     }
     for (const [register, values] of ints)
     {
-        file.ints.set(values, register * 4);
+        file.setI(register, values, 1);
     }
     for (const [register, value] of bools)
     {
-        file.bools[register] = value;
+        ONE[0] = value;
+        file.setB(register, ONE, 1);
     }
 }
 
