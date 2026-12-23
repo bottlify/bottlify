@@ -29,8 +29,9 @@ const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
 const Did = Object.freeze({ REGISTERS: 1, WRITE: 2, FILL: 3, BACK: 4, UNBACK: 5, ACCESS: 6,
     PRESENT: 7, LEFT: 8, SUM: 9 });
-/** The records' form: one of another version is not read. */
-const VERSION = 2;
+/** The records' form: one of another version is not read, but one of the version before that
+ * has nothing of its cuts. */
+const VERSION = 3;
 /** An entry: how it stopped, its value, the instructions (low and high), EIP. */
 const ENTRY_BYTES = 20;
 const PAGE = 4096;
@@ -608,9 +609,10 @@ export function stretchRecorder(host, engine, config){
             {
                 ending = true;
                 watching = true;
-                for (let more = 1; more > 0 && watched < WATCHED; watched += more)
+                for (let more = 1; more > 0 && watched < WATCHED;)
                 {
                     more = own.runSlice(WATCHED - watched, true);
+                    watched += more;
                     if (left)
                     {
                         break;
@@ -663,9 +665,10 @@ export function openStretch(bytes){
     let at = 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
     const said = utf8.decode(bytes.subarray(4, at));
     const { image, journal, ticks, ...header } = JSON.parse(said);
-    if (header.version !== VERSION)
+    if (header.version !== VERSION && !(header.version === 2 && header.cutAt === undefined))
     {
-        throw new Error(`stretch: a record of version ${header.version}, not ${VERSION}`);
+        throw new Error(`stretch: not measured, a record of version ${header.version}${
+            header.cutAt ? ' with its cuts in another form' : ''}, not ${VERSION}`);
     }
     const pieces = (/** @type {number[]} */ lengths)=>lengths.map(length=>{
         at += length;

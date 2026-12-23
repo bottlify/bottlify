@@ -146,6 +146,24 @@ for (const still of [false, true])
     });
 }
 
+test('a record of another form is refused by name, one from before cuts had theirs is read',
+    async()=>{
+        await engine.loadInterpreter();
+        const { header, ...pieces } = openStretch(new Uint8Array(await recorded()));
+        const as = (/** @type {object} */ how)=>openStretch(new Uint8Array(Buffer.concat(
+            packStretch({ header: { ...header, ...how }, ...pieces }))));
+        assert.throws(()=>as({ version: 2, cutAt: [[1, 2, 3]] }),
+            /not measured, a record of version 2 with its cuts in another form/);
+        assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
+        await played(as({ version: 2, cutAt: undefined }), {});
+    });
+
+test('a run whose writes are watched is not recorded, and says so', async()=>{
+    await assert.rejects(createApp({ executable: spinProgram(), exitNotice: false,
+        cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual',
+            watchWrites: [{ address: 0x401000, length: 4 }] } } }), /recorded without it/);
+});
+
 test('no other thread closes a page of a run recorded to read it in place', async()=>{
     await engine.loadInterpreter();
     const { header } = openStretch(new Uint8Array(await recorded()));

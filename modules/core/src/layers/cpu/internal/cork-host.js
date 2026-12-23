@@ -3481,7 +3481,7 @@ export function createCorkHost(config){
     let storesSeen;
     const openInterpreter = ()=>{
         const options = {
-            writeTrace: trace ?? storesSeen,
+            writeTrace: storesSeen ?? trace,
             memory,
             layout,
             rdtsc: readTsc,
@@ -4332,6 +4332,11 @@ export function createCorkHost(config){
          * @param {(address: number, length: number) => void} seen
          */
         watchStores(seen){
+            if (trace)
+            {
+                throw new Error('watchWrites watches the stores already: a run is recorded'
+                    + ' without it');
+            }
             /** @param {number} address @param {number} length @param {number} _
              * @param {() => boolean} store */
             const through = (address, length, _, store)=>{
