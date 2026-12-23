@@ -28,6 +28,7 @@ import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -243,7 +244,7 @@ function setup(
     /** What SendInput handed to the input layer, oldest first. */
     /** @type {any[]} */
     const sent = [];
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         regionAt: address=>memory.regionAt?.(address) ?? null,
         handles: fakeHandles(),

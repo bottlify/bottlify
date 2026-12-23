@@ -21,7 +21,7 @@
  * hand out a number the other already did, in any process.
  */
 
-import { createWindowManager } from './manager.js';
+import { createWindowManager, windowCells } from './manager.js';
 
 /**
  * The first number a name registered with RegisterWindowMessage or
@@ -110,11 +110,12 @@ const WINDOW_STRIDE = 4;
  */
 
 /**
- * @param {Object} [options]
- * @param {import('./manager.js').WindowCells | null} [options.cells]  foreground, focus
+ * @param {Object} options
+ * @param {Parameters<typeof windowCells>[0]} options.run  where the foreground, focus
  *     and captured window are kept (`manager.js`), every process reading them
  */
-export function createWindowDirectory({ cells = null } = {}){
+export function createWindowDirectory({ run }){
+    const cells = windowCells(run);
     let next = FIRST_WINDOW;
     /** The run's windows as their processes tell them, and their order (`manager.js`). */
     const manager = createWindowManager({ cells });

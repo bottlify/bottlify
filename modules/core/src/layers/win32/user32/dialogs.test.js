@@ -23,6 +23,7 @@ import { DIALOG_LAYOUT } from './dialogs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const TEMPLATE = 0x12000;
 const TEXT = 0x10400;
@@ -100,7 +101,7 @@ function setup({ resources = {}, dispatch = ()=>0, allocate, call, unattended, a
 {
     const memory = fakeMemory(memorySize, width);
     const queue = createMessageQueue();
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles: fakeHandles(),
         queue,

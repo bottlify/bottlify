@@ -756,7 +756,8 @@ test('the adapter lists its modes per format, bounded by the display and not the
     // goes straight into GetMonitorInfo (Wine's d3d9 device.c requires
     // !!monitor); an adapter that does not exist has none.
     const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
-        live: ()=>null, windows: new Map() });
+        live: ()=>null, windows: new Map(),
+        names: { register: ()=>0, registeredName: ()=>null } });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);

@@ -28,6 +28,7 @@ import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { testDirectory } from './directory.fixture.js';
 
 /**
  * These tests assemble the window manager over the real drawing engine: a
@@ -377,7 +378,7 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
         },
     });
 
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles,
         queue,

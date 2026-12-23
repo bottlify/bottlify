@@ -65,7 +65,7 @@ import {
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import { convertCharacter, readText, translated, writeText } from './unicode.js';
-import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
+import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
 import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
@@ -806,10 +806,10 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *     have their pointers, handles and message parameters eight bytes wide.
  * @property {number} [processId]  The running process's identifier, which
  *           GetWindowThreadProcessId reports for this process's windows.
- * @property {ReturnType<typeof createWindowDirectory>} [directory]
+ * @property {ReturnType<typeof import('./directory.js').createWindowDirectory>} directory
  *           The run's windows (`directory.js`): where a window handle comes
  *           from, and how a window of another process is found, described and
- *           posted to. A host with no other process gets one of its own.
+ *           posted to.
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  *           The display every system metric is derived from.
  * @property {any} [registry]  The run's registry hive, where SystemParametersInfo
@@ -1152,7 +1152,7 @@ export function createWindowFunctions(host){
         });
     }
     const processId = host.processId ?? 0x1000;
-    const directory = host.directory ?? createWindowDirectory();
+    const { directory } = host;
 
     /**
      * Resolves the argument every API takes where a class name is declared. It

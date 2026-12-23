@@ -526,7 +526,7 @@ export function processesBeside(deps){
                         sharing: system.volume.sharingMemory ?? null },
                     // The run's foreground window, focus and captured window,
                     // read where the run keeps them.
-                    windowCells: system.windows?.cells ?? null,
+                    windowCells: system.windows.cells,
                     objectNames: joinNames(),
                     cache: { shared: joined.shared },
                     // Where the run's store keeps its records in that cache, if it does.

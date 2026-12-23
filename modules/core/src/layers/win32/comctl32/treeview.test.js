@@ -31,6 +31,7 @@ import { LPSTR_TEXTCALLBACK } from './strings.js';
 import { HIGH, wideControl } from './wide.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { testDirectory } from '../user32/directory.fixture.js';
 
 const TVITEM = structs.TVITEM.at(4);
 const TVINSERTSTRUCT = structs.TVINSERTSTRUCT.at(4);
@@ -205,7 +206,7 @@ function setup(){
         },
     });
 
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles,
         queue,

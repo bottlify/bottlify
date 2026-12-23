@@ -90,8 +90,8 @@ export function askSystem(link, run, target, method, args){
 const WINDOWS = ['open', 'close', 'ownerOf', 'describe', 'find', 'register', 'registeredName',
     'holdClass', 'releaseClass', 'hold', 'send', 'answer', 'withdraw', 'post', 'detach',
     'publish', 'raise', 'lower',
-    'insertAfter', 'stateOf', 'topLevel', 'fromPoint', 'foreground', 'setForeground',
-    'foregroundElsewhere', 'noteCapture', 'noteFocus', 'focus'];
+    'insertAfter', 'stateOf', 'topLevel', 'fromPoint', 'setForeground',
+    'foregroundElsewhere', 'noteCapture', 'noteFocus'];
 
 /** What a process asks of the run's pipes (`pipes.js`'s `PipesAcross`). */
 const PIPES = ['create', 'open', 'query', 'wait', 'read', 'write', 'peek', 'connect',
@@ -239,7 +239,7 @@ export function systemHandlers(system, askBack, attached){
  *     reads of a drive is kept until the drive changes, and its opens are
  *     settled against every other process's there
  * @param {import('./layers/win32/user32/manager.js').WindowCells | null} [windowCells]
- *     the foreground window, focus and capture when the run's memory is shared
+ *     the run's foreground window, focus and capture
  * @param {import('./system/object-names.js').NameMemory | null} [objectNames]
  * @param {import('./system/wait-words.js').Memory} [run]  the run's memory, as joined
  */
@@ -247,6 +247,14 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
     windowCells = null, objectNames = null, run = undefined)
 {
     const windowWords = windowCells && openWords(windowCells);
+    /** @param {number} at */
+    const windowWord = at=>{
+        if (!windowWords)
+        {
+            throw new Error('windows: a process was started without the run\'s cells');
+        }
+        return windowWords.load(at) >>> 0;
+    };
     const call = link ? link.call.bind(link) : null;
     /** @param {string} target @param {string} method @param {any[]} args */
     const tell = (target, method, args)=>{
@@ -285,11 +293,9 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             ...asking('windows', WINDOWS),
             // Read where the run keeps them, every process alike, rather than
             // asked: one word each (`manager.js`'s WINDOW_CELLS).
-            ...windowWords ? {
-                foreground: ()=>windowWords.load(WINDOW_CELLS.foreground) >>> 0,
-                focus: ()=>windowWords.load(WINDOW_CELLS.focus) >>> 0,
-                cells: windowCells,
-            } : {},
+            foreground: ()=>windowWord(WINDOW_CELLS.foreground),
+            focus: ()=>windowWord(WINDOW_CELLS.focus),
+            cells: windowCells,
             /** @param {number} processId @param {any} endpoint */
             attach(processId, endpoint){
                 endpoints.set(processId >>> 0, endpoint);

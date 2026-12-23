@@ -1338,7 +1338,7 @@ export function createWin32Module(){
             const fileSecurity = system?.fileSecurity ?? new Map();
             // A window handle is the run's, and a window of another process is
             // found and posted to through it (`user32/directory.js`).
-            const windowDirectory = system?.windows ?? createWindowDirectory();
+            const windowDirectory = system?.windows ?? createWindowDirectory({ run: config?.run });
             if (system)
             {
                 system.windows = windowDirectory;
