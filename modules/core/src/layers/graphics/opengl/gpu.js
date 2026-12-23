@@ -1109,12 +1109,12 @@ export function createGpuRenderer(services){
 
     /**
      * @typedef {Object} BindPlan
-     *     The bind group layout a generated module declares: the fixed
-     *     uniform block, a texture pair per unit the fragment stage samples,
-     *     and a uniform block per program stage.
+     *     A generated module binds a pair per sampled texture and
+     *     the fixed and program uniform blocks its stages read.
+     * @property {boolean} [textureOnly]  The final copy has no draw state.
      * @property {string} key
      * @property {{ binding: number, cube: boolean, rectangle?: boolean, unit: number,
- *     sampler?: number,
+     *     sampler?: number,
      *     layout?: { viewDimension: string, sampleType: string, multisampled: boolean },
      *     unfilterable?: boolean }[]} textures
      *     `sampler`: a GLSL program's sampler, whose unit is its uniform's value, and
@@ -1140,6 +1140,8 @@ export function createGpuRenderer(services){
         key: '12|', textures: [{ binding: 1, cube: false, unit: 0 }],
         vertexBlock: false, fragmentBlock: false,
     };
+    /** @type {BindPlan} */
+    const SHOW_PLAN = { ...SINGLE_TEXTURE_PLAN, key: '12|show', textureOnly: true };
 
     /**
      * @param {import('./wgsl.js').DrawState} state
@@ -1250,7 +1252,7 @@ export function createGpuRenderer(services){
         // The fragment program block gets a group of its own, which the
         // fragment stage reads alone.
         /** @type {any[]} */
-        const fixedEntries = [{
+        const fixedEntries = plan.textureOnly ? [] : [{
             binding: 0,
             visibility: VERTEX_STAGE | FRAGMENT_STAGE,
             buffer: { type: 'uniform', hasDynamicOffset: true },
@@ -7427,9 +7429,7 @@ export function createGpuRenderer(services){
         dynamicOffset: 0 }));
     const fragmentEntries = [{ binding: FRAGMENT_PROGRAM_BINDING,
         resource: /** @type {any} */ (null) }];
-    /** A copy's bindings and pass, filled again by each. */
-    const copyEntries = [0, 1, 2].map(binding=>({ binding,
-        resource: /** @type {any} */ (null) }));
+
     const COPY_PASS = { target: /** @type {any} */ (null), clear: false };
     /** A pass of draws as `replay` opens it, written over by the next (the backend keeps none). */
     const DRAWS_PASS = { targets: /** @type {any} */ (null), clear: false, occlusion: false,
@@ -7448,12 +7448,21 @@ export function createGpuRenderer(services){
         groupEntries[at] = entry;
         return at + 1;
     };
+    /** @param {any} pass @param {any} layout @param {number} used */
+    const bindGroup = (pass, layout, used)=>{
+        const group = groupLists[used] ??= new Array(used);
+        for (let k = 0; k < used; k++)
+        {
+            group[k] = groupEntries[k];
+        }
+        pass.setBindings(0, layout, group);
+    };
 
     /**
      * Both a framebuffer copy and the final opaque copy draw one triangle.
      * WebGPU takes the pass and bindings as dictionaries, consumed by the call.
      * @param {any} frame @param {any} pipeline @param {any} target
-     * @param {any} source @param {any} sampler @param {any} block @param {any} [scissor]
+     * @param {any} source @param {any} sampler @param {UniformSlot} [block] @param {any} [scissor]
      */
     const copySurface = (frame, pipeline, target, source, sampler, block, scissor)=>{
         COPY_PASS.target = target;
@@ -7463,16 +7472,17 @@ export function createGpuRenderer(services){
             into.setScissor(scissor);
         }
         into.setPipeline(pipeline.gpu);
-        copyEntries[0].resource = into.uniforms(block, uniformsInto[0]);
-        copyEntries[1].resource = source.view;
-        copyEntries[2].resource = sampler;
-        into.setBindings(0, pipeline.layout, copyEntries);
+        // A rectangle needs coordinates. The final triangle covers the
+        // whole target, with its coordinates given by the shader alone.
+        let used = block ? bindEntry(0, 0, into.uniforms(block, uniformsInto[0])) : 0;
+        used = bindEntry(used, 1, source.view);
+        used = bindEntry(used, 2, sampler);
+        bindGroup(into, pipeline.layout, used);
         into.draw(3, 1, 0);
     };
 
     /** The pipeline that shows a frame, asked for at each: its description is one. */
-    const showPipeline = ()=>pipelineFor(SHOW_KEY, SHOW_SHADER, SHOW_DESCRIPTOR,
-        SINGLE_TEXTURE_PLAN);
+    const showPipeline = ()=>pipelineFor(SHOW_KEY, SHOW_SHADER, SHOW_DESCRIPTOR, SHOW_PLAN);
 
     /**
      * Only a pipeline still building, or made outside pipelineFor, needs a wait.
@@ -7790,12 +7800,7 @@ export function createGpuRenderer(services){
                 {
                     groupEntries[used++] = memory[k];
                 }
-                const group = groupLists[used] ??= new Array(used);
-                for (let k = 0; k < used; k++)
-                {
-                    group[k] = groupEntries[k];
-                }
-                pass.setBindings(0, pipeline.groups[0], group);
+                bindGroup(pass, pipeline.groups[0], used);
                 if (command.fragmentUniforms)
                 {
                     fragmentEntries[0].resource = pass.uniforms(command.fragmentUniforms,
@@ -7892,8 +7897,7 @@ export function createGpuRenderer(services){
             const shownBy = show ? outcomes.get(show) : null;
             if (shownBy?.status === 'fulfilled')
             {
-                copySurface(frame, shownBy.value, shown, colour, showSamplerFor(),
-                    recording.uniforms.reserve(4));
+                copySurface(frame, shownBy.value, shown, colour, showSamplerFor());
                 frame.present(shown);
             }
             else if (shownBy)

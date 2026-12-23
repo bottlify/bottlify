@@ -405,10 +405,21 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
             // `idleAsync`: the event loop goes on meanwhile, and the
             // translations the runtime asked for come back through it.
-            else if (await link.idleAsync(Infinity, ready) !== 'handled')
+            else
             {
-                spent.asyncWaits++;
-                time.yieldedAt = performance.now();
+                let how;
+                try
+                {
+                    how = await link.idleAsync(Infinity, ready);
+                }
+                catch (e){
+                    how = await link.retryIdle(e, Infinity, ready);
+                }
+                if (how !== 'handled')
+                {
+                    spent.asyncWaits++;
+                    time.yieldedAt = performance.now();
+                }
             }
             run ??= link.takeWords();
         }

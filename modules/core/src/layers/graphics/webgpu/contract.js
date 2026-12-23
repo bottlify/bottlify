@@ -14,18 +14,14 @@
  *
  * The semantics decided here, which the facades above must not relitigate:
  *
- * - **One encoder, one submit per frame.** There is no submit anywhere on the
- *   surface. A frame owns the only encoder; ending the frame is the only thing
- *   that reaches the queue, and it can happen once. Switching render targets
- *   opens a new pass on the same encoder.
- * - **Locking a dynamic buffer.** `DISCARD` means the old contents are gone, so
- *   only the bytes the guest wrote have to travel. `NOOVERWRITE` means the guest
- *   promises not to touch bytes recorded draws still read, so the buffer is not
- *   renamed and the newly written ranges are enough. A lock with neither flag
- *   renames -- a write into a buffer earlier draws in this frame already read is
- *   otherwise a hazard -- and a rename leaves the old contents observable, so
- *   the whole buffer travels. Uploaded ranges round outward to the API's
- *   alignment and are sent from their own offset.
+ * - **One submit per frame.** All passes share the frame's draw encoder.
+ *   The same submission can include copies between buffer generations
+ *   ahead of the draws. Only ending the frame submits, once.
+ * - **Locking a dynamic buffer.** A discard renames the backing, as does a
+ *   write that could change an unsubmitted draw. NOOVERWRITE permits a
+ *   write in place outside the ranges read. Uploads round outwards to
+ *   whole words. A rename that preserves contents copies the gaps on
+ *   the GPU, so the queue's writes into the new backing survive.
  * - **Bindings.** Bind-group layouts are explicit; a pipeline with an automatic
  *   layout is refused. Uniform blocks live in one ring buffer and are bound at
  *   a dynamic offset, so a group names a texture, a sampler and the ring and

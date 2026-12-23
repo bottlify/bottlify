@@ -34,6 +34,22 @@ function harness(options){
     };
 }
 
+test('a note names its wait only while a frame is open', ()=>{
+    const { profiler, at } = harness();
+    let asked = 0;
+    const name = ()=>{
+        asked++;
+        return 'idle-deadline 20 ms';
+    };
+    profiler.note(name, 10);
+    at(0).beginFrame();
+    at(3).note(name, 3);
+    const frame = at(4).endFrame();
+    profiler.note(name, 10);
+    assert.equal(asked, 1);
+    assert.equal(frame.notes['idle-deadline 20 ms'], 3);
+});
+
 test('a phase inside ours is not counted as ours', ()=>{
     const { profiler, at } = harness();
 
@@ -586,6 +602,33 @@ test('a frame records the CPU and graphics notes where its reader will find them
     assert.deepEqual(frame.notes, { instructions: 1020, interpreted: 120, translateMs: 1,
         exits: 32, hostWrittenBytes: 40, gfxFrames: 1, gfxToQueueMs: 0, gfxGpuMs: 3,
         gfxReplayMs: 2 });
+    assert.ok(made < 24, `${made} bytes a noted frame`);
+});
+
+test('fractional waits stay exact across history wrap without a dictionary a frame', async()=>{
+    const counted = countingTables();
+    const journal = createJournal({ run: testRun, now: ()=>0 });
+    const { profiler } = harness({ tables: counted.tables, frames: 3,
+        run: testRun, intern: journal.intern, word: journal.word });
+    let sequence = 0;
+    const frame = ()=>{
+        profiler.beginFrame();
+        profiler.note('idle-wait', ++sequence);
+        profiler.note('idle-wait', 1 / 3);
+        profiler.note('instructions', 12);
+        profiler.endFrame(false);
+    };
+    const made = await bytesPerCall(frame);
+    const before = profiler.frames(3);
+    const last = sequence;
+    for (let at = 0; at < 4; at++)
+    {
+        frame();
+    }
+    assert.deepEqual(before.map((/** @type {any} */ one)=>one.notes['idle-wait']),
+        [last - 2 + 1 / 3, last - 1 + 1 / 3, last + 1 / 3]);
+    assert.deepEqual(profiler.frames(1)[0].notes,
+        { 'idle-wait': sequence + 1 / 3, instructions: 12 });
     assert.ok(made < 24, `${made} bytes a noted frame`);
 });
 

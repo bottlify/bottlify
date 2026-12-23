@@ -81,9 +81,10 @@ setInterval(()=>{
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\step.exe',
-    // The loop paced as in the engine's worker (`serve.js`): idle, it sleeps on the page's link.
-    onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn)=>({
-        pacing: pagePacing({ macrotask: turn, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
+    // The same link and sleep bell as the engine worker (`serve.js`).
+    onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn,
+        /** @type {import('../../modules/core/src/app-options.js').Nap} */ nap)=>({
+        pacing: pagePacing({ macrotask: turn, nap, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
             inbound: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }) }),
     ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }

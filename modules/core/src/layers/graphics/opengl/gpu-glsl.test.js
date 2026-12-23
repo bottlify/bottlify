@@ -342,6 +342,6 @@ void main() { c = vec4(tint); }`);
     assert.deepEqual(r.divergences, []);
     const blocks = r.gpu.of('setBindGroup').flatMap((/** @type {any} */ call)=>call.resolved)
         .filter((/** @type {any} */ b)=>b.size === 16 && /uniforms/.test(b.buffer.descriptor.label));
-    assert.equal(blocks.length, expected.length + 1);
+    assert.equal(blocks.length, expected.length);
     expected.forEach((bytes, index)=>assert.deepEqual(blocks[index].range, bytes));
 });

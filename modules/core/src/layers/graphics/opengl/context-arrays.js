@@ -1255,6 +1255,12 @@ export function installArrayCalls(context, kernel){
         let held;
         try
         {
+            const other = buffer.held?.refit?.(size, whole);
+            if (other)
+            {
+                buffer.data = other;
+                return true;
+            }
             held = kernel.holdBuffer(size, whole);
         }
         catch (e){
