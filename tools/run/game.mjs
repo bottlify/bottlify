@@ -953,6 +953,13 @@ function describeCork(cork, say){
         + (cork.relinkNotQuiet || cork.relinkElsewhere ? `; a relink due waited`
             + ` ${cork.relinkNotQuiet ?? 0} looks for no new code, ${cork.relinkElsewhere ?? 0}`
             + ' for another executor\'s' : ''));
+    if (cork.hotWaits?.waited)
+    {
+        const { waited, waiting, medianMs, tenthMs, longestMs } = cork.hotWaits;
+        say(`    hot code waited for its translation: median ${medianMs.toFixed(1)} ms, a tenth`
+            + ` ${tenthMs.toFixed(1)} and more, ${longestMs.toFixed(0)} at most, over ${waited}`
+            + ` addresses; ${waiting} asked for and not translated`);
+    }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);

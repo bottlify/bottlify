@@ -734,6 +734,8 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
+            // How long hot code waited for its translation, by the milliseconds.
+            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures() } : {},
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
             // Stored modules a translator read, cut and compiled (`makeStored`).
