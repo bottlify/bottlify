@@ -23,6 +23,7 @@ import { FVF } from '../webgpu/internal/vertexformat.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D7, recordedDirect3D7 } from './d3d7.js';
 import { sharedGuest } from './lending.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
 /**
  * The program's memory as a test writes and reads it: a store waits on the holds
@@ -583,4 +584,50 @@ test('a texture let go of leaves the GPU, the device drawn here or in a worker',
         const { textures } = await framesThrough(make);
         assert.ok(textures.gone >= 6, `${textures.gone} gone of ${textures.made}, two a frame`);
     }
+});
+
+test('a draw that reads surfaces described before compares them and makes nothing', async()=>{
+    // Each was written out as a string at every draw, a texture's with its levels.
+    const gpu = createFakeDevice({ quiet: true });
+    const backend = createBackend({ scratches: testScratch, device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    let next = 0x10000;
+    const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
+        allocate: bytes=>{
+            const at = next;
+            next += bytes + 0xfff & ~0xfff;
+            return at;
+        } });
+    root.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
+    const d3d = loopback(root, { ...deviceRooms(), backend, guest: shared.guest,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        presenter: { claim(){}, release(){} } }, shared);
+    /** @param {any} request */
+    const made = request=>/** @type {any} */ (root.createSurface(request).surface);
+    const target = made({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+        caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 });
+    const texture = made({
+        flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT,
+        caps: DDSCAPS_TEXTURE | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP,
+        width: 4, height: 4, mipMapCount: 3, pixelFormat: ARGB32 });
+    const { device } = d3d.createDevice(DEVICE_IDS.TNLHAL, target, {});
+    assert.equal(device.SetTexture(0, texture), D3D_OK);
+    const strip = corners([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true);
+    const draws = 200;
+    const frame = async()=>{
+        device.BeginScene();
+        for (let draw = 0; draw < draws; draw++)
+        {
+            device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, strip, 4);
+        }
+        device.EndScene();
+        await device.idle?.();
+    };
+    for (let warm = 0; warm < 20; warm++)
+    {
+        await frame();
+    }
+    const bytes = await bytesMadeIn('remote/d3d7.js', frame, { windows: 5 });
+    assert.ok(bytes / draws < 16, `${bytes / draws} bytes a draw`);
 });
