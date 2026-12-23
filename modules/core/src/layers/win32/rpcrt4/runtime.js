@@ -80,9 +80,6 @@ const OI_OBJECT = 0x04;
 /** The phase a stub starts in. */
 const STUB_UNMARSHAL = 0;
 
-/** NdrClientCall2's variadic arguments at 64 bits: the most a procedure is read to. */
-const MOST_ARGUMENTS = 64;
-
 /**
  * ole32's side of an interface pointer crossing: an OBJREF made for it, and
  * a pointer made from one.
@@ -210,19 +207,25 @@ export function createRuntime(host){
 
     /**
      * Runs a routine that may fail with an RPC status, raising that status on
-     * the calling thread when it does.
+     * the calling thread when it does, whether it fails at once or later.
      *
      * @param {unknown} thread @param {() => Promise<number>} work
      */
-    const raising = (thread, work)=>work().catch(e=>{
-        if (e instanceof RpcException)
+    const raising = async(thread, work)=>{
+        try
         {
-            // What was wrong is known only here; the guest sees a bare status.
-            report(`raised RPC status ${e.code}: ${e.message}`);
-            return host.raiseLater(e.code, thread);
+            return await work();
         }
-        throw e;
-    });
+        catch (e){
+            if (e instanceof RpcException)
+            {
+                // What was wrong is known only here; the guest sees a bare status.
+                report(`raised RPC status ${e.code}: ${e.message}`);
+                return host.raiseLater(e.code, thread);
+            }
+            throw e;
+        }
+    };
 
     // --- the format-string engine, over this process ---------------------------
 
@@ -681,8 +684,9 @@ export function createRuntime(host){
      * it fails.
      *
      * @param {number} stub @param {number} channel @param {number} rpc @param {unknown} thread
+     * @returns {Promise<number>}
      */
-    const stubCall = (stub, channel, rpc, thread)=>{
+    const stubCall = async(stub, channel, rpc, thread)=>{
         const info = ptr(stubHeader(stub) + STUB_VTBL.SERVER_INFO);
         const slot = messages.rpc(rpc, 'PROC_NUM');
         const thunks = ptr(info + SERVER_INFO.THUNK_TABLE);
@@ -1035,29 +1039,35 @@ export function createRuntime(host){
 
         /**
          * What an `-Oicf` DLL's proxy with code of its own calls - a [call_as]
-         * method's, or one past the stubless ones - with its arguments' place:
-         * where they are on a 32-bit stack, or, at 64 bits, themselves. A
-         * program's own RPC stub calls it too, and is not served.
+         * method's, or one past the stubless ones - with its arguments' place on
+         * a 32-bit stack, or, at 64 bits, themselves: the first two in R8 and R9,
+         * whose home slots stand right below the rest, so written there they are
+         * the frame. A program's own RPC stub calls it too, and is not served.
          */
         NdrClientCall2: {
             sig: 'CLIENT_CALL_RETURN NdrClientCall2(PMIDL_STUB_DESC pStubDescriptor, '
                 + 'PFORMAT_STRING pFormat, ...)',
             convention: 'cdecl',
             ...width === 4 ? { argBytes: 12, addresses: [0, 1, 2] }
-                : { argBytes: 12 + (MOST_ARGUMENTS - 1) * 8, addresses: [0, 1, 2],
-                    quadwords: Array.from({ length: MOST_ARGUMENTS - 1 },
-                        (_, index)=>3 + index * 2) },
-            /** @param {number[]} args */
-            handler: ([descriptor, format, first, ...rest])=>{
+                : { argBytes: 20, addresses: [0, 1, 2], quadwords: [3] },
+            /** @param {number[]} args @param {{ callerStack: number }} caller */
+            handler: ([descriptor, format, first, secondLow, secondHigh], { callerStack })=>{
                 if ((guest.u8(format + 1) & OI_OBJECT) === 0)
                 {
                     report('NdrClientCall2: an RPC stub that is no COM proxy is not interpreted');
                     return host.raise(RPC_STATUS.S_CANNOT_SUPPORT);
                 }
                 const thread = host.callerThread();
-                return width === 4 ? proxyCall(descriptor, format, first, thread)
-                    : interpreter.withFrame([first, ...rest],
-                        frame=>proxyCall(descriptor, format, frame, thread));
+                if (width === 4)
+                {
+                    return proxyCall(descriptor, format, first, thread);
+                }
+                // Past the return address and the home slots of RCX and RDX.
+                const frame = callerStack + 3 * 8;
+                setPtr(frame, first);
+                w32(frame + 8, secondLow);
+                w32(frame + 12, secondHigh);
+                return proxyCall(descriptor, format, frame, thread);
             },
         },
         /** The stub routine an `-Oicf` DLL's dispatch table names for every method. */
