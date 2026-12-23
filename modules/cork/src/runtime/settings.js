@@ -441,8 +441,7 @@ export const SETTINGS = {
             + ' below it translated by a runtime of its own (`twoBlockRuntime`); false leaves'
             + ' its code to the interpreter tier.' },
     sliceMs: { kind: 'test', value: undefined, shown: '8',
-        doc: 'How long a slice may take, whatever its instructions; past it by a part of'
-            + ' translated code at most.' },
+        doc: 'How long an interpreting slice may take.' },
     wasmInterpreterAfter: { kind: 'test', value: undefined, shown: '8192',
         doc: 'Work the JavaScript interpreter does before the wasm tier takes over.' },
     clock: { kind: 'test', value: /** @type {'host' | 'virtual' | undefined} */ (undefined),

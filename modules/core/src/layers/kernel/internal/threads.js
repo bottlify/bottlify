@@ -2369,8 +2369,7 @@ export function createScheduler(options){
         soloShared = shared && solo;
         longTurn = !solo && asked > quantum;
         publishReady();
-        // The rate says nothing of code the thread has not met: the deadline in ms too.
-        let instructions = cpu.runSlice(asked, clear);
+        let instructions = cpu.runSlice(asked);
         soloShared = false;
         longTurn = false;
         inSlice = false;

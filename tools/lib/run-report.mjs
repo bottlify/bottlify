@@ -394,30 +394,6 @@ export function describeRun({ runHomes, runLeft }){
 }
 
 /**
- * The slices given in parts near a deadline (cork-host's `countParts`): their share of all
- * slices' time, by window, and how many parts ended with their slice going on.
- *
- * @param {{ parts?: { windowMs: number, windows: number[][] } }} cork
- */
-export function describeParts({ parts }){
-    if (parts === undefined)
-    {
-        return 'slices given in parts: not measured';
-    }
-    const told = parts.windows.map(([ms, inParts, slices, ends], at)=>({ at, ms, inParts, slices,
-        ends })).filter(one=>one.ms > 0);
-    const sum = (/** @type {'ms' | 'inParts' | 'slices' | 'ends'} */ what)=>
-        told.reduce((all, one)=>all + one[what], 0);
-    const share = (/** @type {number} */ some, /** @type {number} */ all)=>
-        `${(100 * some / Math.max(all, 1e-9)).toFixed(1)}%`;
-    return `slices given in parts: ${sum('slices')}, ${share(sum('inParts'), sum('ms'))} of the`
-        + ` slices' time, ${sum('ends')} parts ended with the slice going on; by`
-        + ` ${parts.windowMs / 1000} s since the first slice, share/ends: ${told.map(one=>
-            `${one.at * parts.windowMs / 1000}: ${share(one.inParts, one.ms)}/${one.ends}`)
-            .join(', ')}`;
-}
-
-/**
  * A run can cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */

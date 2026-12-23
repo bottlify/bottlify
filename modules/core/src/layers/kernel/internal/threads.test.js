@@ -843,30 +843,6 @@ test('a slice that held the thread past five milliseconds is told of as it ends,
     assert.ok(told[1][4] === tick, 'told at the slice\'s end');
 });
 
-test('a slice is given no longer than the soonest deadline is off', ()=>{
-    // The rate a thread ran at says nothing of code it has not met: a wait due in 20 ms ended
-    // tens of milliseconds late behind a lone thread's million instructions.
-    let clock = 0;
-    /** @type {(number | undefined)[]} */
-    const given = [];
-    /** @param {number} asked @param {number} [withinMs] */
-    const runSlice = (asked, withinMs)=>{
-        given.push(withinMs);
-        return asked;
-    };
-    const cpu = { ...fakeCpu(), runSlice };
-    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
-        now: ()=>clock });
-    sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
-    const waiter = sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0,
-        name: 'waiter' });
-    sched.block(waiter, 'a timer', { deadline: 20 });
-    sched.runOnce();
-    clock = 17;
-    sched.runOnce();
-    assert.deepEqual(given, [20, 3]);
-});
-
 test('the report says which thread the machine was spent on', ()=>{
     const cpu = { ...fakeCpu(), runSlice: ()=>100 };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });

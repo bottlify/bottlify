@@ -611,8 +611,6 @@ export function createCorkRuntime(env){
         interpretedAt,
         forcedStep,
         counters,
-        /** The modules made an instance of here: asked at each slice, so apart from the rest. */
-        modulesMade: ()=>counts.modules,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
             writeWatch: env.writeWatch?.() }) : diagnostics,
     };

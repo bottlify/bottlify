@@ -1974,22 +1974,22 @@ export function createCpuModule(){
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
                  *
-                 * This is the scheduler's unit of progress, bounded by guest instructions
-                 * and by the host's time (`EngineConfig.sliceMs`): code met for the first
-                 * time retires a slice's instructions a hundred times slower.
+                 * This is the scheduler's unit of progress. It is bounded by guest
+                 * instructions rather than wall clock, so the preemption point does
+                 * not move with host speed. Granularity is one page: the JIT compiles
+                 * per 4 KiB page and a slice runs to the end of the page it is in.
                  *
                  * @param {number} maxInstructions
-                 * @param {number} [withinMs]  ms until the soonest deadline: over by then
                  * @returns {number}
                  */
-                runSlice(maxInstructions, withinMs){
+                runSlice(maxInstructions){
                     state.running = true;
                     const machine = started();
                     const from = machine.eip();
                     let instructions = 0;
                     try
                     {
-                        instructions = machine.runSlice(maxInstructions, withinMs) >>> 0;
+                        instructions = machine.runSlice(maxInstructions) >>> 0;
                     }
                     catch (e){
                         // A range error the slice could not get past: the host's

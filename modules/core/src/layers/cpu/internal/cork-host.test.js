@@ -328,61 +328,6 @@ test('a slice that interprets ends once it has taken its time, and the next goes
         assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
     });
 
-test('a slice of translated code that runs slowly is over near a deadline that comes, and loses'
-    + ' no instruction; one with none due has its budget in one run', ()=>{
-    // mov ecx, 1500000; dec ecx; jnz -3; hlt, translated once it is met again.
-    const total = 1 + 1_500_000 * 2 + 1;
-    const h = host({ cork: { hotThreshold: 2, worker: false, sliceMs: undefined } });
-    load(h, 0x12000, [0xb9, 0x60, 0xe3, 0x16, 0, 0x49, 0x75, 0xfd, 0xf4]);
-    const real = performance.now;
-    // The machine's clock by what the guest retired: no machine's speed decides anything.
-    let msEach = 0;
-    performance.now = ()=>h.instructionCount() * msEach;
-    /** @type {number[]} */
-    const slices = [];
-    let runs = 0;
-    try
-    {
-        for (let i = 0; i < 40 && h.cork().entryOf(0x12005, 0) < 0; i++)
-        {
-            h.runSlice(100);
-            h.cork().translatePending();
-        }
-        assert.ok(h.cork().entryOf(0x12005, 0) >= 0, 'the loop is translated');
-        // As code at its first run takes, 60 ns an instruction: 180 ms the whole of it.
-        msEach = 0.00006;
-        slices.push(h.runSlice(total, 40), h.runSlice(total, 2));
-        const runtime = h.cork();
-        const { run } = runtime;
-        runtime.run = (/** @type {number} */ entry, /** @type {number} */ budget)=>{
-            runs++;
-            return run.call(runtime, entry, budget);
-        };
-        slices.push(h.runSlice(1_000_000));
-        slices.push(h.runSlice(1_000_000, 100));
-        runtime.run = run;
-        while (!h.halted())
-        {
-            h.runSlice(total);
-        }
-    }
-    finally
-    {
-        performance.now = real;
-    }
-    assert.ok(slices[0] * 0.00006 >= 8 && slices[0] * 0.00006 < 16,
-        `8 ms and a part: ${slices[0]}`);
-    assert.ok(slices[1] * 0.00006 >= 2 && slices[1] * 0.00006 < 4,
-        `2 ms and a part: ${slices[1]}`);
-    assert.ok(slices[2] >= 1_000_000 && slices[3] >= 1_000_000, 'the budget, no deadline near');
-    assert.equal(runs, 2, 'and not left between: an exit unwinds the calls under it');
-    const parts = h.corkDiagnostics().parts.windows.reduce((/** @type {number[]} */ all,
-        /** @type {number[]} */ one)=>all.map((sum, at)=>sum + one[at]), [0, 0, 0, 0]);
-    assert.equal(parts[2], 2, 'the report counts the two slices given in parts');
-    assert.ok(parts[3] >= 2 && parts[1] < parts[0], `their ends and their time: ${parts}`);
-    assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
-});
-
 test('an instruction no tier carries is an invalid-opcode fault, and the slice counts what ran',
     ()=>{
         // A fault the program's own handlers can take, as a processor raises

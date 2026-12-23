@@ -130,28 +130,12 @@ const DEFAULT_EFLAGS = 0x2;
  * An interpreted stretch runs a hundred times slower than translated code, so a
  * quantum of it held the engine thread for tens of milliseconds while frames,
  * the translator's answers and the other threads waited. The interpreter runs
- * in chunks of this many instructions, and a slice ends once it has taken
- * `SLICE_MS`, as a time slice would.
+ * in chunks of this many instructions, and a slice that has interpreted ends
+ * once it has taken `SLICE_MS`, as a time slice would; translated code, which
+ * runs a quantum in a fraction of that, is not looked at.
  */
 const INTERPRET_CHUNK = 8192;
 const SLICE_MS = 8;
-/**
- * Translated code met for the first time runs a hundred times slower than the same code
- * later, a million instructions in 40 ms and more: a wait due meanwhile ended with the slice.
- * With a deadline within `DUE_MS` and new code come within `COLD_MS` a slice is given its budget
- * in parts, the clock read between them: the first this many instructions, or `NEAR_PART` where
- * the deadline comes before the slice's own end, each next twice the last while a part takes less
- * than `PART_MS`. No other slice has parts: each one's end unwinds the program's calls, up to a
- * quarter of a million instructions' time where they lie deep.
- */
-const FIRST_PART = 131072;
-const NEAR_PART = 32768;
-const PART_MS = 0.5;
-const COLD_MS = 250;
-const DUE_MS = 64;
-/** The windows the report tells slices given in parts by (`countParts`). */
-const PARTS_WINDOW_MS = 10_000;
-const PARTS_WINDOWS = 32;
 const STALL_MS = 20;
 /**
  * The rate the guest's own clock runs at (`clock: 'virtual'`): a millisecond a
@@ -658,7 +642,7 @@ export function createCorkHost(config){
     {
         throw new Error(`cpu: executor ${executor} of ${executors}`);
     }
-    // How long a slice may take: a test's own where it names one
+    // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
@@ -3739,11 +3723,9 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
-     * @param {number} [withinMs]  ms until its caller's next deadline: over by then, or a part
-     *     of translated code later (`FIRST_PART`); `sliceMs` at most
      * @returns {number}
      */
-    const runSlice = (maxInstructions, withinMs = Infinity)=>{
+    const runSlice = (/** @type {number} */ maxInstructions)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3753,38 +3735,17 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions, withinMs);
+            return runSliceInside(maxInstructions);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** Until when a slice is given in parts (`FIRST_PART`), and the modules made as of the last. */
-    const cold = { until: 0, modules: 0 };
-    /**
-     * Slices given in parts, for the report, by windows of `PARTS_WINDOW_MS` since the first
-     * slice, the last window's for all after it: the ms of all slices, the ms of those that
-     * could have parts and their count, and the parts that ended with their slice going on.
-     */
-    const parted = { from: -1, windows: new Float64Array(4 * PARTS_WINDOWS) };
-    /** @param {number} at @param {number} ms @param {boolean} inParts @param {number} ends */
-    const countParts = (at, ms, inParts, ends)=>{
-        parted.from = parted.from < 0 ? at : parted.from;
-        const row = 4 * Math.min(PARTS_WINDOWS - 1,
-            Math.floor((at - parted.from) / PARTS_WINDOW_MS));
-        parted.windows[row] += ms;
-        parted.windows[row + 1] += inParts ? ms : 0;
-        parted.windows[row + 2] += inParts ? 1 : 0;
-        parted.windows[row + 3] += ends;
-    };
-    /** @param {number} maxInstructions @param {number} withinMs */
-    const runSliceInside = (maxInstructions, withinMs)=>{
+    /** @param {number} maxInstructions */
+    const runSliceInside = maxInstructions=>{
         const sliceAt = clock();
         const wallAt = now();
-        // Infinite, a slice is cut by its instructions alone, whatever its caller has.
-        const limitMs = virtualClock || sliceMs === Infinity ? sliceMs
-            : Math.min(sliceMs, withinMs);
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -3834,37 +3795,11 @@ export function createCorkHost(config){
         // Set where an access a tier left at was made here: a fault raised halts instead. It
         // counts as one, so the slice ends, and no longer than a slice may take.
         let retried = false;
-        // The part under way: its length, what had run and the time as it began.
-        const modules = runtime.modulesMade();
-        if (modules !== cold.modules)
-        {
-            cold.modules = modules;
-            cold.until = wallAt + COLD_MS;
-        }
-        // On the guest's own clock a slice is counted: a record of one is played to the unit.
-        const firstPart = virtualClock || limitMs === Infinity || withinMs > DUE_MS
-            || wallAt >= cold.until ? maxInstructions
-            : limitMs < sliceMs ? NEAR_PART : FIRST_PART;
-        let part = firstPart;
-        let partFrom = 0;
-        let partAt = wallAt;
-        let partEnds = 0;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
-            if (retried || ran - partFrom >= part)
+            if (retried && now() - wallAt >= sliceMs)
             {
-                const at = now();
-                if (at - wallAt >= limitMs)
-                {
-                    break;
-                }
-                if (ran - partFrom >= part)
-                {
-                    partEnds++;
-                    part = at - partAt < PART_MS ? part * 2 : firstPart;
-                    partFrom = ran;
-                    partAt = at;
-                }
+                break;
             }
             retried = false;
             if (!putOff && interrupted())
@@ -3905,7 +3840,7 @@ export function createCorkHost(config){
                 const tierWatched = timings && tierInstalled && wasmTier !== null;
                 const tierBefore = tierWatched ? wasmTier?.entered() ?? 0 : 0;
                 const startsBefore = tierWatched ? wasmTier?.startIndex() ?? 0 : 0;
-                const exit = runner.run(entry, Math.min(remaining, part - (ran - partFrom)));
+                const exit = runner.run(entry, remaining);
                 if (tierWatched)
                 {
                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
@@ -3986,10 +3921,10 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'budget')
                 {
-                    if (remaining > 0 && (interrupted() || exit.retired > 0))
+                    if (remaining > 0 && interrupted())
                     {
-                        // Left at a back edge for the word, or at its part's end, not the
-                        // slice's: answered above, and the slice goes on.
+                        // Left at a back edge for the word, not the budget:
+                        // answered above, and the slice goes on.
                         continue;
                     }
                     break;
@@ -4044,21 +3979,12 @@ export function createCorkHost(config){
                     break;
                 }
             }
-            if (now() - wallAt >= limitMs)
+            if (now() - wallAt >= sliceMs)
             {
                 break;
             }
         }
         fold();
-        if (limitMs !== Infinity)
-        {
-            const endedAt = now();
-            cold.until = endedAt - wallAt >= limitMs ? endedAt + COLD_MS : cold.until;
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-            {
-                countParts(wallAt, endedAt - wallAt, firstPart !== maxInstructions, partEnds);
-            }
-        }
         const slice = recent[slices++ % RECENT];
         slice.at = startedAt;
         slice.end = eip();
@@ -4205,8 +4131,6 @@ export function createCorkHost(config){
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
         corkDiagnostics: ()=>({
             ...runtime.diagnostics(frames?.kindOf),
-            parts: { windowMs: PARTS_WINDOW_MS, windows: Array.from({ length: PARTS_WINDOWS },
-                (_, at)=>Array.from(parted.windows.subarray(4 * at, 4 * at + 4))) },
             frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
                 : undefined,
             // Entries that read a page not their frame's, or one paged out: none in a sound table.
@@ -5392,7 +5316,7 @@ export function createCorkHost(config){
         },
         hostWrites: ()=>totals.writes,
         hostWrittenBytes: ()=>totals.writtenBytes,
-        compiledModules: ()=>runtime.modulesMade(),
+        compiledModules: ()=>runtime.counters().modules,
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.
         interpretedSteps: ()=>interpretedSoFar(),
@@ -5636,7 +5560,6 @@ function twoBlockRuntime(image, low){
         /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
         diagnostics: kindOf=>({ ...image.diagnostics(kindOf), belowBlock: low.diagnostics() }),
         // Into one record kept, as each runtime's own: asked at every slice.
-        modulesMade: ()=>image.modulesMade() + low.modulesMade(),
         counters: ()=>{
             const first = /** @type {Record<string, any>} */ (image.counters());
             const second = /** @type {Record<string, any>} */ (low.counters());
