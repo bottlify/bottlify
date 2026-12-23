@@ -167,31 +167,40 @@ function loopOf(next){
     return [...body, ...count, -(body.length + count.length + 1) & 0xff, 0xf4];
 }
 
-test('a loop whose reads share a look across its blocks ends as interpreted, two turns a wasm'
-    + ' turn', ()=>{
-    const next = random(0x7a11);
-    let ran = 0;
-    let left = 0;
-    for (let trial = 0; trial < 1200; trial++)
-    {
-        const code = loopOf(next);
-        const place = trial % 4 === 0 ? MIDDLE : RAM - 2 - Math.floor(next() * 200);
-        const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === EBX ? place
-            : i === EDI ? 1 + Math.floor(next() * 40) : Math.floor(next() * 2 ** 31)));
-        const alone = machineOf(code, registers);
-        const expected = finish(alone);
-        const m = machineOf(code, registers);
-        const exit = m.translate(CODE).run(CODE);
-        const end = exit.kind === Exit.HALT ? 'halt' : finish(m);
-        const what = `trial ${trial}: ${Buffer.from(code).toString('hex')}`;
-        assert.equal(end, expected, what);
-        assert.deepEqual(seen(m), seen(alone), what);
-        ran += Number(exit.kind === Exit.HALT);
-        left += Number(expected !== 'halt');
-    }
-    assert.ok(ran > 100, `${ran} loops ran to their end translated`);
-    assert.ok(left > 200, `${left} loops ran off the run`);
+for (const part of [0, 1])
+{
+    test('a loop whose reads share a look across its blocks ends as interpreted, two turns a wasm'
+        + ` turn (${part + 1} of 2)`, ()=>{
+        const next = random(0x7a11);
+        let ran = 0;
+        let left = 0;
+        for (let trial = 0; trial < 1200; trial++)
+        {
+            const code = loopOf(next);
+            const place = trial % 4 === 0 ? MIDDLE : RAM - 2 - Math.floor(next() * 200);
+            const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === EBX ? place
+                : i === EDI ? 1 + Math.floor(next() * 40) : Math.floor(next() * 2 ** 31)));
+            if ((trial >> 2) % 2 !== part)
+            {
+                continue;
+            }
+            const alone = machineOf(code, registers);
+            const expected = finish(alone);
+            const m = machineOf(code, registers);
+            const exit = m.translate(CODE).run(CODE);
+            const end = exit.kind === Exit.HALT ? 'halt' : finish(m);
+            const what = `trial ${trial}: ${Buffer.from(code).toString('hex')}`;
+            assert.equal(end, expected, what);
+            assert.deepEqual(seen(m), seen(alone), what);
+            ran += Number(exit.kind === Exit.HALT);
+            left += Number(expected !== 'halt');
+        }
+        assert.ok(ran > 50, `${ran} loops ran to their end translated`);
+        assert.ok(left > 100, `${left} loops ran off the run`);
+    });
+}
 
+test('the head of a loop whose reads share a look is emitted once a turn of the two', ()=>{
     // cmp byte [ebx], 5Eh; jne; mov al, [ebx+1]; ... mov al, [ebx+1]; inc ebx; test al, al; jne
     const scan = [0x8a, 0x0b, 0x80, 0xf9, 0x5e, 0x75, 0x03, 0x8a, 0x43, 0x01, 0x01, 0xce,
         0x8a, 0x43, 0x01, 0x43, 0x84, 0xc0, 0x75, 0xec, 0xf4];

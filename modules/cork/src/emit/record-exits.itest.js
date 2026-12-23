@@ -198,18 +198,22 @@ async function runProgram(code, data, config){
     }
 }
 
-test('records at ways out and owed compare results leave what the interpreter leaves', async()=>{
-    let translated = 0;
-    for (let seed = 1; seed <= SEEDS; seed++)
-    {
-        const data = seed % 4 === 0 ? NEAR : DATA;
-        const code = generate(seed * 7919, data);
-        const interpreted = await runProgram(code, data, { translate: false });
-        // A region budget of a few instructions: most back edges leave.
-        const ran = await runProgram(code, data, { yieldChunk: 3 + seed % 41,
-            ...seed % 3 === 0 ? { leaveOut: ['sse'] } : {} });
-        assert.deepEqual({ ...ran, translated: 0 }, interpreted, `seed ${seed}`);
-        translated += ran.translated > 0 ? 1 : 0;
-    }
-    assert.ok(translated > SEEDS * 0.8, `${translated} programs ran translated code`);
-});
+for (const first of [1, 2])
+{
+    test('records at ways out and owed compare results leave what the interpreter leaves'
+        + ` (${first} of 2)`, async()=>{
+        let translated = 0;
+        for (let seed = first; seed <= SEEDS; seed += 2)
+        {
+            const data = seed % 4 === 0 ? NEAR : DATA;
+            const code = generate(seed * 7919, data);
+            const interpreted = await runProgram(code, data, { translate: false });
+            // A region budget of a few instructions: most back edges leave.
+            const ran = await runProgram(code, data, { yieldChunk: 3 + seed % 41,
+                ...seed % 3 === 0 ? { leaveOut: ['sse'] } : {} });
+            assert.deepEqual({ ...ran, translated: 0 }, interpreted, `seed ${seed}`);
+            translated += ran.translated > 0 ? 1 : 0;
+        }
+        assert.ok(translated > SEEDS / 2 * 0.8, `${translated} programs ran translated code`);
+    });
+}

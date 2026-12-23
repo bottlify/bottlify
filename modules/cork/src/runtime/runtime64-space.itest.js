@@ -61,14 +61,15 @@ test('code past 4 GiB in a memory64, the tier in wasm taking what no region hold
     assert.ok(stats.tiered > 0, JSON.stringify(stats));
 });
 
-test('outside precise, as a program runs - reads untested, the stack loose - the corpus\'s cases'
-    + ' that run to their end run over the space as interpreted', ()=>{
-    // As long mode's own gate has it (runtime64.itest.js): a read left untested reads
-    // RAM where the interpreter faults, so the cases it faults on are another answer by
-    // design, and the flags a case leaves undefined the emitter's to leave as it will.
-    for (const placed of [{ high: 0 }, { high: 2 ** 32 }, { high: 2 ** 32, codeHigh: 2 ** 32 },
-        { high: 2 ** 32, codeHigh: 2 ** 32, memory64: true }])
-    {
+for (const placed of [{ high: 0 }, { high: 2 ** 32 }, { high: 2 ** 32, codeHigh: 2 ** 32 },
+    { high: 2 ** 32, codeHigh: 2 ** 32, memory64: true }])
+{
+    test('outside precise, as a program runs - reads untested, the stack loose - the corpus\'s'
+        + ' cases that run to their end run over the space as interpreted'
+        + ` (${JSON.stringify(placed)})`, ()=>{
+        // As long mode's own gate has it (runtime64.itest.js): a read left untested reads
+        // RAM where the interpreter faults, so the cases it faults on are another answer by
+        // design, and the flags a case leaves undefined the emitter's to leave as it will.
         const interpreter = machine({ space: 2 ** 33, ...placed });
         const clean = CORPUS.cases.flatMap((/** @type {any} */ one)=>{
             load(interpreter, one);
@@ -84,8 +85,8 @@ test('outside precise, as a program runs - reads untested, the stack loose - the
             `${JSON.stringify(placed)}: ${failures.length} differences`);
         assert.equal(exits, clean.length);
         assert.ok(stats.translated > stats.interpreted * 4, JSON.stringify(stats));
-    }
-});
+    });
+}
 
 /** The placement of a 64-bit image at 0x140000000: code and data in the block from 4 GiB. */
 const PAST = { space: 2 ** 33, high: 2 ** 32, codeHigh: 2 ** 32 };
@@ -135,16 +136,16 @@ test('code past 4 GiB: seeded programs and loops as interpreted', ()=>{
     }
 });
 
-test('the interpreter tier in wasm runs translated code\'s misses in place over the space,'
-    + ' as interpreted', ()=>{
-    // As long mode's own gate has it (runtime64.itest.js): every start hot at once and
-    // formed where it is first met, so a miss is a target the runtime has not formed
-    // yet, which the tier takes from inside the region - its bytes the space's frames.
-    const cases = [...CORPUS.cases,
-        ...Object.values(CALLS).flatMap(code=>CORPUS.cases.slice(0, 2)
-            .map((/** @type {any} */ one)=>({ ...one, text: 'calls', code })))];
-    for (const placed of [{ high: 2 ** 32 }, { high: 2 ** 32, codeHigh: 2 ** 32 }])
-    {
+for (const placed of [{ high: 2 ** 32 }, { high: 2 ** 32, codeHigh: 2 ** 32 }])
+{
+    test('the interpreter tier in wasm runs translated code\'s misses in place over the space,'
+        + ` as interpreted (${JSON.stringify(placed)})`, ()=>{
+        // As long mode's own gate has it (runtime64.itest.js): every start hot at once and
+        // formed where it is first met, so a miss is a target the runtime has not formed
+        // yet, which the tier takes from inside the region - its bytes the space's frames.
+        const cases = [...CORPUS.cases,
+            ...Object.values(CALLS).flatMap(code=>CORPUS.cases.slice(0, 2)
+                .map((/** @type {any} */ one)=>({ ...one, text: 'calls', code })))];
         for (const budget of [7, 100000])
         {
             const { failures, stats } = compare(cases, { budget, tiered: true, space: 2 ** 33,
@@ -153,8 +154,8 @@ test('the interpreter tier in wasm runs translated code\'s misses in place over 
                 `${JSON.stringify(placed)}, budget ${budget}`);
             assert.ok(stats.tiered > cases.length / 2, JSON.stringify(stats));
         }
-    }
-});
+    });
+}
 
 test('a store through a pointer past 4 GiB, then the stack below it: each access takes its own'
     + ' address\'s high half', ()=>{

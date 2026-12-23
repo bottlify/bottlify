@@ -246,13 +246,14 @@ async function runProgram(pieces, config){
 }
 
 for (const [first, budget] of /** @type {[number, number][]} */ ([
-    [1, 10_000_000], [501, 37], [1001, 10_000_000], [1501, 37]]))
+    [1, 10_000_000], [61, 10_000_000], [501, 37], [561, 37],
+    [1001, 10_000_000], [1061, 10_000_000], [1501, 37], [1561, 37]]))
 {
     test(`flags across calls, transfers and exits leave what the interpreter leaves (seeds ${
         first}.., budget ${budget})`, async()=>{
         let translated = 0;
         let returned = 0;
-        for (let seed = first; seed < first + 120; seed++)
+        for (let seed = first; seed < first + 60; seed++)
         {
             const pieces = generate(seed * 7919);
             const interpreted = await runProgram(pieces, { translate: false });
@@ -268,7 +269,7 @@ for (const [first, budget] of /** @type {[number, number][]} */ ([
                 returned += ran.returned;
             }
         }
-        assert.ok(translated > 300, `${translated} runs ran translated code`);
-        assert.ok(returned > 1000, `${returned} returns to a wasm call`);
+        assert.ok(translated > 150, `${translated} runs ran translated code`);
+        assert.ok(returned > 500, `${returned} returns to a wasm call`);
     });
 }

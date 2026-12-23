@@ -64,53 +64,58 @@ const namesOf = indices=>indices.map(index=>POOL_WITH_UNDERFLOWS[index].name).jo
 /** The stack-fault flag, set by an underflow (or an overflow) until cleared. */
 const SF = 0x40;
 
-test('x87 sequences that underflow leave what the instruction model leaves', async()=>{
-    const judge = createJudge({ pool: POOL_WITH_UNDERFLOWS });
-    const next = random(SEED);
-    /** @type {string[]} */
-    const failures = [];
-    let judged = 0;
-    let diverged = 0;
-    let faulted = 0;
-    /** Sequences that faulted and halted in translated code: the fault was the translator's. */
-    let through = 0;
-    for (let index = 0; index < COUNT; index++)
-    {
-        const length = 2 + Math.floor(next() * 9);
-        const body = Array.from({ length }, ()=>BODY[Math.floor(next() * BODY.length)]);
-        const setup = preambleOf(next);
-        const halts = judge.diagnostics().exits.halt ?? 0;
-        const result = await judge.judge(body, setup);
-        if (result === null)
+for (const part of [0, 1])
+{
+    test('x87 sequences that underflow leave what the instruction model leaves'
+        + ` (${part + 1} of 2)`, async()=>{
+        const judge = createJudge({ pool: POOL_WITH_UNDERFLOWS });
+        const next = random(SEED);
+        /** @type {string[]} */
+        const failures = [];
+        let judged = 0;
+        let diverged = 0;
+        let faulted = 0;
+        /** Sequences that faulted and halted in translated code: the fault was the translator's. */
+        let through = 0;
+        for (let index = 0; index < COUNT; index++)
         {
-            continue;
-        }
-        judged++;
-        if ((result.oracleState.x87.status & SF) !== 0)
-        {
-            faulted++;
-            through += (judge.diagnostics().exits.halt ?? 0) > halts ? 1 : 0;
-        }
-        if (result.divergences.length > 0)
-        {
-            diverged++;
-            if (failures.length < 20)
+            const length = 2 + Math.floor(next() * 9);
+            const body = Array.from({ length }, ()=>BODY[Math.floor(next() * BODY.length)]);
+            const setup = preambleOf(next);
+            const halts = judge.diagnostics().exits.halt ?? 0;
+            const result = index % 2 === part ? await judge.judge(body, setup) : null;
+            if (result === null)
             {
-                failures.push(`seed ${SEED} #${index}`
-                    + `${setup.length > 0 ? ` [${namesOf(setup)}]` : ''} ${namesOf(body)}: `
-                    + result.divergences.slice(0, 4).map(one=>
-                        `${one.name} ${String(one.expected)} != ${String(one.actual)}`).join('; '));
+                continue;
+            }
+            judged++;
+            if ((result.oracleState.x87.status & SF) !== 0)
+            {
+                faulted++;
+                through += (judge.diagnostics().exits.halt ?? 0) > halts ? 1 : 0;
+            }
+            if (result.divergences.length > 0)
+            {
+                diverged++;
+                if (failures.length < 20)
+                {
+                    failures.push(`seed ${SEED} #${index}`
+                        + `${setup.length > 0 ? ` [${namesOf(setup)}]` : ''} ${namesOf(body)}: `
+                        + result.divergences.slice(0, 4).map(one=>
+                            `${one.name} ${String(one.expected)} != ${String(one.actual)}`)
+                            .join('; '));
+                }
             }
         }
-    }
-    console.log(`x87 underflows: ${judged} judged, ${diverged} diverged, ${faulted} faulted,`
-        + ` ${through} of them halted in translated code, ${judge.published()} translated,`
-        + ` ${judge.share().toFixed(3)} of the subject's instructions the translator's`);
-    assert.ok(judged > COUNT * 0.9, `only ${judged} of ${COUNT} sequences ran`);
-    // A region is compiled for the stack its entry plans (`planStack`) and left at
-    // its test when the machine's is otherwise, so a share of the faulting
-    // sequences runs on the interpreter -- but a share must fault in the region.
-    assert.ok(faulted > judged * 0.25, `only ${faulted} of ${judged} sequences faulted`);
-    assert.ok(through > faulted * 0.1, `only ${through} of ${faulted} faults were translated`);
-    assert.equal(diverged, 0, `${diverged} diverged:\n${failures.join('\n')}`);
-});
+        console.log(`x87 underflows: ${judged} judged, ${diverged} diverged, ${faulted} faulted,`
+            + ` ${through} of them halted in translated code, ${judge.published()} translated,`
+            + ` ${judge.share().toFixed(3)} of the subject's instructions the translator's`);
+        assert.ok(judged > COUNT / 2 * 0.9, `only ${judged} of ${COUNT / 2} sequences ran`);
+        // A region is compiled for the stack its entry plans (`planStack`) and left at
+        // its test when the machine's is otherwise, so a share of the faulting
+        // sequences runs on the interpreter -- but a share must fault in the region.
+        assert.ok(faulted > judged * 0.25, `only ${faulted} of ${judged} sequences faulted`);
+        assert.ok(through > faulted * 0.1, `only ${through} of ${faulted} faults were translated`);
+        assert.equal(diverged, 0, `${diverged} diverged:\n${failures.join('\n')}`);
+    });
+}

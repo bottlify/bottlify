@@ -17,4 +17,7 @@
 
 import { testTranslatedCorpus } from '../testing/translated-corpus.js';
 
-testTranslatedCorpus(2, 6, { executor: 2, atomic: true });
+for (let part = 2; part < 24; part += 6)
+{
+    testTranslatedCorpus(part, 24, { executor: 2, atomic: true });
+}
