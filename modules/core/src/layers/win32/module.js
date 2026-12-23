@@ -7074,9 +7074,9 @@ export function createWin32Module(){
                 }),
                 openDebugObject: (/** @type {any} */ object)=>
                     kernel.handles.open('debug-object', object),
-                // The program's path, and as the object manager names it.
-                imagePath: ()=>{
-                    const win32 = modules.imagePath();
+                // The program's path or a child's, and as the object manager names it.
+                imagePath: (/** @type {any} */ child = null)=>{
+                    const win32 = child ? String(child.imagePath ?? '') : modules.imagePath();
                     return { win32, native: nativePathOf(win32) ?? win32 };
                 },
                 divergence: config?.divergence,

@@ -219,8 +219,9 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  * @property {import('../kernel32/versions.js').WindowsVersion} [windows]
  *           The machine's Windows, for what RtlGetVersion cannot read from the
  *           process block. Absent, the default.
- * @property {() => { win32: string, native: string }} [imagePath]  The program's
- *           path, and as the object manager names it (`\\Device\\HarddiskVolume1\\...`).
+ * @property {(child?: any) => { win32: string, native: string }} [imagePath]  The program's
+ *           path, or a child's from its record, and as the object manager names it
+ *           (`\\Device\\HarddiskVolume1\\...`).
  * @property {() => import('./query.js').SystemProcess[]} [processes]
  *           What SystemProcessInformation lists.
  * @property {(handle: number) => string | null} [handleType]
