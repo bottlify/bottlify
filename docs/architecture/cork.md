@@ -171,6 +171,19 @@ for the access keeps testing one window for several (`closedReached`).
   (a compiler's helper, the C runtime's `memcpy`, `memset`, `strlen`, `sqrt` linked into the
   program) is formed as what the function does, and made as it is where that cannot be done whole
   ([cork's dictionary](../cork/how-it-works.md#functions-cork-knows-by-their-bytes)).
+- **A new region is formed where it is emitted.** One no store holds is formed by the translator
+  ([`first-batch.js`](../../modules/cork/src/runtime/first-batch.js)), its callees with it, and the
+  engine's thread takes it by its summary as it takes a stored one, only where the bytes there
+  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). What decides
+  its extent the translator reads in the run's memory with nothing locked, while the program runs:
+  the page flags, the marks of code that ran, the pages of the stacks, and the engine's tables of
+  entries and of what each region holds
+  ([`held-reader.js`](../../modules/cork/src/runtime/held-reader.js)). One of them read wrong makes
+  a region larger or smaller than it need be, never one that answers otherwise. Batches out at once
+  claim the entries they form ([`claims.js`](../../modules/cork/src/runtime/claims.js)): a later one
+  waits till those sent before have formed theirs, and gives way where they have its address. The
+  engine's thread forms where there is no translator, no memory shared with one, a block profile
+  is taken, or `formsApart` is `false`.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the

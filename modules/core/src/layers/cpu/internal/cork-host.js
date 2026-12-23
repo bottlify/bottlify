@@ -3090,7 +3090,8 @@ export function createCorkHost(config){
     };
     // A region is formed of the code that ran: what these counts have seen a jump to,
     // which their halving keeps (`halveCounts`).
-    runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0);
+    runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0,
+        hotCounts === wasmTier?.hotCounts ? { at: hotCounts.byteOffset, mask: HOT_MASK } : null);
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
     let tierInstalled = false;
@@ -5593,10 +5594,11 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
-        /** @param {(address: number) => boolean} seen */
-        seenWith: seen=>{
-            image.seenWith?.(seen);
-            low.seenWith?.(seen);
+        /** @param {(address: number) => boolean} seen
+         * @param {{ at: number, mask: number } | null} [place] */
+        seenWith: (seen, place)=>{
+            image.seenWith?.(seen, place);
+            low.seenWith?.(seen, place);
         },
         /** @param {number} [from] @param {number} [to] */
         framesWritten: (from, to)=>{

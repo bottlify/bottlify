@@ -144,6 +144,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
                 Atomics.or(stacks, page >>> 5, 1 << (page & 31));
             }
         },
+        /** Where the bits of the stacks' pages lie, for a translator to read. */
+        stacksAt: at + STACKS_AT,
         /** Whether the page holds a thread's stack. @param {number} page */
         onStack: page=>(Atomics.load(stacks, page >>> 5) & 1 << (page & 31)) !== 0,
         /** Flips switches for every executor (`SharedSwitch`). @param {number} bits */

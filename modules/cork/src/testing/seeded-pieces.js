@@ -116,22 +116,23 @@ export function random(seed){
  * @param {number} seed @param {Record<string, unknown>} config
  * @param {(m: ReturnType<typeof machine>) => Promise<number>} [attach]  translators lent from
  *     outside (a host's pool), and how many: awaited before anything is noted
+ * @param {Parameters<typeof machine>[1]} [options]
  * @returns {Promise<{ runs: string[], ranges: number, workerMs: number, formedInPart: number,
  *     publishedInPart: number, cacheHits: number, compiledApart: number,
  *     lookedUpInPart: number, relinked: number, answeredFirst: number,
- *     sharedModules: number }>} each start's exit
+ *     sharedModules: number, firstsApart: number }>} each start's exit
  *     kind, retired count and registers, or 'untranslated'; the ranges
  *     lent its batches; the milliseconds translators
  *     emitted for it; the calls that formed or published part of a batch (`holdMs`); the
  *     store's hits, their modules compiled off the thread and the calls that left a batch's
  *     answers half read; the regions relinks moved; and the calls forming or looking up cut
  *     short for another executor's ask (`awaited`); the hits whose modules a runtime sharing
- *     the store had compiled already (`shared-modules.js`)
+ *     the store had compiled already (`shared-modules.js`); the regions translators formed first
  */
-export async function observe(seed, config, attach = undefined){
+export async function observe(seed, config, attach = undefined, options = {}){
     const next = random(seed);
     const size = 1 + Math.floor(next() * 6);
-    const m = machine({ batchRegions: size, maxBatchRegions: size, ...config });
+    const m = machine({ batchRegions: size, maxBatchRegions: size, ...config }, options);
     /** @type {{ at: number, loop: number }[]} */
     const pieces = [];
     for (let i = 0; i < 24; i++)
@@ -181,7 +182,7 @@ export async function observe(seed, config, attach = undefined){
             publishedInPart: d.publishedInPart, cacheHits: d.cacheHits,
             compiledApart: d.compiledApart, lookedUpInPart: d.lookedUpInPart,
             relinked: d.relinked, answeredFirst: d.answeredFirst,
-            sharedModules: d.sharedModules };
+            sharedModules: d.sharedModules, firstsApart: d.firstsApart };
     }
     finally
     {

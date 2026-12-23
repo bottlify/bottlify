@@ -18,8 +18,9 @@ import { HEADER, NO_FACTS } from './region-facts.js';
 import { BLOCKS, holdsIn } from './region-words.js';
 
 /**
- * Where the tables lie: each page's place in the memory, -1 for one of the engine's own.
- * @typedef {{ keyMask: number, keys: number[], rows: number[], facts: number[] }} HeldTables
+ * Where the tables lie: the memory, and each page's place in it, -1 for one of the engine's own.
+ * @typedef {{ buffer: ArrayBufferLike, keyMask: number, keys: number[], rows: number[],
+ *     facts: number[] }} HeldTables
  */
 
 /** @param {Uint32Array[]} pages */
@@ -29,16 +30,17 @@ const placesOf = pages=>pages.map(words=>(words.buffer instanceof ArrayBuffer
 /**
  * @param {ReturnType<typeof import('./entries.js').createEntries>} entries
  * @param {ReturnType<typeof import('./region-facts.js').createRegionFacts>} facts
+ * @param {ArrayBufferLike} buffer  the run's memory
  * @returns {HeldTables}
  */
-export function heldTables(entries, facts){
+export function heldTables(entries, facts, buffer){
     const { keyMask, keys, rows } = entries.tables();
-    return { keyMask, keys: placesOf(keys), rows: placesOf(rows),
+    return { buffer, keyMask, keys: placesOf(keys), rows: placesOf(rows),
         facts: placesOf(facts.wordPages) };
 }
 
-/** @param {ArrayBufferLike} buffer @param {HeldTables} tables */
-export function createHeldReader(buffer, { keyMask, keys, rows, facts }){
+/** @param {HeldTables} tables */
+export function createHeldReader({ buffer, keyMask, keys, rows, facts }){
     const none = new Uint32Array(PAGE_WORDS);
     const viewsOf = (/** @type {number[]} */ places)=>places.map(at=>(at < 0 ? none
         : new Uint32Array(buffer, at, PAGE_WORDS)));

@@ -301,6 +301,8 @@ export function createStore(state){
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
     let seen = null;
+    /** @type {{ at: number, mask: number } | null} */
+    let seenPlace = null;
     /** A profiling run's regions formed with stops of code that never ran: the span of
      * their own function (`ownSpan`), and those stops (`formedPast` in forming.js), what lies
      * past each and which lie in the function's span before it was stopped (`stopRows`).
@@ -1236,6 +1238,35 @@ export function createStore(state){
         return null;
     };
 
+    /** A region made that no record was found of, where there is a store. @param {any} store */
+    const missedInStore = store=>{
+        if (store !== null)
+        {
+            counts.missNoRecord++;
+            counts.cacheMisses++;
+        }
+    };
+    /** Whether the store says at once that it holds a record of a region at an address, at its
+     * top or any. @param {any} store @param {number} eip @param {number} entryTop */
+    const recordThere = (store, eip, entryTop)=>typeof store?.getNow === 'function'
+        && [false, true].some(anyTop=>!!store.getNow(candidateKey(eip, entryTop, anyTop)));
+    /** Whether the store has said it holds no record of a candidate, at its top or any: one it
+     * has not in memory it may hold. @param {Forming} step @param {any} store
+     * @param {number} eip @param {number} entryTop */
+    const recordMissing = (step, store, eip, entryTop)=>{
+        if (store === null)
+        {
+            return true;
+        }
+        const missing = (/** @type {boolean} */ anyTop)=>{
+            const key = candidateKey(eip, entryTop, anyTop);
+            const answer = step.known?.get(key);
+            return (answer !== undefined || typeof store.getNow !== 'function' ? answer
+                : store.getNow(key)) === null;
+        };
+        return missing(false) && missing(true);
+    };
+
     /**
      * A batch's lookups answered at once, where the store can answer without
      * a turn of the event loop (`getNow`: a directory store in a worker reads
@@ -1456,9 +1487,13 @@ export function createStore(state){
         unrunHulls,
         pastStops,
         get seen(){ return seen; },
-        /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
-        seenWith(at){
+        get seenPlace(){ return seenPlace; },
+        /** @param {(address: number) => boolean} at  whether the interpreters jumped there
+         * @param {{ at: number, mask: number } | null} [place]  the marks it reads, where they
+         *     lie in the run's memory (`Around.seen`) */
+        seenWith(at, place = null){
             seen = at;
+            seenPlace = place;
         },
         accepted,
         storeHere,
@@ -1470,6 +1505,9 @@ export function createStore(state){
         prefetch,
         askBefore,
         recordBefore,
+        recordMissing,
+        recordThere,
+        missedInStore,
         regionOfRecord,
         lookUpOn,
         lookUpLater,

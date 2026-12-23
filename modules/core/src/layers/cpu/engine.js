@@ -338,6 +338,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
  * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
  *     code outside its own loops (`translated-once.js`). Default true.
+ * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
+ *     emits it, not on the engine's thread. Default true.
  * @property {boolean} [helpers]  A call to a compiler's or C runtime's function the dictionary
  *     knows by its bytes formed as what it does (`memcpy` as one `memory.copy`). Default true.
  * @property {readonly { name: string, does: string, code: ArrayLike<number> }[]} [helpersAlso]
@@ -914,9 +916,12 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
- * @property {(seen: (address: number) => boolean) => void} [seenWith]  Whether the
+ * @property {(seen: (address: number) => boolean,
+ *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest
  *     ways out (cork's `unrunStops`), and only a callee that ran is batched with its caller.
+ *     `place`: the bytes it reads, one per four of code and wrapping past `mask`, where they
+ *     lie in the run's memory, for a translator to read.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.

@@ -946,7 +946,8 @@ export function createPublish(state){
         {
             publishLater(waiting, cover(waiting.flatMap(({ one })=>coverKeys(one))));
         }
-        const unbuilt = formed.filter(one=>one.cached === null);
+        const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
+        const firsts = formed.filter(one=>one.first === true);
         // Built as the region's precision and the shape tests now say, whatever
         // they said when formed.
         for (const one of unbuilt)
@@ -957,16 +958,28 @@ export function createPublish(state){
             one.flat = !rt.mapped;
             one.checked = checkedAt(one.region, one.entryTop);
         }
-        const translator = unbuilt.length > 0 ? freeTranslator() : null;
+        const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
+        if (firsts.length > 0 && translator?.words === undefined)
+        {
+            // The one they were kept for has gone: candidates as any other.
+            for (const { region, entryTop } of firsts.splice(0))
+            {
+                inFlight.delete(keyOf(region.entry, entryTop));
+                rt.runtimeApi?.noteHot(region.entry, entryTop, 256);
+            }
+            return finishBatch(unbuilt, store) + published;
+        }
         if (translator !== null)
         {
             // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
-            const pending = { id: ++workerRequest, metas: unbuilt, store, at: performance.now(),
+            const pending = { id: ++workerRequest, metas: [...unbuilt, ...firsts], store,
+                at: performance.now(),
+                ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
                 ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
-                covers: cover(unbuilt.flatMap(coverKeys)) };
+                covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
             for (const one of unbuilt)
             {
                 one.waited = true;

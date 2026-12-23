@@ -48,6 +48,7 @@ import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
+import { createFirstAsked } from './first-asked.js';
 import { createForming } from './forming.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
@@ -138,6 +139,7 @@ export function createCorkRuntime(env){
     {
         openTranslator();
     }
+    join(rt, createFirstAsked(rt));
     const { translateNow } = join(rt, createForming(rt));
 
     /**
@@ -545,6 +547,7 @@ export function createCorkRuntime(env){
             rt.releaseModules();
             entries.release();
             rt.facts.release();
+            rt.releaseClaims();
         },
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
