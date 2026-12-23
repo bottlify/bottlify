@@ -61,6 +61,10 @@ As built, counted the same way, `code` a guest instruction at 64 bits:
 | api | 4.73 | 8.74 | 7.20 | 5.57 |
 | geomean | 3.83 | 7.73 | 6.91 | **4.96** |
 
+`start` goes 10.69, 22.83, 21.63, 17.85. At 32 bits, SSE and x87, vm, lz, containers and api count the
+same with step 2 as without. What is left over November is mostly the rules of forming and the tests
+of reads and stores, by the arms below.
+
 ## November against now (measured)
 
 Machine instructions a guest instruction, the process less V8's optimising compiles.
@@ -241,9 +245,10 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    processes sharing a store, which one in a worker of its own does not. Measured in the running
    regions' modules, KB, the table before against one run: nothing strays in the bench's rows, and
    they hold 11 to 38 % less (`containers` 360 and 255, `api` 187 and 138). `pieces.c`, whose
-   every loop strays: own 91 and 151, shared 42 and 94, mixed 35 and 71, alloc 42 and 98, copy 39
-   and 71, so 1.7 to 2.3 times. The cause, seen region by region in `mixed`: a loop's inner blocks
-   have no entry, so after a miss the interpreter goes on round the loop until it is hot and a
+   every loop strays: own 98 and 156, shared 42 and 75, mixed 46 and 78, alloc 44 and 76, copy 39
+   and 70, so 1.6 to 1.8 times. Its `code` is the table's: own 2.007 and 2.008, shared 4.326 and
+   4.325, mixed 4.570 and 4.589, alloc 6.548 and 6.548, copy 5.868 and 5.736. The cause of
+   the wasm, seen region by region in `mixed`: a loop's inner blocks have no entry, so after a miss the interpreter goes on round the loop until it is hot and a
    region is formed from inside it, over the same code. Forming the region again as it was and
    replacing it when ready was tried and taken out: it held more (`mixed` 90) and missed 380 000
    times meanwhile. Open, for after this step: the table's form of a region given one more entry,
