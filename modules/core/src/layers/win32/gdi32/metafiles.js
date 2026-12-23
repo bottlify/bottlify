@@ -310,7 +310,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         }
         else if (object.type === 'font')
         {
-            const font = logFontBytes(attributes, true);
+            const font = logFontBytes(attributes, guest.W);
             const record = emfRecord(EMR.EXTCREATEFONTINDIRECTW, 12 + font.length);
             record.view.setUint32(8, index, true);
             record.bytes.set(font, 12);

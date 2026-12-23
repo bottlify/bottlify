@@ -19,8 +19,10 @@
  */
 
 import { encodeAnsi } from '../kernel32/locale.js';
-import { readText } from './unicode.js';
 import { wholeAddress } from '../common/pointers.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /** DlgDirList's and LB_DIR's kinds of entry. */
 export const DDL_READONLY = 0x0001;
@@ -233,26 +235,12 @@ export function createDirectoryListFunctions({ host, call }){
     };
 
     /**
-     * Text written to a caller's buffer as lstrcpyn writes it: cut to the
-     * room, terminated, in the caller's encoding.
-     *
-     * @param {number} address @param {string} text @param {number} room @param {boolean} wide
-     */
-    const writeOut = (address, text, room, wide)=>{
-        if ((address >>> 0) === 0 || room <= 0)
-        {
-            return;
-        }
-        guest.setText(wholeAddress(address), text, wide, room);
-    };
-
-    /**
      * DlgDirList and DlgDirListComboBox, either spelling.
      *
-     * @param {number[]} args @param {boolean} wide @param {boolean} combo
+     * @param {number[]} args @param {Text} form @param {boolean} combo
      * @returns {number | Promise<number>}
      */
-    const dirList = ([dialog, pathSpec, listId, staticId, kinds], wide, combo)=>{
+    const dirList = ([dialog, pathSpec, listId, staticId, kinds], form, combo)=>{
         const files = host.files;
         if (!files || !host.allocate)
         {
@@ -260,7 +248,7 @@ export function createDirectoryListFunctions({ host, call }){
             return 0;
         }
         const thread = host.callerThread?.();
-        const spec = (pathSpec >>> 0) === 0 ? '' : readText(host, pathSpec >>> 0, wide, MAX_PATH);
+        const spec = form.optional(pathSpec >>> 0, MAX_PATH) ?? '';
         let attributes = kinds & ~DDL_POSTMSGS;
         if (attributes === DDL_DRIVES)
         {
@@ -294,7 +282,7 @@ export function createDirectoryListFunctions({ host, call }){
         }
         if ((pathSpec >>> 0) !== 0)
         {
-            writeOut(pathSpec, pattern, MAX_PATH, wide);
+            form.write(pathSpec >>> 0, pattern, MAX_PATH);
         }
         const send = 'SendMessageA';
         const reset = combo ? CB_RESETCONTENT : LB_RESETCONTENT;
@@ -334,10 +322,10 @@ export function createDirectoryListFunctions({ host, call }){
     /**
      * DlgDirSelectEx and DlgDirSelectComboBoxEx, either spelling.
      *
-     * @param {number[]} args @param {boolean} wide @param {boolean} combo
+     * @param {number[]} args @param {Text} text @param {boolean} combo
      * @returns {number | Promise<number>}
      */
-    const dirSelect = ([dialog, out, room, listId], wide, combo)=>{
+    const dirSelect = ([dialog, out, room, listId], text, combo)=>{
         const thread = host.callerThread?.();
         const box = call('GetDlgItem', [dialog, listId], thread);
         if (box === 0 || !host.allocate)
@@ -351,7 +339,10 @@ export function createDirectoryListFunctions({ host, call }){
         const pick = (selected, length, at)=>after(
             ask(combo ? CB_GETLBTEXT : LB_GETTEXT, selected, at), ()=>{
                 const picked = selectedPath(guest.cstr(at, length + 1));
-                writeOut(out, picked.text, room | 0, wide);
+                if (wholeAddress(out) !== 0)
+                {
+                    text.write(wholeAddress(out), picked.text, room | 0);
+                }
                 return picked.directory ? 1 : 0;
             });
         return after(ask(combo ? CB_GETCURSEL : LB_GETCURSEL, 0, 0), selected=>((selected | 0) < 0
@@ -361,35 +352,24 @@ export function createDirectoryListFunctions({ host, call }){
                     : withString(' '.repeat(length | 0), at=>pick(selected, length | 0, at))))));
     };
 
-    return {
+    return paired(guest, {
         /**
          * The list box filled with what the path's directory holds, that
          * directory made current and shown in the static, the pattern left
          * in lpPathSpec. FALSE for a directory that is not there.
          */
-        DlgDirListA: {
-            sig: 'int DlgDirListA(HWND hDlg, LPSTR lpPathSpec, int nIDListBox, '
-                + 'int nIDStaticPath, UINT uFileType)',
-            /** @param {number[]} args */
-            handler: args=>dirList(args, false, false),
-        },
-        DlgDirListW: {
-            sig: 'int DlgDirListW(HWND hDlg, LPSTR lpPathSpec, int nIDListBox, '
-                + 'int nIDStaticPath, UINT uFileType)',
-            /** @param {number[]} args */
-            handler: args=>dirList(args, true, false),
+        DlgDirList: {
+            text: true,
+            sig: 'int DlgDirList(HWND hDlg, LPTSTR lpPathSpec, int nIDListBox, int nIDStaticPath, '
+                + 'UINT uFileType)',
+            handler: (args, text)=>dirList(args, text, false),
         },
 
         /** The same, a combo box. */
-        DlgDirListComboBoxA: {
-            sig: 'int DlgDirListComboBoxA(HWND, LPSTR, int nIDComboBox, int, UINT)',
-            /** @param {number[]} args */
-            handler: args=>dirList(args, false, true),
-        },
-        DlgDirListComboBoxW: {
-            sig: 'int DlgDirListComboBoxW(HWND, LPSTR, int nIDComboBox, int, UINT)',
-            /** @param {number[]} args */
-            handler: args=>dirList(args, true, true),
+        DlgDirListComboBox: {
+            text: true,
+            sig: 'int DlgDirListComboBox(HWND, LPTSTR, int nIDComboBox, int, UINT)',
+            handler: (args, text)=>dirList(args, text, true),
         },
 
         /**
@@ -397,26 +377,16 @@ export function createDirectoryListFunctions({ host, call }){
          * drive, FALSE for a file -- or for nothing selected, when the
          * buffer is left alone.
          */
-        DlgDirSelectExA: {
-            sig: 'BOOL DlgDirSelectExA(HWND hwndDlg, LPSTR lpString, int chCount, int idListBox)',
-            /** @param {number[]} args */
-            handler: args=>dirSelect(args, false, false),
-        },
-        DlgDirSelectExW: {
-            sig: 'BOOL DlgDirSelectExW(HWND hwndDlg, LPSTR lpString, int chCount, int idListBox)',
-            /** @param {number[]} args */
-            handler: args=>dirSelect(args, true, false),
+        DlgDirSelectEx: {
+            text: true,
+            sig: 'BOOL DlgDirSelectEx(HWND hwndDlg, LPTSTR lpString, int chCount, int idListBox)',
+            handler: (args, text)=>dirSelect(args, text, false),
         },
 
-        DlgDirSelectComboBoxExA: {
-            sig: 'BOOL DlgDirSelectComboBoxExA(HWND, LPSTR, int cchOut, int idComboBox)',
-            /** @param {number[]} args */
-            handler: args=>dirSelect(args, false, true),
+        DlgDirSelectComboBoxEx: {
+            text: true,
+            sig: 'BOOL DlgDirSelectComboBoxEx(HWND, LPTSTR, int cchOut, int idComboBox)',
+            handler: (args, text)=>dirSelect(args, text, true),
         },
-        DlgDirSelectComboBoxExW: {
-            sig: 'BOOL DlgDirSelectComboBoxExW(HWND, LPSTR, int cchOut, int idComboBox)',
-            /** @param {number[]} args */
-            handler: args=>dirSelect(args, true, true),
-        },
-    };
+    });
 }

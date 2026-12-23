@@ -152,7 +152,7 @@ text beside it, which the win32 layer builds once per process and hands to each 
 the sound and input layers through its api. Its text is `guest.A`, the
 process's ANSI page, and `guest.W`, UTF-16, the same calls on both
 ([`common/text.js`](../../modules/core/src/layers/win32/common/text.js)): `read` a string to its
-terminator or a limit (cut there, a fault only where memory ends), `counted` one of a count whole,
+terminator or a limit (cut there, a fault only where memory ends; `optional`, null for NULL), `counted` one of a count whole,
 `write` one cut to its room, terminated or, for a call that counts its output, not, and `length`,
 `fit`, `encode` and `decode` for a text not in memory yet. Every count is in the text's own units,
 bytes or words, so a double-byte page's length is right and no cut leaves half a character. A

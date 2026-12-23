@@ -6,10 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { WSPRINTF_LIMIT, formatWsprintf } from './wsprintf.js';
 
-const STRING = 0x1000;
-const WIDE = 0x2000;
+const STRING = 0x10;
+const WIDE = 0x20;
+
+const guest = guestOver(new Uint8Array(0x100));
+guest.A.write(STRING, 'narrow');
+guest.W.write(WIDE, 'wide');
 
 /**
  * Formats as wsprintfA, or wsprintfW with `wide`, with a byte string at
@@ -17,12 +22,8 @@ const WIDE = 0x2000;
  *
  * @param {string} text @param {number[]} slots @param {boolean} [wide]
  */
-const format = (text, slots = [], wide = false)=>formatWsprintf(text, slots, {
-    readString: address=>(address === 0 ? '(null)' : address === STRING ? 'narrow' : '?'),
-    readWideString: address=>(address === 0 ? '(null)' : address === WIDE ? 'wide' : '?'),
-    byteChar: byte=>String.fromCharCode(byte === 0x99 ? 0x2122 : byte),
-    wide,
-});
+const format = (text, slots = [], wide = false)=>formatWsprintf(text, slots, guest,
+    wide ? guest.W : guest.A);
 
 /** A 64-bit value as the two stack slots it is pushed as. @param {bigint} value */
 const slots64 = value=>[Number(BigInt.asUintN(32, value)),

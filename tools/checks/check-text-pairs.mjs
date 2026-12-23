@@ -38,6 +38,8 @@ const BASELINE = new URL('./text-pairs-baseline.json', import.meta.url);
 /** Where `paired` lives: the one place an export is named from its base. */
 const HOME = 'win32/common/text.js';
 const FLAG = /^(?:is)?(?:wide|unicode)$/i;
+/** Names ending in A and W that are no pair: a keyboard event's codes, KeyA to KeyZ. */
+const NO_PAIR = new Set(['Key']);
 
 /** @typedef {{ pairs: number, bodies: number, flags: number, factories: number }} Counts */
 /** @typedef {{ kind: keyof Counts, name: string, line: number }} Place */
@@ -107,7 +109,7 @@ export function placesIn(texts){
     for (const [name, ansi] of written)
     {
         const wide = name.endsWith('A') ? written.get(`${name.slice(0, -1)}W`) : undefined;
-        if (wide)
+        if (wide && !NO_PAIR.has(name.slice(0, -1)))
         {
             const place = { name: name.slice(0, -1), line: ansi.line };
             places.push({ kind: 'pairs', ...place });

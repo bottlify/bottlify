@@ -6,7 +6,7 @@
 
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
-import { writeTextMetrics, writeTextMetricsW } from '../gdi32/structs.js';
+import { writeTextMetrics } from '../gdi32/structs.js';
 import { DEVICE, TEXTURE, createDeviceCalls } from './device.js';
 import { SPRITE } from './sprite.js';
 
@@ -456,7 +456,7 @@ export function createFonts(host, sprites){
             digitizedAspectY: 96, firstChar: 32, lastChar: isWide ? 0xfffc : 255,
             defaultChar: 31, breakChar: 32, italic: state.desc.italic ? 1 : 0, underlined: 0,
             struckOut: 0, pitchAndFamily: state.desc.pitchAndFamily, charSet: state.desc.charSet };
-        (isWide ? writeTextMetricsW : writeTextMetrics)(host.guest, at >>> 0, fields);
+        writeTextMetrics(host.guest, at >>> 0, fields, isWide ? host.guest.W : host.guest.A);
     };
 
     /**

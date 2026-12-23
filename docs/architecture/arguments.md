@@ -70,13 +70,16 @@ return paired(guest, {
   functions'.
 - The handler is given, after the arguments, the text of the call's width (`guest.A` or `guest.W`)
   and reads, measures and writes with it. A helper is handed that text on, never a boolean.
+- A name Windows also exports with no letter (`BroadcastSystemMessage`) says `bare: true`: it is
+  the A function.
 - Where Windows answers the two apart, the entry says so in a field `A` or `W`:
   `W: { why: 'the reason', handler }`. One with no `why` is refused, and it has a test of its own.
 - A structure with characters in it is one `struct` whose text is of the kind `tchar`, laid out
   with `at(pointerSize, text.unit)`.
 
 The pair is tested A against W over seeded texts in pages 1252, 932 and 936
-(`win32/common/text.fixture.js`). `tools/checks/check-text-pairs.mjs` counts what is still written
+(`win32/common/text.fixture.js`); a library's gate (`user32/pairs.test.js`) fails for a pair with
+text in its signature and no case. `tools/checks/check-text-pairs.mjs` counts what is still written
 the older way, a pair in two entries or a width as a flag, and the count may only fall.
 
 ## The decode

@@ -68,7 +68,8 @@ test('a null pointer reads as null, no units as an empty text, a long text whole
         const guest = guestOfPage(new Uint8Array(0x20000), page);
         for (const width of [guest.A, guest.W])
         {
-            assert.equal(width.read(0), null);
+            assert.equal(width.optional(0), null);
+            assert.equal(width.optional(0x100), '');
             assert.equal(width.counted(AT, 0), '');
             const long = 'long text '.repeat(3000);
             assert.equal(width.write(AT, long), long.length);
@@ -123,9 +124,11 @@ test('an export declared once is its A and its W, each given its text', ()=>{
         CharType: { text: true, sig: 'BOOL CharType(TCHAR one)', handler: ()=>1,
             A: { why: 'the A form reads no lead byte', handler: ()=>0 } },
         GetTick: { sig: 'DWORD GetTick(void)', handler: ()=>7 },
+        lstrlen: { text: true, bare: true, sig: 'int lstrlen(LPCTSTR text)', handler: ()=>3 },
     });
     assert.deepEqual(Object.keys(table), ['GetNameA', 'GetNameW', 'CharTypeA', 'CharTypeW',
-        'GetTick']);
+        'GetTick', 'lstrlenA', 'lstrlenW', 'lstrlen']);
+    assert.equal(table.lstrlen, table.lstrlenA);
     assert.equal(table.GetNameW.sig, 'int GetNameW(LPWSTR out, int room)');
     assert.deepEqual(table.GetNameW.addresses, [0]);
     assert.deepEqual(table.GetNameA.handler([1, 2], 'frame'), [1, 2, A, 'frame']);

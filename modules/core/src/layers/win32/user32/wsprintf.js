@@ -23,16 +23,9 @@
 /** What wsprintf stores at most, the terminator included. */
 export const WSPRINTF_LIMIT = 1024;
 
+/** @typedef {import('../common/text.js').Text} Text */
 /** @typedef {'char' | 'wchar' | 'string' | 'wstring' | 'signed' | 'unsigned' | 'hex'
  *     | 'unknown'} Kind */
-
-/**
- * @typedef {Object} WsprintfOptions
- * @property {(address: number) => string} readString      A byte string, as text.
- * @property {(address: number) => string} readWideString  A UTF-16 string.
- * @property {(byte: number) => string} byteChar            A byte as the character it is.
- * @property {boolean} [wide]  The W form: %s and %c are wide, %S and %C narrow.
- */
 
 /**
  * The text a wsprintf call stores, before the terminator: at most
@@ -40,11 +33,11 @@ export const WSPRINTF_LIMIT = 1024;
  *
  * @param {string} format
  * @param {number[]} slots  The arguments, as stack slots.
- * @param {WsprintfOptions} options
+ * @param {{ A: Text, W: Text }} texts  What its strings are read by; one of NULL is `(null)`.
+ * @param {Text} text  The form's: in the W one %s and %c are wide, %S and %C narrow.
  * @returns {string}
  */
-export function formatWsprintf(format, slots, options){
-    const wide = options.wide === true;
+export function formatWsprintf(format, slots, { A, W }, { wide }){
     let taken = 0;
     // A format is data, and it may ask for more arguments than were pushed:
     // those read as zero, a wrong string rather than a fault.
@@ -198,14 +191,13 @@ export function formatWsprintf(format, slots, options){
         if (kind === 'char' || kind === 'wchar')
         {
             const value = take();
-            body = kind === 'char' ? options.byteChar(value & 0xff)
-                : String.fromCharCode(value & 0xffff);
+            body = kind === 'char' ? A.char(value)
+                : W.char(value);
         }
         else if (kind === 'string' || kind === 'wstring')
         {
             const address = take() >>> 0;
-            const text = kind === 'string' ? options.readString(address)
-                : options.readWideString(address);
+            const text = (kind === 'string' ? A : W).optional(address, 0x10000) ?? '(null)';
             body = precision > 0 ? text.slice(0, precision) : text;
         }
         else

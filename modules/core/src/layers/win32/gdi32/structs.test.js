@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     BITMAP, BITMAP64, BITMAPCOREHEADER, BITMAPINFOHEADER, DIBSECTION, DIBSECTION64, EXTLOGPEN64,
-    LOGBRUSH, LOGBRUSH64, LOGFONTA, LOGFONTW_SIZE, LOGPALETTE, LOGPEN, PALETTEENTRY_SIZE, POINT,
-    SIZE, TEXTMETRICA, readLogPen, readPoints, writeTextMetricsW,
+    LOGBRUSH, LOGBRUSH64, LOGFONTA, LOGFONT, LOGPALETTE, LOGPEN, PALETTEENTRY_SIZE, POINT,
+    SIZE, TEXTMETRICA, readLogPen, readPoints, writeTextMetrics,
 } from './structs.js';
 import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 
@@ -22,7 +22,7 @@ test('the 32-bit structures have wingdi.h\'s sizes and offsets', ()=>{
     assert.deepEqual([LOGPEN.lopnColor, LOGPEN.SIZE], [12, 16]);
     assert.deepEqual([LOGBRUSH.lbHatch, LOGBRUSH.SIZE], [8, 12]);
     assert.deepEqual([LOGFONTA.lfWeight, LOGFONTA.lfItalic, LOGFONTA.lfPitchAndFamily,
-        LOGFONTA.lfFaceName, LOGFONTA.SIZE, LOGFONTW_SIZE], [16, 20, 27, 28, 60, 92]);
+        LOGFONTA.lfFaceName, LOGFONTA.SIZE, LOGFONT.sizeOf(4, 2)], [16, 20, 27, 28, 60, 92]);
     assert.deepEqual([BITMAPINFOHEADER.biPlanes, BITMAPINFOHEADER.biBitCount,
         BITMAPINFOHEADER.biCompression, BITMAPINFOHEADER.biClrImportant, BITMAPINFOHEADER.SIZE],
     [12, 14, 16, 36, 40]);
@@ -58,11 +58,11 @@ test('a TEXTMETRICW puts its characters in WCHARs and everything after four byte
         written = bytes.slice();
         setBytes(address, bytes);
     };
-    writeTextMetricsW(memory, 0, { height: 16, ascent: 13, descent: 3, internalLeading: 0,
+    writeTextMetrics(memory, 0, { height: 16, ascent: 13, descent: 3, internalLeading: 0,
         externalLeading: 0, aveCharWidth: 7, maxCharWidth: 14, weight: 400,
         digitizedAspectX: 96, digitizedAspectY: 96, firstChar: 0x20, lastChar: 0xfffd,
         defaultChar: 0x1f, breakChar: 0x20, italic: 1, underlined: 0, struckOut: 0,
-        pitchAndFamily: 0x31, charSet: 0xcc });
+        pitchAndFamily: 0x31, charSet: 0xcc }, guestOver(new Uint8Array(8)).W);
     const view = new DataView(written.buffer);
     assert.equal(written.length, 60);
     assert.equal(view.getUint16(46, true), 0xfffd, 'tmLastChar');

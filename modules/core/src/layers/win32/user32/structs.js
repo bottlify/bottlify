@@ -391,17 +391,19 @@ export function writeMessage(memory, address, message, layouts = userLayouts(4))
  * @param {StructMemory} memory
  * @param {number} address
  * @param {UserLayouts} [layouts]  The process's width; a 32-bit one's by default.
- * @returns {{ hwnd: number, message: number, wParam: number, lParam: number,
+ * @param {import('../common/text.js').Text} [text]  The caller's: a wide one's message says so.
+ * @returns {{ hwnd: number, message: number, wParam: number, lParam: number, unicode?: true,
  *             time: number, wide?: import('../common/pointers.js').WideParams }}
  */
-export function readMessage(memory, address, layouts = userLayouts(4)){
+export function readMessage(memory, address, layouts = userLayouts(4), text = undefined){
     const layout = layouts.MSG;
     const wParam = memory.u32(address + layout.wParam);
     const lParam = memory.u32(address + layout.lParam);
     const wide = layouts.pointerSize === 8 ? wideParams(wParam,
         memory.u32(address + layout.wParam + 4), lParam,
         memory.u32(address + layout.lParam + 4)) : undefined;
-    return {
+    /** @type {ReturnType<typeof readMessage>} */
+    const found = {
         hwnd: memory.u32(address + layout.hwnd),
         message: memory.u32(address + layout.message),
         wParam,
@@ -409,8 +411,16 @@ export function readMessage(memory, address, layouts = userLayouts(4)){
         // What a TIMERPROC is handed as its tick count when DispatchMessage
         // calls it.
         time: memory.u32(address + layout.time),
-        ...wide ? { wide } : {},
     };
+    if (wide)
+    {
+        found.wide = wide;
+    }
+    if (text?.wide)
+    {
+        found.unicode = true;
+    }
+    return found;
 }
 
 /**
@@ -427,29 +437,15 @@ const MONITORINFO_FIELDS = /** @type {const} */ ([['cbSize', 'u32'], ['rcMonitor
     ['rcWork', RECT_LAYOUT], ['dwFlags', 'u32']]);
 export const MONITORINFO = struct(MONITORINFO_FIELDS).at(4);
 
-/** MONITORINFOEXA is MONITORINFO plus a device name. */
-export const MONITORINFOEXA_SIZE = struct([...MONITORINFO_FIELDS, ['szDevice', 'u8', 32]])
-    .sizeOf(4);
+/** MONITORINFOEX is MONITORINFO plus a device name. */
+export const MONITORINFOEX = struct([...MONITORINFO_FIELDS, ['szDevice', 'tchar', 32]]);
 
 /**
- * DISPLAY_DEVICE, both spellings. Four fixed-length strings with the state
- * word between the second and the third, which is why the wide form is not
- * the ANSI one doubled: every field past cb sits at its own place in each,
- * and the size the caller declares says which of the two it built.
- *
- * @param {'u8' | 'u16'} char
+ * DISPLAY_DEVICE. The size the caller declares says which of the two forms it built.
  */
-const displayDevice = char=>struct([['cb', 'u32'], ['DeviceName', char, 32],
-    ['DeviceString', char, 128], ['StateFlags', 'u32'], ['DeviceID', char, 128],
-    ['DeviceKey', char, 128]]).at(4);
-export const DISPLAY_DEVICEA = displayDevice('u8');
-export const DISPLAY_DEVICEW = displayDevice('u16');
-
-/** The characters each DISPLAY_DEVICE string field holds, in either spelling. */
-export const DISPLAY_DEVICE_CHARS = Object.freeze(Object.fromEntries(
-    ['DeviceName', 'DeviceString', 'DeviceID', 'DeviceKey'].map(name=>[name,
-        /** @type {import('../../../system/layout.js').Field} */ (
-            fieldOf(DISPLAY_DEVICEA, name)).count])));
+export const DISPLAY_DEVICE = struct([['cb', 'u32'], ['DeviceName', 'tchar', 32],
+    ['DeviceString', 'tchar', 128], ['StateFlags', 'u32'], ['DeviceID', 'tchar', 128],
+    ['DeviceKey', 'tchar', 128]]);
 
 /**
  * WINDOWINFO. The last two members are WORDs, which is why the structure ends
@@ -465,27 +461,21 @@ export const WINDOWPLACEMENT = struct([['length', 'u32'], ['flags', 'u32'], ['sh
     ['ptMinPosition', POINT], ['ptMaxPosition', POINT], ['rcNormalPosition', RECT_LAYOUT]]).at(4);
 
 /**
- * DEVMODE, either spelling. Only the members a display-mode enumeration
- * touches are named: the printer members and the union at 44 are room, and
- * naming a field this layer never reads or writes would suggest it means
- * something here. The wide form's two names move every member after the
- * first by 32 and those after the second by 64.
- *
- * @param {'u8' | 'u16'} char
+ * DEVMODE. Only the members a display-mode enumeration touches are named: the
+ * printer members and the union at 44 are room, and naming a field this layer
+ * never reads or writes would suggest it means something here.
  */
-const devMode = char=>struct([['dmDeviceName', char, 32], ['dmSpecVersion', 'u16'],
+export const DEVMODE = struct([['dmDeviceName', 'tchar', 32], ['dmSpecVersion', 'u16'],
     ['dmDriverVersion', 'u16'], ['dmSize', 'u16'], ['dmDriverExtra', 'u16'], ['dmFields', 'u32'],
     // The printer's eight shorts, or the display's dmPosition, then its orientation.
     [null, union([[[null, 'i16', 8]], [[null, 'i32', 2], ['dmDisplayOrientation', 'u32'],
         [null, 'u32']]])],
     // dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate, dmFormName, dmLogPixels.
-    [null, 'i16', 5], [null, char, 32], [null, 'u16'],
+    [null, 'i16', 5], [null, 'tchar', 32], [null, 'u16'],
     ['dmBitsPerPel', 'u32'], ['dmPelsWidth', 'u32'], ['dmPelsHeight', 'u32'],
     ['dmDisplayFlags', 'u32'], ['dmDisplayFrequency', 'u32'],
     // dmICMMethod to dmPanningHeight.
-    [null, 'u32', 8]]).at(4);
-export const DEVMODEA = devMode('u8');
-export const DEVMODEW = devMode('u16');
+    [null, 'u32', 8]]);
 
 /** The dmFields bits this layer fills in. */
 export const DM_BITSPERPEL = 0x00040000;

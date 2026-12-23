@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createMessageQueue } from './messages.js';
 import {
-    DEVMODEA, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
+    DEVMODE, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
 } from './structs.js';
 import { createWindowFunctions, endEllipsis, lowLevelLayout, watchDispatch } from './windows.js';
 import { createWindowDirectory } from './directory.js';
@@ -19,6 +19,8 @@ import { guestOver } from '../common/guest.fixture.js';
 import { longCall } from '../common/long-call.fixture.js';
 import { paramsOf } from '../common/pointers.js';
 import { argBytesOf } from '../../../system/signature.js';
+
+const DEVMODEA = DEVMODE.at(4, 1);
 
 /**
  * Guest addresses the fixtures use: far enough apart that nothing overlaps, and
@@ -277,6 +279,8 @@ function paintedHost(fills, presents, clips, scrolls = []){
  * @param {number} [options.memorySize] The fake memory's size, for a test that makes many windows.
  * @param {(name: string) => ({ versioned: string, major: number } | null)} [options.windowClass]
  *        The activation context's class redirection.
+ * @param {number[]} [options.readAt]  Told each address an ANSI string is read at, one past
+ *        4 GiB being the same bytes as its low dword.
  * @param {(name: string, handler: any) => number} [options.registerProcedure]
  *        Addresses for host procedures, as the bridge hands them out.
  */
@@ -284,10 +288,18 @@ function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
     caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
-    windowClass, registerProcedure, timeNow,
+    windowClass, registerProcedure, timeNow, readAt,
 } = {})
 {
     const memory = fakeMemory(memorySize, pointerSize);
+    if (readAt)
+    {
+        const { A } = memory.guest;
+        memory.guest.A = { ...A, read: (address, limit)=>{
+            readAt.push(address);
+            return A.read(address % 2 ** 32, limit);
+        } };
+    }
     const handles = fakeHandles();
     const queue = createMessageQueue(queueNow ? { now: queueNow } : {});
     /** @type {any[]} */
@@ -5336,7 +5348,7 @@ test('a hook of a type that is never called says so once, and is still installed
     // WH_CALLWNDPROC: keyboard, mouse and GetMessage hooks are called now.
     assert.notEqual(fns.SetWindowsHookExA.handler([4, HOOK_PROC, HINSTANCE, 1]), 0);
     assert.equal(divergences.length, 1);
-    assert.match(divergences[0], /SetWindowsHookExA: hook type 4/);
+    assert.match(divergences[0], /SetWindowsHookEx: hook type 4/);
     createWindow(fns, memory);
     assert.deepEqual(called, []);
     assert.equal(fns.SetWindowsHookExA.handler([WH_CBT, 0, HINSTANCE, 1]), 0,
@@ -8627,19 +8639,14 @@ test('a 64-bit class whose name lies past 4 GiB is read where it lies, not at it
     // RegisterClass told an integral atom from a name by the pointer's low dword alone, and read
     // the name there: a class named from an image past 4 GiB took whatever text its low-dword
     // alias held. A pointer is an atom only when all of it is below 0x10000 (IS_INTRESOURCE).
-    const context = setup({ pointerSize: 8 });
+    /** @type {number[]} */
+    const asked = [];
+    const context = setup({ pointerSize: 8, readAt: asked });
     const { memory } = context;
     const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (context.fns));
     const HIGH = 2 ** 32;
     memory.putString(CLASS_NAME, 'MainWnd');
-    /** @type {number[]} */
-    const asked = [];
-    const { text } = memory.guest;
-    memory.guest.text = (address, wide, limit, counted)=>{
-        asked.push(address);
-        return text(address >= HIGH ? address - HIGH : address, wide, limit, counted);
-    };
     memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
         0x33, 0, 0, 0, CLASS_NAME, 1]);
     assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
@@ -8649,7 +8656,9 @@ test('a 64-bit class whose name lies past 4 GiB is read where it lies, not at it
 test('a 64-bit window made by a class name past 4 GiB reads that name where it lies', async()=>{
     // An apartment's window is made by a name in memory the process holds past 4 GiB: read at its
     // low dword, the class name is another's text, or nothing.
-    const context = setup({ pointerSize: 8 });
+    /** @type {number[]} */
+    const asked = [];
+    const context = setup({ pointerSize: 8, readAt: asked });
     const { memory } = context;
     const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (context.fns));
@@ -8658,13 +8667,7 @@ test('a 64-bit window made by a class name past 4 GiB reads that name where it l
     memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
         0x33, 0, 0, 0, CLASS_NAME, 0]);
     assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
-    /** @type {number[]} */
-    const asked = [];
-    const { text } = memory.guest;
-    memory.guest.text = (address, wide, limit, counted)=>{
-        asked.push(address);
-        return text(address >= HIGH ? address - HIGH : address, wide, limit, counted);
-    };
+    asked.length = 0;
     const hwnd = await createWindow(fns, memory, { className: HIGH + CLASS_NAME });
     assert.notEqual(hwnd, 0);
     assert.ok(asked.includes(HIGH + CLASS_NAME), `read at ${asked.map(a=>a.toString(16))}`);
