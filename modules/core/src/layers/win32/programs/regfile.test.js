@@ -55,6 +55,62 @@ test('a REGEDIT4 file\'s string bytes are ANSI, stored as UTF-16; anything else 
     assert.ok('error' in parseRegFile('[HKCU\\A]\n"x"="y"\n'), 'no version line');
 });
 
+/** What a REGEDIT4 file of one key sets, by name: the bytes as text, or a DWORD. */
+const imported = (/** @type {string[]} */ ...lines)=>{
+    const read = parseRegFile(['REGEDIT4', '[HKCU\\A]', ...lines].join('\n'));
+    assert.ok(!('error' in read));
+    return Object.fromEntries(read.entries.flatMap(entry=>(entry.kind !== 'value' ? []
+        : [[entry.name, entry.data === null ? null
+            : entry.type === 4 ? new DataView(entry.data.buffer).getUint32(0, true)
+                : entry.type === 3 ? [...entry.data]
+                    : String.fromCharCode(...new Uint16Array(entry.data.buffer))]])));
+};
+
+test('hex data go on past a comma and a backslash, blank lines and comments between', ()=>{
+    // A line left blank cut "Line concatenation" at the ninth byte.
+    const text = 'Line cat\0\0';
+    assert.deepEqual(imported('"blank"=hex(7):4c,69,6e,65,20,\\', '', ' \t', '  63,61,74,00,00',
+        '"comment"=hex(7):4c,69,6e,65,20,\\ ;one', '  ;two', '', '  63,61,\\;three',
+        '  74,00,00', '"spaced"=hex(7):4c,69,6e,65,20,  \\', '63,61,74,00,00, ;end',
+        '"first"=hex(7):\\', '  4c,69,6e,65,20,63,61,74,00,00'),
+    { blank: text, comment: text, spaced: text, first: text });
+    assert.deepEqual(imported('"short"=hex:01,02,', '  03', '"noted"=hex:01,02,;03', '"none"=hex:',
+        '"last"=hex:01,\\'), { short: [1, 2], noted: [1, 2], none: [], last: [1] });
+    assert.deepEqual(imported('"a"=hex(2):25,41', '"b"=hex(7):25,00', '"c"=hex(7):25,00,00',
+        '"d"=hex(2):'), { a: '%A\0', b: '%\0', c: '%\0\0', d: '' }, 'ended by a null');
+});
+
+test('what no value is written as is skipped, and the next value read', ()=>{
+    for (const bad of [['=hex:01,02\\', ',03'], ['=hex:01,0\\'], ['=hex:01,,02'], ['=hex:,01'],
+        ['=hex:01,100'], ['=hex:01,\\#x'], ['=hex:01,\\', '#x'], ['=hex:01,\\', '\\'],
+        ['=hex:01,\\', '[HKCU\\B]'], ['=hex:01,\\', '"y"="swallowed"'], ['=hex:01 #x'],
+        ['=hex(100000000):01'], ['=dword:123456789'], ['=dword:'], ['=dword:1 2'], ['=dword:1#x'],
+        ['="open'], ['="a"b"'], ['="a" #x'], ['="a\\0b"'], ['=-"a"'], ['=;"a"'], ['=']])
+    {
+        assert.deepEqual(imported(`"x"${bad[0]}`, ...bad.slice(1), '"z"="next"'), { z: 'next\0' },
+            bad.join('|'));
+    }
+    assert.deepEqual(imported('"a"="v" ;x', '"b"=dword: 8;x', '"c"=- ;x', '#"d"="v"\\',
+        '"e"="#;"', '[HKCU\\Open', ' \t@ = "v" '),
+    { a: 'v\0', b: 8, c: null, e: '#;\0', '': 'v\0' });
+});
+
+test('REGEDIT alone is a Windows 3.1 file: a class and its text a line', ()=>{
+    const read = parseRegFile(['REGEDIT', 'HKEY_CLASSES_ROOT\\.gam = Game.File',
+        'HKEY_CLASSES_ROOT\\Game.File =  A game ', 'HKEY_CLASSES_ROOT\\Old  Text',
+        ' HKEY_CLASSES_ROOT\\No = x', 'hkey_classes_root\\No = x'].join('\r\n'));
+    assert.ok(!('error' in read));
+    assert.deepEqual(read.entries.map(entry=>(entry.kind === 'key' ? [entry.root, entry.path]
+        : String.fromCharCode(...new Uint16Array(/** @type {any} */ (entry.data).buffer)))), [
+        [0x80000000, '.gam'], 'Game.File\0', [0x80000000, 'Game.File'], ' A game \0',
+        [0x80000000, 'Old'], 'Text\0']);
+    assert.deepEqual(parseRegFile('REGEDIT3\n[HKCU\\A]\n"x"="y"'), { entries: [] });
+    for (const line of ['regedit4', '\nREGEDIT4', 'Windows Registry Editor Version 5'])
+    {
+        assert.ok('error' in parseRegFile(`${line}\n[HKCU\\A]\n`), line);
+    }
+});
+
 test('an import writes in order, and a key that was never there is no error', async()=>{
     const read = parseRegFile('REGEDIT4\n[HKCU\\A]\n"x"=dword:1\n"y"=-\n[-HKCU\\B]\n');
     assert.ok(!('error' in read));
@@ -125,7 +181,12 @@ test('regedit /s imports quietly; without /s it asks and tells; no file is not a
 });
 
 test('reg import reads the file the same way, and takes exactly one', async()=>{
-    assert.deepEqual(parseReg('IMPORT "C:\\x.reg"'), { operation: 'import', file: 'C:\\x.reg' });
+    assert.deepEqual(parseReg('IMPORT "C:\\x.reg"'), { operation: 'import', file: 'C:\\x.reg',
+        view: 0 });
+    assert.deepEqual(parseReg('import x.reg /REG:32'), { operation: 'import', file: 'x.reg',
+        view: 0x200 });
+    assert.ok('error' in parseReg('import x.reg /reg:32 /reg:64'));
+    assert.ok('usage' in parseReg('import -H'));
     assert.ok('error' in parseReg('import'));
     assert.ok('error' in parseReg('import a.reg b.reg'));
     const { context, calls } = fakeContext('reg import missing.reg',
