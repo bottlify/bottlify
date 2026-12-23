@@ -42,7 +42,7 @@ import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
     ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
-    defaultEnvironment, machineArchitecture, sessionEnvironment,
+    defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
@@ -743,7 +743,7 @@ export function createWin32Module(){
                     environmentValues(HKEY_LOCAL_MACHINE, MACHINE_ENVIRONMENT),
                     environmentValues(HKEY_CURRENT_USER, 'Environment')),
                 ...config?.steam?.appId ? steamLaunchEnvironment(config.steam.appId) : {} }
-                : says64 ? machineArchitecture(config.environment, ownWidth)
+                : says64 ? variablesOfWidth(config.environment, ownWidth)
                     : config.environment);
 
             // What the run's processes share, as one Windows does: handed in
