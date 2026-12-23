@@ -15,7 +15,7 @@ const FUNCTIONS = /** @type {const} */ ({
         convention: 'stdcall',
         params: ['ptr', 'ptr', 'ptr'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'ptr', 'pointerBytes', 'compareExchange', 'tscLow', 'host'],
+        uses: ['u32', 'setU32', 'ptr', 'teb', 'pointerBytes', 'compareExchange', 'tscLow', 'host'],
         wide: true,
     },
     Lock: {
@@ -23,7 +23,8 @@ const FUNCTIONS = /** @type {const} */ ({
         params: ['ptr', 'u32', 'u32', 'ptr', 'ptr', 'ptr', 'ptr', 'u32'],
         returns: 'u32',
         uses: [
-            'u32', 'setU32', 'ptr', 'setPtr', 'pointerBytes', 'compareExchange', 'tscLow', 'host',
+            'u32', 'setU32', 'ptr', 'setPtr', 'teb', 'pointerBytes', 'compareExchange', 'tscLow',
+            'host',
         ],
         wide: true,
     },

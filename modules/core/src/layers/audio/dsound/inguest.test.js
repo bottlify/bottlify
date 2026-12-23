@@ -18,6 +18,7 @@ import { DATA, equivalence, random } from '../../../../scripts/guest-code/equiva
 import { createMixer } from '../output/mixer.js';
 import { mixBlock, playedTable } from '../output/mix.js';
 import { soundMemory } from '../output/sound.fixture.js';
+import { TEB, TEB64 } from '../../win32/kernel32/teb.js';
 import { createSoundBuffer, DSBPLAY_LOOPING } from './buffers.js';
 import { ROW, createBufferRows } from './buffer-rows.js';
 import { COMPILED } from './inguest.calls.js';
@@ -33,6 +34,48 @@ const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
         return [name, { ...record, code: compiledAt(record, 0, 0) }];
     }));
 
+const compiled = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
+    /** @type {any} */ (placedOf(64)));
+const only32 = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined, {}).same;
+
+/** The calling thread's block and its stack in the cases' memory. */
+const [BLOCK, LIMIT, TOP] = [DATA + 0x1000, DATA + 0x80, DATA + 0x100];
+
+/**
+ * One case at each width, `memory` as the program has it: where the state word and the thread's
+ * stack are said differs by width.
+ *
+ * @param {'GetCurrentPosition' | 'Lock' | 'Unlock'} name @param {number[]} stack
+ * @param {Uint8Array} bytes @param {number} row @param {number} tsc
+ */
+function atBoth(name, stack, bytes, row, tsc){
+    for (const wide of [false, true])
+    {
+        const own = bytes.slice();
+        const block = new Uint8Array(0x40);
+        const put = (/** @type {Uint8Array} */ into, /** @type {number} */ at,
+            /** @type {number} */ value)=>
+        {
+            const view = new DataView(into.buffer);
+            view.setUint32(at, value, true);
+            if (wide)
+            {
+                view.setUint32(at + 4, 0, true);
+            }
+        };
+        put(own, wide ? 8 : 4, row);
+        put(block, wide ? TEB64.STACK_BASE : TEB.STACK_BASE, TOP);
+        put(block, wide ? TEB64.STACK_LIMIT : TEB.STACK_LIMIT, LIMIT);
+        const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, own], [BLOCK, block]]);
+        (wide ? compiled.sameAt64 : only32)(name, { stack, memory, teb: BLOCK, tsc },
+            { host: ()=>HANDED });
+    }
+}
+
+/** An out pointer: on the stack, by its edges, or a bad one. @param {() => number} next @param {number} at */
+const outOf = (next, at)=>(next() % 6 ? LIMIT + at
+    : [0, 0x10, LIMIT - 1, LIMIT - 4, TOP - 8, TOP - 7, TOP - 4, TOP - 3, TOP][next() % 9]);
+
 test('the places the guest code reads are the row\'s', async()=>{
     const text = await readFile(new URL('./inguest.js', import.meta.url), 'utf8');
     for (const name of ['TURN', 'ANSWERS', 'ASKED', 'AT', 'PLAY', 'WRITE', 'FLOOR', 'CARRIED',
@@ -45,31 +88,24 @@ test('the places the guest code reads are the row\'s', async()=>{
 });
 
 test('GetCurrentPosition in the guest answers and writes as its JavaScript at both widths', ()=>{
-    const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
-        /** @type {any} */ (placedOf(64)));
     const next = random(11);
-    const [SELF, AT, OUT] = [DATA, DATA + 0x40, DATA + 0x80];
-    for (let round = 0; round < 200; round++)
+    const [SELF, AT] = [DATA, DATA + 0x20];
+    for (let round = 0; round < 300; round++)
     {
-        const bytes = new Uint8Array(0x90).fill(0x5a);
+        const bytes = new Uint8Array(0x120).fill(0x5a);
         const view = new DataView(bytes.buffer);
         const row = next() % 10 === 0 ? 0 : AT;
         const size = 4 * (1 + next() % 5000);
         const tsc = next() * 2 ** 12 + next();
-        // The state word stands one pointer past the table's, at either width.
-        view.setUint32(4, row, true);
-        view.setUint32(8, row, true);
-        view.setUint32(12, 0, true);
         const words = { TURN: next() % 6 === 0 ? 3 : 2 * (next() % 9), ANSWERS: next() % 8 ? 1 : 0,
             ASKED: 0, AT: tsc % 2 ** 32 - [0, 5000, 29_000_000, 31_000_000][next() % 4],
             PLAY: next() % size, WRITE: next() % size, FLOOR: next() % 50, CARRIED: next() % 2000,
             CEILING: next() % 3000, RATE: next() % 20000, BYTES: size, FRAME: 4 };
         for (const [name, value] of Object.entries(words))
         {
-            view.setUint32(0x40 + /** @type {any} */ (ROW)[name], value >>> 0, true);
+            view.setUint32(0x20 + /** @type {any} */ (ROW)[name], value >>> 0, true);
         }
-        same('GetCurrentPosition', { stack: [SELF, next() % 5 ? OUT : 0, next() % 5 ? OUT + 4 : 0],
-            memory: [[DATA, bytes]], tsc }, { host: ()=>HANDED });
+        atBoth('GetCurrentPosition', [SELF, outOf(next, 0), outOf(next, 4)], bytes, row, tsc);
     }
 });
 
@@ -119,9 +155,13 @@ function played(){
             /** @type {number} */ to)=>
             into.set(new Uint8Array(memory.buffer, at, length), to), SAMPLES + from));
     const OUT = 0x80;
+    // The thread's block, its stack the few words the answers go to.
+    const THREAD = 0x20;
+    guest.set32(THREAD + TEB.STACK_BASE, OUT + 0x20);
+    guest.set32(THREAD + TEB.STACK_LIMIT, OUT);
     /** The guest's helpers over this memory, `host` answering what it leaves. */
     const helpers = (/** @type {() => number} */ host, later = 0)=>/** @type {any} */ ({ ...guest,
-        setU32: guest.set32, ptr: guest.u32, pointerBytes: 4, compareExchange,
+        setU32: guest.set32, ptr: guest.u32, pointerBytes: 4, teb: ()=>THREAD, compareExchange,
         tscLow: ()=>Math.floor((time + later) * TICKS) >>> 0, host });
     /** Lock and Unlock as the host answers them. @type {Record<string, (...args: number[]) => number>} */
     const inHost = {
@@ -267,36 +307,29 @@ test('a row too old, unread, or whose buffer tells its positions is the host\'s'
 });
 
 test('Lock and Unlock in the guest answer and write as their JavaScript at both widths', ()=>{
-    const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
-        /** @type {any} */ (placedOf(64)));
     const next = random(17);
-    const [SELF, AT, OUT, SAMPLES] = [DATA, DATA + 0x40, DATA + 0xe0, DATA + 0x200];
+    const [SELF, AT, SAMPLES] = [DATA, DATA + 0x200, DATA + 0x400];
     for (let round = 0; round < 300; round++)
     {
-        const bytes = new Uint8Array(0x120).fill(0x5a);
+        const bytes = new Uint8Array(0x300).fill(0x5a);
         const view = new DataView(bytes.buffer);
         const size = 4 * (1 + next() % 64);
         const [offset, length] = [next() % (size + 4), next() % (size + 4)];
         const given = [0, 7, 0xffffffff][next() % 3];
-        view.setUint32(4, AT, true);
-        view.setUint32(8, AT, true);
-        view.setUint32(12, 0, true);
         const words = { ANSWERS: next() % 8 ? 3 : 1, BYTES: size, ADDRESS: SAMPLES,
             ADDRESS_HIGH: 0, STATE: [0, 0, 3, 3, 4, 9][next() % 6], OFFSET: offset % size,
             LENGTH: length % size + 1, GIVEN: given,
             TAKEN: given - [0, 1, 7, 8][next() % 4] };
         for (const [name, value] of Object.entries(words))
         {
-            view.setUint32(0x40 + /** @type {any} */ (ROW)[name], value >>> 0, true);
+            view.setUint32(0x200 + /** @type {any} */ (ROW)[name], value >>> 0, true);
         }
-        const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
         const tsc = next();
-        const out = (/** @type {number} */ at)=>(next() % 8 ? OUT + at : 0);
-        same('Lock', { stack: [SELF, offset, length, out(0), out(8), out(16), out(24),
-            [0, 0, 0, 2, 1][next() % 5]], memory, tsc }, { host: ()=>HANDED });
+        atBoth('Lock', [SELF, offset, length, ...[0, 8, 16, 24].map(at=>outOf(next, at)),
+            [0, 0, 0, 2, 1][next() % 5]], bytes, AT, tsc);
         const wraps = words.OFFSET + words.LENGTH > size;
-        same('Unlock', { stack: [SELF, next() % 6 ? SAMPLES + words.OFFSET : next() % 2 * SAMPLES,
-            0, wraps === (next() % 6 > 0) ? SAMPLES : 0, 0], memory, tsc }, { host: ()=>HANDED });
+        atBoth('Unlock', [SELF, next() % 6 ? SAMPLES + words.OFFSET : next() % 2 * SAMPLES, 0,
+            wraps === (next() % 6 > 0) ? SAMPLES : 0, 0], bytes, AT, tsc);
     }
 });
 

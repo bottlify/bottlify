@@ -8,7 +8,9 @@
  * IDirectSoundBuffer's calls a sound engine makes round and round, answered in
  * the guest from the row the host keeps for the buffer (`buffer-rows.js`),
  * whose address is the word after the interface's table. What the row does not
- * say goes to the host as the call was made, before anything is written.
+ * say goes to the host as the call was made, before anything is written, and so
+ * does a pointer that is not into the calling thread's own stack, all of which
+ * is committed: a bad one is the host's to answer.
  */
 
 /**
@@ -63,11 +65,22 @@ const STALE = 30000000;
  * @returns {u32}
  */
 export function GetCurrentPosition(
-    { u32, setU32, ptr, pointerBytes, compareExchange, tscLow, host }, self, play, write)
+    { u32, setU32, ptr, teb, pointerBytes, compareExchange, tscLow, host }, self, play, write)
 {
     /** @type {ptr} */
     const row = ptr(self + pointerBytes);
     if (row === 0 || (u32(row + ANSWERS) & CURSORS) === 0)
+    {
+        return host();
+    }
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    if (play !== 0 && (play < limit || play >= top || play + 3 >= top))
+    {
+        return host();
+    }
+    if (write !== 0 && (write < limit || write >= top || write + 3 >= top))
     {
         return host();
     }
@@ -124,13 +137,32 @@ export function GetCurrentPosition(
  * @param {u32} flags
  * @returns {u32}
  */
-export function Lock({ u32, setU32, ptr, setPtr, pointerBytes, compareExchange, tscLow, host },
+export function Lock(
+    { u32, setU32, ptr, setPtr, teb, pointerBytes, compareExchange, tscLow, host },
     self, offset, length, first, firstBytes, second, secondBytes, flags)
 {
     /** @type {ptr} */
     const row = ptr(self + pointerBytes);
     if (row === 0 || first === 0 || firstBytes === 0 || (flags & ~ENTIRE) !== 0
         || (u32(row + ANSWERS) & LOCKS) === 0)
+    {
+        return host();
+    }
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
+    const past = pointerBytes - 1;
+    if (first < limit || first >= top || first + past >= top
+        || firstBytes < limit || firstBytes >= top || firstBytes + 3 >= top)
+    {
+        return host();
+    }
+    if (second !== 0 && (second < limit || second >= top || second + past >= top))
+    {
+        return host();
+    }
+    if (secondBytes !== 0
+        && (secondBytes < limit || secondBytes >= top || secondBytes + 3 >= top))
     {
         return host();
     }

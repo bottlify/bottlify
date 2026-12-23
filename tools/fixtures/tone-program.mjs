@@ -330,8 +330,7 @@ export function directSoundTone({ endless = false, reserve = 0, voices = 0 } = {
             // reserved, the format (set by the code), the 3D algorithm.
             desc: [...u32(36), ...u32(0x18000), ...u32(DS_BYTES), ...u32(0), ...u32(0),
                 ...new Array(16).fill(0)],
-            device: u32(0), buffer: u32(0), p1: u32(0), n1: u32(0), p2: u32(0), n2: u32(0),
-            play: u32(0), writer: u32(0), at: u32(0), amount: u32(0), cursor: u32(0),
+            device: u32(0), buffer: u32(0), at: u32(0), amount: u32(0), cursor: u32(0),
             left: u32(0),
             tone: [...tone(TONE_FRAMES), ...new Array(RATE * 2).fill(0)],
         },
@@ -350,22 +349,33 @@ export function directSoundTone({ endless = false, reserve = 0, voices = 0 } = {
                     0xff, 0x91, ...u32(slot * 4));
                 check();
             };
+            // What Lock and GetCurrentPosition answer lies on the stack, as a function's own
+            // variables do: [ebp + place].
+            const local = { p1: 0, n1: 4, p2: 8, n2: 12, play: 16, writer: 20 };
+            const pushTo = (/** @type {keyof typeof local} */ name)=>
+                bytes.push(0x8d, 0x45, local[name], 0x50);
+            const pushLocal = (/** @type {keyof typeof local} */ name)=>
+                bytes.push(0xff, 0x75, local[name]);
+            bytes.push(0x83, 0xec, 0x20, 0x89, 0xe5); //       sub esp, 32; mov ebp, esp
             const pushAt = (/** @type {string} */ name)=>bytes.push(0xff, 0x35, ...u32(at(name)));
             /** Locks [at] for [amount] bytes, copies the tone's next bytes into both parts, unlocks. */
             const write = ()=>{
-                bytes.push(...push(0), ...push(at('n2')), ...push(at('p2')), ...push(at('n1')),
-                    ...push(at('p1')));
+                bytes.push(...push(0));
+                pushTo('n2');
+                pushTo('p2');
+                pushTo('n1');
+                pushTo('p1');
                 pushAt('amount');
                 pushAt('at');
                 comPushed('buffer', 11);
                 bytes.push(0x8b, 0x35, ...u32(at('cursor')),
-                    0x8b, 0x3d, ...u32(at('p1')), 0x8b, 0x0d, ...u32(at('n1')), 0xf3, 0xa4,
-                    0x8b, 0x3d, ...u32(at('p2')), 0x8b, 0x0d, ...u32(at('n2')), 0xf3, 0xa4,
+                    0x8b, 0x7d, local.p1, 0x8b, 0x4d, local.n1, 0xf3, 0xa4,
+                    0x8b, 0x7d, local.p2, 0x8b, 0x4d, local.n2, 0xf3, 0xa4,
                     0x89, 0x35, ...u32(at('cursor')));
-                pushAt('n2');
-                pushAt('p2');
-                pushAt('n1');
-                pushAt('p1');
+                pushLocal('n2');
+                pushLocal('p2');
+                pushLocal('n1');
+                pushLocal('p1');
                 comPushed('buffer', 19);
             };
             bytes.push(...pushArgs([0, at('device'), 0]),
@@ -398,10 +408,11 @@ export function directSoundTone({ endless = false, reserve = 0, voices = 0 } = {
             play();
             const loop = bytes.length;
             bytes.push(...call(iat, 'Sleep', [5]));
-            bytes.push(...push(at('writer')), ...push(at('play')));
+            pushTo('writer');
+            pushTo('play');
             comPushed('buffer', 4);
             // amount = (play - at) mod size
-            bytes.push(0xa1, ...u32(at('play')), 0x2b, 0x05, ...u32(at('at')), 0x79, 5,
+            bytes.push(0x8b, 0x45, local.play, 0x2b, 0x05, ...u32(at('at')), 0x79, 5,
                 0x05, ...u32(DS_BYTES));
             // under the least: look again later
             bytes.push(0x3d, ...u32(DS_LEAST), 0x0f, 0x82);
