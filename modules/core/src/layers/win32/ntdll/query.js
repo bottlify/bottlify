@@ -351,8 +351,8 @@ const NORMAL_BASE_PRIORITY = 8;
  *           process's processors and its affinity, kernel32's own.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose thread and
  *           process blocks are the x64 ones; absent, 4.
- * @property {(handle: number) => any} [processOf]  The child's record a process
- *           handle names; null for this process or a handle that names none.
+ * @property {(handle: number) => any} [processOf]  The record a process handle
+ *           names, this process's own included; null for a handle that names none.
  * @property {(record: any, call: import('../kernel32/cross-process.js').CrossCall)
  *     => Promise<import('../kernel32/cross-process.js').CrossAnswer | null> | null} [askChild]
  *           A call made in a child, answered there.
@@ -1100,14 +1100,17 @@ export function createQueryFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 const wanted = wholeAddress(infoClass);
-                const child = (handle >>> 0) === CURRENT_PROCESS ? null
+                const named = (handle >>> 0) === CURRENT_PROCESS ? null
                     : host.processOf?.(handle >>> 0) ?? null;
+                // The run's record of this process is this process too.
+                const child = named && !named.current && named.id !== host.processId ? named : null;
                 const needed = LIMITED_PROCESS_CLASSES.has(wanted)
                     ? PROCESS_QUERY_LIMITED_INFORMATION : PROCESS_QUERY_INFORMATION;
-                const refused = (handle >>> 0) === 0 ? STATUS.INVALID_HANDLE
-                    : (handle >>> 0) !== CURRENT_PROCESS
-                        && !allows(host.handleAccess?.(handle >>> 0) ?? null, needed)
-                        ? STATUS.ACCESS_DENIED : null;
+                const refused = (handle >>> 0) === CURRENT_PROCESS ? null
+                    : named === null ? host.handleType?.(handle >>> 0)
+                        ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE
+                        : allows(host.handleAccess?.(handle >>> 0) ?? null, needed) ? null
+                            : STATUS.ACCESS_DENIED;
                 // Windows checks the class, then a fixed-size class's length, then
                 // the handle and its rights (Wine's info.c 1860, 2115,
                 // test_query_process_image_file_name).
@@ -1126,10 +1129,10 @@ export function createQueryFunctions(host){
                 }
                 if (DEBUG_CLASSES.has(wanted) && host.debugState)
                 {
-                    return debugInformation(child && !child.current ? child : null, wanted,
+                    return debugInformation(child, wanted,
                         wholeAddress(buffer), length >>> 0, wholeAddress(returnLength));
                 }
-                if (child && !child.current)
+                if (child)
                 {
                     return childInformation(child, wanted, wholeAddress(buffer), length >>> 0,
                         wholeAddress(returnLength));

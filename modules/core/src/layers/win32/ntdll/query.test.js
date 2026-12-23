@@ -262,6 +262,40 @@ test('a process handle reads the classes its rights let it, after the class and 
     assert.equal(query([0x40, 0x7777, BUFFER, 4, 0]), STATUS.INVALID_INFO_CLASS);
 });
 
+test('a handle that names no process is refused, after the class and its length', ()=>{
+    const host = { ...fakeHost(), imagePath: ()=>({ win32: 'C:\\a.exe', native: 'a' }),
+        debugState: ()=>({ debugged: false, object: null, inherit: true }),
+        processOf: ()=>null, handleAccess: ()=>null,
+        handleType: (/** @type {number} */ handle)=>(handle === 0x40 ? 'event' : null) };
+    const query = createQueryFunctions(host).NtQueryInformationProcess.handler;
+    for (const [handle, status] of [[0xdeadbeef, STATUS.INVALID_HANDLE],
+        [0x40, STATUS.OBJECT_TYPE_MISMATCH]])
+    {
+        for (const [wanted, size] of [[0, 0x18], [7, 4], [18, 2], [27, 0x100], [37, 48]])
+        {
+            assert.equal(query([handle, wanted, BUFFER, size, 0]), status, `class ${wanted}`);
+        }
+        assert.equal(query([handle, 0, BUFFER, 4, 0]), STATUS.INFO_LENGTH_MISMATCH);
+        assert.equal(query([handle, 0x7777, BUFFER, 4, 0]), STATUS.INVALID_INFO_CLASS);
+    }
+});
+
+test('a handle opened by this process\'s own id is this process, not a child of the run', ()=>{
+    /** @type {any[]} */
+    const asked = [];
+    const host = { ...fakeHost(), processId: 0x1234, processOf: ()=>({ id: 0x1234 }),
+        askChild: ()=>assert.fail('asked itself across processes'),
+        debugState: (/** @type {any} */ child)=>{
+            asked.push(child);
+            return { debugged: true, object: null, inherit: true };
+        } };
+    const query = createQueryFunctions(host).NtQueryInformationProcess.handler;
+    assert.equal(query([0x40, 0, BUFFER, 0x18, 0]), STATUS.SUCCESS);
+    assert.equal(host.view.getUint32(BUFFER + 4, true), PEB_AT, 'its own block');
+    assert.equal(query([0x40, 7, BUFFER, 4, 0]), STATUS.SUCCESS);
+    assert.deepEqual(asked, [null], 'its own debugger');
+});
+
 test('ProcessPriorityClass is normal, in the background, at its two bytes alone', ()=>{
     const host = fakeHost();
     const query = createQueryFunctions(host).NtQueryInformationProcess.handler;
@@ -430,7 +464,7 @@ test('the debug classes answer what the debugger records, this process\'s and a 
     const OBJECT = 30;
     const FLAGS = 31;
     const object = { killOnClose: true };
-    const child = { debugged: { object }, noDebugInherit: true };
+    const child = { id: 0x2000, debugged: { object }, noDebugInherit: true };
     /** @type {any[]} */
     const opened = [];
     const host = {
