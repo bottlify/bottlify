@@ -3083,8 +3083,15 @@ export function createDirect3D8Seam(
                         const objects = D3D8_COMMANDS.commandObjects(records, publisher.objectAt,
                             null, runObjects);
                         ringTally.making();
-                        const made = held.device.commands(records, objects);
-                        ringTally.handed();
+                        let made;
+                        try
+                        {
+                            made = held.device.commands(records, objects);
+                        }
+                        finally
+                        {
+                            ringTally.handed();
+                        }
                         // A state block applied or a target set in the ring:
                         // the block is brought to what the blocks applied hold
                         // and to the viewport, and what a draw is checked

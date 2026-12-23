@@ -3640,8 +3640,15 @@ export function createDirect3D9Seam(
                     const objects = commandObjects(records, publisher.objectAt, null,
                         runObjects);
                     ringTally.making();
-                    const made = held.device.commands(records, objects);
-                    ringTally.handed();
+                    let made;
+                    try
+                    {
+                        made = held.device.commands(records, objects);
+                    }
+                    finally
+                    {
+                        ringTally.handed();
+                    }
                     if (shadow.stale())
                     {
                         // A state block applied or a target set in the ring:

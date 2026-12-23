@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import {
-    D3DCULL, D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTOP,
+    D3DCULL, D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTOP, D3DTS,
     D3DTSS, D3D_OK,
 } from './constants.js';
 import { createDirect3D8 } from './device.js';
@@ -66,7 +66,11 @@ const SHADER = [
     0x0000ffff,
 ];
 
-function harness(){
+/** ps_1_1: mov r0, v0. */
+const PIXEL_SHADER = [0xffff0101, 0x00000001, 0x800f0000, 0x90e40000, 0x0000ffff];
+
+/** @param {boolean} [keepConstantBlocks] */
+function harness(keepConstantBlocks = true){
     const gpu = createFakeDevice();
     /** @type {string[]} */
     const reports = [];
@@ -80,6 +84,7 @@ function harness(){
     const ram = new Uint8Array(RAM_SIZE);
     let next = RAM_BASE;
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
+        keepConstantBlocks,
         guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
@@ -423,9 +428,7 @@ test('a clip plane moved between two draws through both shaders is the second on
     /** @type {{ handle?: number }} */
     const pixel = {};
     assert.equal(device.CreateVertexShader(DECLARATION, SHADER, vertex), D3D_OK);
-    // ps_1_1: mov r0, v0.
-    assert.equal(device.CreatePixelShader([0xffff0101, 0x00000001, 0x800f0000, 0x90e40000,
-        0x0000ffff], pixel), D3D_OK);
+    assert.equal(device.CreatePixelShader(PIXEL_SHADER, pixel), D3D_OK);
     assert.equal(device.SetVertexShader(vertex.handle), D3D_OK);
     assert.equal(device.SetPixelShader(pixel.handle), D3D_OK);
     assert.equal(device.SetRenderState(D3DRS.CLIPPLANEENABLE, 1), D3D_OK);
@@ -446,3 +449,64 @@ test('a clip plane moved between two draws through both shaders is the second on
     assert.equal(device.DeletePixelShader(pixel.handle), D3D_OK);
     h.release();
 });
+
+/**
+ * Every way a register the renderer adds to a shader's constants changes with no constant set:
+ * a stage's blocks stand between two draws only while none of these was called.
+ *
+ * @type {[string, (device: any, made: { target: any, block: number }) => number][]}
+ */
+const CHANGES = [
+    ['SetViewport', device=>device.SetViewport({ X: 0, Y: 0, Width: 4, Height: 2, MinZ: 0,
+        MaxZ: 1 })],
+    ['SetRenderTarget, which sets the viewport', (device, { target })=>
+        device.SetRenderTarget(target, null)],
+    ['the fog\'s colour', device=>device.SetRenderState(D3DRS.FOGCOLOR, 0x102030)],
+    ['the fog\'s end', device=>device.SetRenderState(D3DRS.FOGEND, 0x40000000)],
+    ['a projection', device=>device.SetTransform(D3DTS.PROJECTION, PERSPECTIVE)],
+    ['a projection multiplied', device=>device.MultiplyTransform(D3DTS.PROJECTION, PERSPECTIVE)],
+    ['a clip plane', device=>device.SetClipPlane(0, [2, 0, 0, 1])],
+    ['another plane on', device=>device.SetRenderState(D3DRS.CLIPPLANEENABLE, 2)],
+    ['the alpha reference', device=>device.SetRenderState(D3DRS.ALPHAREF, 77)],
+    ['a state block', (device, { block })=>device.ApplyStateBlock(block)],
+];
+const PERSPECTIVE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0];
+
+for (const [name, change] of CHANGES)
+{
+    test(`a shader draw after ${name} reads it, though no constant was set`, async()=>{
+        const read = [];
+        for (const keep of [true, false])
+        {
+            const h = harness(keep);
+            const { device } = h;
+            /** @type {{ handle?: number, surface?: any }} */
+            const out = {};
+            assert.equal(device.CreateVertexShader(DECLARATION, SHADER, out), D3D_OK);
+            const vertex = out.handle;
+            assert.equal(device.CreatePixelShader(PIXEL_SHADER, out), D3D_OK);
+            const pixel = out.handle;
+            assert.equal(device.CreateRenderTarget(16, 4, D3DFMT.X8R8G8B8, false, out), D3D_OK);
+            assert.equal(device.BeginStateBlock(), D3D_OK);
+            assert.equal(device.SetClipPlane(0, [5, 0, 0, 1]), D3D_OK);
+            assert.equal(device.EndStateBlock(out), D3D_OK);
+            const made = { target: out.surface, block: Number(out.handle) };
+            const steps = [device.SetVertexShader(vertex), device.SetPixelShader(pixel),
+                ...[[D3DRS.FOGENABLE, 1], [D3DRS.FOGTABLEMODE, 3], [D3DRS.ALPHATESTENABLE, 1],
+                    [D3DRS.ALPHAFUNC, 5], [D3DRS.CLIPPLANEENABLE, 1]].map(([state, value])=>
+                    device.SetRenderState(state, value)),
+                device.SetClipPlane(0, [1, 0, 0, 1]), device.SetClipPlane(1, [3, 0, 0, 1]),
+                device.BeginScene(), device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1),
+                change(device, made), device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1),
+                device.EndScene(), device.Present()];
+            assert.ok(steps.every(hr=>hr === D3D_OK), `every call taken: ${steps}`);
+            await device.idle();
+            read.push(drawsOf(h.gpu.calls).map(draw=>[...draw.vertex.bits.c ?? [], '|',
+                ...draw.pixel.bits.c ?? []].join()));
+        }
+        const [kept, own] = read;
+        assert.equal(own.length, 2);
+        assert.notEqual(own[0], own[1], 'the change is one a shader reads');
+        assert.deepEqual(kept, own);
+    });
+}
