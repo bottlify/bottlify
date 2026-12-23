@@ -20,6 +20,7 @@ import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
+import { APPBARDATA } from './structs.js';
 
 /** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
@@ -87,8 +88,6 @@ export function aboutBox(app, other, version){
     return { caption, text: lines.join('\r\n') };
 }
 
-/** APPBARDATA: cbSize, hWnd, uCallbackMessage, uEdge, rc, lParam. */
-const APPBARDATA = Object.freeze({ hWnd: 4, uCallbackMessage: 8, uEdge: 12, rc: 16 });
 const ABM_NEW = 0;
 const ABM_REMOVE = 1;
 const ABM_QUERYPOS = 2;
@@ -223,15 +222,16 @@ export function createDesktopFunctions(host){
         {
             return 0;
         }
-        const window = guest.i32(data + APPBARDATA.hWnd) >>> 0;
+        const record = APPBARDATA.at(guest.pointerSize);
+        const window = guest.u32(data + record.hWnd);
         const index = bars.findIndex(bar=>bar.window === window);
         const bar = bars[index];
         /** @returns {[number, number, number, number]} */
         const rect = ()=>/** @type {[number, number, number, number]} */ (
-            [0, 4, 8, 12].map(at=>guest.i32(data + APPBARDATA.rc + at)));
+            [0, 4, 8, 12].map(at=>guest.i32(data + record.rc + at)));
         /** @param {[number, number, number, number]} values */
         const writeRect = values=>values.forEach((value, at)=>
-            guest.set32(data + APPBARDATA.rc + at * 4, value));
+            guest.set32(data + record.rc + at * 4, value));
         switch (message)
         {
             case ABM_NEW:
@@ -239,7 +239,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                bars.push({ window, message: guest.i32(data + APPBARDATA.uCallbackMessage) >>> 0,
+                bars.push({ window, message: guest.u32(data + record.uCallbackMessage),
                     edge: ABE_BOTTOM, space: null });
                 return 1;
             case ABM_REMOVE:
@@ -257,7 +257,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                const edge = guest.i32(data + APPBARDATA.uEdge) >>> 0;
+                const edge = guest.u32(data + record.uEdge);
                 const space = clipped(bar, rect());
                 writeRect(space);
                 if (message === ABM_SETPOS)

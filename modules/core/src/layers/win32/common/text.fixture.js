@@ -74,13 +74,13 @@ export function textsOf(count, longest = 40){
  * buffers, and what a buffer holds told against the width's own units.
  *
  * @template H
- * @param {{ wide: boolean, size?: number,
+ * @param {{ wide: boolean, size?: number, pointerSize?: 4 | 8,
  *     make: (guest: import('./guest.js').Guest, bytes: Uint8Array) =>
  *         H & { fns: Record<string, any> } }} options
  */
-export function sideOf({ wide, size = 0x80000, make }){
+export function sideOf({ wide, size = 0x80000, pointerSize = 4, make }){
     const bytes = new Uint8Array(size);
-    const guest = createGuest(accessorsOver(bytes));
+    const guest = createGuest(accessorsOver(bytes), pointerSize);
     const text = wide ? guest.W : guest.A;
     const made = make(guest, bytes);
     let next = 0x20000;

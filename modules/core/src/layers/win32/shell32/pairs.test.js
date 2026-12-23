@@ -24,7 +24,7 @@ const FOLDER = 'C:\\Program Files';
  * shell32 at one width, over a volume that holds the files a test names (`held`) and tells
  * `seen` every other path it is asked for.
  *
- * @param {{ wide: boolean }} at
+ * @param {{ wide: boolean, pointerSize?: 4 | 8 }} at
  */
 const side = at=>sideOf({ ...at, make: guest=>{
     let heap = 0x60000;
@@ -307,3 +307,75 @@ test('an internet shortcut\'s two interfaces keep and hand back the same address
         assert.equal(s.text.read(s.guest.u32(slot)), address);
         return shortcut('SetURL', s.put(named(s, raw)), 0);
     }));
+
+/** The records a call is given by address, their fields where shellapi.h lays them at each width. */
+const RECORDS = Object.freeze({
+    4: { execute: { size: 60, mask: 4, file: 16, instance: 32, process: 56 },
+        operation: { size: 30, func: 4, from: 8, flags: 16, aborted: 18, mappings: 22 },
+        icon: { window: 4, id: 8 }, bar: { window: 4, edge: 12, rect: 16 } },
+    8: { execute: { size: 112, mask: 4, file: 24, instance: 56, process: 104 },
+        operation: { size: 56, func: 8, from: 16, flags: 32, aborted: 36, mappings: 40 },
+        icon: { window: 8, id: 16 }, bar: { window: 8, edge: 20, rect: 24 } },
+});
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`${pointerSize * 8}-bit: a record's fields are read and answered at its width`,
+        ()=>bothWidths(at=>side({ ...at, pointerSize }), async(s, raw)=>{
+            const { guest } = s;
+            const { execute, operation, icon, bar } = RECORDS[pointerSize];
+            /** @param {number} size */
+            const record = size=>{
+                const at = s.buffer(size);
+                guest.fill(at, 0, size);
+                return at;
+            };
+            const path = `C:\\${named(s, raw)}.ico`;
+            s.held.add(path);
+            const info = record(execute.size);
+            guest.set32(info + execute.mask, 0x40);
+            guest.setPtr(info + execute.file, s.put(path));
+            guest.setPtr(info + execute.process, 7);
+            assert.equal(await s.call('ShellExecuteEx', info), 0);
+            asked(s, path);
+            const SE_ERR_NOASSOC = 31;
+            assert.equal(guest.ptr(info + execute.instance), SE_ERR_NOASSOC);
+            assert.equal(guest.ptr(info + execute.process), 0, 'no child to wait on');
+
+            const FO_DELETE = 3;
+            const FOF_WANTMAPPINGHANDLE = 0x20;
+            const asks = record(operation.size);
+            guest.set32(asks + operation.func, FO_DELETE);
+            guest.setPtr(asks + operation.from, pathList(s, [path]));
+            guest.set16(asks + operation.flags, 0x414 | FOF_WANTMAPPINGHANDLE);
+            guest.set32(asks + operation.aborted, 1);
+            guest.setPtr(asks + operation.mappings, 7);
+            s.seen.length = 0;
+            assert.equal(await s.call('SHFileOperation', asks), 0);
+            asked(s, path);
+            assert.equal(guest.u32(asks + operation.aborted), 0);
+            assert.equal(guest.ptr(asks + operation.mappings), 0);
+
+            const [NIM_ADD, ABM_NEW, ABM_SETPOS] = [0, 0, 3];
+            const added = [[5, 1], [5, 2], [6, 1], [5, 1]].map(([window, id])=>{
+                const data = record(icon.id + 4);
+                guest.setPtr(data + icon.window, window);
+                guest.set32(data + icon.id, id);
+                return s.call('Shell_NotifyIcon', NIM_ADD, data);
+            });
+            assert.deepEqual(added, [1, 1, 1, 0], 'an icon is its window and its id');
+
+            const strips = [5, 6].map(window=>{
+                const data = record(48);
+                guest.setPtr(data + bar.window, window);
+                const ABE_TOP = 1;
+                guest.set32(data + bar.edge, ABE_TOP);
+                guest.set32s(data + bar.rect, [0, 0, 100, 20 * window]);
+                assert.equal(s.fns.SHAppBarMessage.handler([ABM_NEW, data]), 1);
+                s.fns.SHAppBarMessage.handler([ABM_SETPOS, data]);
+                return [0, 4, 8, 12].map(at=>guest.i32(data + bar.rect + at));
+            });
+            assert.deepEqual(strips, [[0, 0, 100, 100], [0, 100, 100, 120]]);
+            return added;
+        }));
+}

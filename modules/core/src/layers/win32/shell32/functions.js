@@ -49,6 +49,7 @@ import { decodeShellLink } from '../common/shell-link.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { WIN32_FIND_DATA, findDataBytes } from '../common/find-data.js';
 import { urlOfShortcut } from './internet-shortcut.js';
+import { NOTIFYICONDATA, SHELLEXECUTEINFO, fileOperationAt } from './structs.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
@@ -142,16 +143,6 @@ const SHPPFW_IGNOREFILENAME = 0x04;
 /** The longest command line a process can be given, in characters. */
 const MAX_COMMAND_LINE = 32767;
 
-/** SHELLEXECUTEINFOA: the fields a launch reads, and the two it writes back. */
-const SEI_MASK = 4;
-const SEI_VERB = 12;
-const SEI_FILE = 16;
-const SEI_PARAMETERS = 20;
-const SEI_DIRECTORY = 24;
-const SEI_CLASS = 40;
-const SHELLEXECUTEINFO_HINSTAPP = 32;
-const SHELLEXECUTEINFO_PROCESS = 56;
-
 /**
  * The mask bits that change what the record means rather than what is done:
  * an item id list or a class name in place of a file, neither of which is a
@@ -168,18 +159,6 @@ const NIM_DELETE = 2;
 const NIM_SETFOCUS = 3;
 const NIM_SETVERSION = 4;
 const SEE_MASK_DOENVSUBST = 0x00000200;
-
-/**
- * SHFILEOPSTRUCT, either spelling. shellapi.h packs the structure to one byte
- * on Win32 and fFlags is a WORD, so the BOOL after it sits at 18, not at the
- * 20 natural alignment would give it, and hNameMappings at 22.
- */
-const SHFILEOPSTRUCT_FUNC = 4;
-const SHFILEOPSTRUCT_FROM = 8;
-const SHFILEOPSTRUCT_TO = 12;
-const SHFILEOPSTRUCT_FLAGS = 16;
-const SHFILEOPSTRUCT_ABORTED = 18;
-const SHFILEOPSTRUCT_MAPPINGS = 22;
 
 /** Asks for the renames FOF_RENAMEONCOLLISION made, in hNameMappings. */
 const FOF_WANTMAPPINGHANDLE = 0x0020;
@@ -421,7 +400,7 @@ export function createShellFunctions(host){
      * @param {number} address @param {Text} text
      * @returns {string | null}
      */
-    const stringAt = (address, text)=>{
+    const argumentText = (address, text)=>{
         try
         {
             return text.optional(wholeAddress(address), WHOLE_NAME);
@@ -510,7 +489,7 @@ export function createShellFunctions(host){
      * @returns {string[] | null}
      */
     const listAt = (address, text)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
@@ -544,29 +523,30 @@ export function createShellFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
+        const record = fileOperationAt(guest.pointerSize);
         const volume = fileVolume();
         if (!volume)
         {
-            guest.set32(at + SHFILEOPSTRUCT_ABORTED, 1);
+            guest.set32(at + record.fAnyOperationsAborted, 1);
             return ERROR_CALL_NOT_IMPLEMENTED;
         }
-        const from = listAt(dwordAt(at, SHFILEOPSTRUCT_FROM), text);
-        const flags = dwordAt(at, SHFILEOPSTRUCT_FLAGS) & 0xffff;
+        const from = listAt(guest.ptr(at + record.pFrom), text);
+        const flags = guest.u16(at + record.fFlags);
         if (from !== null)
         {
-            guest.set32(at + SHFILEOPSTRUCT_ABORTED, 0);
+            guest.set32(at + record.fAnyOperationsAborted, 0);
         }
         if ((flags & FOF_WANTMAPPINGHANDLE) !== 0)
         {
             // Renames made on a collision are not kept as a mapping
             // object, so there is none to hand over.
-            guest.set32(at + SHFILEOPSTRUCT_MAPPINGS, 0);
+            guest.setPtr(at + record.hNameMappings, 0);
         }
         const deps = { volume, resolve: host.resolve, divergence: host.divergence };
         return runFileOperation(deps, {
-            func: dwordAt(at, SHFILEOPSTRUCT_FUNC),
+            func: guest.u32(at + record.wFunc),
             from,
-            to: listAt(dwordAt(at, SHFILEOPSTRUCT_TO), text),
+            to: listAt(guest.ptr(at + record.pTo), text),
             flags,
         });
     };
@@ -574,16 +554,9 @@ export function createShellFunctions(host){
     /** SHCreateDirectoryEx. @type {import('../common/text.js').PairedHandler} */
     const createDirectory = ([, path], text)=>{
         const volume = fileVolume();
-        return volume ? createDirectoryPath({ volume }, stringAt(path, text)) : ERROR_ACCESS_DENIED;
+        return volume ? createDirectoryPath({ volume }, argumentText(path, text))
+            : ERROR_ACCESS_DENIED;
     };
-
-    /**
-     * The dword a record holds at an offset.
-     *
-     * @param {number} record @param {number} offset
-     * @returns {number}
-     */
-    const dwordAt = (record, offset)=>guest.u32(record + offset);
 
     /** @type {Set<string>} The notification area's icons, by window and id. */
     const trayIcons = new Set();
@@ -591,11 +564,13 @@ export function createShellFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [message, data])=>{
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return 0;
             }
-            const icon = `${dwordAt(wholeAddress(data), 4)}:${dwordAt(wholeAddress(data), 8)}`;
+            const at = wholeAddress(data);
+            const { hWnd, uID } = NOTIFYICONDATA.at(guest.pointerSize);
+            const icon = `${guest.u32(at + hWnd)}:${guest.u32(at + uID)}`;
             const known = trayIcons.has(icon);
             switch (message >>> 0)
             {
@@ -1034,8 +1009,8 @@ export function createShellFunctions(host){
      * @type {PairedHandler}
      */
     const shellExecute = ([, operation, file, parameters, directory], text)=>start(
-        stringAt(operation, text), stringAt(file, text),
-        stringAt(parameters, text), stringAt(directory, text)).answer;
+        argumentText(operation, text), argumentText(file, text),
+        argumentText(parameters, text), argumentText(directory, text)).answer;
 
     /**
      * ShellExecuteEx, for either spelling of the record: SHELLEXECUTEINFOW is
@@ -1049,22 +1024,23 @@ export function createShellFunctions(host){
         {
             return 0;
         }
-        const mask = dwordAt(at, SEI_MASK);
+        const record = SHELLEXECUTEINFO.at(guest.pointerSize);
+        const mask = guest.u32(at + record.fMask);
         /** @param {number} offset */
-        const field = offset=>stringAt(dwordAt(at, offset), form);
+        const field = offset=>argumentText(guest.ptr(at + offset), form);
         const expanded = (mask & SEE_MASK_DOENVSUBST) !== 0 ? substitute
             : (/** @type {string | null} */ given)=>given;
         // A class asked for and not named is no class to open with.
-        const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(SEI_CLASS) : null;
+        const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(record.lpClass) : null;
         const started = (mask & SEE_MASK_IDLIST) !== 0
             || ((mask & SEE_MASK_CLASSNAME) !== 0 && !given)
             ? { answer: SE_ERR_NOASSOC, record: null }
-            : start(field(SEI_VERB), expanded(field(SEI_FILE)), field(SEI_PARAMETERS),
-                expanded(field(SEI_DIRECTORY)), given);
-        guest.set32(at + SHELLEXECUTEINFO_HINSTAPP, started.answer);
+            : start(field(record.lpVerb), expanded(field(record.lpFile)),
+                field(record.lpParameters), expanded(field(record.lpDirectory)), given);
+        guest.setPtr(at + record.hInstApp, started.answer);
         if ((mask & SEE_MASK_NOCLOSEPROCESS) !== 0)
         {
-            guest.set32(at + SHELLEXECUTEINFO_PROCESS, started.record?.handle ?? 0);
+            guest.setPtr(at + record.hProcess, started.record?.handle ?? 0);
         }
         return started.answer === LAUNCH_SUCCESS ? 1 : 0;
     };
@@ -1123,7 +1099,7 @@ export function createShellFunctions(host){
      * @type {PairedHandler}
      */
     const extractIcon = ([, file, index], text)=>{
-        const name = (stringAt(file, text) ?? '').trim();
+        const name = (argumentText(file, text) ?? '').trim();
         const volume = readableVolume();
         const path = name === '' || !volume ? null : locate(volume, name);
         if (path === null || !volume)
@@ -1169,7 +1145,7 @@ export function createShellFunctions(host){
      * @type {PairedHandler}
      */
     const prepareForWrite = ([, , path, flags], text)=>{
-        const named = stringAt(path, text);
+        const named = argumentText(path, text);
         if (named === null)
         {
             return E_INVALIDARG;
@@ -1265,7 +1241,7 @@ export function createShellFunctions(host){
      * @type {PairedHandler}
      */
     const findExecutable = ([file, directory, result], text)=>{
-        const name = stringAt(file, text);
+        const name = argumentText(file, text);
         // A text document's program is Notepad, as the registry has it:
         // a setup asks this before it starts the program on its readme.
         if (name !== null && TEXT_DOCUMENTS.has(extensionOf(name)) && host.launcher
@@ -1289,7 +1265,7 @@ export function createShellFunctions(host){
         // directory given, else where the shell looks for a program; a
         // file: URL is no file's name here (Wine's test_fileurls).
         const spelled = withoutTrailingDots(unquote(name.trim()));
-        const placed = inDirectory(spelled, (stringAt(directory, text) ?? '').trim());
+        const placed = inDirectory(spelled, (argumentText(directory, text) ?? '').trim());
         const found = placed !== spelled ? placed : programOf(spelled);
         if (found === null || volume.stat(found)?.isDirectory)
         {
@@ -1321,7 +1297,7 @@ export function createShellFunctions(host){
      * @type {PairedHandler}
      */
     const extractIconEx = ([file, index, large, small, count], text)=>{
-        const name = (stringAt(file, text) ?? '').trim();
+        const name = (argumentText(file, text) ?? '').trim();
         const volume = readableVolume();
         const path = name === '' || !volume ? null : locate(volume, name);
         if (path === null || !volume)
@@ -1385,7 +1361,7 @@ export function createShellFunctions(host){
      * @type {PairedHandler}
      */
     const extractAssociatedIconEx = ([, file, indexAt, idAt], text)=>{
-        const name = (stringAt(file, text) ?? '').trim();
+        const name = (argumentText(file, text) ?? '').trim();
         const volume = readableVolume();
         const path = name === '' || !volume ? null : locate(volume, name);
         if (path === null || !volume || (indexAt >>> 0) === 0)
