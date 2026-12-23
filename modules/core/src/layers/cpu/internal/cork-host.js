@@ -3835,7 +3835,7 @@ export function createCorkHost(config){
         // counts as one, so the slice ends, and no longer than a slice may take.
         let retried = false;
         // The part under way: its length, what had run and the time as it began.
-        const { modules } = runtime.counters();
+        const modules = runtime.modulesMade();
         if (modules !== cold.modules)
         {
             cold.modules = modules;
@@ -5392,7 +5392,7 @@ export function createCorkHost(config){
         },
         hostWrites: ()=>totals.writes,
         hostWrittenBytes: ()=>totals.writtenBytes,
-        compiledModules: ()=>runtime.counters().modules,
+        compiledModules: ()=>runtime.modulesMade(),
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.
         interpretedSteps: ()=>interpretedSoFar(),
@@ -5636,6 +5636,7 @@ function twoBlockRuntime(image, low){
         /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
         diagnostics: kindOf=>({ ...image.diagnostics(kindOf), belowBlock: low.diagnostics() }),
         // Into one record kept, as each runtime's own: asked at every slice.
+        modulesMade: ()=>image.modulesMade() + low.modulesMade(),
         counters: ()=>{
             const first = /** @type {Record<string, any>} */ (image.counters());
             const second = /** @type {Record<string, any>} */ (low.counters());

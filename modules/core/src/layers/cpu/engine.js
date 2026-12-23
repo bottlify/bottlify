@@ -943,6 +943,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => number} modulesMade  The modules this thread made an instance of.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean }} counters
