@@ -2,7 +2,7 @@
  "workloads": {
   "32/crc-x87": {
    "counts": {
-    "TRANSFER": 70604,
+    "TRANSFER": 0,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -21,7 +21,7 @@
   },
   "32/fmath-pc24": {
    "counts": {
-    "TRANSFER": 16,
+    "TRANSFER": 28,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -59,7 +59,7 @@
   },
   "32/fmath-x87": {
    "counts": {
-    "TRANSFER": 16,
+    "TRANSFER": 28,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -78,58 +78,58 @@
   },
   "32/game-pc24": {
    "counts": {
-    "TRANSFER": 48,
-    "RET_LEFT": 28,
+    "TRANSFER": 0,
+    "RET_LEFT": 4,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 2691,
+    "CALL_LINKED": 4500,
     "CALL_FORMED": 0,
-    "RET_FORMED": 4485,
-    "RET_TO_CALL": 2691,
-    "JUMP_DISPATCH": 0,
+    "RET_FORMED": 2700,
+    "RET_TO_CALL": 4500,
+    "JUMP_DISPATCH": 7,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 2691,
+    "APART_UNPREDICTED": 4500,
     "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 7176
+    "CALLS_ASIDE": 7200
    },
    "factor": 2
   },
   "32/game-sse": {
    "counts": {
-    "TRANSFER": 14361,
-    "RET_LEFT": 28,
+    "TRANSFER": 0,
+    "RET_LEFT": 4,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 4784,
+    "CALL_LINKED": 3000,
     "CALL_FORMED": 0,
-    "RET_FORMED": 2392,
-    "RET_TO_CALL": 4784,
+    "RET_FORMED": 4200,
+    "RET_TO_CALL": 3000,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 4784,
+    "APART_UNPREDICTED": 3000,
     "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 7176
+    "CALLS_ASIDE": 7200
    },
    "factor": 2
   },
   "32/game-x87": {
    "counts": {
-    "TRANSFER": 48,
-    "RET_LEFT": 28,
+    "TRANSFER": 0,
+    "RET_LEFT": 4,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 2691,
+    "CALL_LINKED": 4500,
     "CALL_FORMED": 0,
-    "RET_FORMED": 4485,
-    "RET_TO_CALL": 2691,
-    "JUMP_DISPATCH": 0,
+    "RET_FORMED": 2700,
+    "RET_TO_CALL": 4500,
+    "JUMP_DISPATCH": 7,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 2691,
+    "APART_UNPREDICTED": 4500,
     "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 7176
+    "CALLS_ASIDE": 7200
    },
    "factor": 2
   },
@@ -154,58 +154,58 @@
   },
   "32/lua-x87": {
    "counts": {
-    "TRANSFER": 338733,
-    "RET_LEFT": 57925,
-    "CALL_LEFT": 26008,
-    "CALL_LINKED": 248602,
-    "CALL_FORMED": 145771,
-    "RET_FORMED": 122525,
-    "RET_TO_CALL": 248134,
-    "JUMP_DISPATCH": 140300,
-    "APART_FULL": 5863,
-    "APART_NESTED": 37080,
-    "APART_BLOCKS": 189798,
-    "APART_UNPREDICTED": 5372,
-    "APART_TRANSLATED": 36844,
-    "CALLS_ASIDE": 37577
+    "TRANSFER": 188988,
+    "RET_LEFT": 30874,
+    "CALL_LEFT": 16474,
+    "CALL_LINKED": 280194,
+    "CALL_FORMED": 124264,
+    "RET_FORMED": 118651,
+    "RET_TO_CALL": 279012,
+    "JUMP_DISPATCH": 238494,
+    "APART_FULL": 12609,
+    "APART_NESTED": 35049,
+    "APART_BLOCKS": 205643,
+    "APART_UNPREDICTED": 6572,
+    "APART_TRANSLATED": 36937,
+    "CALLS_ASIDE": 28749
    },
    "factor": 2
   },
   "32/sort-x87": {
    "counts": {
-    "TRANSFER": 18048,
-    "RET_LEFT": 40,
-    "CALL_LEFT": 4,
-    "CALL_LINKED": 0,
-    "CALL_FORMED": 44944,
-    "RET_FORMED": 44912,
-    "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 12,
+    "TRANSFER": 3704,
+    "RET_LEFT": 340,
+    "CALL_LEFT": 0,
+    "CALL_LINKED": 812,
+    "CALL_FORMED": 44136,
+    "RET_FORMED": 43812,
+    "RET_TO_CALL": 800,
+    "JUMP_DISPATCH": 876,
     "APART_FULL": 0,
     "APART_NESTED": 0,
-    "APART_BLOCKS": 4,
+    "APART_BLOCKS": 808,
     "APART_UNPREDICTED": 0,
-    "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 4
+    "APART_TRANSLATED": 4,
+    "CALLS_ASIDE": 0
    },
    "factor": 2
   },
   "32/str-x87": {
    "counts": {
-    "TRANSFER": 48,
-    "RET_LEFT": 20,
-    "CALL_LEFT": 0,
+    "TRANSFER": 12,
+    "RET_LEFT": 12,
+    "CALL_LEFT": 4,
     "CALL_LINKED": 0,
-    "CALL_FORMED": 37136,
-    "RET_FORMED": 37120,
+    "CALL_FORMED": 37132,
+    "RET_FORMED": 37128,
     "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 4784,
+    "JUMP_DISPATCH": 4796,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
     "APART_UNPREDICTED": 0,
-    "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 0
+    "APART_TRANSLATED": 4,
+    "CALLS_ASIDE": 4
    },
    "factor": 2
   },
@@ -230,20 +230,20 @@
   },
   "32/tree-x87": {
    "counts": {
-    "TRANSFER": 10512,
-    "RET_LEFT": 5260,
-    "CALL_LEFT": 4,
-    "CALL_LINKED": 0,
+    "TRANSFER": 10508,
+    "RET_LEFT": 5264,
+    "CALL_LEFT": 0,
+    "CALL_LINKED": 4,
     "CALL_FORMED": 83048,
     "RET_FORMED": 77796,
     "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 43896,
+    "JUMP_DISPATCH": 43524,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 4,
     "APART_UNPREDICTED": 0,
     "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 4
+    "CALLS_ASIDE": 0
    },
    "factor": 2
   },
@@ -268,7 +268,7 @@
   },
   "64/crc-x64": {
    "counts": {
-    "TRANSFER": 70612,
+    "TRANSFER": 0,
     "RET_LEFT": 4,
     "CALL_LEFT": 0,
     "CALL_LINKED": 0,
@@ -306,20 +306,20 @@
   },
   "64/game-x64": {
    "counts": {
-    "TRANSFER": 14365,
-    "RET_LEFT": 29,
+    "TRANSFER": 0,
+    "RET_LEFT": 4,
     "CALL_LEFT": 0,
-    "CALL_LINKED": 4963,
+    "CALL_LINKED": 3173,
     "CALL_FORMED": 0,
-    "RET_FORMED": 2212,
-    "RET_TO_CALL": 4963,
+    "RET_FORMED": 4027,
+    "RET_TO_CALL": 3173,
     "JUMP_DISPATCH": 0,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
-    "APART_UNPREDICTED": 4964,
+    "APART_UNPREDICTED": 3173,
     "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 7176
+    "CALLS_ASIDE": 7200
    },
    "factor": 2
   },
@@ -344,58 +344,58 @@
   },
   "64/lua-x64": {
    "counts": {
-    "TRANSFER": 306424,
-    "RET_LEFT": 40625,
-    "CALL_LEFT": 23829,
-    "CALL_LINKED": 253583,
-    "CALL_FORMED": 144062,
-    "RET_FORMED": 133540,
-    "RET_TO_CALL": 252918,
-    "JUMP_DISPATCH": 139998,
-    "APART_FULL": 5910,
-    "APART_NESTED": 34343,
-    "APART_BLOCKS": 189704,
-    "APART_UNPREDICTED": 10010,
-    "APART_TRANSLATED": 37635,
-    "CALLS_ASIDE": 37619
+    "TRANSFER": 167634,
+    "RET_LEFT": 32250,
+    "CALL_LEFT": 16654,
+    "CALL_LINKED": 279056,
+    "CALL_FORMED": 123907,
+    "RET_FORMED": 116775,
+    "RET_TO_CALL": 278017,
+    "JUMP_DISPATCH": 240234,
+    "APART_FULL": 12517,
+    "APART_NESTED": 35731,
+    "APART_BLOCKS": 205351,
+    "APART_UNPREDICTED": 6322,
+    "APART_TRANSLATED": 35936,
+    "CALLS_ASIDE": 28692
    },
    "factor": 2
   },
   "64/sort-x64": {
    "counts": {
-    "TRANSFER": 132,
-    "RET_LEFT": 60,
-    "CALL_LEFT": 8,
-    "CALL_LINKED": 0,
-    "CALL_FORMED": 44940,
-    "RET_FORMED": 44892,
-    "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 17940,
+    "TRANSFER": 2896,
+    "RET_LEFT": 316,
+    "CALL_LEFT": 0,
+    "CALL_LINKED": 820,
+    "CALL_FORMED": 44128,
+    "RET_FORMED": 43820,
+    "RET_TO_CALL": 816,
+    "JUMP_DISPATCH": 864,
     "APART_FULL": 0,
     "APART_NESTED": 0,
-    "APART_BLOCKS": 8,
+    "APART_BLOCKS": 816,
     "APART_UNPREDICTED": 0,
-    "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 8
+    "APART_TRANSLATED": 4,
+    "CALLS_ASIDE": 0
    },
    "factor": 2
   },
   "64/str-x64": {
    "counts": {
-    "TRANSFER": 52,
-    "RET_LEFT": 24,
-    "CALL_LEFT": 0,
+    "TRANSFER": 8,
+    "RET_LEFT": 8,
+    "CALL_LEFT": 4,
     "CALL_LINKED": 0,
-    "CALL_FORMED": 37136,
-    "RET_FORMED": 37116,
+    "CALL_FORMED": 37132,
+    "RET_FORMED": 37132,
     "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 4788,
+    "JUMP_DISPATCH": 4796,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
     "APART_UNPREDICTED": 0,
-    "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 0
+    "APART_TRANSLATED": 4,
+    "CALLS_ASIDE": 4
    },
    "factor": 2
   },
@@ -420,20 +420,20 @@
   },
   "64/tree-x64": {
    "counts": {
-    "TRANSFER": 10520,
+    "TRANSFER": 10512,
     "RET_LEFT": 5268,
-    "CALL_LEFT": 4,
-    "CALL_LINKED": 0,
+    "CALL_LEFT": 0,
+    "CALL_LINKED": 4,
     "CALL_FORMED": 83048,
     "RET_FORMED": 77788,
-    "RET_TO_CALL": 0,
-    "JUMP_DISPATCH": 43964,
+    "RET_TO_CALL": 4,
+    "JUMP_DISPATCH": 43592,
     "APART_FULL": 0,
     "APART_NESTED": 0,
     "APART_BLOCKS": 0,
     "APART_UNPREDICTED": 0,
     "APART_TRANSLATED": 0,
-    "CALLS_ASIDE": 4
+    "CALLS_ASIDE": 0
    },
    "factor": 2
   },
