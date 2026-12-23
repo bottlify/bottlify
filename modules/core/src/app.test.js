@@ -2077,7 +2077,7 @@ test('cores the caller names open before the program starts, automatic ones as t
     });
 
 test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
-    + ' graphics worker and the browser take, at most eight; in node the cores BOTTLIFY_CORES names',
+    + ' graphics worker and the browser take, at most eight; in node those BOTTLIFY_CORES names',
 ()=>{
     const browser = { node: false, processors: 4 };
     /** @param {number} processors */
