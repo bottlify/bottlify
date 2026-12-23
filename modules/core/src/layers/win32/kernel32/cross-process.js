@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { utf8 } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -95,9 +96,9 @@ export const loadedModules = modules=>modules.map(module=>({
     path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}` }));
 
 /** @param {LoadedModule[]} modules @returns {Uint8Array} */
-const encodeModules = modules=>new TextEncoder().encode(JSON.stringify(modules));
+const encodeModules = modules=>utf8.encode(JSON.stringify(modules));
 /** @param {Uint8Array} bytes @returns {LoadedModule[]} */
-export const decodeModules = bytes=>JSON.parse(new TextDecoder().decode(bytes));
+export const decodeModules = bytes=>JSON.parse(utf8.decode(bytes));
 
 /**
  * @typedef {Object} ServeHost
