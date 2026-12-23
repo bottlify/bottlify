@@ -149,12 +149,10 @@ function wrapIntoRam(b, layout, addr = Local.addr){
 
 /**
  * Pushes whether `width` bytes at the address in `addr` are not all in what the space's run
- * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: a sum past
- * either end is a larger number than what lies between them. The word is read as the function
- * is entered: it only rises, and one gone stale has the access made by the interpreter.
- *
- * In long mode the address compared is the whole one (`windowAddress`), or where `whole` is
- * false the low half in `addr`, which is all of it.
+ * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: one compare,
+ * a sum past either end being larger than all between. The word is read at the function's
+ * entry: it only rises, and one gone stale leaves the access to the interpreter. In long mode
+ * the whole address is compared (`windowAddress`), or `addr` where `whole` is false.
  *
  * @param {E} e @param {number} width @param {boolean} [whole]
  */

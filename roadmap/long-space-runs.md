@@ -165,6 +165,11 @@ player would soon lose the form (guessed). It was no slower for it: `rest` read 
 It stays in the run's one memory. Its homes are the bottle's own RAM, so a bottle under 640 MiB has
 none, as at 32 bits.
 
+**Threads after the first** begin at their stack's top still, where the frame before a seam is.
+They gain nothing from beginning lower once a process lies in one run: flat code never looks at
+SEAM (`lz` 4.21 over the run with its data there, 8.11 through the table a frame lower). Only a
+process with no run would, for 64 KiB a thread; dropped.
+
 **3. The pieces.** Only where a region's accesses keep missing the run, and only where they stay in
 a stretch: `shared` gains 0.3, `alloc` loses 0.13. A refill by whole stretch, not by frame, needs a
 word or two a frame from Cellar saying how far its stretch goes (1 to 2 MiB for a 16 GiB space,
@@ -217,9 +222,17 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    (`becomeWhole`). A reservation past the run's reach does not raise it, so a program of sixteen
    pieces does not pay it for them. How often games stand in it is not known: `readSwitches` and
    `runHomes` in the diagnostics say it of a run.
-4. **The wasm.** Two variants of one region are never published together, so what is held twice is the
-   old module until its last region goes. The rows of the bench miss nothing. Counted as `tabled`
-   regions and their bytes in the diagnostics, on the rows, `pieces.c` and Doom's record.
+4. **The wasm.** A module goes as its last region leaves it, so a flat function is let go when the
+   table's is published; a cache beside it (`shared-modules.js`) keeps idle modules only for
+   processes sharing a store, which one in a worker of its own does not. Measured in the running
+   regions' modules, KB, the table before against one run: nothing strays in the bench's rows, and
+   they hold 11 to 38 % less (`containers` 360 and 255, `api` 187 and 138). `pieces.c`, whose
+   every loop strays: own 91 and 151, shared 42 and 94, mixed 35 and 71, alloc 42 and 98, copy 39
+   and 71, so 1.7 to 2.3 times. The cause, seen region by region in `mixed`: a loop's inner blocks
+   have no entry, so after a miss the interpreter goes on round the loop until it is hot and a
+   region is formed from inside it, over the same code. Forming the region again as it was and
+   replacing it when ready was tried and taken out: it held more (`mixed` 90) and missed 380 000
+   times meanwhile. Open: an entry at the head of a loop whose region keeps missing.
 5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
