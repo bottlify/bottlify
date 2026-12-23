@@ -51,7 +51,7 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
- * @param {(strayed: boolean) => void} [onFramesMapped]  told once flat addressing ends, on every
+ * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every
  *     executor, and whether for what some executor's code left to an interpreter
  */
 export function createVariants(state, onStackChecks, onFramesMapped){
@@ -344,9 +344,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     /** Where and when flat addressing ended, for the report.
      * @type {{ frame: number | undefined, retired: number } | null} */
     let mappedAt = null;
-    /** @param {number} [frame]  the first frame flat addressing did not find
-     * @param {boolean} [strayed]  its code left too much to an interpreter for such */
-    const framesMapped = (frame, strayed = false)=>{
+    /** @param {number} [frame]  the first frame flat addressing did not find */
+    const framesMapped = frame=>{
         if (mapped)
         {
             return;
@@ -354,14 +353,14 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         mapped = true;
         mappedAt = { frame, retired: rt.corkRetired ?? 0 };
         counts.mapSwitches++;
-        codeShared?.raise(SharedSwitch.FRAMES_MAPPED | (strayed ? SharedSwitch.STRAYED : 0));
+        codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
         const on = new Set([...regions].filter(record=>record.flat)
             .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
         }
-        onFramesMapped?.(strayed);
+        onFramesMapped?.();
     };
     // What a host wrote before this runtime was made, the runtime's own frames past the RAM
     // among it (`closeFramesPastRam`).

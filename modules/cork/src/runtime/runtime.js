@@ -483,7 +483,7 @@ export function createCorkRuntime(env){
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
-        runLeft: strayed=>rt.framesMapped(undefined, strayed),
+        runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run
          * does not have: a region that keeps missing reads the frame table (`runMissed`). */
         runMissed(at){

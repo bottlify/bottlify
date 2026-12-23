@@ -436,7 +436,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
- *     the frame table from then on (`flatSpace`), slower by a tenth.
+ *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
+ *     goes to the table alone and is not told
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -2840,14 +2841,10 @@ export function createCorkHost(config){
             trap: raiseTrap,
             rdtsc: readTsc,
         },
-        onFramesMapped: (/** @type {boolean} */ strayed)=>{
+        onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
                 return;
-            }
-            if (strayed && leftFor === NOT_FOUND)
-            {
-                leftFor = 'another executor of it met too many accesses its run does not have';
             }
             fold();
             runLeft = { why: leftFor, after: totals.retired, ...homesNow() };

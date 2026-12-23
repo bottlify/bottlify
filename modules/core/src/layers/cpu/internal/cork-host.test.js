@@ -1580,7 +1580,7 @@ test('a page shared at a second address of a space in one run is one page to cod
         assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
     });
 
-test('a program whose memory lies much off its run reads the frame table from then on', async()=>{
+test('a loop over memory off the run reads the frame table from then on, the process flat', async()=>{
     // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
     const { h } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4], { clock: 'virtual' });
     const own = h.shareFrames(0x400000, 0x10000);
@@ -1608,19 +1608,16 @@ test('a program whose memory lies much off its run reads the frame table from th
         assert.equal(h.readReg32('eax'), turns);
         return exits() - before;
     };
-    assert.ok(await left(0x410000, 50_000) > 10_000, 'flat code does not find the page there');
-    assert.equal(h.corkDiagnostics().framesMapped, false);
     assert.ok(await left(0x400000, 400_000) < 100);
-    assert.equal(h.corkDiagnostics().framesMapped, false, 'nor for what lies in the run');
-    assert.ok(await left(0x410000, 800_000) < 400_000);
-    assert.equal(h.corkDiagnostics().framesMapped, true);
+    assert.equal(h.corkDiagnostics().tabled, 0, 'not for what lies in the run');
+    const missed = await left(0x410000, 50_000);
+    assert.ok(missed >= 8 && missed < 100, `${missed} times`);
     assert.ok(await left(0x410000, 100_000) < 100, 'found by the table');
-    const { runLeft } = h.corkDiagnostics();
-    assert.match(runLeft.why, /no place in its run/);
-    assert.ok(runLeft.after > 1_000_000 && runLeft.strays === 0, JSON.stringify(runLeft));
+    const { framesMapped, runLeft, tabled } = h.corkDiagnostics();
+    assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
 });
 
-test('a program one frame of which another keeps from its home stays flat, and finds it once there',
+test('a loop over a frame another keeps from its home reads the table, and finds it once there',
     async()=>{
         // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
         const { h, run } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4],
@@ -1652,8 +1649,8 @@ test('a program one frame of which another keeps from its home stays flat, and f
             assert.equal(h.readReg32('eax'), turns);
             return exits() - before;
         };
-        // As much as sends a program whose memory has no home to the table.
-        assert.ok(await left(800_000) > 10_000, 'flat code does not find the frame there');
+        const missed = await left(800_000);
+        assert.ok(missed >= 8 && missed < 100, `${missed} times`);
         const away = h.corkDiagnostics();
         assert.deepEqual([away.framesMapped, away.runLeft, away.runHomes.strays,
             away.runHomes.largest], [false, null, 1, [{ frame: 0x50, length: 1 }]]);
@@ -1702,12 +1699,12 @@ function mixedLoop(seed){
 
 for (const seed of [1, 2, 3, 4])
 {
-    test(`a program that goes over to the frame table in the middle of a run ends as one by the`
-        + ` table from its start (seed ${seed})`, async()=>{
+    test(`a region that goes over to the frame table in the middle of its loop ends as one by`
+        + ` the table from its start (seed ${seed})`, async()=>{
         const code = mixedLoop(seed);
         /** @type {string[]} */
         const said = [];
-        /** What the program leaves, and whether its code was flat after each part of it.
+        /** What the program leaves, and how many regions had gone to the table after each part.
          * @param {boolean} flatSpace */
         const leaves = async flatSpace=>{
             const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
@@ -1725,26 +1722,26 @@ for (const seed of [1, 2, 3, 4])
             {
                 h.writeReg32(/** @type {'eax'} */ (name), value);
             }
-            const flat = new Set();
+            const gone = new Set();
             while (h.readReg32('ecx') !== 0)
             {
                 h.runSlice(20_000);
                 assert.equal(h.fault(), null);
                 h.cork().noteHot(0x20000, 0);
                 await h.cork().translatePending();
-                flat.add(!h.corkDiagnostics().framesMapped);
+                gone.add(h.corkDiagnostics().tabled);
+                assert.equal(h.corkDiagnostics().framesMapped, !flatSpace);
             }
-            return { flat: [...flat], left: [...['eax', 'ebx', 'edx', 'ebp', 'esp']
+            return { gone: [...gone], left: [...['eax', 'ebx', 'edx', 'ebp', 'esp']
                 .map(name=>h.readReg32(/** @type {'eax'} */ (name)) >>> 0), Buffer.from(h.readPhysical(0x400000, 0x10000))
                 .toString('base64')] };
         };
         const crossed = await leaves(true);
         const table = await leaves(false);
-        assert.deepEqual(crossed.flat, [true, false], 'over in the middle');
-        assert.deepEqual(table.flat, [false]);
+        assert.ok((crossed.gone.at(-1) ?? 0) > 0, 'over in the middle');
+        assert.deepEqual(table.gone, [0]);
         assert.deepEqual(crossed.left, table.left);
-        assert.equal(said.length, 1, said.join('; '));
-        assert.match(said[0], /accesses within a second/);
+        assert.deepEqual(said, []);
     });
 }
 
