@@ -168,10 +168,10 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    page's flag, set before the frame moves: that is so today. Executors keep marks of their own; one
    that lags runs flat code that is still right, and misses its own eight times.
 3. **The process switch goes.** `run-strays.js`, `runLeft` by strays and `HOMES_WAIT_MS` with it: a
-   miss is the region's. What stays: a process that got no run is made with every key on the table;
-   and `runHoled` / `runWhole`, which choose tested or untested reads and not the table. The case to
-   prove is a run given up by Cellar (`WINDOW_LEFT`): its frames may then go anywhere, all of it must
-   read the table, and this is the one place a process-wide drop may have to stay.
+   miss is the region's. What stays: a process that got no run is made with every key on the table,
+   and `runHoled` / `runWhole` choose tested or untested reads, not the table. No drop of the whole
+   process is left: Cellar gives a run up (`WINDOW_LEFT`) where its readers have no page flags, which
+   this host always passes, or as the space ends, when nothing of the process runs.
 4. **The wasm.** Two variants of one region are never published together, so what is held twice is the
    old module until its last region goes. The rows of the bench miss nothing. Counted as `tabled`
    regions and their bytes in the diagnostics, on the rows, `pieces.c` and Doom's record.
