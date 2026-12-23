@@ -86,6 +86,8 @@ const ARRAYS = [0x50000, 0x52000];
  * the ring is played, or not.
  */
 const KEPT_INDICES = [0x54000, 0x56000];
+/** As many as make a record long enough for a draw to name them by address (`markRing`). */
+const KEPT_COUNT = 1026;
 /** Where a getter answers, one place per library. */
 const OUT = [0x58000, 0x5c000];
 /** Where each library makes its rings, a megabyte a context, frames and strings: up to the next. */
@@ -887,7 +889,7 @@ function generate(seed, length, shared, indices = false){
         }
         else if (below(4) === 0)
         {
-            steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
+            steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), KEPT_COUNT) });
         }
         else if (below(6) === 0)
         {
@@ -897,8 +899,9 @@ function generate(seed, length, shared, indices = false){
         }
         else
         {
-            ring(on, 'glDrawElements', [GL.TRIANGLES, pick([3, 6]), GL.UNSIGNED_SHORT,
-                KEPT_INDICES[on]]);
+            // Too short to be looked for, and long enough.
+            ring(on, 'glDrawElements', [GL.TRIANGLES, pick([6, KEPT_COUNT - 3, KEPT_COUNT]),
+                GL.UNSIGNED_SHORT, KEPT_INDICES[on]]);
         }
     };
 
@@ -1173,7 +1176,8 @@ function generate(seed, length, shared, indices = false){
                         : DATA[on]], kept ? {} : { data: indexBytes(below(1000), count) });
                 if (below(6) === 0)
                 {
-                    steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
+                    steps.push({ on, write: KEPT_INDICES[on],
+                        data: indexBytes(below(1000), KEPT_COUNT) });
                 }
             }
         }
@@ -1366,7 +1370,7 @@ async function play(steps, shared, mode){
     for (const thread of [0, 1])
     {
         processor.host.writePhysical(ARRAYS[thread], vertexBytes(10 + thread));
-        processor.host.writePhysical(KEPT_INDICES[thread], indexBytes(20 + thread, 6));
+        processor.host.writePhysical(KEPT_INDICES[thread], indexBytes(20 + thread, KEPT_COUNT));
     }
 
     /** What each thread last gave a routine, for its trap's handler. @type {string[]} */
