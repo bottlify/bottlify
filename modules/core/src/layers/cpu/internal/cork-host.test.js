@@ -1011,8 +1011,6 @@ test('a store into a source\'s frame not filled yet lands where its page lies, o
     assert.deepEqual([...h.readPhysical(0x403f0898, 2)], [0x34, 0x12]);
 });
 
-// A fill whose bytes are on their way answers 'later': the thread waits for them where its
-// source waits, outside its section, and its access then reads them.
 test('a frame out for which no page can be made, as the disk refuses those that would leave, is'
     + ' a fault said once, not asked for without end', async()=>{
     const pageFile = testPageFile();
@@ -1048,6 +1046,8 @@ test('a frame out for which no page can be made, as the disk refuses those that 
     assert.deepEqual([...h.readPhysical(0x40000008, 1)], [0x5a]);
 });
 
+// A fill whose bytes are on their way answers 'later': the thread waits for them where its
+// source waits, outside its section, and its access then reads them.
 test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const source = testSource({ later: [0x4001] });
