@@ -16,6 +16,9 @@ import { closeTables, i32Table, openTables } from './workspace.js';
 import { emitRegion, finishModule, prepareModule } from './region.js';
 
 test('a repeated workspace layout reuses its table headers', async t=>{
+    // Counted here and asserted after: `assert.equal` itself makes 64 bytes until V8 has
+    // optimised it, which over the 32 tables read as 2 KB a layout, one run in some forty.
+    let dirty = 0;
     const allocated = await bytesPerCall(()=>{
         openTables();
         try
@@ -23,7 +26,7 @@ test('a repeated workspace layout reuses its table headers', async t=>{
             for (let i = 0; i < 32; i++)
             {
                 const words = i32Table(8 + i);
-                assert.equal(words[0], 0);
+                dirty += words[0];
                 words[0] = 1;
             }
         }
@@ -33,6 +36,7 @@ test('a repeated workspace layout reuses its table headers', async t=>{
         }
     }, { calls: 500 });
     t.diagnostic(`${allocated} bytes/layout`);
+    assert.equal(dirty, 0, 'a table taken again is not zeroed');
     assert.ok(allocated < 256);
 });
 
