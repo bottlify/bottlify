@@ -7,7 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { UNW_FLAG, createUnwinder, stackOf } from './unwind.js';
+import { copyContext, createUnwinder, stackOf, UNW_FLAG } from './unwind.js';
+
+/** UNWIND_CODE's second byte: UWOP_SAVE_XMM128 of xmm6. */
+const UWOP_SAVE_XMM6 = 8 | 6 << 4;
 
 /**
  * A chunk of guest memory a test writes structures into and the unwinder
@@ -366,4 +369,25 @@ test('a growable table is searched by its entries in use, as the program grows i
     assert.equal(unwinder.lookup(base + 0x38)?.begin, base + 0x30, 'past the maximum: unchanged');
     unwinder.deleteGrowable(handle);
     assert.equal(unwinder.lookup(base + 0x18), null);
+});
+
+test('a copy of a context keeps its XMM registers when the walk restores one a frame saved', ()=>{
+    // UWOP_SAVE_XMM128 of xmm6 at [rsp + 0x20], under an allocation of 0x40.
+    const m = machine();
+    const info = 0x42000;
+    m.put(info, [1, 9, 3, 0]);
+    m.put(info + 4, [9, UWOP_SAVE_XMM6, 2, 0, 4, 0x02 | (7 << 4)]);
+    m.addFunction(0x41000, 0x41100, info);
+    const rsp = 0x100000;
+    m.put(rsp + 0x20, new Array(16).fill(0xab));
+    m.putQ(rsp + 0x40, 0x40780n);
+    const ctx = context(rsp);
+    const before = copyContext(ctx);
+    const unwinder = createUnwinder(m.host());
+    unwinder.virtualUnwind(UNW_FLAG.EHANDLER, /** @type {any} */ (unwinder.lookup(0x41050)),
+        0x41050, ctx);
+    assert.deepEqual([...ctx.xmm.subarray(96, 112)], new Array(16).fill(0xab),
+        'the caller\'s xmm6');
+    assert.ok(before.xmm.every(byte=>byte === 0), 'the frame\'s own registers as they were');
+    assert.equal(before.gpr[4], BigInt(rsp));
 });
