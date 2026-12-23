@@ -193,6 +193,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     const readableSpan = (address, length)=>{
         address = wholeAddress(address);
         const version = regions.version;
+        if (length <= 0)
+        {
+            return { from: address, to: address, version };
+        }
         for (let i = 0; i < readable.length; i++)
         {
             const span = readable[i];
@@ -351,6 +355,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * @param {Uint8Array | null} bytes @param {number} value
      */
     const store = (address, length, bytes, value)=>{
+        if (length <= 0)
+        {
+            return;
+        }
         address = wholeAddress(address);
         const code = claim(address, length);
         charge?.(length);
@@ -599,6 +607,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         if (to > from && to < from + length)
         {
             // A destination past the source within it would be overwritten before it is read.
+            // The far end is there first: past 2^53 a made-up length's last piece counts none.
+            readableSpan(from + length - 1, 1);
             for (let end = length; end > 0;)
             {
                 const last = end - 1;

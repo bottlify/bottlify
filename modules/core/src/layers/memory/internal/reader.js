@@ -133,7 +133,7 @@ export class DwordReader {
      * @param {number} address @param {number} length
      */
     check(address, length){
-        if (this.known(address, address + length))
+        if (length <= 0 || this.known(address, address + length))
         {
             return;
         }
