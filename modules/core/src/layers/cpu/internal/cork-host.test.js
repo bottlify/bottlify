@@ -24,7 +24,7 @@ import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { spaceEnded } from '../module.js';
-import { backDisjoint, testAccount, testRun } from '../testing.fixture.js';
+import { backDisjoint, testAccount, testPageFile, testRun } from '../testing.fixture.js';
 import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
@@ -743,28 +743,6 @@ test('a space larger than the RAM gives a frame back, and backs it again zeroed'
     assert.equal(h.back(0x50000000, 0x50010000), true);
     assert.deepEqual([...h.readPhysical(0x50000100, 1)], [0], 'zeroed as it was given again');
 });
-
-/**
- * A page file for a test: each frame put out as a copy by name, the run cache's keeper's
- * stand-in.
- */
-function testPageFile(){
-    /** @type {Map<string, Uint8Array>} */
-    const out = new Map();
-    return {
-        out,
-        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
-            out.set(name, view.slice());
-            return true;
-        },
-        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
-            const kept = out.get(name);
-            kept && view.set(kept);
-            return kept !== undefined;
-        },
-        drop: (/** @type {string} */ name)=>out.delete(name),
-    };
-}
 
 // The space's frames are Cellar's: a frame put out to the page file comes back on its
 // next access, the host's or the program's, on every tier, its bytes as they were.
@@ -1580,7 +1558,7 @@ test('a page shared at a second address of a space in one run is one page to cod
         assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
     });
 
-test('a loop over memory off the run reads the frame table from then on, the process flat', async()=>{
+test('a loop over memory off the run reads the frame table, the process flat', async()=>{
     // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
     const { h } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4], { clock: 'virtual' });
     const own = h.shareFrames(0x400000, 0x10000);
@@ -1617,7 +1595,7 @@ test('a loop over memory off the run reads the frame table from then on, the pro
     assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
 });
 
-test('a loop over a frame another keeps from its home reads the table, and finds it once there',
+test('a loop over a frame another keeps from its home reads the table, and finds it there',
     async()=>{
         // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
         const { h, run } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4],
