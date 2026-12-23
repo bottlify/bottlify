@@ -1267,6 +1267,17 @@
    ]
   },
   {
+   "path": "tools/checks/run-checks.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Which of the repository's checks fail? Every one run, a few at a time, and one list of the failed at the end",
+   "command": "npm run check:boundaries [-- NAME...]",
+   "tests": [
+    "tools/checks/run-checks.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-source-characters.mjs",
    "category": "checks",
    "kind": "check",
