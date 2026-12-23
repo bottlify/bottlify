@@ -16,7 +16,7 @@ test('a failed check stops none, and all that failed are listed in order', async
     try
     {
         writeFileSync(join(cwd, 'slow-red.mjs'),
-            "setTimeout(()=>{ console.log('first'); console.error('why'); process.exit(1); }, 200);");
+            "console.log('first'); console.error('why'); setTimeout(()=>process.exit(1), 200);");
         writeFileSync(join(cwd, 'red.mjs'), 'process.exit(Number(process.argv[2]));');
         writeFileSync(join(cwd, 'killed.mjs'), "process.kill(process.pid, 'SIGKILL');");
         writeFileSync(join(cwd, 'green.mjs'), "console.log('detail'); console.log('all well');");
