@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "6f80d55ac",
+  "commit": "b1662c49b",
   "node": "v24.22.3"
  },
  "scenarios": {
@@ -57,16 +57,12 @@
     "sites": {
      "(no JS caller)": 832,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 45,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 118,
-     "handler modules/core/src/layers/win32/kernel32/process.js": 90,
      "js-to-wasm:iiiiii:i 60690e26": 32.5,
      "lookAsync cellar/src/bell.js": 351,
      "run modules/core/src/process/controller.js": 615,
-     "sleep modules/core/src/layers/kernel/module.js": 80,
      "sleepOver cellar/src/bell.js": 401,
      "sleptAsync cellar/src/bell.js": 138,
      "turn cellar/src/bell.js": 345,
-     "wait modules/core/src/app.js": 78.6,
      "woken cellar/src/bell.js": 20.8
     },
     "numbers": 1250

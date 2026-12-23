@@ -249,6 +249,30 @@ test('a call that answers later keeps its arguments; the next call gets fresh on
     assert.deepEqual([waiting.result, parked.result], ['waiting', 'parked']);
 });
 
+test('a scheduler wait leaves its result to the wake but has finished reading the call', ()=>{
+    const { dispatcher, registers, parking, parkedThreads } = machine({ args: [5] });
+    /** @type {any[]} */
+    const calls = [];
+    registers.eax = 73;
+    dispatcher.register(1, {
+        name: 'X!Sleep', ...STDCALL, argBytes: 4,
+        /** @param {number[]} args @param {any} frame */
+        handler: (args, frame)=>{
+            calls.push({ args, frame });
+            return parking.park(undefined, calls.length === 1);
+        },
+    });
+    dispatcher.dispatch(1);
+    dispatcher.dispatch(1);
+    dispatcher.dispatch(1);
+    assert.equal(registers.eax, 73);
+    assert.equal(parkedThreads.length, 3);
+    assert.equal(calls[0].args, calls[1].args);
+    assert.equal(calls[0].frame, calls[1].frame);
+    assert.notEqual(calls[1].args, calls[2].args);
+    assert.notEqual(calls[1].frame, calls[2].frame);
+});
+
 test('the last error is read after a call that can set it, and not after one that cannot', ()=>{
     // A COM method answers with an HRESULT and never touches the thread's
     // error, and there are a thousand of them a frame; the read is a trip

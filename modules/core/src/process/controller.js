@@ -140,6 +140,7 @@ export function processController(deps){
             const idle = { ...pending, others: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
+            const deadlineNote = ()=>`idle-deadline ${kernel.nextDeadlineOn?.() ?? 'timer'}`;
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -605,8 +606,7 @@ export function processController(deps){
                             }
                             else if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
-                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, journal.measured());
+                                journal.note(deadlineNote, journal.measured());
                             }
                             continue;
                         }

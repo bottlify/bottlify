@@ -377,9 +377,12 @@ export function createKernelModule(){
                 // The answer a parked call woke with, which the trace has no other
                 // record of: a program that quits a loop on a wait's answer cannot
                 // be read back without it.
-                /** @param {any} thread @param {string | null} reason @param {number} value */
+                /** @param {any} thread @param {string | number | null} reason
+                 * @param {number} value */
                 onResume: (thread, reason, value)=>log.debug('kernel',
-                    '{0} resumed from {1} with {2:x}', thread.name, reason ?? 'a park', value),
+                    typeof reason === 'number' ? '{0} resumed from {1} ms with {2:x}'
+                        : '{0} resumed from {1} with {2:x}',
+                    thread.name, reason ?? 'a park', value),
                 // A turn's length in instructions where the run names none.
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
@@ -1291,10 +1294,7 @@ export function createKernelModule(){
                     // From now: from the clock as last credited, a sleep ended early by
                     // what ran since, on the clock the program reads.
                     state.refreshClock?.();
-                    state.scheduler.block(thread, `${milliseconds} ms`, {
-                        deadline: state.clock.virtualTime() + milliseconds,
-                        result: 0,
-                    });
+                    state.scheduler.sleep(thread, milliseconds);
                 },
                 /**
                  * @param {any[]} objects @param {any} thread

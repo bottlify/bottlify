@@ -880,8 +880,9 @@ export function createBridgeModule(){
                  * return in place of an answer.
                  *
                  * @param {any} [thread]
+                 * @param {boolean} [finished]  The handler is done with its arguments and frame.
                  */
-                park: thread=>live() ? state.parking.park(thread) : undefined,
+                park: (thread, finished)=>live() ? state.parking.park(thread, finished) : undefined,
 
                 /**
                  * A device knows its answer but must let the caller go only

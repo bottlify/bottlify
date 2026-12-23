@@ -174,6 +174,7 @@ import { isDriven } from './drive.js';
  * @property {number} at           When the call suspended, for diagnostics.
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
+ * @property {boolean} released    A parked handler gave the call frame back.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
  */
 
@@ -1006,8 +1007,8 @@ class Dispatcher {
 
     /**
      * A call's arguments into its entry's own array, which the handler reads
-     * and this layer writes over on the next call -- a handler that answers
-     * later than it returns keeps the array (see `settleLate`).
+     * and this layer writes over on the next call. A handler with work
+     * left after it returns keeps the array (see `settleLate`).
      *
      * @param {Entry} entry @param {Int32Array | null} regs
      * @param {number} pushed @param {number} esp
@@ -1299,9 +1300,10 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // A host wait already has its answer. Other handlers may still
-        // read their arguments after another thread enters the function.
-        if (!(result instanceof HostWait))
+        // A scheduler wait can give the frame back as soon as the handler
+        // returns. Other parked handlers may still be reading their arguments.
+        const parked = this.kinds[at] === PARKED_KIND;
+        if (!(result instanceof HostWait) && !(parked && frame.released))
         {
             entry.args = argumentArray(args.length);
             this.frames[this.depth] = undefined;
@@ -1309,7 +1311,7 @@ class Dispatcher {
         // A parked call's EAX belongs to whatever wakes the thread, and it
         // carries the wait's own result. Writing a placeholder here would
         // overwrite the answer before the guest ever sees it.
-        if (this.kinds[at] === PARKED_KIND)
+        if (parked)
         {
             return;
         }
@@ -1438,7 +1440,7 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, at: 0,
+            zeroExtends: false, thread: null, at: 0, released: false,
         };
         frame.name = entry.name;
         frame.freeStack = pushed;

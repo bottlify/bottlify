@@ -34,6 +34,22 @@ function harness(options){
     };
 }
 
+test('a note names its wait only while a frame is open', ()=>{
+    const { profiler, at } = harness();
+    let asked = 0;
+    const name = ()=>{
+        asked++;
+        return 'idle-deadline 20 ms';
+    };
+    profiler.note(name, 10);
+    at(0).beginFrame();
+    at(3).note(name, 3);
+    const frame = at(4).endFrame();
+    profiler.note(name, 10);
+    assert.equal(asked, 1);
+    assert.equal(frame.notes['idle-deadline 20 ms'], 3);
+});
+
 test('a phase inside ours is not counted as ours', ()=>{
     const { profiler, at } = harness();
 

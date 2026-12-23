@@ -607,12 +607,17 @@ export function createProfiler(options){
         /**
          * A number the frame's owner counts into it, summed by name.
          *
-         * @param {string} name @param {number} amount
+         * @param {string | (() => string)} name  Made only for a frame that takes the note.
+         * @param {number} amount
          */
         note(name, amount){
             if (!open)
             {
                 return;
+            }
+            if (typeof name === 'function')
+            {
+                name = name();
             }
             if (typeof open.notes === 'number' && names && sums && word)
             {
