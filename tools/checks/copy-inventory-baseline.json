@@ -824,6 +824,9 @@
   "src/layers/win32/common/owned-bytes.js": {
    "guest -> unverified destination": 1
   },
+  "src/layers/win32/common/random.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/common/scan-windows.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 1
