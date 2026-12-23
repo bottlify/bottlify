@@ -3476,9 +3476,11 @@ export function createCorkHost(config){
         return retired;
     };
 
+    /** What `watchStores` has the interpreter's stores go through. @type {any} */
+    let storesSeen;
     const openInterpreter = ()=>{
         const options = {
-            writeTrace: trace,
+            writeTrace: trace ?? storesSeen,
             memory,
             layout,
             rdtsc: readTsc,
@@ -4323,6 +4325,21 @@ export function createCorkHost(config){
         },
         halted: ()=>halted,
         haltedFlag: ()=>(halted ? 1 : 0),
+        /**
+         * Tells `seen` of every store the JavaScript interpreter makes, as `runSlice`'s
+         * `exact` runs all of them: before the first one, for a run that is recorded.
+         * @param {(address: number, length: number) => void} seen
+         */
+        watchStores(seen){
+            /** @param {number} address @param {number} length @param {number} _
+             * @param {() => boolean} store */
+            const through = (address, length, _, store)=>{
+                seen(address, length);
+                store();
+            };
+            storesSeen = engine.storeObserver(through);
+            interpreter = null;
+        },
         /** @param {number} value */
         setHaltedFlag(value){
             halted = value !== 0;

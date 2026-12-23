@@ -21,8 +21,9 @@ import { utf8 } from '../../../system/text.js';
  * guest leave, at a crossing or a halt, which is one place in any code. Not by a count: code
  * translated and interpreted count some instructions otherwise, and so do two translators.
  * A cut is a turn that met no crossing for `PATIENCE`: a wait in the program's own loop, which
- * may store at every turn, so a play stops at that very turn: the record has the thread's
- * whole state there (`header.cutAt`), and the play goes to it an instruction at a time.
+ * may store at every turn, so a play stops at that very turn. The turn's last `WATCHED`
+ * instructions are interpreted, and the record has where they stored and the thread's whole
+ * state at the cut (`header.cutAt`); the play goes there an instruction at a time.
  */
 const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
@@ -37,10 +38,10 @@ const PAGE = 4096;
 const TURN = 1e6;
 /** How long past its budget a turn may go without a crossing before it is cut. */
 const PATIENCE = 2e7;
-/** How far from a cut by its own count a play begins to look for it, at the least and as a part of
- * the turn: two translators count some instructions otherwise. */
-const NEAR = 4096;
-const NEAR_PART = 1 / 64;
+/** How many instructions before a cut have their stores watched. A play looks for the cut within
+ * half of them by its own count, two translators counting some instructions otherwise: whatever
+ * its loop still has to store till then is among the words watched. */
+const WATCHED = 6e5;
 /** How far past where a crossing was recorded the program may run without meeting it, the two
  * counts being no more than near each other. */
 const LATE = 1e8;
@@ -226,6 +227,44 @@ function sumOf(host, stacks){
     return sum;
 }
 
+/**
+ * A sum of some of the guest's words as they are now.
+ * @param {any} host @param {number[]} ranges  where each begins and how many bytes, by turns
+ */
+function sumAt(host, ranges){
+    let sum = 0;
+    for (let i = 0; i < ranges.length; i += 2)
+    {
+        const held = new Uint32Array(host.readPhysical(ranges[i], ranges[i + 1], true)
+            .slice().buffer);
+        for (let k = 0; k < held.length; k++)
+        {
+            sum = sum + Math.imul(held[k], (ranges[i] / 4 + k) * 2 + 1) >>> 0;
+        }
+    }
+    return sum;
+}
+
+/** The words of a set as ranges for `sumAt`. @param {Set<number>} words */
+function rangesOf(words){
+    /** @type {number[]} */
+    const ranges = [];
+    let end = -1;
+    for (const word of [...words].sort((a, b)=>a - b))
+    {
+        if (word === end)
+        {
+            ranges[ranges.length - 1] += 4;
+        }
+        else
+        {
+            ranges.push(word * 4, 4);
+        }
+        end = word + 1;
+    }
+    return ranges;
+}
+
 /** The host's own ways to store into the guest's memory: the bytes' address, and how many.
  * @type {Record<string, (args: any[]) => [number, number]>} */
 const STORES = {
@@ -267,6 +306,21 @@ export function stretchRecorder(host, engine, config){
     /** Slices entered and not left: more than one, and a crossing runs one of its own. */
     let slices = 0;
     let traps = 0;
+    /** The words stored since the turn's end is watched, and how many instructions it is.
+     * @type {Set<number>} */
+    const stored = new Set();
+    let watching = false;
+    let watched = 0;
+    host.watchStores((/** @type {number} */ address, /** @type {number} */ length)=>{
+        if (!watching)
+        {
+            return;
+        }
+        for (let word = address >>> 2; word * 4 < address + length; word++)
+        {
+            stored.add(word);
+        }
+    });
     const stacks = new Stacks();
     const before = new Uint8Array(FIELD_BYTES);
     const after = new Uint8Array(FIELD_BYTES);
@@ -350,7 +404,9 @@ export function stretchRecorder(host, engine, config){
         if (how === Stop.CUT)
         {
             header.cuts++;
-            header.cutAt.push([...words[0]]);
+            const stores = rangesOf(stored);
+            header.cutAt.push({ state: [...words[0]], watched, stores,
+                sum: sumAt(own, stores) });
         }
         if (count >= instructions)
         {
@@ -548,12 +604,27 @@ export function stretchRecorder(host, engine, config){
                 ending = true;
                 more = own.runSlice(TURN);
             }
-            return ran;
+            if (armed && !left && !own.halted())
+            {
+                ending = true;
+                watching = true;
+                for (let more = 1; more > 0 && watched < WATCHED; watched += more)
+                {
+                    more = own.runSlice(WATCHED - watched, true);
+                    if (left)
+                    {
+                        break;
+                    }
+                }
+            }
+            return ran + watched;
         }
         finally
         {
-            ending = false;
+            ending = watching = false;
             stop(left || own.halted() ? Stop.END : Stop.CUT);
+            stored.clear();
+            watched = 0;
             slices--;
         }
     };
@@ -760,11 +831,14 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         next.eip = deeds.word();
     };
     let cuts = 0;
-    /** The state of the cut that comes next, where the record has it. @type {() => number[] | undefined} */
+    /** The cut that comes next, where the record has where it is.
+     * @type {() => { state: number[], watched: number, stores: number[], sum: number }
+     *     | undefined} */
     const cutNow = ()=>header.cutAt?.[cuts];
-    /** Whether the guest stands at that cut. @param {number[]} cut */
-    const atCut = cut=>host.readReg32('eip') >>> 0 === next.eip
-        && (readState(host, state), stateWords.every((word, k)=>word === cut[k]));
+    /** Whether the guest stands at that cut. */
+    const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>host.readReg32('eip') >>> 0 === next.eip
+        && (readState(host, state), stateWords.every((word, k)=>word === cut.state[k]))
+        && sumAt(host, cut.stores) === cut.sum;
     /** How many instructions the entry is still away, by its own count. */
     const ahead = ()=>next.count - recorded - (host.instructionCount() - met);
     const parted = (/** @type {number} */ how, /** @type {number} */ value)=>new Error(
@@ -918,8 +992,7 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             continue;
         }
         const cut = next.how === Stop.CUT ? cutNow() : undefined;
-        const near = cut === undefined ? 0
-            : Math.max(NEAR, Math.ceil((next.count - recorded) * NEAR_PART));
+        const near = (cut?.watched ?? 0) / 2;
         if (next.how === Stop.CUT && (cut === undefined ? ahead() <= 0
             : ahead() <= near && atCut(cut)))
         {

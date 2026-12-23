@@ -105,32 +105,46 @@ test('a stretch without the pages its program never meets plays as the whole one
     await assert.rejects(played(other, {}), /stretch: /);
 });
 
-test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of the'
-    + ' loop where it was cut', async()=>{
-    await engine.loadInterpreter();
-    const app = await createApp({ executable: spinProgram({ rounds: 4 }), exitNotice: false,
-        cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual' } } });
-    const asked = app.debug.stretch({ from: 1000, instructions: 5e7, proof: 1 });
-    await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
-    const { record } = await asked;
-    await app.dispose();
-    const { cuts, cutAt } = record.header;
-    assert.ok(cuts >= 2, `${cuts} cuts`);
-    assert.equal(cutAt.length, cuts);
-    const bytes = Buffer.concat(packStretch(record));
-    for (const cork of [{}, { helpers: false }, { translate: false }])
-    {
-        await played(openStretch(new Uint8Array(bytes)), cork);
-    }
-    // By the count alone, as before the record had the state, the loop's stores part.
-    const counted = openStretch(new Uint8Array(bytes));
-    delete counted.header.cutAt;
-    await assert.rejects(played(counted, { translate: false }), /stretch: the memory at/);
-    // A state the loop is never in.
-    const elsewhere = openStretch(new Uint8Array(bytes));
-    elsewhere.header.cutAt[0][0] ^= 1;
-    await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
-});
+for (const still of [false, true])
+{
+    test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
+        + ` the loop where it was cut${still ? ', its registers the same at every one' : ''}`,
+    async()=>{
+        await engine.loadInterpreter();
+        const app = await createApp({ executable: spinProgram({ rounds: 4, still }),
+            exitNotice: false, cpu: { cores: 1, stretch: true },
+            cork: { config: { clock: 'virtual' } } });
+        const asked = app.debug.stretch({ from: 1000, instructions: 5e7, proof: 1 });
+        await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+        const { record } = await asked;
+        await app.dispose();
+        const { cuts, cutAt } = record.header;
+        assert.ok(cuts >= 2, `${cuts} cuts`);
+        assert.equal(cutAt.length, cuts);
+        const bytes = Buffer.concat(packStretch(record));
+        for (const cork of [{}, { helpers: false }, { translate: false }])
+        {
+            await played(openStretch(new Uint8Array(bytes)), cork);
+        }
+        // Without the words the loop stores, its registers alone tell one turn of it from
+        // another, or do not.
+        const bare = openStretch(new Uint8Array(bytes));
+        bare.header.cutAt.forEach((/** @type {any} */ cut)=>Object.assign(cut,
+            { stores: [], sum: 0 }));
+        if (still)
+        {
+            await assert.rejects(played(bare, {}), /stretch: the memory at/);
+        }
+        else
+        {
+            await played(bare, {});
+        }
+        // Words the loop never has.
+        const elsewhere = openStretch(new Uint8Array(bytes));
+        elsewhere.header.cutAt[0].sum ^= 1;
+        await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+    });
+}
 
 test('no other thread closes a page of a run recorded to read it in place', async()=>{
     await engine.loadInterpreter();

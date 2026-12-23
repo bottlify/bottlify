@@ -7,9 +7,10 @@
 /**
  * A program one of whose threads waits in its own loop, with no call, for a word the other sets
  * after a sleep, and stores at every turn: a counter and a table the counter goes into. What a
- * game's worker does that waits for work, and what a recorded run cannot end at a call.
+ * game's worker does that waits for work, and what a recorded run cannot end at a call. A
+ * `still` one stores the counter alone, its registers the same at every turn.
  *
- *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS]
+ *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still]
  *
  * writes the program, which waits ROUNDS times and exits with the counter's low bits. Dev
  * tooling, like `make-pe.mjs`: never imported by a package.
@@ -25,8 +26,8 @@ const u32 = value=>[...new Uint8Array(Uint32Array.of(value).buffer)];
 /** Where the waiting thread's code lies in the code section. */
 const WAITER = 0x200;
 
-/** @param {{ rounds?: number }} [shape] @returns {Uint8Array} */
-export function spinProgram({ rounds = 3 } = {}){
+/** @param {{ rounds?: number, still?: boolean }} [shape] @returns {Uint8Array} */
+export function spinProgram({ rounds = 3, still = false } = {}){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'GetACP',
             'ExitProcess'] },
@@ -50,10 +51,12 @@ export function spinProgram({ rounds = 3 } = {}){
                 0x50, 0xff, 0x15, ...u32(iat('ExitProcess')));
             const wait = [
                 0xff, 0x05, ...u32(at('counter')), //  L: inc dword [counter]
-                0x69, 0xc0, ...u32(1103515245), //     imul eax, eax, a
-                0x05, ...u32(12345), //                add eax, c
-                0x89, 0xc2, 0xc1, 0xea, 0x18, //       mov edx, eax; shr edx, 24
-                0x01, 0x04, 0x95, ...u32(at('table')), // add [table+edx*4], eax
+                ...still ? [] : [
+                    0x69, 0xc0, ...u32(1103515245), // imul eax, eax, a
+                    0x05, ...u32(12345), //            add eax, c
+                    0x89, 0xc2, 0xc1, 0xea, 0x18, //   mov edx, eax; shr edx, 24
+                    0x01, 0x04, 0x95, ...u32(at('table')), // add [table+edx*4], eax
+                ],
                 0x83, 0x3d, ...u32(at('flag')), 0x00, // cmp dword [flag], 0
             ];
             const round = [
@@ -74,11 +77,11 @@ export function spinProgram({ rounds = 3 } = {}){
 
 if (isMain(import.meta.url))
 {
-    const [out, rounds = '3'] = process.argv.slice(2);
+    const [out, rounds = '3', still] = process.argv.slice(2);
     if (!out)
     {
-        console.error('usage: node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS]');
+        console.error('usage: node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still]');
         process.exit(2);
     }
-    writeFileSync(out, spinProgram({ rounds: Number(rounds) }));
+    writeFileSync(out, spinProgram({ rounds: Number(rounds), still: still === 'still' }));
 }
