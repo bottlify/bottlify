@@ -1936,7 +1936,7 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/shlwapi/strings.js": {
-   "host -> guest (writeMemory)": 18
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/shlwapi/text.js": {
    "guest -> host, string": 2

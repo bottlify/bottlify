@@ -94,7 +94,7 @@ export const HIGH = 0x90100000;
 /** Each window's bytes: the arguments' data first, then the layer's arena. */
 const WINDOW = 0x200000;
 const DATA = 0x10000;
-const ARENA = { offset: 0x40000, size: WINDOW - 0x40000 };
+export const ARENA = { offset: 0x40000, size: WINDOW - 0x40000 };
 
 /** What a stand-in throws for a member it does not have (`check-guest-pointers.mjs`). */
 const STAND_IN = 'STAND_IN';
@@ -105,7 +105,7 @@ const SMALL = 0x10;
 const PROBES = [16, 0x8000];
 
 /** Calls whose answer is the end of the process or thread, not a return. */
-const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
+export const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
 
 /**
  * What differs today, by `library!function`: the list only shrinks.

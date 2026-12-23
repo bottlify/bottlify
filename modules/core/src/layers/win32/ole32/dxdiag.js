@@ -296,7 +296,7 @@ export function registerDxDiagClasses(host){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 

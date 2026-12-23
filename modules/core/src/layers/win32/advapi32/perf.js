@@ -88,7 +88,7 @@ export function createPerfFunctions(host){
         const handle = host.allocate(16);
         guest.copy(handle, guid, 16);
         providers.set(handle >>> 0, new Map());
-        guest.set32(out, handle);
+        guest.setPtr(out, handle);
         return ERROR_SUCCESS;
     };
 

@@ -558,7 +558,7 @@ export function createCryptoFunctions(host){
                 handle = next;
                 next += 4;
             }
-            guest.set32(out, handle);
+            guest.setPtr(out, handle);
             handles.set(handle, object);
             prov?.children.add(handle);
             published = true;
@@ -723,7 +723,7 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_KEYSET);
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return 1;
             }
             if ((flags & CRYPT_NEWKEYSET) !== 0)

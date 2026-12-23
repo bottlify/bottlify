@@ -754,19 +754,19 @@ test('a refused session handle or output returns its unpublished block', async()
     assert.equal(run.count(), 0);
 
     full = false;
-    const { set32 } = guest;
-    guest.set32 = (at, value)=>{
+    const { setPtr } = guest;
+    guest.setPtr = (at, value)=>{
         if (at === OUT)
         {
             throw new RangeError('output');
         }
-        set32(at, value);
+        setPtr(at, value);
     };
     assert.throws(()=>fns.CryptImportKey.handler(args), /output/);
     assert.equal(run.count(), 0);
     assert.ok(freed.has(next));
 
-    guest.set32 = set32;
+    guest.setPtr = setPtr;
     assert.equal(fns.CryptImportKey.handler(args), 1);
     const key = getDword(OUT);
     assert.equal(fns.CryptDuplicateKey.handler([key, 0, 0, OUT]), 1);

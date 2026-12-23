@@ -14,9 +14,10 @@
  *
  * The signature is the comment above the spec (`/** HRESULT Name(...) *\/`) or its text (`sig`),
  * the parameters the names its handler or method destructures, by their dword in the 32-bit
- * layout, as the bridge hands them. A helper of the same file that writes a dword through its
- * first parameter is such a write; one of another file is not followed, and its test at both
- * widths (`testAtWidths`) is what holds it.
+ * layout, as the bridge hands them. A helper of the same file that writes a dword through that
+ * parameter, or hands it on to one that does, is such a write. A handler made by a helper under
+ * no signature, and one that writes through another file, is `check-out-widths.mjs`'s, which
+ * calls every export as the process has it.
  *
  * What is there today is the baseline (`pointer-outs-baseline.json`), by file; it only shrinks.
  *
@@ -114,9 +115,24 @@ function blockEnd(text, open, pair = '{}'){
  */
 const SAID = /\b(?:sig\s*:|signed\()\s*((?:'(?:[^'\\]|\\.)*'\s*\+?\s*)+)/g;
 
-/** The types that are a pointer to a value of the pointer's width, and those values. */
-const WIDE_OUTS = /^(?:P|LP)(?:HANDLE|SIZE_T|SSIZE_T|(?:DWORD|ULONG|LONG|UINT|INT)_PTR|HKEY|HMODULE)$/;
-const WIDE = /^(?:HANDLE|SIZE_T|SSIZE_T|(?:DWORD|ULONG|LONG|UINT|INT)_PTR|HKEY|HMODULE|size_t)$/;
+/**
+ * The names of a value of the pointer's width that is no address: a size, a pointer-sized
+ * integer, and the handles, whose typedefs no rule of spelling tells from `HRESULT` or `HOSTENT`.
+ */
+const WIDE_NAMES = `(?:${[
+    'S?SIZE_T', '(?:DWORD|ULONG|LONG|UINT|INT)_PTR', '(?:\\w+_)?HANDLE',
+    'H(?:US)?KEY', 'HMODULE', 'HINSTANCE', 'HGLOBAL', 'HLOCAL', 'HRSRC', 'HKL', 'HDPA', 'HDSA',
+    'HWND', 'HICON', 'HCURSOR', 'HBITMAP', 'HRGN', 'HDC', 'HMENU', 'HBRUSH', 'HFONT', 'HPALETTE',
+    'HIMAGELIST', 'HDWP', 'HMONITOR', 'HDESK', 'HWINSTA', 'HTHEME', 'HDROP', 'HDEVINFO',
+    'HINTERNET', 'HCERTSTORE', 'HCERTCHAINENGINE', 'HCRYPT\\w+', 'HCATADMIN', 'HCATINFO',
+    'SQLH(?:ENV|DBC|STMT|DESC|ANDLE)', 'PDH_H(?:QUERY|COUNTER|LOG)', 'HWAVE(?:IN|OUT)?',
+    'HMIDI(?:IN|OUT|STRM)?', 'HMIXER(?:OBJ)?', 'HACM(?:DRIVER|DRIVERID|STREAM|OBJ)',
+].join('|')})`;
+/** The types that are a pointer to one, and those that are one. */
+const WIDE_OUTS = new RegExp(`^(?:P|LP)${WIDE_NAMES}$`);
+const WIDE = new RegExp(`^(?:${WIDE_NAMES}|size_t|uintptr_t|intptr_t)$`);
+/** What such a name says and is not: a table of ntdll's, of its own layout. */
+const NOT_WIDE = /^P?RTL_HANDLE$/;
 
 /**
  * The dwords of a signature's parameters, in the 32-bit layout, through which a value of the
@@ -124,13 +140,14 @@ const WIDE = /^(?:HANDLE|SIZE_T|SSIZE_T|(?:DWORD|ULONG|LONG|UINT|INT)_PTR|HKEY|H
  *
  * @param {string} list
  */
-function wideOuts(list){
+export function wideOuts(list){
     const outs = new Set(outsOf(list));
     paramsOf(list).reduce((word, param)=>{
         const type = param.replace(/\b(IN|OUT|OPTIONAL|const|CONST)\b|_In\w*_|_Out\w*_/g, ' ').trim();
         const named = type.split(/[\s*]+/)[0];
         const stars = (type.match(/\*/g) ?? []).length;
-        if (stars === 0 && WIDE_OUTS.test(named) || stars === 1 && WIDE.test(named))
+        if (!NOT_WIDE.test(named)
+            && (stars === 0 && WIDE_OUTS.test(named) || stars === 1 && WIDE.test(named)))
         {
             outs.add(word);
         }
@@ -181,29 +198,128 @@ function signatures(text){
 /** A dword's writers and readers. */
 const DWORD = String.raw`(?:\.(?:set32s?|u32)|(?<![\w.$])(?:putU32s?|writeU32|setU32|readU32))`;
 
+/** A name as a pattern. @param {string} name */
+const literal = name=>name.replace(/[$]/g, '\\$&');
+
+/** What writes a pointer whole, or picks the width by its caller's word. */
+const WHOLE_WRITE = /\.set(?:Ptr|Iptr|64)\(/;
+
 /**
- * The file's helpers that write a dword through their first parameter: `answerOut(out, value)`.
+ * The arguments of a call, whose parenthesis is at `open`, split at its own commas.
  *
- * @param {string} text
+ * @param {string} text @param {number} open
  */
-function dwordHelpers(text){
+function argumentsAt(text, open){
+    const inside = text.slice(open + 1, blockEnd(text, open, '()') - 1);
     /** @type {string[]} */
-    const found = [];
-    const helper = /\bconst ([\w$]+)\s*=\s*\(\s*([\w$]+)\s*,[^()]*\)\s*=>\s*(\{?)/g;
-    for (const match of text.matchAll(helper))
+    const parts = [''];
+    let depth = 0;
+    for (const c of inside)
     {
-        const from = (match.index ?? 0) + match[0].length;
-        const body = text.slice(from,
-            match[3] ? blockEnd(text, from - 1) : text.indexOf(';', from));
-        const write = new RegExp(String.raw`(?:\.set32|(?<![\w.$])(?:putU32|writeU32|setU32))\(\s*`
-            + String.raw`(?:wholeAddress\(\s*)?${match[2].replace(/[$]/g, '\\$&')}\s*\)?\s*,`);
-        // One that has both writes chooses by its caller's word.
-        if (body.length < 600 && write.test(body) && !/\.set(?:Ptr|Iptr|64)\(/.test(body))
+        depth += '([{'.includes(c) ? 1 : ')]}'.includes(c) ? -1 : 0;
+        if (c === ',' && depth === 0)
         {
-            found.push(match[1]);
+            parts.push('');
+            continue;
+        }
+        parts[parts.length - 1] += c;
+    }
+    return parts.map(part=>part.trim());
+}
+
+/** An argument that is a name itself, whole or by its dword. @param {string} name */
+const saidAs = name=>new RegExp(
+    String.raw`^(?:(?:wholeAddress|Number|lowDword)\(\s*)?${literal(name)}\)?`
+    + String.raw`(?:\s*>>>\s*0)?\)?$`);
+
+/**
+ * Where a piece of code writes a dword through one of `names`: by a dword's writer, or handing
+ * it to a helper at a place that helper writes a dword through.
+ *
+ * @param {string} segment @param {string} name @param {Map<string, Set<number>>} helpers
+ * @returns {{ index: number, write: string }[]}
+ */
+function dwordWrites(segment, name, helpers){
+    /** @type {{ index: number, write: string }[]} */
+    const found = [];
+    const add = (/** @type {RegExpMatchArray} */ one, /** @type {string} */ said)=>found.push({
+        index: one.index ?? 0, write: said.replace(/\s+/g, ' ').slice(0, 80) });
+    const direct = new RegExp(String.raw`${DWORD}\(\s*(?:wholeAddress\(\s*)?${literal(name)}`
+        + String.raw`\b(?!\s*\)?\s*\+)[^;]*`, 'g');
+    for (const one of segment.matchAll(direct))
+    {
+        add(one, one[0]);
+    }
+    const as = saidAs(name);
+    for (const one of segment.matchAll(/(?<![\w.$])([\w$]+)\(/g))
+    {
+        const places = helpers.get(one[1]);
+        const open = (one.index ?? 0) + one[0].length - 1;
+        const args = places ? argumentsAt(segment, open) : [];
+        if (places && [...places].some(place=>as.test(args[place] ?? '')))
+        {
+            add(one, `${one[1]}(${args.join(', ')})`);
         }
     }
     return found;
+}
+
+/**
+ * The helpers of a file that write a dword through a parameter, each with the places of those:
+ * `answerOut(out, value)`, `openToken(process, out)`, and one that hands it on to such a helper.
+ *
+ * @param {string} text
+ * @returns {Map<string, Set<number>>}
+ */
+export function dwordHelpers(text){
+    /** @type {Map<string, Set<number>>} */
+    const found = new Map();
+    const helper = new RegExp(String.raw`\bconst ([\w$]+)\s*=\s*(?:async\s*)?`
+        + String.raw`\(\s*([^()]*(?:\([^()]*\)[^()]*)*)\)\s*=>\s*(\{?)`, 'g');
+    const defined = [...text.matchAll(helper)].map(match=>{
+        const from = (match.index ?? 0) + match[0].length;
+        return { name: match[1], body: text.slice(from,
+            match[3] ? blockEnd(text, from - 1) : text.indexOf(';', from)),
+        params: match[2].replace(/\/\*[^]*?\*\//g, '').split(',')
+            .map(each=>each.trim().replace(/\s*=[\s\S]*$/, '')) };
+    });
+    // A read of a dword is one of a count as much as of a pointer: only a write says a helper cuts.
+    for (let more = true; more;)
+    {
+        more = false;
+        for (const { name, body, params } of defined)
+        {
+            const places = found.get(name) ?? new Set();
+            params.forEach((param, place)=>{
+                // One that has both writes chooses by its caller's word.
+                const cuts = !/^[\w$]+$/.test(param) || places.has(place) || WHOLE_WRITE.test(body)
+                    ? [] : dwordWrites(body, param, found);
+                if (!cuts.some(one=>!/^\.u32|^readU32/.test(one.write)))
+                {
+                    return;
+                }
+                found.set(name, places.add(place));
+                more = true;
+            });
+        }
+    }
+    return found;
+}
+
+/**
+ * The dwords one handler or method passes a value of the pointer's width as.
+ *
+ * @param {string} segment  its source, the names of its arguments in it
+ * @param {number[]} outs  the dwords that are a place of that width (`wideOuts`)
+ * @param {Map<string, Set<number>>} helpers
+ */
+export function dwordsThrough(segment, outs, helpers){
+    const destructured = outs.length === 0 ? null
+        : ARGUMENTS.map(pattern=>pattern.exec(segment)).find(Boolean);
+    const names = destructured?.[1].split(',')
+        .map(each=>each.trim().replace(/\s*=[\s\S]*$/, '')) ?? [];
+    return outs.filter(word=>/^[\w$]+$/.test(names[word] ?? ''))
+        .flatMap(word=>dwordWrites(segment, names[word], helpers));
 }
 
 /**
@@ -213,40 +329,11 @@ function dwordHelpers(text){
  * @returns {{ name: string, line: number, write: string }[]}
  */
 export function dwordOuts(text){
-    /** @type {{ name: string, line: number, write: string }[]} */
-    const found = [];
-    const helpers = dwordHelpers(text).map(name=>name.replace(/[$]/g, '\\$&'));
-    const writers = helpers.length === 0 ? DWORD
-        : String.raw`(?:${DWORD}|(?<![\w.$])(?:${helpers.join('|')}))`;
-    for (const { name: called, list, from, to } of signatures(text))
-    {
-        const outs = wideOuts(list);
-        const segment = text.slice(from, to);
-        const destructured = outs.length === 0 ? null
-            : ARGUMENTS.map(pattern=>pattern.exec(segment)).find(Boolean);
-        if (!destructured)
-        {
-            continue;
-        }
-        const names = destructured[1].split(',').map(each=>each.trim().replace(/\s*=[\s\S]*$/, ''));
-        for (const word of outs)
-        {
-            const name = names[word];
-            if (!name || !/^[\w$]+$/.test(name))
-            {
-                continue;
-            }
-            const write = new RegExp(String.raw`${writers}\(\s*(?:wholeAddress\(\s*)?`
-                + String.raw`${name.replace(/[$]/g, '\\$&')}\b(?!\s*\)?\s*\+)[^;]*`, 'g');
-            for (const one of segment.matchAll(write))
-            {
-                found.push({ name: called,
-                    line: text.slice(0, from + (one.index ?? 0)).split('\n').length,
-                    write: one[0].replace(/\s+/g, ' ').slice(0, 80) });
-            }
-        }
-    }
-    return found.sort((a, b)=>a.line - b.line);
+    const helpers = dwordHelpers(text);
+    return signatures(text).flatMap(({ name, list, from, to })=>
+        dwordsThrough(text.slice(from, to), wideOuts(list), helpers).map(one=>({ name,
+            line: text.slice(0, from + one.index).split('\n').length, write: one.write })))
+        .sort((a, b)=>a.line - b.line);
 }
 
 /** @param {string} dir @returns {string[]} */

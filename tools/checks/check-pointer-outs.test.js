@@ -100,3 +100,17 @@ test('a helper of the file that writes a dword is a write, one that writes a poi
     ].join('\n');
     assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['GetPath', 12]]);
 });
+
+test('a helper that writes through any parameter is one, and so is one that hands it on', ()=>{
+    const code = [
+        'const openToken = (process, out)=>{',
+        '    guest.set32(out, host.handles.open(\'token\', { process }));',
+        '};',
+        'const opened = (process, out)=>openToken(process >>> 0, out);',
+        '/** BOOL OpenToken(HANDLE process, PHANDLE out) */',
+        'OpenToken: { argBytes: 8, handler: ([process, out])=>opened(process, out) },',
+        '/** BOOL OpenLevel(DWORD level, SAFER_LEVEL_HANDLE *out) */',
+        'OpenLevel: { argBytes: 8, handler: ([level, out])=>openToken(out, level) },',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['OpenToken', 6]]);
+});

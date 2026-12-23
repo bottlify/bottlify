@@ -498,8 +498,7 @@ export function createStringFunctions(host, { A, W }){
                 {
                     guest.setBytes(block, W.sz(/** @type {string} */ (text)));
                 }
-                guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                    block >>> 16 & 0xff, block >>> 24 & 0xff));
+                guest.setPtr(out, block);
                 return text === null ? E_INVALIDARG : block === 0 ? E_OUTOFMEMORY : S_OK;
             })),
 
@@ -579,7 +578,7 @@ export function createStringFunctions(host, { A, W }){
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(out, Uint8Array.of(0, 0, 0, 0));
+                guest.setPtr(out, 0);
                 const scratch = host.allocate(0x2000);
                 if (!scratch)
                 {
@@ -594,9 +593,7 @@ export function createStringFunctions(host, { A, W }){
                     }
                     const alloc = host.library?.('OLEAUT32.dll')?.SysAllocString;
                     const bstr = alloc ? /** @type {number} */ (alloc.handler([scratch])) >>> 0 : 0;
-                    guest.setBytes(out, Uint8Array.of(bstr & 0xff,
-                        bstr >>> 8 & 0xff,
-                        bstr >>> 16 & 0xff, bstr >>> 24 & 0xff));
+                    guest.setPtr(out, bstr);
                     return bstr ? S_OK : E_OUTOFMEMORY;
                 }
                 finally
@@ -949,7 +946,7 @@ export function createStringFunctions(host, { A, W }){
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(out, Uint8Array.of(0, 0, 0, 0));
+                guest.setPtr(out, 0);
                 const scratch = host.allocate(0x2000);
                 if (!scratch)
                 {
@@ -972,8 +969,7 @@ export function createStringFunctions(host, { A, W }){
                         return E_OUTOFMEMORY;
                     }
                     guest.setBytes(block, width.sz(text));
-                    guest.setBytes(out, Uint8Array.of(block & 0xff, block >>> 8 & 0xff,
-                        block >>> 16 & 0xff, block >>> 24 & 0xff));
+                    guest.setPtr(out, block);
                     return S_OK;
                 }
                 finally

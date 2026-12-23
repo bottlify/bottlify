@@ -148,14 +148,14 @@ export function createRuntime(host){
      * @param {number} pointer @param {number} riid @param {unknown} thread
      */
     const query = async(pointer, riid, thread)=>{
-        const out = host.allocate(4);
+        const out = host.allocate(guest.pointerSize);
         if (out === 0)
         {
             return { hr: E_OUTOFMEMORY, pointer: 0 };
         }
-        w32(out, 0);
+        guest.setPtr(out, 0);
         const hr = (await callSlot(pointer, SLOT.QUERY_INTERFACE, [riid, out], thread)) | 0;
-        const found = u32(out);
+        const found = guest.ptr(out);
         host.free(out);
         return { hr, pointer: hr < 0 ? 0 : found };
     };

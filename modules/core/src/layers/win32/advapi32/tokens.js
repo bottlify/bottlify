@@ -916,7 +916,7 @@ export function createTokenFunctions(host){
             const memory = encodeText(text, wide);
             const block = host.allocate(memory.length);
             guest.setBytes(block, memory);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1178,7 +1178,7 @@ export function createTokenFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            guest.set32(out, held.part(slot));
+            guest.setPtr(out, held.part(slot));
             guest.set32(defaulted, (held.control & bit) !== 0 ? 1 : 0);
             return 1;
         },
@@ -1210,7 +1210,7 @@ export function createTokenFunctions(host){
             {
                 if ((out >>> 0) !== 0)
                 {
-                    guest.set32(out, held.part(slot));
+                    guest.setPtr(out, held.part(slot));
                 }
                 if ((defaulted >>> 0) !== 0)
                 {
@@ -1365,7 +1365,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(sid.length);
             guest.setBytes(block, sid);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1392,7 +1392,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(descriptor.length);
             guest.setBytes(block, descriptor);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             if ((size >>> 0) !== 0)
             {
                 guest.set32(size, descriptor.length);
@@ -1785,7 +1785,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', { process: process >>> 0 }));
+        guest.setPtr(out, host.handles.open('token', { process: process >>> 0 }));
         return ERROR_SUCCESS;
     };
 
@@ -1953,7 +1953,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', token));
+        guest.setPtr(out, host.handles.open('token', token));
         return ERROR_SUCCESS;
     };
 
@@ -2656,7 +2656,7 @@ export function createTokenFunctions(host){
                         if ((out >>> 0) !== 0)
                         {
                             const offset = view.getUint32(slot, true);
-                            guest.set32(out, offset === 0 ? 0 : block + offset);
+                            guest.setPtr(out, offset === 0 ? 0 : block + offset);
                         }
                     });
                 if (wholeAddress(descriptor) !== 0)
@@ -3032,7 +3032,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, host.handles.open('saferLevel',
+                guest.setPtr(out, host.handles.open('saferLevel',
                     { level: level >>> 0 }));
                 return 1;
             },
