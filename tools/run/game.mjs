@@ -18,6 +18,7 @@
  *
  *     node tools/run/game.mjs <bundle-id> [--turns N] [--wait SECONDS] [--run-seconds N]
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
+ *                                  [--digest-texels]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
@@ -495,6 +496,9 @@ function parse(argv){
         // dropped, so two runs differ by that draw and nothing else.
         // Upload indices (as the report's imageDigests count them) whose
         // texels are written beside the report as PNGs.
+        // Every OpenGL upload digested, on both sides: a millisecond a megabyte of the thread
+        // the upload holds, so only where the report is to compare them.
+        digestTexels: argv.includes('--digest-texels'),
         keepImages: argv.includes('--keep-images')
             ? argv[argv.indexOf('--keep-images') + 1].split(',').map(Number) : [],
         skipTexture: argv.includes('--skip-texture')
@@ -1690,14 +1694,22 @@ function describe(result, context, calls, symbols){
             say(`      host level locks: ${counts(shadow.hostLevelLocks)}`);
             say(`        by level: ${counts(shadow.hostLevelKinds)}`);
         }
-        if (graphics.compressedTextures)
+        if (graphics.compressedTextures && !(options.digestTexels || options.keepImages.length > 0))
+        {
+            say('    uploads digested: not asked for (--digest-texels)');
+        }
+        else if (graphics.compressedTextures)
         {
             // count:bytes:hash of every compressed block the program handed
             // over: two runs of a deterministic load that differ here were
             // given different data by the program itself.
             say(`    compressed textures handed over: ${graphics.compressedTextures}`);
         }
-        if (graphics.playedTextures?.notAnswered)
+        if (!options.digestTexels && options.keepImages.length === 0)
+        {
+            // Said above.
+        }
+        else if (graphics.playedTextures?.notAnswered)
         {
             say(`    textures the graphics worker read: ${graphics.playedTextures.notAnswered}`);
         }
@@ -2553,6 +2565,7 @@ export async function game(options){
             maxDraws: options.maxDraws,
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,
+            digestTexels: options.digestTexels,
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
