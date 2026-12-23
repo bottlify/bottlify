@@ -49,7 +49,7 @@ async function run(config){
         m.setReg('eip', MAIN);
         const stop = await m.run({ maxInstructions: 100_000 });
         return { stop: stop.reason, ebx: m.reg('ebx'),
-            rare: m.runtime.entryOf(RARE, 0) >= 0, g: m.runtime.entryOf(G, 0) >= 0,
+            stops: /** @type {any} */ (m.runtime.diagnostics()).unrunStops, g: m.runtime.entryOf(G, 0) >= 0,
             f: m.runtime.entryOf(F, 0) >= 0 };
     }
     finally
@@ -65,7 +65,8 @@ test('a branch target and a callee that never ran are neither formed in nor batc
     assert.equal(formed.ebx, interpreted.ebx);
     assert.equal(formed.ebx, 300);
     assert.ok(formed.f, 'the hot function is translated');
-    assert.equal(formed.rare, false, 'its branch that never ran is a way out');
+    assert.equal(formed.stops, 2, 'its branch that never ran is a way out, and G where it is'
+        + ' formed into its caller');
     assert.equal(formed.g, false, 'the callee only that branch calls is not batched');
 });
 
