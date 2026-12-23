@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as engine from '@bottlify/cork';
 import { createMemory } from '@bottlify/cellar';
+import { spinProgram } from '../../../../../../tools/fixtures/spin-program.mjs';
 import { createApp } from '../../../app.js';
 import { createRunAccount } from '../../cache/account.js';
 import { createCorkHost } from './cork-host.js';
@@ -102,6 +103,66 @@ test('a stretch without the pages its program never meets plays as the whole one
     const other = openStretch(new Uint8Array(bytes));
     other.image[0][4 + 0x40] ^= 1;
     await assert.rejects(played(other, {}), /stretch: /);
+});
+
+for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
+{
+    test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
+        + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
+            copies: ', a rep in every one' }[turn]}`,
+    async()=>{
+        await engine.loadInterpreter();
+        const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
+            exitNotice: false, cpu: { cores: 1, stretch: true },
+            cork: { config: { clock: 'virtual' } } });
+        const asked = app.debug.stretch({ from: 1000, instructions: 5e7, proof: 1 });
+        await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+        const { record } = await asked;
+        await app.dispose();
+        const { cuts, cutAt } = record.header;
+        assert.ok(cuts >= 2, `${cuts} cuts`);
+        assert.equal(cutAt.length, cuts);
+        const bytes = Buffer.concat(packStretch(record));
+        for (const cork of [{}, { helpers: false }, { translate: false }])
+        {
+            await played(openStretch(new Uint8Array(bytes)), cork);
+        }
+        // Without the words the loop stores, its registers alone tell one turn of it from
+        // another, or do not.
+        const bare = openStretch(new Uint8Array(bytes));
+        bare.header.cutAt.forEach((/** @type {any} */ cut)=>Object.assign(cut,
+            { stores: [], sum: 0 }));
+        if (turn !== 'draws')
+        {
+            await assert.rejects(played(bare, {}), /stretch: the memory at/);
+        }
+        else
+        {
+            await played(bare, {});
+        }
+        // Words the loop never has.
+        const elsewhere = openStretch(new Uint8Array(bytes));
+        elsewhere.header.cutAt[0].sum ^= 1;
+        await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+    });
+}
+
+test('a record of another form is refused by name, one from before cuts had theirs is read',
+    async()=>{
+        await engine.loadInterpreter();
+        const { header, ...pieces } = openStretch(new Uint8Array(await recorded()));
+        const as = (/** @type {object} */ how)=>openStretch(new Uint8Array(Buffer.concat(
+            packStretch({ header: { ...header, ...how }, ...pieces }))));
+        assert.throws(()=>as({ version: 2, cutAt: [[1, 2, 3]] }),
+            /not measured, a record of version 2 with its cuts in another form/);
+        assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
+        await played(as({ version: 2, cutAt: undefined }), {});
+    });
+
+test('a run whose writes are watched is not recorded, and says so', async()=>{
+    await assert.rejects(createApp({ executable: spinProgram(), exitNotice: false,
+        cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual',
+            watchWrites: [{ address: 0x401000, length: 4 }] } } }), /recorded without it/);
 });
 
 test('no other thread closes a page of a run recorded to read it in place', async()=>{

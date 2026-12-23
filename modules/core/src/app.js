@@ -496,6 +496,14 @@ export function spaceAbove(imageEnd, imageBase = 0){
 export const MINIMUM_STACK_RESERVE = 0x100000;
 
 /**
+ * How far below its stack's top the first thread begins, a frame more of stack for it. The
+ * frame at the top is followed by none of the stack's, so its entry in the frame table has
+ * SEAM: every access to it by a pointer is looked at apart, twice the instructions of a loop
+ * over a buffer there. Left empty, it still ends the stack where the thread block says.
+ */
+const ABOVE_FIRST_FRAME = 0x10000;
+
+/**
  * The stack a thread of an image linked for `reserve` gets.
  *
  * @param {number} reserve  The image's SizeOfStackReserve.
@@ -1541,7 +1549,8 @@ async function buildApp(options){
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
     const STACK_POOL_WHOLE = 0x04000000;
-    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
+    const mainStack = placeMainStack(mainImage.stackReserve + ABOVE_FIRST_FRAME, STACK_POOL_START,
+        STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
     // What each of them gets: what the image was linked to expect, floored so a
@@ -1711,7 +1720,7 @@ async function buildApp(options){
         return {
             images,
             mainStack: mainStack.initialStack === undefined
-                ? Math.max(mainImage.stackReserve >>> 0, 0x10000)
+                ? Math.max(mainImage.stackReserve >>> 0, 0x10000) + ABOVE_FIRST_FRAME
                 : mainStack.initialStack - STACK_POOL_START,
             heap: heapTouched(),
         };
@@ -2400,7 +2409,8 @@ async function buildApp(options){
     // layout question rather than something to honour silently.
     const stackRoom = initialStack - (mainStack.initialStack === undefined
         ? thunkBase + cpu.layout.thunkCapacity : STACK_POOL_START);
-    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve), stackRoom);
+    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve) + ABOVE_FIRST_FRAME,
+        stackRoom);
 
     memory.register({
         name: 'entry-vector', base: entryVector, size: long ? 8 : 4,
@@ -3256,7 +3266,8 @@ async function buildApp(options){
     // Its id the one the parent was told, for a child.
     const mainThread = kernel.createThread({
         entry: start,
-        stackTop: initialStack,
+        stackTop: initialStack - ABOVE_FIRST_FRAME,
+        stackBase: initialStack,
         stackLimit: initialStack - stackSize,
         name: 'main',
         id: options.mainThreadId,

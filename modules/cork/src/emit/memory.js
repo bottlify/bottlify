@@ -271,15 +271,14 @@ const noted = new WeakMap();
  * no RAM reaches (`longLayout`), so its own flags fault it.
  *
  * @param {E} e @param {number} size
- * @param {{ counted?: boolean, store?: boolean, window?: boolean, whole?: boolean }} [options]
- *     `counted` false inside a `rep` loop, where the instruction is not counted and a
- *     fault leaves at it without uncounting; `store` when the access is only written
+ * @param {{ store?: boolean, window?: boolean, whole?: boolean }} [options]
+ *     `store` when the access is only written
  *     and its `noteStore` follows with no exit between; `window` for long mode's
  *     address (`windowAddress`); `whole` where, in a space, `addr` is the low half
  *     of the address just put in `whole` (`Body.space`), as `window` implies
  */
 export function checkAccess(e, size, options = NO_OPTIONS){
-    const { counted = true, store = false, window = false } = options;
+    const { store = false, window = false } = options;
     const { b } = e;
     const stack = e.stackNext;
     const fixed = e.fixedNext;
@@ -301,7 +300,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     {
         if (window)
         {
-            windowTest(e, size, counted);
+            windowTest(e, size);
         }
         if (e.layout.runBase !== undefined && e.frames === null)
         {
@@ -312,7 +311,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
             {
                 pastRun(e, size);
                 e.openAccessGuard('flagged', EMPTY);
-                faultHere(e, counted);
+                faultHere(e);
                 e.close();
             }
         }
@@ -324,7 +323,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         }
         if (e.frames !== null && e.frames.armed < 0)
         {
-            takeFrameEntry(e, size, counted, true, whole);
+            takeFrameEntry(e, size, true, whole);
         }
         return;
     }
@@ -345,7 +344,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     {
         beyond(e);
         e.openGuard('beyond', EMPTY);
-        faultHere(e, counted);
+        faultHere(e);
         e.close();
     }
     if (size > 1)
@@ -357,7 +356,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     }
     b.localGet(Local.pflags).i32const(e.context.shut).op(I32.and);
     e.openGuard('inaccessible', EMPTY);
-    faultHere(e, counted);
+    faultHere(e);
     e.close();
     if (e.context.watchWrites)
     {
@@ -366,14 +365,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         const armed = PageFlag.WATCH | PageFlag.WRITTEN;
         b.localGet(Local.pflags).i32const(armed).op(I32.and).i32const(armed).op(I32.eq);
         e.openGuard('watch', EMPTY);
-        if (counted)
-        {
-            e.exitBefore(e.current.eip, Exit.WATCH);
-        }
-        else
-        {
-            e.exitAt(e.current.eip, Exit.WATCH);
-        }
+        e.exitBefore(e.current.eip, Exit.WATCH);
         e.close();
     }
     if (noting)
@@ -388,7 +380,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     if (e.frames !== null && e.frames.armed < 0)
     {
         // The pages' flags passed: the frame's entry, its seam looked at (`takeFrameEntry`).
-        takeFrameEntry(e, size, counted, false, whole);
+        takeFrameEntry(e, size, false, whole);
     }
 }
 
@@ -416,10 +408,10 @@ function armKnown(e, stack, fixed, size){
  * CHECK sends a read to its pages' flags (`testPages`); SEAM sends an access across
  * the frame's end to the interpreter, held, before the instruction as a fault leaves.
  *
- * @param {E} e @param {number} size @param {boolean} counted @param {boolean} testPages
+ * @param {E} e @param {number} size @param {boolean} testPages
  * @param {boolean | number} whole  where the address is held (`pageIndex`)
  */
-function takeFrameEntry(e, size, counted, testPages, whole){
+function takeFrameEntry(e, size, testPages, whole){
     const { b } = e;
     const frames = /** @type {NonNullable<E['frames']>} */ (e.frames);
     const entry = e.lazyLocal(deltaType(e.layout), 'frameEntry');
@@ -463,10 +455,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     }
     e.openGuard('frameExit', EMPTY);
     const eip = e.current.eip;
-    if (counted)
-    {
-        e.blockRetired--;
-    }
+    e.blockRetired--;
     e.charge();
     b.i32const(guestOf(eip)).localSet(Local.eip);
     // Bytes past a page's end are held, for the interpreter to make or fault byte by byte;
@@ -481,10 +470,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
         crossesPage(e, size);
         b.select();
     });
-    if (counted)
-    {
-        e.blockRetired++;
-    }
+    e.blockRetired++;
     e.close();
     if (nextPage)
     {
@@ -4371,34 +4357,21 @@ function frameSlot(e, whole){
  * `windowAddress` kept reaches past the space: a test of its own, for an access
  * the page flags do not test.
  *
- * @param {E} e @param {number} size @param {boolean} counted
+ * @param {E} e @param {number} size
  */
-function windowTest(e, size, counted){
+function windowTest(e, size){
     const { b } = e;
     // Past the space where its last byte is: one compare, unsigned, which takes
     // an address near 2^64 (a negative pointer) as past it too.
     b.localGet(windowLocal(e))
         .i64const(2 ** spaceBits(e.layout) - Math.max(size, 1)).op(I64.gtU);
     e.openAccessGuard('window', EMPTY);
-    faultHere(e, counted);
+    faultHere(e);
     e.close();
 }
 
-/**
- * Leaves with #GP at the current instruction, `counted` as `checkAccess` has it.
- *
- * @param {E} e @param {boolean} counted
- */
-function faultHere(e, counted){
-    if (counted)
-    {
-        e.exitBefore(e.current.eip, Exit.FAULT, 13);
-    }
-    else
-    {
-        e.exitAt(e.current.eip, Exit.FAULT, 13);
-    }
-}
+/** Leaves with #GP at the current instruction. @param {E} e */
+const faultHere = e=>e.exitBefore(e.current.eip, Exit.FAULT, 13);
 
 /**
  * Whether a store at `addr`, the stack pointer moved down by a push, goes
