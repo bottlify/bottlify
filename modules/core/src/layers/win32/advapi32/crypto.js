@@ -719,7 +719,7 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_KEYSET);
                 }
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return 1;
             }
             if ((flags & CRYPT_NEWKEYSET) !== 0)

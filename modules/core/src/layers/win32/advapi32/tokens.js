@@ -3200,7 +3200,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, host.handles.open('saferLevel',
+                guest.setPtr(out, host.handles.open('saferLevel',
                     { level: level >>> 0 }));
                 return 1;
             },
