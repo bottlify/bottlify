@@ -401,6 +401,9 @@ const HELD_ELSEWHERE = Object.freeze({
     // A device's ring and its blocks laid out at both widths.
     'layers/graphics/seam/d3d10-inguest.js': 'a ring and its blocks: '
         + 'graphics/seam/d3d10-inguest.test.js',
+    // A buffer's row behind its interface's word.
+    'layers/audio/dsound/inguest.js': 'a sound buffer\'s row laid out: '
+        + 'audio/dsound/inguest.test.js',
     // A handle's word read through a table its binding places (HANDLE_WORDS).
     'layers/win32/kernel32/semaphore-guest.js': 'the handle table laid out: '
         + 'kernel32/semaphore-guest.test.js',

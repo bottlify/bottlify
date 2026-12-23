@@ -433,6 +433,12 @@ export function createSoundBuffer({
         }
     };
 
+    /** How far the clock carries the cursor past the device's last report. @param {number} at */
+    const carriedNow = at=>Math.min(Math.max(0, Math.floor((at - reportedAt) * byteRate() / 1000)),
+        Math.floor(byteRate() * DEVICE_BURST_MS / 1000));
+    /** Whether the cursor is read by a line of it too (`cursorLine`), between two looks here. */
+    let shownElsewhere = false;
+
     /**
      * The device's position, carried on by the clock between its reports.
      * A browser's audio thread says where it is a burst of blocks at a time --
@@ -456,12 +462,12 @@ export function createSoundBuffer({
         const at = now();
         if (reported !== lastReported)
         {
+            // Read elsewhere meanwhile, the cursor was shown as far as the clock took it.
+            shownDevice = Math.max(shownDevice, shownElsewhere ? lastReported + carriedNow(at) : 0);
             lastReported = reported;
             reportedAt = at;
         }
-        const carried = Math.min(Math.max(0, Math.floor((at - reportedAt) * byteRate() / 1000)),
-            Math.floor(byteRate() * DEVICE_BURST_MS / 1000));
-        shownDevice = Math.max(shownDevice, reported + carried);
+        shownDevice = Math.max(shownDevice, reported + carriedNow(at));
         return shownDevice % bytes;
     };
 
@@ -571,6 +577,46 @@ export function createSoundBuffer({
         return covered;
     };
 
+    /** A whole lock is given back: a stream goes on from where it ends. @param {number} start @param {number} size */
+    const returned = (start, size)=>{
+        if (device && playing)
+        {
+            device.voice.wrote(start, size);
+        }
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            note(false, start, size);
+        }
+        streamEnd = (start + size) % bytes;
+    };
+    /**
+     * Only a lock at a place the program chose can skip: one placed at the write cursor or
+     * over the whole buffer says nothing about where the stream was. Forward by less than
+     * half a lap, because a lock behind the stream is a rewrite, not a jump over it.
+     *
+     * @param {number} start
+     */
+    const noteSkip = start=>{
+        if (playing && looping && streamEnd !== null)
+        {
+            const gap = (start - streamEnd + bytes) % bytes;
+            if (gap > 0 && gap < bytes / 2)
+            {
+                skippedBytes += gap;
+                skips++;
+            }
+        }
+    };
+    /** @param {number} start @param {number} wanted @param {number} parts */
+    const hold = (start, wanted, parts)=>{
+        const locks = roomForLock();
+        const row = locks.used();
+        locks.set(row, OFFSET, start);
+        locks.set(row, LENGTH, wanted);
+        locks.set(row, PARTS, parts);
+        locks.use(row + 1);
+    };
+
     /**
      * Give back one half. The device sees that range now, but the
      * stream advances only when the program returns the whole lock.
@@ -600,15 +646,7 @@ export function createSoundBuffer({
         device?.copy(at, length);
         if (!left)
         {
-            if (device && playing)
-            {
-                device.voice.wrote(start, size);
-            }
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-            {
-                note(false, start, size);
-            }
-            streamEnd = (start + size) % bytes;
+            returned(start, size);
         }
     };
     /** @param {Table} locks @param {number} pointer */
@@ -743,6 +781,38 @@ export function createSoundBuffer({
         },
         playCursor,
         writeCursor,
+
+        /**
+         * The cursors as a line a reader follows by its own clock from now (`buffer-rows.js`),
+         * put into `into`: the play cursor, the write cursor at the device's last report, then
+         * in frames how far past it the write cursor has been shown, stands now and goes at
+         * most, and the frames a second. False where the host is to be asked.
+         *
+         * @param {Float64Array} into
+         */
+        cursorLine(into){
+            const play = playCursor();
+            // A position passed is told by the call that asks for the cursor.
+            if (notifications.length > 0 || bytes % format.blockAlign !== 0 || (playing && !device))
+            {
+                return false;
+            }
+            const frame = format.blockAlign;
+            into.fill(0);
+            into[0] = play;
+            into[1] = writeCursor(play);
+            if (playing && looping)
+            {
+                const reported = lastReported - lastReported % frame;
+                into[1] = (reported + span(WRITE_LEAD_MS)) % bytes;
+                into[2] = Math.floor((shownDevice - reported) / frame);
+                into[3] = Math.floor(carriedNow(now()) / frame);
+                into[4] = Math.floor(byteRate() * DEVICE_BURST_MS / 1000 / frame);
+                into[5] = Math.max(1, frequency);
+                shownElsewhere = true;
+            }
+            return true;
+        },
 
         status(){
             settle();
@@ -1010,31 +1080,47 @@ export function createSoundBuffer({
             {
                 return false;
             }
-            // Only a lock at a place the program chose can skip: one placed
-            // at the write cursor or over the whole buffer says nothing about
-            // where the stream was. Forward by less than half a lap, because
-            // a lock behind the stream is a rewrite, not a jump over it.
-            if (playing && looping && streamEnd !== null
-                && (flags & (DSBLOCK_FROMWRITECURSOR | DSBLOCK_ENTIREBUFFER)) === 0)
+            if ((flags & (DSBLOCK_FROMWRITECURSOR | DSBLOCK_ENTIREBUFFER)) === 0)
             {
-                const gap = (start - streamEnd + bytes) % bytes;
-                if (gap > 0 && gap < bytes / 2)
-                {
-                    skippedBytes += gap;
-                    skips++;
-                }
+                noteSkip(start);
             }
-            const locks = roomForLock();
-            const row = locks.used();
-            locks.set(row, OFFSET, start);
-            locks.set(row, LENGTH, wanted);
-            locks.set(row, PARTS, second ? FIRST | WRAP : FIRST);
-            locks.use(row + 1);
+            hold(start, wanted, second ? FIRST | WRAP : FIRST);
             if (into && answer)
             {
                 answer(into, address + start, first, second ? address : 0, second);
             }
             return true;
+        },
+
+        /**
+         * A lock the guest handed out (`buffer-rows.js`), the host's from here on.
+         *
+         * @param {number} start @param {number} wanted
+         */
+        adopt(start, wanted){
+            hold(start, wanted, start + wanted > bytes ? FIRST | WRAP : FIRST);
+        },
+
+        /**
+         * A lock handed out and given back in the guest: what was written of it is copied to
+         * the device now.
+         *
+         * @param {number} start @param {number} wanted
+         */
+        written(start, wanted){
+            const first = Math.min(wanted, bytes - start);
+            if (wanted < bytes)
+            {
+                noteSkip(start);
+            }
+            markWritten(start, first);
+            device?.copy(start, first);
+            if (wanted > first)
+            {
+                markWritten(0, wanted - first);
+                device?.copy(0, wanted - first);
+            }
+            returned(start, wanted);
         },
 
         /**

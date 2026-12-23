@@ -155,6 +155,7 @@ what every run uses.
 | `graphics.raster` | `true` | `false` leaves OpenGL primitives drawn without a GPU unrasterised. |
 | `graphics.verifyDynamic` | `false` | With a graphics worker: every Direct3D draw from a dynamic buffer compares the bytes its indices reach in the worker's copy of guest memory with the buffer's copy as the draw is recorded, and with the GPU buffer it binds once its frame is submitted (4 MB a frame read back); the report's `verifyDynamic` counts the ranges that differ (`copyStale`, `gpuStale`) and the vertices indices reach past a draw's declared range (`beyond`). |
 | `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
+| `audio.soundRows` | `true` | `false` leaves every GetCurrentPosition, Lock and Unlock of a DirectSound buffer to the host, with no answers in the guest. |
 | `audio.mp3` | `true` | `false`: the program decodes MP3 with the library it ships rather than the engine's provider for Miles. |
 
 While a program runs, `app.debug` switches more of these from that moment on: `checkDraws(on)`

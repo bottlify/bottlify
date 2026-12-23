@@ -1,0 +1,425 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A buffer's calls in the guest (`inguest.js`): the code of both widths against its JavaScript,
+ * and that JavaScript, over the row the host keeps (`buffer-rows.js`), against the host's own
+ * answers as a device plays the buffer.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { compiledAt } from '../../../system/guest-code.js';
+import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
+import { createMixer } from '../output/mixer.js';
+import { mixBlock, playedTable } from '../output/mix.js';
+import { soundMemory } from '../output/sound.fixture.js';
+import { createSoundBuffer, DSBPLAY_LOOPING } from './buffers.js';
+import { ROW, createBufferRows } from './buffer-rows.js';
+import { COMPILED } from './inguest.calls.js';
+import * as sources from './inguest.js';
+
+const HANDED = 0x0badf00d;
+/** Counts of the time-stamp counter a millisecond. */
+const TICKS = 3_000_000;
+
+const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
+    Object.entries(COMPILED).map(([name, fn])=>{
+        const record = /** @type {any} */ (fn.at(bits));
+        return [name, { ...record, code: compiledAt(record, 0, 0) }];
+    }));
+
+test('the places the guest code reads are the row\'s', async()=>{
+    const text = await readFile(new URL('./inguest.js', import.meta.url), 'utf8');
+    for (const name of ['TURN', 'ANSWERS', 'ASKED', 'AT', 'PLAY', 'WRITE', 'FLOOR', 'CARRIED',
+        'CEILING', 'RATE', 'BYTES', 'FRAME', 'ADDRESS', 'STATE', 'OFFSET', 'LENGTH', 'GIVEN',
+        'TAKEN', 'RING'])
+    {
+        const literal = new RegExp(`^const ${name} = (\\d+);`, 'm').exec(text)?.[1];
+        assert.equal(Number(literal), /** @type {any} */ (ROW)[name], name);
+    }
+});
+
+test('GetCurrentPosition in the guest answers and writes as its JavaScript at both widths', ()=>{
+    const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
+        /** @type {any} */ (placedOf(64)));
+    const next = random(11);
+    const [SELF, AT, OUT] = [DATA, DATA + 0x40, DATA + 0x80];
+    for (let round = 0; round < 200; round++)
+    {
+        const bytes = new Uint8Array(0x90).fill(0x5a);
+        const view = new DataView(bytes.buffer);
+        const row = next() % 10 === 0 ? 0 : AT;
+        const size = 4 * (1 + next() % 5000);
+        const tsc = next() * 2 ** 12 + next();
+        // The state word stands one pointer past the table's, at either width.
+        view.setUint32(4, row, true);
+        view.setUint32(8, row, true);
+        view.setUint32(12, 0, true);
+        const words = { TURN: next() % 6 === 0 ? 3 : 2 * (next() % 9), ANSWERS: next() % 8 ? 1 : 0,
+            ASKED: 0, AT: tsc % 2 ** 32 - [0, 5000, 29_000_000, 31_000_000][next() % 4],
+            PLAY: next() % size, WRITE: next() % size, FLOOR: next() % 50, CARRIED: next() % 2000,
+            CEILING: next() % 3000, RATE: next() % 20000, BYTES: size, FRAME: 4 };
+        for (const [name, value] of Object.entries(words))
+        {
+            view.setUint32(0x40 + /** @type {any} */ (ROW)[name], value >>> 0, true);
+        }
+        same('GetCurrentPosition', { stack: [SELF, next() % 5 ? OUT : 0, next() % 5 ? OUT + 4 : 0],
+            memory: [[DATA, bytes]], tsc }, { host: ()=>HANDED });
+    }
+});
+
+/** A buffer a device plays, its row, and both ways to ask it for its cursors. */
+function played(){
+    const memory = new DataView(new ArrayBuffer(0x20000));
+    /** The program's samples. */
+    const SAMPLES = 0x10000;
+    let time = 1000;
+    let next = 0x100;
+    const guest = {
+        u32: (/** @type {number} */ at)=>memory.getUint32(at, true),
+        set32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            memory.setUint32(at, value >>> 0, true),
+        setPtr: (/** @type {number} */ at, /** @type {number} */ value)=>
+            memory.setUint32(at, value >>> 0, true),
+        fill: (/** @type {number} */ at, /** @type {number} */ value, /** @type {number} */ count)=>
+            new Uint8Array(memory.buffer, at, count).fill(value),
+    };
+    const compareExchange = (/** @type {number} */ at, /** @type {number} */ expected,
+        /** @type {number} */ value)=>
+    {
+        const was = guest.u32(at);
+        if (was === expected >>> 0)
+        {
+            guest.set32(at, value);
+        }
+        return was;
+    };
+    const mixer = createMixer({ made: soundMemory() });
+    const device = playedTable(mixer.table);
+    const format = { channels: 2, sampleRate: 44100, bitsPerSample: 16, blockAlign: 4 };
+    const bytes = 17640;
+    const buffer = createSoundBuffer({ bytes, address: SAMPLES, format, now: ()=>time });
+    const rows = createBufferRows({ guest: /** @type {any} */ (guest), bits: 32, ticksPerMs: TICKS,
+        now: ()=>time, allocateCode: ()=>0, compareExchangeU32: compareExchange,
+        locksInGuest: ()=>true,
+        allocate: size=>{
+            next += size;
+            return next - size;
+        } });
+    const row = rows.rowOf(buffer);
+    guest.set32(0x44, row);
+    const voice = /** @type {any} */ (mixer.openVoice({ ...format, bytes }));
+    buffer.attachDevice(voice, (from, count)=>voice.writeMade(from, count,
+        (/** @type {number} */ at, /** @type {number} */ length, /** @type {Uint8Array} */ into,
+            /** @type {number} */ to)=>
+            into.set(new Uint8Array(memory.buffer, at, length), to), SAMPLES + from));
+    const OUT = 0x80;
+    /** The guest's helpers over this memory, `host` answering what it leaves. */
+    const helpers = (/** @type {() => number} */ host, later = 0)=>/** @type {any} */ ({ ...guest,
+        setU32: guest.set32, ptr: guest.u32, pointerBytes: 4, compareExchange,
+        tscLow: ()=>Math.floor((time + later) * TICKS) >>> 0, host });
+    /** Lock and Unlock as the host answers them. @type {Record<string, (...args: number[]) => number>} */
+    const inHost = {
+        Lock: (offset, length, first, firstBytes, second, secondBytes, flags)=>(
+            buffer.lockRange(offset, length, flags, [], (_, ...answers)=>
+                [first, firstBytes, second, secondBytes].forEach((at, n)=>
+                    guest.set32(at, answers[n]))) ? 0 : 1),
+        Unlock: (first, _firstBytes, second)=>(buffer.unlock(first, second) ? 0 : 1),
+    };
+    return {
+        buffer, rows, row, guest, bytes,
+        samples: new Uint8Array(memory.buffer, SAMPLES, bytes),
+        /** The device plays `blocks`, and the clock goes on as told: what was heard. */
+        pass(/** @type {number} */ blocks, /** @type {number} */ ms){
+            const heard = Array.from({ length: blocks }, ()=>{
+                const block = new Float32Array(256);
+                mixBlock(device, block, 128);
+                return block;
+            });
+            time += ms;
+            return heard;
+        },
+        /** Calls of the guest the host had to answer. */
+        crossed: 0,
+        /**
+         * Lock or Unlock through the guest's code, or all in the host.
+         *
+         * @param {'Lock' | 'Unlock'} name @param {number[]} args @param {boolean} guests
+         * @param {() => void} [before]  run before each exchange, as another thread would
+         * @returns {number[]} the answer, and what Lock wrote
+         */
+        call(name, args, guests, before){
+            const host = ()=>{
+                this.crossed++;
+                rows.asked(buffer, true);
+                const answer = inHost[name](...args);
+                rows.answered(buffer);
+                return answer;
+            };
+            const answer = guests ? /** @type {any} */ (sources)[name]({ ...helpers(host),
+                compareExchange: (/** @type {[number, number, number]} */ ...exchange)=>{
+                    before?.();
+                    return compareExchange(...exchange);
+                } }, 0x40, ...args)
+                : inHost[name](...args);
+            return [answer, ...name === 'Lock' && answer === 0
+                ? [0, 4, 8, 12].map(at=>guest.u32(OUT + at)) : []];
+        },
+        /** The guest's answer, `later` ms after the clock was last moved; null for the host's. */
+        inGuest(later = 0){
+            const answer = sources.GetCurrentPosition(helpers(()=>HANDED, later), 0x40, OUT,
+                OUT + 4);
+            return answer === HANDED ? null : [guest.u32(OUT), guest.u32(OUT + 4)];
+        },
+        cursors: ()=>[buffer.playCursor(), buffer.writeCursor(buffer.playCursor())],
+    };
+}
+
+test('the guest says the cursors the host says, however the buffer is played', ()=>{
+    const pick = random(5);
+    const p = played();
+    let asked = 0;
+    p.rows.answered(p.buffer);
+    for (let step = 0; step < 3000; step++)
+    {
+        const what = pick() % 20;
+        if (what === 0)
+        {
+            p.buffer.play(pick() % 4 ? DSBPLAY_LOOPING : 0);
+        }
+        else if (what === 1)
+        {
+            p.buffer.stop();
+        }
+        else if (what === 2)
+        {
+            p.buffer.setCurrentPosition(pick() % p.bytes);
+        }
+        else if (what === 3)
+        {
+            p.buffer.setFrequency([0, 22050, 48000, 11025][pick() % 4]);
+        }
+        if (what < 4)
+        {
+            p.rows.answered(p.buffer);
+        }
+        p.pass(pick() % 3 ? pick() % 3 : pick() % 14, pick() % 70 / 10);
+        p.rows.pumped(p.buffer);
+        // Read some time after the pump, and the host asked when its clock is there too.
+        const later = pick() % 90 / 10;
+        const inGuest = p.inGuest(later);
+        assert.ok(inGuest, `step ${step}: the row answers`);
+        p.pass(0, later);
+        asked++;
+        const inHost = p.cursors();
+        assert.equal(inGuest[0], inHost[0], `step ${step}: the play cursor`);
+        const apart = (inGuest[1] - inHost[1] + p.bytes) % p.bytes;
+        // Each floors what the clock carries, one in frames and one in bytes.
+        assert.ok(apart <= 4 || apart >= p.bytes - 4, `step ${step}: ${inGuest} for ${inHost}`);
+    }
+    assert.equal(asked, 3000);
+});
+
+test('the write cursor never steps back, read by the clock between the pumps', ()=>{
+    const pick = random(9);
+    const p = played();
+    p.buffer.play(DSBPLAY_LOOPING);
+    p.rows.answered(p.buffer);
+    let last = /** @type {number[]} */ (p.inGuest())[1];
+    let went = 0;
+    for (let step = 0; step < 4000; step++)
+    {
+        const later = pick() % 90 / 10;
+        const [, write] = /** @type {number[]} */ (p.inGuest(later));
+        const by = (write - last + p.bytes) % p.bytes;
+        assert.ok(by < p.bytes / 2, `step ${step}: from ${last} to ${write}`);
+        went += by;
+        last = write;
+        // The device reports in bursts, slower or faster than the clock.
+        p.pass(pick() % 5 === 0 ? pick() % 9 : 0, Math.max(later, pick() % 40 / 10));
+        p.rows.pumped(p.buffer);
+    }
+    assert.ok(went > 20 * p.bytes, `${went} bytes gone round`);
+});
+
+test('a row too old, unread, or whose buffer tells its positions is the host\'s', ()=>{
+    const p = played();
+    assert.equal(p.inGuest(), null, 'before the host answered once');
+    p.buffer.play(DSBPLAY_LOOPING);
+    p.rows.answered(p.buffer);
+    assert.ok(p.inGuest(9));
+    assert.equal(p.inGuest(11), null, 'no pump for 10 ms: the engine sleeps, the call wakes it');
+    for (let pump = 0; pump < 200; pump++)
+    {
+        p.rows.pumped(p.buffer);
+    }
+    assert.equal(p.inGuest(), null, 'nobody read it: it is no longer kept up');
+    p.rows.answered(p.buffer);
+    assert.ok(p.inGuest());
+    p.buffer.setNotifications([{ offset: 0, event: 5 }]);
+    p.rows.answered(p.buffer);
+    assert.equal(p.inGuest(), null, 'a position passed is told by the call');
+});
+
+test('Lock and Unlock in the guest answer and write as their JavaScript at both widths', ()=>{
+    const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
+        /** @type {any} */ (placedOf(64)));
+    const next = random(17);
+    const [SELF, AT, OUT, SAMPLES] = [DATA, DATA + 0x40, DATA + 0xe0, DATA + 0x200];
+    for (let round = 0; round < 300; round++)
+    {
+        const bytes = new Uint8Array(0x120).fill(0x5a);
+        const view = new DataView(bytes.buffer);
+        const size = 4 * (1 + next() % 64);
+        const [offset, length] = [next() % (size + 4), next() % (size + 4)];
+        const given = [0, 7, 0xffffffff][next() % 3];
+        view.setUint32(4, AT, true);
+        view.setUint32(8, AT, true);
+        view.setUint32(12, 0, true);
+        const words = { ANSWERS: next() % 8 ? 3 : 1, BYTES: size, ADDRESS: SAMPLES,
+            ADDRESS_HIGH: 0, STATE: [0, 0, 3, 3, 4, 9][next() % 6], OFFSET: offset % size,
+            LENGTH: length % size + 1, GIVEN: given,
+            TAKEN: given - [0, 1, 7, 8][next() % 4] };
+        for (const [name, value] of Object.entries(words))
+        {
+            view.setUint32(0x40 + /** @type {any} */ (ROW)[name], value >>> 0, true);
+        }
+        const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
+        const tsc = next();
+        const out = (/** @type {number} */ at)=>(next() % 8 ? OUT + at : 0);
+        same('Lock', { stack: [SELF, offset, length, out(0), out(8), out(16), out(24),
+            [0, 0, 0, 2, 1][next() % 5]], memory, tsc }, { host: ()=>HANDED });
+        const wraps = words.OFFSET + words.LENGTH > size;
+        same('Unlock', { stack: [SELF, next() % 6 ? SAMPLES + words.OFFSET : next() % 2 * SAMPLES,
+            0, wraps === (next() % 6 > 0) ? SAMPLES : 0, 0], memory, tsc }, { host: ()=>HANDED });
+    }
+});
+
+test('a buffer written through the guest sounds as one written through the host', ()=>{
+    const pick = random(23);
+    const [ours, theirs] = [played(), played()];
+    const both = [ours, theirs];
+    const OUT = 0x80;
+    /** Ranges out, by the pointers they were answered with. @type {number[][]} */
+    const out = [];
+    let [writer, heard, refused] = [0, 0, 0];
+    for (let step = 0; step < 6000; step++)
+    {
+        const what = pick() % 40;
+        if (what < 4)
+        {
+            const position = pick() % ours.bytes;
+            for (const p of both)
+            {
+                p.rows.asked(p.buffer, false);
+                [()=>p.buffer.play(DSBPLAY_LOOPING), ()=>p.buffer.play(0), ()=>p.buffer.stop(),
+                    ()=>p.buffer.setCurrentPosition(position)][what]();
+                p.rows.answered(p.buffer);
+            }
+        }
+        else if (what < 24)
+        {
+            // Mostly the next piece of a stream, now and then anywhere, whole or a second one.
+            const length = [441 * 4, 882 * 4, pick() % ours.bytes, 0][pick() % 16 % 4];
+            const offset = pick() % 6 ? writer : pick() % ours.bytes;
+            const args = [offset, length, OUT, OUT + 4, OUT + 8, OUT + 12,
+                pick() % 12 ? 0 : 1 + pick() % 2];
+            const answers = both.map((p, n)=>p.call('Lock', args, n === 0));
+            assert.deepEqual(answers[0], answers[1], `step ${step}: Lock(${args})`);
+            const [answer, first, firstBytes, second, secondBytes] = answers[0];
+            refused += answer;
+            if (answer === 0)
+            {
+                out.push([first, firstBytes, second, secondBytes]);
+                writer = (offset + firstBytes + secondBytes) % ours.bytes;
+                const value = pick();
+                for (const p of both)
+                {
+                    for (const [at, count] of [[first, firstBytes], [second, secondBytes]])
+                    {
+                        p.samples.fill(value, at - 0x10000, at - 0x10000 + count);
+                    }
+                }
+            }
+        }
+        if (out.length > 0 && pick() % 8)
+        {
+            const range = out.splice(pick() % out.length, 1)[0];
+            const args = pick() % 40 ? range : [range[0] + 4, range[1], range[2], range[3]];
+            const answers = both.map((p, n)=>p.call('Unlock', args, n === 0));
+            assert.deepEqual(answers[0], answers[1], `step ${step}: Unlock(${args})`);
+            if (answers[0][0] !== 0)
+            {
+                out.push(range);
+            }
+        }
+        // Calls follow one another with no pump between, and the device plays none meanwhile.
+        if (pick() % 3 === 0)
+        {
+            continue;
+        }
+        const [blocks, ms] = [pick() % 3, pick() % 60 / 10];
+        const sounds = both.map(p=>{
+            p.rows.pumped(p.buffer);
+            return p.pass(blocks, ms);
+        });
+        assert.deepEqual(sounds[0], sounds[1], `step ${step}: what is heard`);
+        assert.deepEqual(ours.cursors(), theirs.cursors(), `step ${step}: the cursors`);
+        heard += sounds[0].filter(block=>block.some(value=>value !== 0)).length;
+    }
+    assert.ok(heard > 1000 && refused > 50, `${heard} blocks heard, ${refused} locks refused`);
+    assert.ok(ours.crossed > 100 && ours.crossed < 6000, `${ours.crossed} calls crossed`);
+});
+
+test('the host takes the locks over whatever a thread is in the middle of', ()=>{
+    // A thread stopped or ended inside the guest's code leaves the state claimed: the next call
+    // of any thread is answered, and the first, going on, finds it and comes to the host.
+    for (const [name, step] of /** @type {const} */ ([['Lock', 2], ['Unlock', 1], ['Unlock', 2],
+        ['Unlock', 3]]))
+    {
+        const p = played();
+        p.rows.answered(p.buffer);
+        const OUT = 0x80;
+        const lock = [400, 800, OUT, OUT + 4, OUT + 8, OUT + 12, 0];
+        const other = [4000, 80, ...lock.slice(2)];
+        const range = name === 'Unlock' ? p.call('Lock', lock, true).slice(1) : [];
+        /** @type {number[]} */
+        let between = [];
+        let exchanges = 0;
+        const answer = p.call(name, name === 'Lock' ? lock : range, true, ()=>{
+            if (++exchanges === step)
+            {
+                between = p.call('Lock', other, true);
+            }
+        });
+        assert.equal(between[0], 0, `${name}, ${step}: another lock meanwhile`);
+        assert.equal(answer[0], 0, `${name}, ${step}: the first call's own answer`);
+        const mine = name === 'Lock' ? answer.slice(1) : null;
+        assert.equal(p.call('Unlock', between.slice(1), true)[0], 0);
+        assert.ok(!mine || p.call('Unlock', mine, true)[0] === 0);
+        assert.equal(p.buffer.locked, false, 'nothing is left held');
+        assert.equal(p.call('Lock', lock, true)[0], 0);
+        const crossed = p.crossed;
+        p.call('Unlock', [0x10000 + 400, 800, 0, 0], true);
+        assert.equal(p.crossed, crossed, 'and the guest answers again');
+    }
+});
+
+test('what was unlocked is with the device before a Play is, with no pump between', ()=>{
+    const p = played();
+    p.rows.answered(p.buffer);
+    const OUT = 0x80;
+    const [, first, firstBytes] = p.call('Lock', [0, 0, OUT, OUT + 4, OUT + 8, OUT + 12, 2], true);
+    p.samples.fill(0x20);
+    assert.equal(p.call('Unlock', [first, firstBytes, 0, 0], true)[0], 0);
+    assert.equal(p.crossed, 0, 'both in the guest');
+    p.rows.asked(p.buffer, false);
+    p.buffer.play(DSBPLAY_LOOPING);
+    p.rows.answered(p.buffer);
+    assert.ok(p.pass(1, 0)[0].every(value=>value > 0), 'the first block is the new sound');
+});

@@ -77,9 +77,6 @@
   "src/layers/cache/module.js": {
    "block into block (.set)": 1
   },
-  "src/layers/cache/scratch.js": {
-   "cloned (structuredClone)": 1
-  },
   "src/layers/cache/store.js": {
    "guest -> host, string": 1
   },
@@ -2136,8 +2133,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/process/run-cache.js": {
-   "block into block (.set)": 2,
-   "cloned (structuredClone)": 1
+   "block into block (.set)": 2
   },
   "src/steam/depot.js": {
    "block into a JS array ([...])": 2,

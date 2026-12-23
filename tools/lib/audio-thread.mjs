@@ -86,7 +86,7 @@ export async function listen(output, { rate, seconds = 0, burst = Infinity }){
     // Taken now: a run longer than the listening has the worker gone before it is asked to stop.
     const exited = new Promise(resolve=>worker.once('exit', resolve));
     return {
-        heard: new Float32Array(heard ?? 0),
+        heard: heard ? new Float32Array(heard) : new Float32Array(0),
         lateMs: ()=>new Float64Array(late)[0],
         done: ()=>{
             Atomics.store(new Int32Array(stop), 0, 1);
