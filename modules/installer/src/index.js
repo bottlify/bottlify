@@ -46,7 +46,7 @@ export {
     DRIVE_ROOT, MEDIA_DIRECTORY, REGISTRY_PATH, collect, guessEntry, placementOf,
     prefixOptions,
 } from './prefix.js';
-export { archiveDisc, isZipArchive, readZip } from './archive.js';
+export { archiveDisc, archiveMedia, isZipArchive, readZip } from './archive.js';
 export { LAYER_DRIVE, collectLayer, hiveAdded } from './layer.js';
 export { DEFAULT_BLOCK_SIZE, packBundle, packBlock, sha256 } from './pack.js';
 export { chunkedFile, sizeOf } from './chunks.js';

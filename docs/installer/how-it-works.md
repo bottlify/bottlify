@@ -52,6 +52,10 @@ relative name). `entry` names another program on the disc instead, started where
 Whatever it starts in turn (an autorun menu starting the setup) runs on the same machine, with the
 disc still in its drive.
 
+A zip is unpacked and built into such an image, unless all it holds is one program and its
+papers (`archiveMedia`): that is the program itself, in `C:\Install\`. A self-extractor packed
+alone offers its own folder to unpack into, and nothing can be written on `D:`.
+
 Nothing of the disc ends up in what the install produced, so `collectFrom` has nothing to
 subtract. `discOptions(media, { silent: true })` reads the unattended mode off the program and the
 files beside it, as `silentOptions` does for an installer: the command line starts the program
