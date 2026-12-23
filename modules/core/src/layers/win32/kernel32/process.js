@@ -1690,7 +1690,8 @@ export function createProcessFunctions(host){
          * BOOL QueryUnbiasedInterruptTime(PULONGLONG), and the Precise form
          * (which returns nothing): the time since boot in 100-nanosecond
          * units, with no suspended time to leave out -- this machine is never
-         * suspended. No place to write it is ERROR_INVALID_PARAMETER.
+         * suspended. The plain form's is the shared page's InterruptTime, a
+         * millisecond at a time. No place for it is ERROR_INVALID_PARAMETER.
          */
         QueryUnbiasedInterruptTime: {
             sig: 'BOOL QueryUnbiasedInterruptTime(PULONGLONG)',
@@ -1701,7 +1702,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow())) * 10_000n);
                 return 1;
             },
         },
