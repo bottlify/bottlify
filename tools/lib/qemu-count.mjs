@@ -8,10 +8,12 @@
  * What the counting stands share (`tools/translator/emit-count.mjs`,
  * `run-count.mjs`, `pe-count.mjs`): node run under a qemu built with plugins - qemu-x86_64, or
  * qemu-aarch64 with an arm64 node (`Target`) - and the
- * plugin `qemu-count.c`, which prints its totals of machine instructions, by
- * where the code lies, at every `fdatasync` the program makes - a mark - and
- * at its end. A tree's count repeats to the instruction where time on this
- * machine varies by a tenth.
+ * plugin `qemu-count.c`, which counts machine instructions, by where the code
+ * lies, up to every `fdatasync` the program makes - a mark. Code V8 made at run
+ * time is told by the names V8 lists it under (`--perf-basic-prof`, `kindOfName`):
+ * the guest's translated code apart from our own JavaScript, which one figure of
+ * "V8's code" held together and was read as the first. A tree's count repeats to a
+ * few parts in a million where time on this machine varies by a tenth.
  *
  * node runs on one thread and predictably, so its compiles and collections
  * fall in the same place every run; its young generation is held at 64 MiB and
@@ -22,8 +24,11 @@
  * judges an arm by the rest (`work`).
  */
 
-import { existsSync, fdatasyncSync, renameSync, statSync } from 'node:fs';
+import { existsSync, fdatasyncSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+    statSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** node's flags under the count. */
@@ -34,10 +39,98 @@ const COUNT_NODE_FLAGS = Object.freeze(['--single-threaded', '--predictable',
     // machine's clock let the job run: one tree's counts parted by half a per cent.
     '--wasm-sync-tier-up']);
 
-/** The plugin's kinds of code, in the order it prints them. */
-const KINDS = /** @type {const} */ (['js', 'compile', 'gc', 'other']);
+/** The kinds the plugin tells by a symbol, in the order it prints them. */
+const SYMBOLS = /** @type {const} */ (['builtins', 'compile', 'gc', 'other']);
+/**
+ * Every kind of code a count tells apart: the guest's translated code by the compiler V8 made
+ * it with (`baseline`, Liftoff's; `optimised`, TurboFan's), `helpers` (cork's other wasm: its
+ * interpreter, a module's own functions), `js` (JavaScript V8 compiled: the engine's and the
+ * translator's), and the plugin's own.
+ */
+export const KINDS = /** @type {const} */ (['optimised', 'baseline', 'helpers', 'js',
+    ...SYMBOLS]);
 
-/** @typedef {{ js: number, compile: number, gc: number, other: number }} Kinds */
+/** @typedef {Record<typeof KINDS[number], number>} Kinds */
+
+/**
+ * The kind of a piece of code V8 made, by the name V8 lists it under; null for none known.
+ * A region's function is named by its entry (`r00401e80`).
+ *
+ * @param {string} name @returns {keyof Kinds | null}
+ */
+export function kindOfName(name){
+    const tier = /-(liftoff|turbofan)$/.exec(name)?.[1];
+    if (tier !== undefined)
+    {
+        return !/^\w+:r[0-9a-f]{8,16}(-copies)?-\d+-/.test(name) ? 'helpers'
+            : tier === 'liftoff' ? 'baseline' : 'optimised';
+    }
+    return /^(Builtin|BytecodeHandler):/.test(name) ? 'builtins'
+        : /^(JS|LazyCompile|Function|Script|Eval|RegExp|Stub|wasm-to-js|js-to-wasm)\b/.test(name)
+            ? 'js' : null;
+}
+
+/** How far past the last wasm function listed one that is not may lie. */
+const WASM_PAST = 1 << 24;
+
+/**
+ * The plugin's counts by address, told by V8's list of what it put where, mark by mark.
+ *
+ * @param {string} counted  the plugin's file: a mark, an address, its instructions so far
+ * @param {string} listed   V8's (`perf-PID.map`): an address, a size, a name
+ * @param {number} marks
+ * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
+ *     without symbols; `unlisted` what of it lies among the wasm code, which V8 never listed
+ */
+export function namedCounts(counted, listed, marks){
+    const code = listed.split('\n').flatMap(line=>{
+        const [, at, size, name] = /^(\w+) (\w+) (.*)$/.exec(line) ?? [];
+        const kind = name === undefined ? null : kindOfName(name);
+        return kind === null ? [] : [{ at: parseInt(at, 16), end: parseInt(at, 16)
+            + parseInt(size, 16), kind }];
+    }).sort((a, b)=>a.at - b.at);
+    const wasm = code.filter(({ kind })=>kind === 'baseline' || kind === 'helpers');
+    const sums = Array.from({ length: marks }, ()=>/** @type {Kinds & { unlisted: number }} */ (
+        Object.fromEntries([...KINDS, 'unlisted'].map(kind=>[kind, 0]))));
+    /** @param {number} at @returns {keyof Kinds} */
+    const kindAt = at=>{
+        let lo = 0;
+        for (let hi = code.length; lo < hi;)
+        {
+            const mid = (lo + hi) >>> 1;
+            [lo, hi] = code[mid].at <= at ? [mid + 1, hi] : [lo, mid];
+        }
+        // Code let go leaves its line, and what was put there since begins a little apart.
+        for (let k = lo - 1; k >= Math.max(0, lo - 8); k--)
+        {
+            if (at < code[k].end)
+            {
+                return code[k].kind;
+            }
+        }
+        return 'other';
+    };
+    /** @type {Map<string, keyof Kinds>} */
+    const known = new Map();
+    for (const line of counted.split('\n'))
+    {
+        const [mark, at, count] = line.split(' ');
+        if (count === undefined)
+        {
+            continue;
+        }
+        const kind = known.get(at) ?? kindAt(parseInt(at, 16));
+        known.set(at, kind);
+        sums[Number(mark)][kind] += Number(count);
+        const place = parseInt(at, 16);
+        if (kind === 'other' && wasm.length > 0 && place >= wasm[0].at
+            && place < /** @type {{ end: number }} */ (wasm.at(-1)).end + WASM_PAST)
+        {
+            sums[Number(mark)].unlisted += Number(count);
+        }
+    }
+    return sums;
+}
 
 /**
  * A mark in the count, from inside the counted program: the plugin prints its
@@ -54,8 +147,57 @@ export const mark = ()=>{
     }
 };
 
-/** What a stand judges by: every kind but V8's own compiles. @param {Kinds} kinds */
-export const work = kinds=>kinds.js + kinds.gc + kinds.other;
+/**
+ * Keeps every wasm module the counted program makes from now on, and answers what has V8 list
+ * their code: with `--wasm-sync-tier-up` it lists what its second compiler made nowhere, but a
+ * module made again of the same bytes is the live one, listed whole. (A profiler that starts is
+ * told all code too, and ends the program under QEMU.) To be called past a mark that closes a
+ * part, so that no part holds the listing.
+ */
+export function keepModules(){
+    /** @type {{ bytes: Uint8Array, made: WeakRef<WebAssembly.Module> }[]} */
+    let kept = [];
+    const { Module, compile } = WebAssembly;
+    /** @param {BufferSource} source @param {WebAssembly.Module} made */
+    const keep = (source, made)=>{
+        const bytes = ArrayBuffer.isView(source)
+            ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+            : new Uint8Array(source);
+        kept.push({ bytes: bytes.slice(), made: new WeakRef(made) });
+        return made;
+    };
+    WebAssembly.Module = new Proxy(Module, { construct: (of, [bytes, ...more])=>
+        keep(bytes, Reflect.construct(of, [bytes, ...more])) });
+    WebAssembly.compile = async(bytes, ...more)=>keep(bytes, await compile(bytes, ...more));
+    return ()=>{
+        kept = kept.filter(({ made })=>made.deref() !== undefined);
+        for (const { bytes } of kept)
+        {
+            Reflect.construct(Module, [bytes]);
+        }
+    };
+}
+
+/** What a stand judges a whole run by: every kind but V8's own compiles. @param {Kinds} kinds */
+export const work = kinds=>KINDS.reduce((sum, kind)=>sum + (kind === 'compile' ? 0 : kinds[kind]),
+    0);
+
+/**
+ * What a stand judges the translated code by: the guest's own, in both tiers. Refused where the
+ * run has wasm code V8 never listed (`keepModules`): it would be missing from the figure.
+ * @param {Kinds & { unlisted?: number }} kinds
+ */
+export function guestCode({ optimised, baseline, unlisted = 0 }){
+    if (unlisted > (optimised + baseline) * UNLISTED)
+    {
+        throw new Error(`not measured: ${unlisted} instructions of wasm code V8 listed nowhere,`
+            + ` beside ${optimised + baseline} of the guest's`);
+    }
+    return optimised + baseline;
+}
+
+/** The share of the guest's code that may be missing from V8's list. */
+const UNLISTED = 0.001;
 
 /**
  * The machine a count is taken on: this node's own (x86-64) unless an arm64 node is named -
@@ -132,7 +274,7 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {string[]} args  the script and its arguments
  * @param {Record<string, string>} [env]
  * @param {Target} [target]  the counted machine, this node's own unless given
- * @returns {Promise<{ marks: Kinds[], out: string }>}
+ * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string }>}
  */
 export function runCounted(dir, args, env = {}, target = {}){
     const machine = target.arm64 === undefined ? 'x86_64' : 'aarch64';
@@ -144,10 +286,14 @@ export function runCounted(dir, args, env = {}, target = {}){
     const emulated = target.arm64 === undefined ? []
         : ['-L', target.sysroot ?? '/usr/aarch64-linux-gnu',
             ...target.lib === undefined ? [] : ['-E', `LD_LIBRARY_PATH=${target.lib}`]];
-    return new Promise((resolve, reject)=>{
+    const dirOfRun = mkdtempSync(join(tmpdir(), 'qemu-count-'));
+    const blocks = join(dirOfRun, 'blocks');
+    const counting = new Promise((resolve, reject)=>{
         const run = spawn(`${dir}/qemu-${machine}`, [...emulated, '-plugin', plugin,
-            target.arm64 ?? process.execPath, ...COUNT_NODE_FLAGS, ...target.flags ?? [], ...args],
-        { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+            target.arm64 ?? process.execPath, ...COUNT_NODE_FLAGS, '--perf-basic-prof',
+            `--perf-basic-prof-path=${dirOfRun}`, ...target.flags ?? [], ...args],
+        { stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, ...env, COUNT_BLOCKS: blocks } });
         let out = '';
         let err = '';
         run.stdout.on('data', chunk=>{
@@ -164,19 +310,31 @@ export function runCounted(dir, args, env = {}, target = {}){
                     + `${err.slice(-2000)}`));
                 return;
             }
-            const marks = [...err.matchAll(/^Mark : \d+ js (\d+) compile (\d+) gc (\d+) other (\d+)$/gm)]
-                .map(([, ...counts])=>/** @type {Kinds} */ (Object.fromEntries(KINDS.map((kind, k)=>
-                    [kind, Number(counts[k])]))));
+            const told = [...err.matchAll(
+                /^Mark : \d+ builtins (\d+) compile (\d+) gc (\d+) other (\d+)$/gm)];
+            const list = readdirSync(dirOfRun).find(name=>/^perf-\d+\.map$/.test(name));
+            if (list === undefined)
+            {
+                reject(new Error('not measured: V8 listed no code (--perf-basic-prof)'));
+                return;
+            }
+            const marks = namedCounts(readFileSync(blocks, 'latin1'),
+                readFileSync(join(dirOfRun, list), 'latin1'), told.length);
+            told.forEach(([, ...counts], at)=>SYMBOLS.forEach((kind, k)=>{
+                marks[at][kind] += Number(counts[k]);
+            }));
             resolve({ marks, out });
         });
     });
+    return counting.finally(()=>rmSync(dirOfRun, { recursive: true, force: true }));
 }
 
 /**
  * What ran between two marks.
  *
- * @param {Kinds[]} marks @param {number} from @param {number} to
- * @returns {Kinds}
+ * @param {(Kinds & { unlisted: number })[]} marks @param {number} from @param {number} to
+ * @returns {Kinds & { unlisted: number }}
  */
-export const between = (marks, from, to)=>/** @type {Kinds} */ (Object.fromEntries(KINDS.map(
-    kind=>[kind, marks[to][kind] - marks[from][kind]])));
+export const between = (marks, from, to)=>/** @type {Kinds & { unlisted: number }} */ (
+    Object.fromEntries(/** @type {const} */ ([...KINDS, 'unlisted']).map(
+        kind=>[kind, marks[to][kind] - marks[from][kind]])));
