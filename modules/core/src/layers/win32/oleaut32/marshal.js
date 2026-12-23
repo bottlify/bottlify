@@ -96,7 +96,7 @@ const LONGEST_STRING = 0x10000;
  *     | 'record' | 'safearray' | 'array' | 'dispparams' | 'null' | 'unsupported'} kind
  * @property {number} [bytes]            A word's or a record's size.
  * @property {boolean} [float]           A word that is a floating-point number, which a
- *           64-bit call passes in an XMM register.
+ *           64-bit call passes in an XMM register among its first four arguments.
  * @property {WireType} [long]           A record's layout in a 64-bit process, where it
  *           differs: one with pointers in it (EXCEPINFO, or one a library describes).
  * @property {number} [align]            A record's alignment, where it was laid out here.
@@ -1406,29 +1406,37 @@ function frameOf(method, width){
 export const argumentBytes = (method, width = NARROW)=>4 + frameOf(method, width).bytes;
 
 /**
- * Where a host call declares a 64-bit method's arguments whole: each one's
- * place among the dwords after `this`, every one a quadword. Nothing for a
- * 32-bit one, whose stack is its arguments' bytes as they are.
+ * How a host call declares a 64-bit method's arguments: each one slot, two
+ * of the dwords after `this`, a floating-point one read from its XMM register
+ * among the first four. A float is declared as a double is: its slot is two
+ * dwords like any other's, and it reads the low one. Nothing for a 32-bit
+ * method, whose stack is its arguments' bytes as they are.
  *
  * @param {MethodDescription} method @param {Layout} width
- * @returns {{ quadwords?: number[] }}
+ * @returns {{ quadwords?: number[], floats?: Record<number, 'f64'> }}
  */
-export const argumentSlots = (method, width)=>(width.slot === 8
-    ? { quadwords: method.parameters.map((_, index)=>1 + index * 2) } : {});
-
-/**
- * Why a method cannot cross at a width where the description alone allows it:
- * a 64-bit call passes a floating-point argument among its first four in an
- * XMM register, which a stub calling the program has no means to set. Null
- * when it can.
- *
- * @param {MethodDescription} method @param {Layout} width
- * @returns {string | null}
- */
-export const unsupportedAt = (method, width)=>{
-    const register = method.parameters.slice(0, 3).find(parameter=>parameter.type.float);
-    return width.slot === 8 && register
-        ? `${register.name}: a floating-point argument in an XMM register` : null;
+export const argumentSlots = (method, width)=>{
+    if (width.slot === 4)
+    {
+        return {};
+    }
+    /** @type {number[]} */
+    const quadwords = [];
+    /** @type {Record<number, 'f64'>} */
+    const floats = {};
+    for (const [index, { type }] of method.parameters.entries())
+    {
+        const word = 1 + index * 2;
+        if (type.float)
+        {
+            floats[word] = 'f64';
+        }
+        else
+        {
+            quadwords.push(word);
+        }
+    }
+    return { quadwords, floats };
 };
 
 /**

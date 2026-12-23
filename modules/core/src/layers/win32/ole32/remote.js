@@ -50,7 +50,7 @@ import { IUNKNOWN_METHODS } from './objects.js';
 import {
     IID_ICLASSFACTORY, IID_ITYPEINFO, IID_IUNKNOWN, argumentBytes, argumentSlots,
     createInterfaceCatalog, layoutOf, marshalReply, marshalRequest, unmarshalReply,
-    unmarshalRequest, unsupportedAt,
+    unmarshalRequest,
 } from '../oleaut32/marshal.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -1875,10 +1875,10 @@ export function createRemoting(host){
      * @param {number[]} args
      */
     const callProxy = async(proxy, iid, name, method, args)=>{
-        const unsupported = method.unsupported ?? unsupportedAt(method, width);
-        if (unsupported)
+        if (method.unsupported)
         {
-            report(`${name}::${method.name} cannot cross to another process: ${unsupported}`);
+            report(`${name}::${method.name} cannot cross to another process:`
+                + ` ${method.unsupported}`);
             return E_NOTIMPL;
         }
         const thread = host.callerThread();
@@ -1997,13 +1997,6 @@ export function createRemoting(host){
                 if (!pointer || !method)
                 {
                     return { hr: E_NOINTERFACE };
-                }
-                const refused = unsupportedAt(method, width);
-                if (refused)
-                {
-                    report(`${description?.name}::${method.name} cannot be called here:`
-                        + ` ${refused}`);
-                    return { hr: E_NOTIMPL };
                 }
                 const side = sideOn(thread);
                 const call = await unmarshalRequest(side, method, message.request);

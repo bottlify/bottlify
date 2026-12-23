@@ -14,7 +14,7 @@ import {
     IID_IDISPATCH, PARAMFLAG_FIN, PARAMFLAG_FOUT, argumentBytes, argumentSlots,
     createInterfaceCatalog, describeType, layoutOf, marshalReply, marshalRequest, sizeOf,
     unmarshalReply,
-    unmarshalRequest, unsupportedAt,
+    unmarshalRequest,
 } from './marshal.js';
 import { guestOver, heapOver, piecesVolume, splitGuestOver } from '../common/guest.fixture.js';
 import { readLibrary } from './library-file.js';
@@ -445,7 +445,7 @@ test('a 64-bit call crosses in quadword slots: a VARIANT by value is passed by r
     ] };
     const long = layoutOf(8);
     assert.equal(argumentBytes(method, long), 4 + 16, 'two slots after this');
-    assert.deepEqual(argumentSlots(method, long), { quadwords: [1, 3] });
+    assert.deepEqual(argumentSlots(method, long), { quadwords: [1, 3], floats: {} });
     assert.deepEqual(argumentSlots(method, layoutOf(4)), {});
 
     const caller = longSide('caller');
@@ -549,8 +549,8 @@ test('the values that cross know no width: a 32-bit caller reaches a 64-bit call
     assert.equal(caller.u32(out), 0xabc0);
 });
 
-test('a 64-bit library counts its vtable in quadwords, and a float among a 64-bit call\'s'
-    + ' first arguments is said not to cross', ()=>{
+test('a 64-bit library counts its vtable in quadwords, and a 64-bit call\'s float is declared'
+    + ' to come from its register', ()=>{
     const long = /** @type {any} */ ({ ...LIBRARY, sysKind: 3, typeInfos: LIBRARY.typeInfos.map(
         info=>({ ...info, functions: info.functions.map(fn=>({ ...fn,
             vtableOffset: fn.vtableOffset * 2 })) })) });
@@ -560,10 +560,14 @@ test('a 64-bit library counts its vtable in quadwords, and a float among a 64-bi
 
     /** @type {any} */
     const scale = { name: 'Scale', slot: 3, unsupported: null, parameters: [
+        { name: 'value', flags: PARAMFLAG_FIN, type: { kind: 'word', bytes: 4 } },
         { name: 'factor', flags: PARAMFLAG_FIN, type: { kind: 'word', bytes: 8, float: true } },
+        { name: 'bias', flags: PARAMFLAG_FIN, type: { kind: 'word', bytes: 4, float: true } },
     ] };
-    assert.match(String(unsupportedAt(scale, layoutOf(8))), /factor: a floating-point argument/);
-    assert.equal(unsupportedAt(scale, layoutOf(4)), null, 'a 32-bit stack holds it as any other');
+    assert.deepEqual(argumentSlots(scale, layoutOf(8)),
+        { quadwords: [1], floats: { 3: 'f64', 5: 'f64' } });
+    assert.deepEqual(argumentSlots(scale, layoutOf(4)), {},
+        'a 32-bit stack holds them as any other');
 });
 
 test('a 64-bit process loads the library registered for 64-bit Windows, a 32-bit one the'

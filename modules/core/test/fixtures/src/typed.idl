@@ -1,0 +1,28 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/*
+ * The interface typed.c serves through its type library, which describes it
+ * to the universal marshaler: test/fixtures/typed32.tlb and typed64.tlb.
+ */
+
+import "oaidl.idl";
+
+[uuid(4f2a7c10-6b1d-4d0e-8f35-9c1e2b7a5d00), version(1.0)]
+library Typed
+{
+    [object, oleautomation, uuid(4f2a7c10-6b1d-4d0e-8f35-9c1e2b7a5d01)]
+    interface ITyped : IUnknown
+    {
+        HRESULT Scale([in] double factor, [in] long value, [out, retval] double *result);
+        HRESULT Blend([in] float a, [in] double b, [in] float c, [in] long d, [in] double e,
+            [out, retval] double *result);
+        HRESULT Join([in] BSTR left, [in, out] BSTR *right);
+        HRESULT Turn([in] VARIANT value, [out, retval] VARIANT *result);
+        HRESULT Sum([in] SAFEARRAY(long) values, [out, retval] long *total);
+        HRESULT Peer([in] ITyped *other, [out, retval] ITyped **same);
+    }
+}
