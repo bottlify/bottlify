@@ -24,6 +24,8 @@ const E_NOTIMPL = 0x80004001 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 const E_NOINTERFACE = 0x80004002 | 0;
+/** HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND). */
+const HR_FILE_NOT_FOUND = 0x80070002 | 0;
 
 const MAX_PATH = 260;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -83,6 +85,15 @@ const KNOWN_FOLDERS = Object.freeze({
     '{82A5EA35-D9CD-47C5-9629-E15D2F714E6E}': 0x0018, // FOLDERID_CommonStartup
     '{C4AA340D-F20F-4863-AFEF-F87EF2E6BA25}': 0x0019, // FOLDERID_PublicDesktop
     '{ED4824AF-DCE4-45A8-81E2-FC7965083634}': 0x002e, // FOLDERID_PublicDocuments
+});
+
+/**
+ * The 64-bit program folders, a 64-bit process's own: "not supported" in a 32-bit process, on
+ * whichever Windows (KNOWNFOLDERID, Microsoft's).
+ */
+const KNOWN_FOLDERS_64 = Object.freeze({
+    '{6D809377-6AF0-444B-8957-A3773F02200E}': 0x0026, // FOLDERID_ProgramFilesX64
+    '{6365D5A7-0F0D-45E5-87F6-0DA56B6A4F7D}': 0x002b, // FOLDERID_ProgramFilesCommonX64
 });
 
 const IID_IIMAGELIST = '{46EB5926-582E-4017-9FDF-E8998DAA0950}';
@@ -189,6 +200,22 @@ export function createShellExtras(host, parts){
         {
             guest.set32(address, value);
         }
+    };
+    /**
+     * The CSIDL a known folder is here: E_INVALIDARG for one this build has not.
+     *
+     * @param {number} id  a KNOWNFOLDERID's address
+     * @returns {{ hr: number, csidl: number }}
+     */
+    const knownFolder = id=>{
+        const name = guest.guid(id);
+        const wide = /** @type {Record<string, number>} */ (KNOWN_FOLDERS_64)[name];
+        if (wide !== undefined)
+        {
+            return { hr: guest.pointerSize === 8 ? S_OK : HR_FILE_NOT_FOUND, csidl: wide };
+        }
+        const csidl = /** @type {Record<string, number>} */ (KNOWN_FOLDERS)[name];
+        return csidl === undefined ? { hr: E_INVALIDARG, csidl: 0 } : { hr: S_OK, csidl };
     };
     /** An address or a handle, the same way. @param {number} address @param {number} value */
     const answerPtr = (address, value)=>{
@@ -619,12 +646,11 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                const csidl = KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
-                    guest.guid(id))];
-                if (csidl === undefined)
+                const { hr, csidl } = knownFolder(id);
+                if (hr !== S_OK)
                 {
                     answerPtr(out, 0);
-                    return E_INVALIDARG;
+                    return hr;
                 }
                 return parts.table.SHGetFolderLocation.handler([0, csidl, token, 0, out]);
             },
@@ -644,17 +670,16 @@ export function createShellExtras(host, parts){
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const csidl = (id >>> 0) === 0 ? undefined
-                    : KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
-                        guest.guid(id))];
-                if (csidl === undefined)
+                const folder = (id >>> 0) === 0 ? { hr: E_INVALIDARG, csidl: 0 }
+                    : knownFolder(id);
+                if (folder.hr !== S_OK)
                 {
-                    return E_INVALIDARG;
+                    return folder.hr;
                 }
                 const create = ((flags >>> 0) & KF_FLAG_CREATE) !== 0 ? CSIDL_FLAG_CREATE : 0;
                 const found = await scratch(MAX_PATH * 2, async at=>{
                     const hr = /** @type {number} */ (await parts.table.SHGetFolderPathW.handler(
-                        [0, csidl | create, token, 0, at])) | 0;
+                        [0, folder.csidl | create, token, 0, at])) | 0;
                     return hr < 0 ? { hr, path: null } : { hr: S_OK, path: guest.optionalText(at,
                         true, 0x8000) };
                 }, { hr: E_OUTOFMEMORY, path: null });

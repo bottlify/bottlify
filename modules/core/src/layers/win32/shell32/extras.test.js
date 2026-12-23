@@ -298,6 +298,42 @@ test('the process\'s app id is the one set, and a window\'s property store keeps
     assert.equal(m.live.has(blocks[0][0]), false, 'gone with the store');
 });
 
+test('the 64-bit program folders are known to a 64-bit process, not to a 32-bit one', async()=>{
+    // KNOWNFOLDERID: FOLDERID_ProgramFilesX64 and its Common are not supported in a 32-bit process.
+    const [CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILES_COMMON] = [0x26, 0x2b];
+    const HRESULT_FILE_NOT_FOUND = 0x80070002 | 0;
+    const folders = /** @type {const} */ ([
+        ['6d809377-6af0-444b-8957-a3773f02200e', CSIDL_PROGRAM_FILES],
+        ['6365d5a7-0f0d-45e5-87f6-0da56b6a4f7d', CSIDL_PROGRAM_FILES_COMMON]]);
+    for (const pointerSize of [4, 8])
+    {
+        for (const [guid, csidl] of folders)
+        {
+            /** @type {number[]} */
+            const asked = [];
+            const m = machine([], {
+                SHGetFolderPathW: { handler: (/** @type {number[]} */ args)=>{
+                    asked.push(args[1]);
+                    m.put('C:\\Program Files', true, args[4]);
+                    return 0;
+                } },
+                SHGetFolderLocation: { handler: (/** @type {number[]} */ args)=>{
+                    asked.push(args[1]);
+                    return 0;
+                } } }, pointerSize);
+            const id = m.put('', false, 0x1000);
+            const [a, b, c, d, e] = guid.split('-');
+            m.memory.set([a, b, c].flatMap(part=>[...Buffer.from(part, 'hex')].reverse()), id);
+            m.memory.set(Buffer.from(d + e, 'hex'), id + 8);
+            const answer = pointerSize === 8 ? 0 : HRESULT_FILE_NOT_FOUND;
+            assert.equal(await m.extras.SHGetKnownFolderPath.handler([id, 0, 0, 0x3000]), answer);
+            assert.equal(m.u32(0x3000) !== 0, pointerSize === 8);
+            assert.equal(m.extras.SHGetKnownFolderIDList.handler([id, 0, 0, 0x3000]), answer);
+            assert.deepEqual(asked, pointerSize === 8 ? [csidl, csidl] : []);
+        }
+    }
+});
+
 test('a known folder\'s path is in task memory, and an unknown folder has none', async()=>{
     /** @type {number[][]} */
     const asked = [];
