@@ -17,14 +17,20 @@
 
 import { signatureOfName } from './undname.js';
 
-/** Integer types of eight bytes, and the eight-byte structures passed whole in one slot. */
-const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
-    'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
-    '__int64', 'int64_t', 'uint64_t', 'int64', '__time64_t', 'GROUPID', 'FILETIME', 'LUID',
-    'CY', 'CURRENCY', 'POINT', 'POINTL',
-    'SIZE', 'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
+/** Integers of eight bytes, unsigned and signed. */
+const U64 = ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
+    'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
     // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
-    'uint64', 'SteamAPICall_t', 'CSteamID', 'CGameID']);
+    'SteamAPICall_t', 'CSteamID', 'CGameID', 'VkDeviceSize', 'GLuint64',
+    // Vulkan's handles that are not dispatchable: eight bytes on either Windows.
+    'VkBuffer', 'VkBufferView', 'VkCommandPool', 'VkDescriptorPool', 'VkDescriptorSetLayout',
+    'VkDeviceMemory', 'VkEvent', 'VkFence', 'VkFramebuffer', 'VkImage', 'VkImageView',
+    'VkPipeline', 'VkPipelineCache', 'VkPipelineLayout', 'VkQueryPool', 'VkRenderPass',
+    'VkSampler', 'VkSemaphore', 'VkShaderModule', 'VkSurfaceKHR', 'VkSwapchainKHR'];
+const I64 = ['LONGLONG', 'INT64', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
+    'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID'];
+/** What one slot holds whole of eight bytes: an integer, or a structure of two dwords. */
+const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL']);
 /** Floating types of eight bytes. */
 const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REFTIME']);
 /** Floating types of four bytes. */
@@ -221,16 +227,19 @@ function parameterLayout(params){
 
 /** The enumerations passed by value, a C int each: a name with a P or an H first is none. */
 const ENUMS = [
-    'ACL_INFORMATION_CLASS', 'APTTYPE', 'ASSOCKEY', 'ASSOCSTR', 'ATOM_INFORMATION_CLASS',
-    'AVRT_PRIORITY', 'AsyncContentLoadedState', 'CALLCONV', 'COMPUTER_NAME_FORMAT',
-    'CRED_MARSHAL_TYPE', 'ColorAdjustType', 'ColorChannelFlags', 'ColorMatrixFlags',
-    'CombineMode', 'CompositingMode', 'CompositingQuality', 'D3DFORMAT', 'D3DPOOL',
-    'D3DX10_IMAGE_FILE_FORMAT', 'D3DX11_IMAGE_FILE_FORMAT', 'D3DXCLEANTYPE',
-    'D3DXIMAGE_FILEFORMAT', 'DEBUGOBJECTINFOCLASS', 'DEP_SYSTEM_POLICY_TYPE', 'DI_FUNCTION',
-    'DPI_AWARENESS', 'DWRITE_FACTORY_TYPE', 'DitherType', 'EAllocationType',
-    'EFaultRepRetVal', 'EVENT_INFORMATION_CLASS', 'EVENT_INFO_CLASS', 'EVENT_TYPE',
-    'EXCEPTION_DISPOSITION', 'EXTENDED_NAME_FORMAT', 'EmfPlusRecordType', 'EmfType',
-    'FILE_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS', 'FINDEX_INFO_LEVELS',
+    'ACL_INFORMATION_CLASS', 'APTTYPE', 'ASIRESULT', 'ASSOCKEY', 'ASSOCSTR',
+    'ATOM_INFORMATION_CLASS', 'AVRT_PRIORITY', 'AsyncContentLoadedState', 'CALLCONV',
+    'COMPUTER_NAME_FORMAT', 'CRED_MARSHAL_TYPE', 'ColorAdjustType', 'ColorChannelFlags',
+    'ColorMatrixFlags', 'CombineMode', 'CompositingMode', 'CompositingQuality',
+    'D3D10_DEVICE_STATE_TYPES', 'D3D10_DRIVER_TYPE', 'D3D10_FEATURE_LEVEL1', 'D3DFORMAT',
+    'D3DPOOL', 'D3DX10_IMAGE_FILE_FORMAT', 'D3DX11_IMAGE_FILE_FORMAT', 'D3DXCLEANTYPE',
+    'D3DXIMAGE_FILEFORMAT', 'D3D_BLOB_PART', 'D3D_DRIVER_TYPE', 'DEBUGOBJECTINFOCLASS',
+    'DEP_SYSTEM_POLICY_TYPE', 'DI_FUNCTION', 'DPI_AWARENESS', 'DWRITE_FACTORY_TYPE',
+    'DWRITE_FONT_SIMULATIONS', 'DWRITE_FONT_STRETCH', 'DWRITE_FONT_STYLE',
+    'DWRITE_FONT_WEIGHT', 'DWRITE_PIXEL_GEOMETRY', 'DWRITE_RENDERING_MODE', 'DitherType',
+    'EAllocationType', 'EFaultRepRetVal', 'EVENT_INFORMATION_CLASS', 'EVENT_INFO_CLASS',
+    'EVENT_TYPE', 'EXCEPTION_DISPOSITION', 'EXTENDED_NAME_FORMAT', 'EmfPlusRecordType',
+    'EmfType', 'FILE_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS', 'FINDEX_INFO_LEVELS',
     'FINDEX_SEARCH_OPS', 'FS_INFORMATION_CLASS', 'FlushIntention', 'GET_FILEEX_INFO_LEVELS',
     'GpCoordinateSpace', 'GpDashCap', 'GpDashStyle', 'GpFillMode', 'GpHatchStyle',
     'GpLineCap', 'GpLineJoin', 'GpMatrixOrder', 'GpPenAlignment', 'GpTestControlEnum',
@@ -260,12 +269,14 @@ const ENUMS = [
     'THREADINFOCLASS', 'THREAD_INFORMATION_CLASS', 'TIMER_INFORMATION_CLASS', 'TIMER_TYPE',
     'TOKEN_INFORMATION_CLASS', 'TOKEN_TYPE', 'TRUSTEE_FORM', 'TRUSTEE_TYPE',
     'TextEditChangeType', 'TextRenderingHint', 'UDP_TABLE_CLASS', 'URLIS', 'USERINFOSTATE',
-    'Unit', 'WAIT_TYPE', 'WELL_KNOWN_SID_TYPE', 'WER_REGISTER_FILE_TYPE',
-    'WICBitmapAlphaChannelOption', 'WICBitmapCreateCacheOption', 'WICBitmapDitherType',
-    'WICBitmapEncoderCacheOption', 'WICBitmapInterpolationMode', 'WICBitmapPaletteType',
-    'WICBitmapTransformOptions', 'WICDecodeOptions', 'WICSectionAccessLevel',
-    'WSAESETSERVICEOP', 'WTS_INFO_CLASS', 'WarpMode', 'WrapMode', '_FP_OPERATION_CODE',
-    '_crt_app_type', '_crt_argv_mode',
+    'Unit', 'VkFilter', 'VkFormat', 'VkImageLayout', 'VkImageTiling', 'VkImageType',
+    'VkIndexType', 'VkPipelineBindPoint', 'VkPipelineStageFlagBits', 'VkResult',
+    'VkSampleCountFlagBits', 'VkSubpassContents', 'WAIT_TYPE', 'WELL_KNOWN_SID_TYPE',
+    'WER_REGISTER_FILE_TYPE', 'WICBitmapAlphaChannelOption', 'WICBitmapCreateCacheOption',
+    'WICBitmapDitherType', 'WICBitmapEncoderCacheOption', 'WICBitmapInterpolationMode',
+    'WICBitmapPaletteType', 'WICBitmapTransformOptions', 'WICDecodeOptions',
+    'WICSectionAccessLevel', 'WSAESETSERVICEOP', 'WTS_INFO_CLASS', 'WarpMode', 'WrapMode',
+    '_FP_OPERATION_CODE', '_crt_app_type', '_crt_argv_mode',
 ];
 
 /**
@@ -278,7 +289,8 @@ const ENUMS = [
  */
 export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWSTR', 'PTSTR',
     'size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t', 'WPARAM',
-    'HGLOBAL', 'HLOCAL', 'HMODULE', 'HINSTANCE', 'FARPROC', 'HRSRC', 'BSTR', 'PSLIST_ENTRY',
+    'HGLOBAL', 'HLOCAL', 'HMODULE', 'HINSTANCE', 'HDPA', 'HDSA',
+    'FARPROC', 'HRSRC', 'BSTR', 'PSLIST_ENTRY',
     'PCCERT_CONTEXT', 'PCCRL_CONTEXT', 'PCCTL_CONTEXT', 'PIDLIST_ABSOLUTE', 'PIDLIST_RELATIVE',
     'PITEMID_CHILD', '_invalid_parameter_handler', '_purecall_handler', '_PNH',
     'PTOP_LEVEL_EXCEPTION_FILTER',
@@ -369,18 +381,13 @@ const NOT_POINTERS = new Set(['POINT', 'POINTL', 'POINTS', 'PROPVARIANT', 'PROPI
 /**
  * Results typed as a handle that are, in Windows as here, the address of what
  * they name in the process's memory, by function name: a heap's handle is its
- * base, a DPA's or DSA's its structure (a `struct _DPA *`), a timer queue's its
- * block. Zero-extended like any address (`returns: 'pointer'`); every other
- * handle the host makes up is sign-extended, INVALID_HANDLE_VALUE -1 whole.
+ * base, a timer queue's its block. Zero-extended like any address (`returns: 'pointer'`); every
+ * other handle the host makes up is sign-extended, INVALID_HANDLE_VALUE -1 whole.
  */
 export const ADDRESS_HANDLES = new Map([
     ['GetProcessHeap', 'a heap\'s handle is its base'],
     ['HeapCreate', 'a heap\'s handle is its base'],
     ['_get_heap_handle', 'the CRT heap\'s handle, its base'],
-    ['DPA_Create', 'an HDPA is a struct _DPA *'],
-    ['DPA_CreateEx', 'an HDPA is a struct _DPA *'],
-    ['DPA_Clone', 'an HDPA is a struct _DPA *'],
-    ['DSA_Create', 'an HDSA is a struct _DSA *'],
     ['CreateTimerQueue', 'a timer queue is a block in the process\'s memory'],
 ]);
 
@@ -483,13 +490,13 @@ export function outsOf(list){
 
 /** @type {[Kind, string[]][]} */
 const KIND_TYPES = [
-    ['u8', ['BYTE', 'UCHAR', 'BOOLEAN', 'uint8_t', 'UINT8', 'u_char', 'bool']],
+    ['u8', ['BYTE', 'UCHAR', 'BOOLEAN', 'uint8_t', 'UINT8', 'u_char', 'bool', 'GLboolean']],
     ['i8', ['CHAR', 'char', 'INT8', 'int8_t', 'CCHAR']],
     ['u16', ['WORD', 'USHORT', 'WCHAR', 'wchar_t', 'ATOM', 'LANGID', 'uint16_t', 'UINT16',
         'u_short', 'VARTYPE', 'wint_t', 'wctype_t', 'CLIPFORMAT', 'ADDRESS_FAMILY',
         'INTERNET_PORT', 'RTL_ATOM', 'SECURITY_DESCRIPTOR_CONTROL', 'TCOMP', 'SQLUSMALLINT']],
     ['i16', ['SHORT', 'short', 'INT16', 'int16_t', 'VARIANT_BOOL', 'SQLSMALLINT', 'SQLRETURN']],
-    ['u32', ['DWORD', 'UINT', 'ULONG', 'UINT32', 'DWORD32', 'ULONG32', 'uint32_t', 'u_int',
+    ['u32', ['DWORD', 'UINT', 'ULONG', 'U32', 'UINT32', 'DWORD32', 'ULONG32', 'uint32_t', 'u_int',
         'u_long', 'COLORREF', 'LCID', 'LCTYPE', 'CALID', 'ACCESS_MASK', 'REGSAM',
         'SECURITY_INFORMATION', 'MMRESULT', 'MCIERROR', 'D3DCOLOR', 'GLenum', 'GLuint',
         'GLbitfield', 'FOURCC', 'HREFTYPE', 'PROPID', 'ALG_ID', 'ARGB', 'ASSOCF',
@@ -497,20 +504,22 @@ const KIND_TYPES = [
         'GROUP', 'GraphicsContainer', 'HCALL', 'HLINE', 'HLINEAPP', 'GraphicsState', 'IPAddr',
         'LGRPID', 'MCIDEVICEID', 'MSIHANDLE', 'NETIO_STATUS', 'NETIOAPI_API', 'NET_API_STATUS',
         'NET_IFINDEX', 'NET_IF_COMPARTMENT_ID', 'OLE_COLOR', 'RESOURCEID', 'SFGAOF', 'SHCONTF',
-        'SRRFLAGS']],
+        'SRRFLAGS', 'VkBool32', 'VkCommandBufferResetFlags', 'VkCommandPoolResetFlags',
+        'VkDependencyFlags', 'VkDescriptorPoolResetFlags', 'VkImageCreateFlags',
+        'VkImageUsageFlags', 'VkMemoryMapFlags', 'VkPipelineStageFlags', 'VkQueryControlFlags',
+        'VkQueryResultFlags', 'VkShaderStageFlags', 'VkStencilFaceFlags']],
     ['i32', ['INT', 'LONG', 'BOOL', 'int', 'long', 'HRESULT', 'NTSTATUS', 'LSTATUS', 'INT32',
         'LONG32', 'int32_t', 'GLint', 'GLsizei', 'errno_t', 'SCODE', 'HFILE', 'DISPID', 'MEMBERID',
+        'S32',
         '__time32_t', 'clock_t', 'socklen_t', 'PixelFormat', 'EVENTID', 'GEOID', 'PDH_STATUS',
         'RPC_STATUS', 'SECURITY_STATUS', 'SQLINTEGER', 'cef_thread_id_t', ...ENUMS]],
-    ['u64', ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
-        'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
-        'SteamAPICall_t', 'CSteamID', 'CGameID']],
-    ['i64', ['LONGLONG', 'INT64', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
-        'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID']],
+    ['u64', U64],
+    ['i64', I64],
     ['f32', [...SINGLE]],
     ['f64', [...DOUBLE]],
     // Addresses whose names do not say so.
-    ['ptr', ['cef_string_list_t', 'cef_string_map_t', 'cef_string_userfree_t']],
+    ['ptr', ['cef_string_list_t', 'cef_string_map_t', 'cef_string_userfree_t', '_GLUfuncptr',
+        'VkCommandBuffer', 'VkDevice', 'VkInstance', 'VkPhysicalDevice', 'VkQueue']],
     ['size', [...SIZES]],
     ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
         // A time_t is a pointer's width: 32 bits in the 32-bit C runtime, 64 in the 64-bit one.

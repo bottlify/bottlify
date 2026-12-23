@@ -74,7 +74,7 @@ const XUSER_INDEX_ANY = 0xff;
 const XINPUT_FLAG_GAMEPAD = 0x00000001;
 
 /**
- * @typedef {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} Export
+ * @typedef {{ sig: string, handler: (args: number[]) => number }} Export
  */
 
 /**
@@ -139,7 +139,7 @@ export function createXInput(){
     };
     /** void XInputEnable(BOOL) */
     const XInputEnable = {
-        argBytes: 4,
+        sig: 'void XInputEnable(BOOL enable)',
         /** @param {number[]} args */
         handler: ([enable])=>{
             enabled = enable !== 0;

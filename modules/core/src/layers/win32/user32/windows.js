@@ -8810,7 +8810,6 @@ export function createWindowFunctions(host){
 
         UnregisterClassA: {
             sig: 'BOOL UnregisterClassA(LPCSTR lpClassName, HINSTANCE hInstance)',
-            addresses: [1],
             /** @param {number[]} args */
             handler: ([className, instance])=>unregister(className, false,
                 wholeAddress(instance)),
@@ -8818,7 +8817,6 @@ export function createWindowFunctions(host){
 
         UnregisterClassW: {
             sig: 'BOOL UnregisterClassW(LPCWSTR lpClassName, HINSTANCE hInstance)',
-            addresses: [1],
             /** @param {number[]} args */
             handler: ([className, instance])=>unregister(className, true,
                 wholeAddress(instance)),
@@ -8827,7 +8825,6 @@ export function createWindowFunctions(host){
         /** The class's atom, which is what Windows answers for the BOOL. */
         GetClassInfoA: {
             sig: 'BOOL GetClassInfoA(HINSTANCE, LPCSTR lpClassName, LPWNDCLASSA lpWndClass)',
-            addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, false,
                 false),
@@ -8840,7 +8837,6 @@ export function createWindowFunctions(host){
          */
         GetClassInfoW: {
             sig: 'BOOL GetClassInfoW(HINSTANCE, LPCWSTR lpClassName, LPWNDCLASSW lpWndClass)',
-            addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, true,
                 false),
@@ -8848,7 +8844,6 @@ export function createWindowFunctions(host){
 
         GetClassInfoExW: {
             sig: 'BOOL GetClassInfoExW(HINSTANCE, LPCWSTR lpClassName, LPWNDCLASSEXW)',
-            addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, true,
                 true),
@@ -8861,7 +8856,6 @@ export function createWindowFunctions(host){
          */
         GetClassInfoExA: {
             sig: 'BOOL GetClassInfoExA(HINSTANCE, LPCSTR lpClassName, LPWNDCLASSEXA)',
-            addresses: [0, 1],
             /** @param {number[]} args */
             handler: ([instance, className, out])=>classInfo(instance, className, out, false,
                 true),
@@ -9644,7 +9638,6 @@ export function createWindowFunctions(host){
         SetWindowsHookExW: {
             sig: 'HHOOK SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
-            addresses: [1],
             /** @param {number[]} args */
             handler: args=>table.SetWindowsHookExA.handler(args),
         },
@@ -9666,7 +9659,6 @@ export function createWindowFunctions(host){
         SetWindowsHookExA: {
             sig: 'HHOOK SetWindowsHookExA(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
-            addresses: [1],
             /** @param {number[]} args */
             handler: ([type, proc, module, thread])=>{
                 const kind = type | 0;

@@ -19,8 +19,8 @@
  *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
  *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none.
  *
- * The exports are read of the layer as the bridge is handed it (`layerAt`), so a spec made by a
- * helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
+ * The exports are read of win32 and the layers above it as the bridge is handed them, so one
+ * made by a helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
  *
  *     node tools/checks/check-signatures.mjs [--write] [--list [library]]
  */
@@ -142,11 +142,15 @@ export function compare(counts, baseline){
 if (isMain(import.meta.url))
 {
     const layer = await layerAt(0x00100000);
+    const libraries = { ...layer.libraries,
+        ...await layer.above('graphics/module.js', 'graphicsModule'),
+        ...await layer.above('audio/module.js', 'audioModule'),
+        ...await layer.above('input/module.js', 'inputModule') };
     /** @type {Record<string, Record<string, string[]>>} */
     let found;
     try
     {
-        found = { ...exportsOf(layer.libraries), patches: patches() };
+        found = { ...exportsOf(libraries), patches: patches() };
     }
     finally
     {

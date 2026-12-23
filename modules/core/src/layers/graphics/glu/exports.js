@@ -42,59 +42,93 @@ import { GLU, cylinder, newQuadric, partialDisk, sphere } from './quadric.js';
 import { TESS, tessellate } from './tess.js';
 import { createImages } from './images.js';
 import { utf16z } from '../../win32/common/utf16.js';
-import { wholeAddress } from '../../../system/address.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
-/**
- * Every export, by the bytes of stack it takes: a GLdouble is eight.
- *
- * @type {Readonly<Record<string, number>>}
- */
-export const GLU_ARGUMENT_BYTES = Object.freeze({
-    gluBeginCurve: 4, gluBeginPolygon: 4, gluBeginSurface: 4, gluBeginTrim: 4,
-    gluBuild1DMipmaps: 24, gluBuild2DMipmaps: 28, gluBuild3DMipmaps: 32,
-    gluBuild1DMipmapLevels: 36, gluBuild2DMipmapLevels: 40, gluBuild3DMipmapLevels: 44,
-    gluCheckExtension: 8, gluCylinder: 36, gluDeleteNurbsRenderer: 4, gluDeleteQuadric: 4,
-    gluDeleteTess: 4, gluDisk: 28, gluEndCurve: 4, gluEndPolygon: 4, gluEndSurface: 4,
-    gluEndTrim: 4, gluErrorString: 4, gluErrorUnicodeStringEXT: 4, gluGetNurbsProperty: 12,
-    gluGetString: 4, gluGetTessProperty: 12, gluLoadSamplingMatrices: 16, gluLookAt: 72,
-    gluNewNurbsRenderer: 0, gluNewQuadric: 0, gluNewTess: 0, gluNextContour: 8,
-    gluNurbsCallback: 12, gluNurbsCallbackData: 8, gluNurbsCallbackDataEXT: 8,
-    gluNurbsCurve: 28, gluNurbsProperty: 12, gluNurbsSurface: 44, gluOrtho2D: 32,
-    gluPartialDisk: 44, gluPerspective: 32, gluPickMatrix: 36, gluProject: 48,
-    gluPwlCurve: 20, gluQuadricCallback: 12, gluQuadricDrawStyle: 8, gluQuadricNormals: 8,
-    gluQuadricOrientation: 8, gluQuadricTexture: 8, gluScaleImage: 36, gluSphere: 20,
-    gluTessBeginContour: 4, gluTessBeginPolygon: 8, gluTessCallback: 12,
-    gluTessEndContour: 4, gluTessEndPolygon: 4, gluTessNormal: 28, gluTessProperty: 16,
-    gluTessVertex: 12, gluUnProject: 48, gluUnProject4: 76,
-});
-
-/** @param {...number} words @returns {Record<number, 'f64'>} */
-const doubles = (...words)=>Object.fromEntries(words.map(word=>[word, /** @type {'f64'} */ ('f64')]));
-
-/**
- * The GLdouble and GLfloat arguments of the exports that take any by value, by
- * their first dword: an x86-64 caller passes each in one slot, and among its
- * first four in an XMM register (the bridge's `floats`). An export bound by
- * `guestEntry` declares its own.
- *
- * @type {Readonly<Record<string, Record<number, 'f32' | 'f64'>>>}
- */
-const GLU_FLOATS = Object.freeze({
-    gluPerspective: doubles(0, 2, 4, 6),
-    gluOrtho2D: doubles(0, 2, 4, 6),
-    gluLookAt: doubles(0, 2, 4, 6, 8, 10, 12, 14, 16),
-    gluPickMatrix: doubles(0, 2, 4, 6),
-    gluUnProject: doubles(0, 2, 4),
-    gluUnProject4: doubles(0, 2, 4, 6, 11, 13),
-    gluCylinder: doubles(1, 3, 5),
-    gluSphere: doubles(1),
-    gluDisk: doubles(1, 3),
-    gluPartialDisk: doubles(1, 3, 7, 9),
-    gluTessNormal: doubles(1, 3, 5),
-    gluTessProperty: doubles(2),
-    gluNurbsProperty: { 2: /** @type {'f32'} */ ('f32') },
-});
+/** Every export as glu.h declares it. */
+const GLU_EXPORTS = Object.freeze([
+    'void gluBeginCurve(GLUnurbs *nurb)',
+    'void gluBeginPolygon(GLUtesselator *tess)',
+    'void gluBeginSurface(GLUnurbs *nurb)',
+    'void gluBeginTrim(GLUnurbs *nurb)',
+    'GLint gluBuild1DMipmaps(GLenum target, GLint internalFormat, GLsizei width, GLenum format, '
+        + 'GLenum type, const void *data)',
+    'GLint gluBuild2DMipmaps(GLenum target, GLint internalFormat, GLsizei width, GLsizei height, '
+        + 'GLenum format, GLenum type, const void *data)',
+    'GLint gluBuild3DMipmaps(GLenum target, GLint internalFormat, GLsizei width, GLsizei height, '
+        + 'GLsizei depth, GLenum format, GLenum type, const void *data)',
+    'GLint gluBuild1DMipmapLevels(GLenum target, GLint internalFormat, GLsizei width, '
+        + 'GLenum format, GLenum type, GLint level, GLint base, GLint max, const void *data)',
+    'GLint gluBuild2DMipmapLevels(GLenum target, GLint internalFormat, GLsizei width, '
+        + 'GLsizei height, GLenum format, GLenum type, GLint level, GLint base, GLint max, '
+        + 'const void *data)',
+    'GLint gluBuild3DMipmapLevels(GLenum target, GLint internalFormat, GLsizei width, '
+        + 'GLsizei height, GLsizei depth, GLenum format, GLenum type, GLint level, GLint base, '
+        + 'GLint max, const void *data)',
+    'GLboolean gluCheckExtension(const GLubyte *extName, const GLubyte *extString)',
+    'void gluCylinder(GLUquadric *quad, GLdouble base, GLdouble top, GLdouble height, '
+        + 'GLint slices, GLint stacks)',
+    'void gluDeleteNurbsRenderer(GLUnurbs *nurb)',
+    'void gluDeleteQuadric(GLUquadric *quad)',
+    'void gluDeleteTess(GLUtesselator *tess)',
+    'void gluDisk(GLUquadric *quad, GLdouble inner, GLdouble outer, GLint slices, GLint loops)',
+    'void gluEndCurve(GLUnurbs *nurb)',
+    'void gluEndPolygon(GLUtesselator *tess)',
+    'void gluEndSurface(GLUnurbs *nurb)',
+    'void gluEndTrim(GLUnurbs *nurb)',
+    'const GLubyte *gluErrorString(GLenum error)',
+    'const wchar_t *gluErrorUnicodeStringEXT(GLenum error)',
+    'void gluGetNurbsProperty(GLUnurbs *nurb, GLenum property, GLfloat *data)',
+    'const GLubyte *gluGetString(GLenum name)',
+    'void gluGetTessProperty(GLUtesselator *tess, GLenum which, GLdouble *data)',
+    'void gluLoadSamplingMatrices(GLUnurbs *nurb, const GLfloat *model, '
+        + 'const GLfloat *perspective, const GLint *view)',
+    'void gluLookAt(GLdouble eyeX, GLdouble eyeY, GLdouble eyeZ, GLdouble centerX, '
+        + 'GLdouble centerY, GLdouble centerZ, GLdouble upX, GLdouble upY, GLdouble upZ)',
+    'GLUnurbs *gluNewNurbsRenderer(void)',
+    'GLUquadric *gluNewQuadric(void)',
+    'GLUtesselator *gluNewTess(void)',
+    'void gluNextContour(GLUtesselator *tess, GLenum type)',
+    'void gluNurbsCallback(GLUnurbs *nurb, GLenum which, _GLUfuncptr CallBackFunc)',
+    'void gluNurbsCallbackData(GLUnurbs *nurb, GLvoid *userData)',
+    'void gluNurbsCallbackDataEXT(GLUnurbs *nurb, GLvoid *userData)',
+    'void gluNurbsCurve(GLUnurbs *nurb, GLint knotCount, GLfloat *knots, GLint stride, '
+        + 'GLfloat *control, GLint order, GLenum type)',
+    'void gluNurbsProperty(GLUnurbs *nurb, GLenum property, GLfloat value)',
+    'void gluNurbsSurface(GLUnurbs *nurb, GLint sKnotCount, GLfloat *sKnots, GLint tKnotCount, '
+        + 'GLfloat *tKnots, GLint sStride, GLint tStride, GLfloat *control, GLint sOrder, '
+        + 'GLint tOrder, GLenum type)',
+    'void gluOrtho2D(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top)',
+    'void gluPartialDisk(GLUquadric *quad, GLdouble inner, GLdouble outer, GLint slices, '
+        + 'GLint loops, GLdouble start, GLdouble sweep)',
+    'void gluPerspective(GLdouble fovy, GLdouble aspect, GLdouble zNear, GLdouble zFar)',
+    'void gluPickMatrix(GLdouble x, GLdouble y, GLdouble delX, GLdouble delY, GLint *viewport)',
+    'GLint gluProject(GLdouble objX, GLdouble objY, GLdouble objZ, const GLdouble *model, '
+        + 'const GLdouble *proj, const GLint *view, GLdouble *winX, GLdouble *winY, '
+        + 'GLdouble *winZ)',
+    'void gluPwlCurve(GLUnurbs *nurb, GLint count, GLfloat *data, GLint stride, GLenum type)',
+    'void gluQuadricCallback(GLUquadric *quad, GLenum which, _GLUfuncptr CallBackFunc)',
+    'void gluQuadricDrawStyle(GLUquadric *quad, GLenum draw)',
+    'void gluQuadricNormals(GLUquadric *quad, GLenum normal)',
+    'void gluQuadricOrientation(GLUquadric *quad, GLenum orientation)',
+    'void gluQuadricTexture(GLUquadric *quad, GLboolean texture)',
+    'GLint gluScaleImage(GLenum format, GLsizei wIn, GLsizei hIn, GLenum typeIn, '
+        + 'const void *dataIn, GLsizei wOut, GLsizei hOut, GLenum typeOut, GLvoid *dataOut)',
+    'void gluSphere(GLUquadric *quad, GLdouble radius, GLint slices, GLint stacks)',
+    'void gluTessBeginContour(GLUtesselator *tess)',
+    'void gluTessBeginPolygon(GLUtesselator *tess, GLvoid *data)',
+    'void gluTessCallback(GLUtesselator *tess, GLenum which, _GLUfuncptr CallBackFunc)',
+    'void gluTessEndContour(GLUtesselator *tess)',
+    'void gluTessEndPolygon(GLUtesselator *tess)',
+    'void gluTessNormal(GLUtesselator *tess, GLdouble valueX, GLdouble valueY, GLdouble valueZ)',
+    'void gluTessProperty(GLUtesselator *tess, GLenum which, GLdouble data)',
+    'void gluTessVertex(GLUtesselator *tess, GLdouble *location, GLvoid *data)',
+    'GLint gluUnProject(GLdouble winX, GLdouble winY, GLdouble winZ, const GLdouble *model, '
+        + 'const GLdouble *proj, const GLint *view, GLdouble *objX, GLdouble *objY, '
+        + 'GLdouble *objZ)',
+    'GLint gluUnProject4(GLdouble winX, GLdouble winY, GLdouble winZ, GLdouble clipW, '
+        + 'const GLdouble *model, const GLdouble *proj, const GLint *view, GLdouble nearVal, '
+        + 'GLdouble farVal, GLdouble *objX, GLdouble *objY, GLdouble *objZ, GLdouble *objW)',
+]);
 
 /** What gluErrorString answers, by code. */
 const ERROR_STRINGS = new Map([
@@ -190,16 +224,16 @@ export function createGlu(deps){
      * An export that is guest code where OPENGL32's entry points it calls
      * are placed, and a jump to its handler's trap where they are not.
      *
-     * @param {number} argBytes
      * @param {(args: number[]) => number} handler
      * @param {(gl: import('./code.js').GlEntries) => Uint8Array} make
      */
-    const calling = (argBytes, handler, make)=>({
-        argBytes,
-        lastError: false,
+    const calling = (handler, make)=>({
         handler,
-        /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} [builder] */
-        code: builder=>{
+        /**
+         * @this {{ sig: string }} as the table publishes it
+         * @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} [builder]
+         */
+        code(builder){
             const at = (/** @type {string} */ name)=>deps.exportAddress?.(name) ?? 0;
             const gl = { glMultMatrixd: at('glMultMatrixd'), glTranslated: at('glTranslated'),
                 glScaled: at('glScaled'), glOrtho: at('glOrtho') };
@@ -211,7 +245,7 @@ export function createGlu(deps){
             {
                 throw new Error('glu: a routine with no OPENGL32 to call is bound with a builder');
             }
-            builder.jump(1, builder.register({ convention: 'stdcall', argBytes, handler }));
+            builder.jump(1, builder.register({ convention: 'stdcall', sig: this.sig, handler }));
             return Uint8Array.of(0xe9, 0, 0, 0, 0);
         },
     });
@@ -256,7 +290,7 @@ export function createGlu(deps){
         return (async()=>{
             for (const { entry, args } of live)
             {
-                await call({ entry, args: args.map(arg=>arg >>> 0), thread });
+                await call({ entry, args, thread });
             }
             return 0;
         })();
@@ -275,14 +309,14 @@ export function createGlu(deps){
      * @param {boolean} valid
      */
     const drawQuadric = (q, draw, valid)=>{
-        const state = quadrics.get(q >>> 0);
+        const state = quadrics.get(q);
         if (!state)
         {
             return 0;
         }
         if (!valid)
         {
-            return quadricError(q >>> 0, GLU.INVALID_VALUE);
+            return quadricError(q, GLU.INVALID_VALUE);
         }
         withContext(context=>draw({
             begin: mode=>context.glBegin(mode),
@@ -298,20 +332,18 @@ export function createGlu(deps){
      * @param {number[]} allowed
      */
     const quadricSetting = (field, allowed)=>({
-        argBytes: 8,
-        lastError: false,
         /** @param {number[]} args */
         handler: ([q, value])=>{
-            const state = quadrics.get(q >>> 0);
+            const state = quadrics.get(q);
             if (!state)
             {
                 return 0;
             }
-            if (!allowed.includes(value >>> 0))
+            if (!allowed.includes(value))
             {
-                return quadricError(q >>> 0, GLU.INVALID_ENUM);
+                return quadricError(q, GLU.INVALID_ENUM);
             }
-            state[field] = value >>> 0;
+            state[field] = value;
             return 0;
         },
     });
@@ -376,7 +408,7 @@ export function createGlu(deps){
     };
     /** @param {number} t @param {(tess: Tess, calls: { entry: number, args: number[] }[]) => void} body */
     const withTess = (t, body)=>{
-        const tess = tessellators.get(t >>> 0);
+        const tess = tessellators.get(t);
         if (!tess)
         {
             return 0;
@@ -394,7 +426,7 @@ export function createGlu(deps){
         }
         tess.state = 'polygon';
         tess.contours = [];
-        tess.data = data >>> 0;
+        tess.data = data;
     };
     /** @param {Tess} tess @param {{ entry: number, args: number[] }[]} calls */
     const beginContour = (tess, calls)=>{
@@ -489,8 +521,6 @@ export function createGlu(deps){
     const images = createImages(memory);
     const guestHost = { guest };
     const nurbs = (/** @type {string} */ name)=>({
-        argBytes: GLU_ARGUMENT_BYTES[name],
-        lastError: false,
         handler: ()=>{
             diverge(`${name}: NURBS are not tessellated; nothing is drawn`);
             return 0;
@@ -501,7 +531,7 @@ export function createGlu(deps){
     const table = {
         // --- the matrices: guest code that calls OPENGL32 ---
 
-        gluPerspective: calling(32, args=>{
+        gluPerspective: calling(args=>{
             if (inGuest.gluPerspectiveMatrix(routed, LOCAL, double(args, 0), double(args, 2),
                 double(args, 4), double(args, 6)) !== 0)
             {
@@ -511,7 +541,7 @@ export function createGlu(deps){
             return 0;
         }, perspectiveCode),
 
-        gluLookAt: calling(72, args=>{
+        gluLookAt: calling(args=>{
             const d = Array.from({ length: 9 }, (_, i)=>double(args, i * 2));
             inGuest.gluLookAtMatrix(routed, LOCAL, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
                 d[8]);
@@ -523,15 +553,15 @@ export function createGlu(deps){
             return 0;
         }, lookAtCode),
 
-        gluOrtho2D: calling(32, args=>{
+        gluOrtho2D: calling(args=>{
             withContext(context=>context.glOrtho(double(args, 0), double(args, 2),
                 double(args, 4), double(args, 6), -1, 1));
             return 0;
         }, ortho2DCode),
 
-        gluPickMatrix: calling(36, args=>{
+        gluPickMatrix: calling(args=>{
             if (inGuest.gluPickMatrixArgs(routed, LOCAL, double(args, 0), double(args, 2),
-                double(args, 4), double(args, 6), wholeAddress(args[8])) !== 0)
+                double(args, 4), double(args, 6), args[8]) !== 0)
             {
                 const m = localDoubles(LOCAL, 6);
                 withContext(context=>{
@@ -544,23 +574,14 @@ export function createGlu(deps){
 
         // --- the arithmetic that answers in the guest ---
 
-        gluProject: { sig: 'GLint gluProject(GLdouble objX, GLdouble objY, GLdouble objZ, '
-                          + 'const GLdouble *model, const GLdouble *proj, const GLint *viewport, '
-                          + 'GLdouble *winX, GLdouble *winY, GLdouble *winZ)',
-        ...guestEntry(inGuest.gluProject, COMPILED.gluProject, guestHost),
-        lastError: false },
-        gluCheckExtension: { sig: 'GLint gluCheckExtension(const GLubyte *extName, '
-                                 + 'const GLubyte *extString)',
-        ...guestEntry(inGuest.gluCheckExtension, COMPILED.gluCheckExtension,
-            guestHost), lastError: false },
+        gluProject: guestEntry(inGuest.gluProject, COMPILED.gluProject, guestHost),
+        gluCheckExtension: guestEntry(inGuest.gluCheckExtension, COMPILED.gluCheckExtension,
+            guestHost),
 
         gluUnProject: {
-            sig: 'GLint gluUnProject(GLdouble winX, winY, winZ, const GLdouble *model, '
-                + 'const GLdouble *proj, const GLint *viewport, GLdouble *objX, *objY, *objZ)',
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
-                const [model, proj, viewport, x, y, z] = args.slice(6, 12).map(wholeAddress);
+                const [model, proj, viewport, x, y, z] = args.slice(6, 12);
                 return inGuest.gluUnProjectPoint(routed, LOCAL, model, proj, viewport,
                     double(args, 0), double(args, 2), double(args, 4), 1, 0, 1) === 0
                     ? 0 : inGuest.gluUnProjectDivide(routed, LOCAL, x, y, z);
@@ -569,14 +590,10 @@ export function createGlu(deps){
         },
 
         gluUnProject4: {
-            sig: 'GLint gluUnProject4(GLdouble winX, winY, winZ, clipW, const GLdouble *model, '
-                + 'const GLdouble *proj, const GLint *viewport, GLdouble nearVal, farVal, '
-                + 'GLdouble *objX, *objY, *objZ, *objW)',
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
-                const [model, proj, viewport] = args.slice(8, 11).map(wholeAddress);
-                const [x, y, z, w] = args.slice(15, 19).map(wholeAddress);
+                const [model, proj, viewport] = args.slice(8, 11);
+                const [x, y, z, w] = args.slice(15, 19);
                 return inGuest.gluUnProjectPoint(routed, LOCAL, model, proj, viewport,
                     double(args, 0), double(args, 2), double(args, 4), double(args, 6),
                     double(args, 11), double(args, 13)) === 0
@@ -588,36 +605,28 @@ export function createGlu(deps){
         // --- strings ---
 
         gluErrorString: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([code])=>{
-                const text = ERROR_STRINGS.get(code >>> 0);
+                const text = ERROR_STRINGS.get(code);
                 return text === undefined ? 0 : guestString(text, false);
             },
         },
         gluErrorUnicodeStringEXT: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([code])=>{
-                const text = ERROR_STRINGS.get(code >>> 0);
+                const text = ERROR_STRINGS.get(code);
                 return text === undefined ? 0 : guestString(text, true);
             },
         },
         gluGetString: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
-            handler: ([name])=>((name >>> 0) === GLU.VERSION ? guestString('1.3', false)
-                : (name >>> 0) === GLU.EXTENSIONS ? guestString('GL_EXT_bgra', false) : 0),
+            handler: ([name])=>(name === GLU.VERSION ? guestString('1.3', false)
+                : name === GLU.EXTENSIONS ? guestString('GL_EXT_bgra', false) : 0),
         },
 
         // --- quadrics ---
 
         gluNewQuadric: {
-            argBytes: 0,
-            lastError: false,
             handler: ()=>{
                 const q = handle(16);
                 if (q !== 0)
@@ -628,13 +637,11 @@ export function createGlu(deps){
             },
         },
         gluDeleteQuadric: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([q])=>{
-                if (quadrics.delete(q >>> 0))
+                if (quadrics.delete(q))
                 {
-                    release(q >>> 0);
+                    release(q);
                 }
                 return 0;
             },
@@ -644,83 +651,70 @@ export function createGlu(deps){
         gluQuadricNormals: quadricSetting('normals', [GLU.SMOOTH, GLU.FLAT, GLU.NONE]),
         gluQuadricOrientation: quadricSetting('orientation', [GLU.OUTSIDE, GLU.INSIDE]),
         gluQuadricTexture: {
-            argBytes: 8,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([q, on])=>{
-                const state = quadrics.get(q >>> 0);
+                const state = quadrics.get(q);
                 if (state)
                 {
-                    // A GLboolean: the byte, whatever the word above it holds.
-                    state.texture = (on & 0xff) !== 0;
+                    state.texture = on !== 0;
                 }
                 return 0;
             },
         },
         gluQuadricCallback: {
-            argBytes: 12,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([q, which, fn])=>{
-                const state = quadrics.get(q >>> 0);
+                const state = quadrics.get(q);
                 if (!state)
                 {
                     return 0;
                 }
-                if ((which >>> 0) !== GLU.ERROR)
+                if (which !== GLU.ERROR)
                 {
-                    return quadricError(q >>> 0, GLU.INVALID_ENUM);
+                    return quadricError(q, GLU.INVALID_ENUM);
                 }
-                state.error = fn >>> 0;
+                state.error = fn;
                 return 0;
             },
         },
         gluCylinder: {
-            argBytes: 36,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
                 const [base, top, height] = [double(args, 1), double(args, 3), double(args, 5)];
-                const slices = args[7] | 0;
-                const stacks = args[8] | 0;
+                const slices = args[7];
+                const stacks = args[8];
                 return drawQuadric(args[0], (emit, q)=>cylinder(emit, q, base, top, height,
                     slices, stacks),
                 slices >= 2 && stacks >= 1 && base >= 0 && top >= 0 && height >= 0);
             },
         },
         gluSphere: {
-            argBytes: 20,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
                 const radius = double(args, 1);
-                const slices = args[3] | 0;
-                const stacks = args[4] | 0;
+                const slices = args[3];
+                const stacks = args[4];
                 return drawQuadric(args[0], (emit, q)=>sphere(emit, q, radius, slices, stacks),
                     slices >= 2 && stacks >= 1 && radius >= 0);
             },
         },
         gluDisk: {
-            argBytes: 28,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
                 const [inner, outer] = [double(args, 1), double(args, 3)];
-                const slices = args[5] | 0;
-                const loops = args[6] | 0;
+                const slices = args[5];
+                const loops = args[6];
                 return drawQuadric(args[0], (emit, q)=>partialDisk(emit, q, inner, outer, slices,
                     loops, 0, 360), slices >= 2 && loops >= 1 && outer > 0 && inner >= 0
                     && inner <= outer);
             },
         },
         gluPartialDisk: {
-            argBytes: 44,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
                 const [inner, outer] = [double(args, 1), double(args, 3)];
-                const slices = args[5] | 0;
-                const loops = args[6] | 0;
+                const slices = args[5];
+                const loops = args[6];
                 const [start, sweep] = [double(args, 7), double(args, 9)];
                 return drawQuadric(args[0], (emit, q)=>partialDisk(emit, q, inner, outer, slices,
                     loops, start, sweep), slices >= 2 && loops >= 1 && outer > 0 && inner >= 0
@@ -731,8 +725,6 @@ export function createGlu(deps){
         // --- images ---
 
         gluScaleImage: {
-            argBytes: 36,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>{
                 const answer = withContext(context=>images.scale(context, args));
@@ -740,44 +732,34 @@ export function createGlu(deps){
             },
         },
         gluBuild1DMipmaps: {
-            argBytes: 24,
-            lastError: false,
             /** @param {number[]} a */
-            handler: a=>withContext(context=>images.build(context, a[0] >>> 0, a[1] | 0,
-                a[2] | 0, 1, a[3] >>> 0, a[4] >>> 0, a[5] >>> 0, true)) ?? 0,
+            handler: a=>withContext(context=>images.build(context, a[0], a[1],
+                a[2], 1, a[3], a[4], a[5], true)) ?? 0,
         },
         gluBuild2DMipmaps: {
-            argBytes: 28,
-            lastError: false,
             /** @param {number[]} a */
-            handler: a=>withContext(context=>images.build(context, a[0] >>> 0, a[1] | 0,
-                a[2] | 0, a[3] | 0, a[4] >>> 0, a[5] >>> 0, a[6] >>> 0, false)) ?? 0,
+            handler: a=>withContext(context=>images.build(context, a[0], a[1],
+                a[2], a[3], a[4], a[5], a[6], false)) ?? 0,
         },
         gluBuild1DMipmapLevels: {
-            argBytes: 36,
-            lastError: false,
             /** @param {number[]} a */
-            handler: a=>withContext(context=>images.buildLevels(context, a[0] >>> 0, a[1] | 0,
-                a[2] | 0, 1, a[3] >>> 0, a[4] >>> 0, a[5] | 0, a[6] | 0, a[7] | 0, a[8] >>> 0,
+            handler: a=>withContext(context=>images.buildLevels(context, a[0], a[1],
+                a[2], 1, a[3], a[4], a[5], a[6], a[7], a[8],
                 true)) ?? 0,
         },
         gluBuild2DMipmapLevels: {
-            argBytes: 40,
-            lastError: false,
             /** @param {number[]} a */
-            handler: a=>withContext(context=>images.buildLevels(context, a[0] >>> 0, a[1] | 0,
-                a[2] | 0, a[3] | 0, a[4] >>> 0, a[5] >>> 0, a[6] | 0, a[7] | 0, a[8] | 0,
-                a[9] >>> 0, false)) ?? 0,
+            handler: a=>withContext(context=>images.buildLevels(context, a[0], a[1],
+                a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                a[9], false)) ?? 0,
         },
         // OPENGL32 has no three-dimensional textures to build levels of.
-        gluBuild3DMipmaps: { argBytes: 32, lastError: false, handler: ()=>GLU.INVALID_ENUM },
-        gluBuild3DMipmapLevels: { argBytes: 44, lastError: false, handler: ()=>GLU.INVALID_ENUM },
+        gluBuild3DMipmaps: { handler: ()=>GLU.INVALID_ENUM },
+        gluBuild3DMipmapLevels: { handler: ()=>GLU.INVALID_ENUM },
 
         // --- the tessellator ---
 
         gluNewTess: {
-            argBytes: 0,
-            lastError: false,
             handler: ()=>{
                 const t = handle(16);
                 if (t !== 0)
@@ -791,37 +773,31 @@ export function createGlu(deps){
             },
         },
         gluDeleteTess: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>{
-                if (tessellators.delete(t >>> 0))
+                if (tessellators.delete(t))
                 {
-                    release(t >>> 0);
+                    release(t);
                 }
                 return 0;
             },
         },
         gluTessCallback: {
-            argBytes: 12,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t, which, fn])=>withTess(t, (tess, calls)=>{
-                if ((which >>> 0) < TESS.BEGIN || (which >>> 0) > TESS.COMBINE_DATA)
+                if (which < TESS.BEGIN || which > TESS.COMBINE_DATA)
                 {
                     calls.push(tessError(tess, GLU.INVALID_ENUM));
                     return;
                 }
-                tess.callbacks.set(which >>> 0, fn >>> 0);
+                tess.callbacks.set(which, fn);
             }),
         },
         gluTessProperty: {
-            argBytes: 16,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>withTess(args[0], (tess, calls)=>{
                 const value = double(args, 2);
-                switch (args[1] >>> 0)
+                switch (args[1])
                 {
                     case TESS.WINDING_RULE:
                         if (value >= TESS.WINDING_ODD && value <= TESS.WINDING_ABS_GEQ_TWO
@@ -849,50 +825,40 @@ export function createGlu(deps){
             }),
         },
         gluGetTessProperty: {
-            argBytes: 12,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t, which, out])=>withTess(t, (tess, calls)=>{
-                const value = (which >>> 0) === TESS.WINDING_RULE ? tess.rule
-                    : (which >>> 0) === TESS.BOUNDARY_ONLY ? (tess.boundaryOnly ? 1 : 0)
-                        : (which >>> 0) === TESS.TOLERANCE ? tess.tolerance : null;
+                const value = which === TESS.WINDING_RULE ? tess.rule
+                    : which === TESS.BOUNDARY_ONLY ? (tess.boundaryOnly ? 1 : 0)
+                        : which === TESS.TOLERANCE ? tess.tolerance : null;
                 if (value === null)
                 {
                     calls.push(tessError(tess, GLU.INVALID_ENUM));
                 }
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    routed.setF64(out >>> 0, value ?? 0);
+                    routed.setF64(out, value ?? 0);
                 }
             }),
         },
         gluTessNormal: {
-            argBytes: 28,
-            lastError: false,
             /** @param {number[]} args */
             handler: args=>withTess(args[0], tess=>{
                 tess.normal = [double(args, 1), double(args, 3), double(args, 5)];
             }),
         },
         gluTessBeginPolygon: {
-            argBytes: 8,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t, data])=>withTess(t, (tess, calls)=>beginPolygon(tess, calls, data)),
         },
         gluTessBeginContour: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>withTess(t, beginContour),
         },
         gluTessVertex: {
-            argBytes: 12,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t, location, data])=>withTess(t, (tess, calls)=>{
                 reach(tess, 'contour', calls);
-                const at = location >>> 0;
+                const at = location;
                 const xyz = [routed.f64(at), routed.f64(at + 8), routed.f64(at + 16)];
                 if (xyz.some(c=>Math.abs(c) > TESS.MAX_COORD))
                 {
@@ -900,25 +866,19 @@ export function createGlu(deps){
                 }
                 const [x, y, z] = xyz.map(c=>
                     Math.max(-TESS.MAX_COORD, Math.min(TESS.MAX_COORD, c)));
-                tess.contours[tess.contours.length - 1].push({ x, y, z, data: data >>> 0 });
+                tess.contours[tess.contours.length - 1].push({ x, y, z, data: data });
             }),
         },
         gluTessEndContour: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>withTess(t, endContour),
         },
         gluTessEndPolygon: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>withTess(t, endPolygon),
         },
         // The first GLU's spelling of the same calls.
         gluBeginPolygon: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>withTess(t, (tess, calls)=>{
                 beginPolygon(tess, calls, 0);
@@ -926,8 +886,6 @@ export function createGlu(deps){
             }),
         },
         gluNextContour: {
-            argBytes: 8,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>withTess(t, (tess, calls)=>{
                 endContour(tess, calls);
@@ -935,8 +893,6 @@ export function createGlu(deps){
             }),
         },
         gluEndPolygon: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([t])=>withTess(t, (tess, calls)=>{
                 endContour(tess, calls);
@@ -947,27 +903,21 @@ export function createGlu(deps){
         // --- NURBS ---
 
         gluNewNurbsRenderer: {
-            argBytes: 0,
-            lastError: false,
             handler: ()=>handle(16),
         },
         gluDeleteNurbsRenderer: {
-            argBytes: 4,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([n])=>{
-                release(n >>> 0);
+                release(n);
                 return 0;
             },
         },
         gluGetNurbsProperty: {
-            argBytes: 12,
-            lastError: false,
             /** @param {number[]} args */
             handler: ([, , out])=>{
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    routed.setF32(out >>> 0, 0);
+                    routed.setF32(out, 0);
                 }
                 return 0;
             },
@@ -978,16 +928,12 @@ export function createGlu(deps){
             'gluNurbsCurve', 'gluNurbsProperty', 'gluNurbsSurface', 'gluPwlCurve']
             .map(name=>[name, nurbs(name)])),
     };
-    for (const [name, bytes] of Object.entries(GLU_ARGUMENT_BYTES))
-    {
-        if (!table[name] || argBytesOf(table[name]) !== bytes)
+    return Object.fromEntries(GLU_EXPORTS.map(sig=>{
+        const { name } = partsOf(sig);
+        if (!table[name])
         {
-            throw new Error(`glu: ${name} is not bound with ${bytes} bytes of arguments`);
+            throw new Error(`glu: ${name} is not bound`);
         }
-        if (GLU_FLOATS[name] && !table[name].floats)
-        {
-            table[name] = { ...table[name], floats: GLU_FLOATS[name] };
-        }
-    }
-    return table;
+        return [name, { ...table[name], sig, lastError: false }];
+    }));
 }

@@ -1,6 +1,4 @@
 {
-    "modules/core/src/layers/win32/d3dx9/line.js": 1,
     "modules/core/src/layers/win32/dplayx/session.js": 1,
-    "modules/core/src/layers/win32/dwrite/functions.js": 15,
     "modules/core/src/layers/win32/ole32/remote.js": 2
 }

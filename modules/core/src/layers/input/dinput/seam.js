@@ -2473,7 +2473,7 @@ export function createDirectInput(
                     },
                 },
                 DllGetClassObject: classObject(CLSID_DirectInput, false),
-                DllCanUnloadNow: { argBytes: 0, handler: ()=>DI_OK },
+                DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>DI_OK },
             },
             'DINPUT8.dll': {
                 DirectInput8Create: {
@@ -2485,7 +2485,7 @@ export function createDirectInput(
                     }),
                 },
                 DllGetClassObject: classObject(CLSID_DirectInput8, true),
-                DllCanUnloadNow: { argBytes: 0, handler: ()=>DI_OK },
+                DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>DI_OK },
             },
         },
 

@@ -10,7 +10,7 @@
  * Every drawing API in this layer is unreachable without these: a program does
  * not construct a Direct3D object, it calls `Direct3DCreate8` in `d3d8.dll` and
  * is handed one. So these tables are shaped exactly like a win32 library's --
- * `{ Name: { argBytes, handler } }` -- and the caller assembling the process
+ * `{ Name: { sig, handler } }` -- and the caller assembling the process
  * binds them the same way, with no special case for graphics.
  *
  * The COM entry points are thin by design. Each makes one object and publishes
@@ -23,7 +23,7 @@
  * `opengl/exports.js` keeps rather than written out here.
  */
 
-import { ARGUMENT_WORDS, argumentShape } from '../opengl/exports.js';
+import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { createComObject } from '../../win32/ole32/objects.js';
 import { createCountCells, createPublisher } from './com.js';
@@ -553,8 +553,7 @@ export function createGraphicsLibraries(
      * Every export is bound, including the ones nothing implements yet: these
      * are stdcall, so an unbound name gets a stub that cleans the wrong number
      * of bytes off the caller's stack and the program dies far from the call.
-     * The sizes come from `ARGUMENT_WORDS`, which is the one place they are
-     * written down.
+     * `ARGUMENT_WORDS` is the list of them.
      */
     /** @type {any} */
     let opengl = null;
@@ -570,7 +569,7 @@ export function createGraphicsLibraries(
     const openglTable = ()=>{
     /** @type {Record<string, any>} */
         const openglEntries = {};
-        for (const [words, names] of Object.entries(ARGUMENT_WORDS))
+        for (const names of Object.values(ARGUMENT_WORDS))
         {
             for (const name of names)
             {
@@ -579,9 +578,7 @@ export function createGraphicsLibraries(
             /** @type {((args: number[]) => number) | null} */
                 let resolved = null;
                 openglEntries[name] = {
-                    argBytes: Number(words) * 4,
-                    // Where a 64-bit caller's arguments are, and which are addresses.
-                    ...argumentShape(name),
+                    sig: declarationOf(name),
                     // GL reports through glGetError and touches nothing of
                     // Win32's; only the wgl half of this library is a Windows
                     // API and may set the thread's last error.
