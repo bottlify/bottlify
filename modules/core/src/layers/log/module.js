@@ -218,7 +218,9 @@ export function createLogModule(){
                         : ()=>performance.now()),
                     frames: config?.frames,
                     tables,
+                    run: config.run,
                     intern: journal.intern,
+                    word: journal.word,
                 }) : null);
             state.profiler = profiler;
             registry.onFrame(()=>{
@@ -415,7 +417,7 @@ export function createLogModule(){
                 // stand at its close rather than as they stood at the one before.
                 // The samplers run whether or not a profiler is built: the cpu
                 // layer's feeds the translator.
-                endFrame: ()=>{
+                endFrame: (copy = true)=>{
                     if (!live())
                     {
                         return null;
@@ -429,7 +431,7 @@ export function createLogModule(){
                     {
                         resolveMirror();
                     }
-                    return profiler.endFrame();
+                    return profiler.endFrame(copy);
                 },
                 /** @param {number} [count] */
                 frames: count=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()
