@@ -811,8 +811,7 @@ class Reader {
 /**
  * Plays a record on a bare host made as its `header.config` says: a crossing met elsewhere than
  * it was recorded is an error, and no measurement. `sums`: how many of the memory the record has;
- * `excused`: the fields that stood otherwise at a cut and had no part in the loop (`EXCUSED`).
- *
+ * `excused`: the fields let stand otherwise at a cut.
  * @param {any} host @param {Stretch} record
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
  *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
