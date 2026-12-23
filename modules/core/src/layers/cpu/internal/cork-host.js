@@ -1130,12 +1130,12 @@ export function createCorkHost(config){
         pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by the flag a held page has.
-        window: corkConfig?.flatSpace === true && !long && entryWords === 1
+        window: corkConfig?.flatSpace !== false && !long && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** Why a process that asked for one run has none, for the diagnostics. */
-    const noRunFor = corkConfig?.flatSpace !== true || spaceRun !== null ? undefined
+    const noRunFor = corkConfig?.flatSpace === false || spaceRun !== null ? undefined
         : long ? 'a 64-bit process' : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
             : runMemory?.window === null ? 'the bottle has too few places for a program\'s memory'
                 : 'another process of the run has the places';

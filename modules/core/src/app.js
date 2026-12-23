@@ -3745,7 +3745,7 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const window = options.cork?.config?.flatSpace === true ? flatBytesOf(hot) : 0;
+    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0 });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
