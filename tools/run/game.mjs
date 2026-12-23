@@ -2615,7 +2615,8 @@ export async function game(options){
         let nativeHeld = null;
         const nativeTimer = options.nativeHeap > 0 && nativeHeapStarted === null ? setTimeout(()=>{
             const raw = join(REPORTS_DIR, `game-${new Date().toISOString().replace(/[:.]/g, '-')}-native-heap.json`);
-            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw)
+            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw,
+                page.workers.keys())
                 .then(profile=>nameNativeHeap(profile, SYMBOLS_DIR))
                 .then(named=>[`raw profile: ${raw}`, ...nativeHeapLines(named)])
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3190,9 +3191,11 @@ the run as it stands: ${path}`;
             frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.
-        const shot = await cdp.send('Page.captureScreenshot',
-            { format: 'png', captureBeyondViewport: true }, sessionId);
-        writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+        // A window that is not drawn (Electron's hidden one) has none; the report stands.
+        await cdp.send('Page.captureScreenshot',
+            { format: 'png', captureBeyondViewport: true }, sessionId)
+            .then(shot=>writeFileSync(shotPath, Buffer.from(shot.data, 'base64')))
+            .catch(e=>console.log(`screenshot: not taken, ${e?.message ?? e}`));
         // The last presented frame as the engine read it back, beside the
         // page's screenshot: the screenshot is what the compositor showed at
         // the moment of the stop, the frame is what the program drew.
