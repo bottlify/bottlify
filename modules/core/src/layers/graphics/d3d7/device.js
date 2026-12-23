@@ -487,9 +487,15 @@ export function createDirect3D7(ddraw, services = {}){
                 out.surface = views[level];
                 return D3D_OK;
             },
-            /** Replaced by the renderer with the one that marks the copy stale. */
-            UnlockRect(){
-                return D3D_OK;
+            /** @param {number} _face @param {number} level */
+            levelBase: (_face, level)=>levels[level].buffer,
+            /** Its rows lie as its format's do. */
+            levelPitch: ()=>undefined,
+            /** @type {import('../d3d9/resources.js').UnlockNotice} */
+            written(){},
+            /** @param {import('../d3d9/resources.js').UnlockNotice} told */
+            watchUnlocks(told){
+                this.written = told;
             },
             /**
              * The source colour key COLORKEYENABLE draws against, as the
@@ -525,7 +531,7 @@ export function createDirect3D7(ddraw, services = {}){
             if (now !== adapter.seen[index])
             {
                 adapter.seen[index] = now;
-                adapter.UnlockRect(index);
+                adapter.written(index, 0, null);
             }
         });
         return adapter;

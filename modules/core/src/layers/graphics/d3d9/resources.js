@@ -639,12 +639,6 @@ const D3DTEXF_LINEAR = 2;
  *   bits: number, palette: null, format: '565' | '555', sizeImage?: number,
  *   compression?: number, bitfields?: number[] }) => number} createSurfaceDc
  * @property {(handle: number) => void} deleteSurfaceDc
- *
- * @typedef {Object} SurfaceFamily
- *     What the surfaces of one resource share: a device context held on any
- *     of them is the whole resource's, so it and a lock exclude each other.
- * @property {number} locks
- * @property {Surface | null} dc
  */
 
 /**
@@ -701,11 +695,12 @@ const BI_BITFIELDS = 3;
  *           How a render target's pixels cross between the GPU and its guest
  *           bytes. Given, a lock reads them back first and the caller waits;
  *           an unlock after a write hands the bytes over.
- * @property {SurfaceFamily} [family]  Shared by the surfaces of one texture.
- * @property {(surface: any, rect: LockRectangle | null) => void} [dirtied]
+ * @property {SurfaceLocks} [locks]  Shared by the surfaces of one texture.
+ * @property {(place: number, rect: LockRectangle | null) => void} [dirtied]
  *           Told at an unlock what the lock may have written -- its
  *           rectangle, or null for all of it -- unless the lock was read-only
  *           or asked for no dirty update.
+ * @property {UnlockNotice} [unlocked]  Told of every unlock that is not refused.
  */
 
 /**
@@ -715,6 +710,181 @@ const BI_BITFIELDS = 3;
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the GPU's now.
  */
+
+/**
+ * Which of a resource's surfaces was unlocked, the flags of its lock, and the rectangle it
+ * named, null for all of it or where no lock was held.
+ *
+ * @typedef {(place: number, flags: number, rect: LockRectangle | null) => void} UnlockNotice
+ */
+
+/**
+ * The locks of a resource's surfaces, by place, whether a surface was ever asked for or not:
+ * a lock taken through a texture is its level's surface's too.
+ */
+class SurfaceLocks {
+    /** How many are held. */
+    count = 0;
+    /** The surface a context is held on: the resource's one lock then. @type {object | null} */
+    dc = null;
+    /** Each place's last lock: its flags, twice, and one while it is held. @type {number[]} */
+    #said = [];
+    /** @type {(LockRectangle | null)[]} */
+    #rects = [];
+
+    /** @param {number} place */
+    held(place){
+        return (this.#said[place] ?? 0) % 2 === 1;
+    }
+
+    /** @param {number} place @returns {number} the flags of its last lock */
+    flags(place){
+        return Math.floor((this.#said[place] ?? 0) / 2);
+    }
+
+    /** @param {number} place @returns {LockRectangle | null} */
+    rect(place){
+        return this.#rects[place] ?? null;
+    }
+
+    /** @param {number} place @param {number} flags @param {LockRectangle | null} rect */
+    take(place, flags, rect){
+        while (this.#said.length <= place)
+        {
+            this.#said.push(0);
+            this.#rects.push(null);
+        }
+        this.#said[place] = (flags >>> 0) * 2 + 1;
+        this.#rects[place] = rect;
+        this.count++;
+    }
+
+    /** @param {number} place */
+    give(place){
+        this.#said[place]--;
+        this.count--;
+    }
+}
+
+/**
+ * The distance between a surface's rows: `surfacePitch`, or tight in the program's memory.
+ *
+ * @param {{ format: number, tight?: boolean }} how @param {number} width
+ */
+const pitchFor = (how, width)=>(how.tight === true
+    ? width * (FORMAT_INFO[how.format]?.bytesPerPixel ?? 0) || surfacePitch(how.format, width)
+    : surfacePitch(how.format, width));
+
+/**
+ * A lock of the surface at a place of its resource, made or not yet: `surface` is null then,
+ * and only a surface of its own has pixels to read back.
+ *
+ * @param {SurfaceOptions} how @param {SurfaceLocks} locks @param {number} place
+ * @param {number} width @param {number} height @param {number} base
+ * @param {object | null} surface @param {LockedRect} out
+ * @param {LockRectangle | null} rect @param {number} flags
+ */
+function lockSurface(how, locks, place, width, height, base, surface, out, rect, flags){
+    if (locks.held(place) || !surfaceIsLockable(how) || locks.dc !== null)
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    // Only video memory checks the rectangle: a lock of system,
+    // scratch or managed memory takes any, as Windows does
+    // (test_surface_blocks, test_lockrect_invalid).
+    if (rect && ((how.rejectsMalformedRects === true && how.pool === D3DPOOL.DEFAULT)
+        || how.checksRectsInEveryPool === true)
+        && !(rect.left >= 0 && rect.top >= 0 && rect.left < rect.right
+            && rect.top < rect.bottom && rect.right <= width
+            && rect.bottom <= height))
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    // A compressed surface in video memory locks whole blocks: a
+    // rectangle that cuts one is refused there, and taken in every
+    // other pool (test_surface_blocks).
+    const block = FORMAT_INFO[how.format]?.blockSize ?? 1;
+    if (rect && block > 1 && how.pool === D3DPOOL.DEFAULT
+        && how.format !== D3DFMT.ATI1 && how.format !== D3DFMT.ATI2
+        && ((rect.left | rect.top) % block !== 0
+            || (rect.right % block !== 0 && rect.right !== width)
+            || (rect.bottom % block !== 0 && rect.bottom !== height)))
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    // A surface that lives on the GPU is not copied back into the
+    // guest's own bytes, and the guest's bytes are not copied onto the
+    // GPU when the lock ends. The lock is right to succeed -- refusing
+    // it sends a program that asked for a lockable surface down a path
+    // it was not written for -- but it is two different wrongs
+    // depending on which way the program means to use it, and only one
+    // of them is a lost picture.
+    //
+    // Said apart because a read-only lock discards nothing, and warning
+    // that it does would be a false report of the more serious fault. A
+    // texture level is neither: its unlock uploads what was written.
+    const target = how.type === SURFACE_TYPE.RENDER_TARGET;
+    if (target || how.type === SURFACE_TYPE.DEPTH_STENCIL)
+    {
+        if (!(target && how.pixels))
+        {
+            how.divergence?.('Direct3D', (flags & D3DLOCK_READONLY) !== 0
+                ? `a read of a ${how.type} surface is accepted and hands out guest`
+                    + ' memory that the rendered pixels are never copied into'
+                : `a write to a ${how.type} surface is accepted and goes into guest`
+                    + ' memory that the unlock never copies to the surface, so what the'
+                    + ' program draws by hand is discarded');
+        }
+    }
+    locks.take(place, flags, rect);
+    // The width for ATI1 and ATI2 (`pixelRowsTaken`).
+    const pitch = how.tight === true ? pitchFor(how, width) : lockPitch(how.format, width);
+    out.Pitch = pitch;
+    out.pBits = base
+        + (rect ? offsetOfRect(how.format, pitch, rect) : 0);
+    if (target && how.pixels)
+    {
+        // The pointer is handed out only once the bytes behind it
+        // are the target's pixels; the caller is suspended until then.
+        return how.pixels.readBack(/** @type {Surface} */ (surface)).then(()=>D3D_OK);
+    }
+    return D3D_OK;
+}
+
+/**
+ * @param {SurfaceOptions} how @param {SurfaceLocks} locks @param {number} place
+ * @param {object | null} surface  as `lockSurface`'s
+ */
+function unlockSurface(how, locks, place, surface){
+    if (!locks.held(place))
+    {
+        // A context held on another surface of the resource is the
+        // resource's lock, and this is one of its surfaces.
+        // Only a level that could have been locked forgives: one in
+        // video memory that never could refuses (test_resource_access).
+        const forgiven = (how.forgivesDoubleUnlock === true && surfaceIsLockable(how))
+            || (locks.dc !== null && locks.dc !== surface);
+        if (forgiven)
+        {
+            how.unlocked?.(place, locks.flags(place), null);
+        }
+        return forgiven ? D3D_OK : D3DERR_INVALIDCALL;
+    }
+    const flags = locks.flags(place);
+    const rect = locks.rect(place);
+    locks.give(place);
+    if (how.type === SURFACE_TYPE.RENDER_TARGET && how.pixels
+        && (flags & D3DLOCK_READONLY) === 0)
+    {
+        how.pixels.written(/** @type {Surface} */ (surface));
+    }
+    if ((flags & (D3DLOCK_READONLY | D3DLOCK_NO_DIRTY_UPDATE)) === 0)
+    {
+        how.dirtied?.(place, rect);
+    }
+    how.unlocked?.(place, flags, rect);
+    return D3D_OK;
+}
 
 /**
  * A surface. A class, its methods the prototype's and what a texture's surfaces share kept
@@ -727,12 +897,7 @@ class ResourceSurface {
     #how;
     #width;
     #height;
-    /** @type {SurfaceFamily} */
-    #family;
-    #locked = false;
-    #lockFlags = 0;
-    /** @type {LockRectangle | null} */
-    #lockRect = null;
+    #locks;
     /** @type {number | null} */
     #dc = null;
     /** @type {SurfaceDesc | null} */
@@ -746,13 +911,9 @@ class ResourceSurface {
         this.#how = how;
         this.#width = width;
         this.#height = height;
-        this.#family = how.family ?? { locks: 0, dc: null };
+        this.#locks = how.locks ?? new SurfaceLocks();
         this.base = base;
-        /** The distance between its rows: `surfacePitch`, or tight in the program's memory. */
-        this.pitch = how.tight === true
-            ? width * (FORMAT_INFO[how.format]?.bytesPerPixel ?? 0)
-                || surfacePitch(how.format, width)
-            : surfacePitch(how.format, width);
+        this.pitch = pitchFor(how, width);
         // Where guest code may count its references (`ReferenceCount.place`).
         this.counter = how.count;
         if (container)
@@ -783,17 +944,17 @@ class ResourceSurface {
 
     /** Whether the program holds a lock on it: a copy from it is refused then. */
     get locked(){
-        return this.#locked;
+        return this.#locks.held(this.place);
     }
 
     /** Only meaningful while the surface is locked. */
     get lockFlags(){
-        return this.#lockFlags;
+        return this.#locks.flags(this.place);
     }
 
     /** Only meaningful while the surface is locked. */
     get lockRect(){
-        return this.#lockRect;
+        return this.#locks.rect(this.place);
     }
 
     reachable(){
@@ -854,103 +1015,12 @@ class ResourceSurface {
      * @param {number} [flags]
      */
     LockRect(out, rect = null, flags = 0){
-        const how = this.#how;
-        if (this.#locked || !surfaceIsLockable(how) || this.#family.dc !== null)
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        // Only video memory checks the rectangle: a lock of system,
-        // scratch or managed memory takes any, as Windows does
-        // (test_surface_blocks, test_lockrect_invalid).
-        if (rect && ((how.rejectsMalformedRects === true && how.pool === D3DPOOL.DEFAULT)
-            || how.checksRectsInEveryPool === true)
-            && !(rect.left >= 0 && rect.top >= 0 && rect.left < rect.right
-                && rect.top < rect.bottom && rect.right <= this.#width
-                && rect.bottom <= this.#height))
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        // A compressed surface in video memory locks whole blocks: a
-        // rectangle that cuts one is refused there, and taken in every
-        // other pool (test_surface_blocks).
-        const block = FORMAT_INFO[how.format]?.blockSize ?? 1;
-        if (rect && block > 1 && how.pool === D3DPOOL.DEFAULT
-            && how.format !== D3DFMT.ATI1 && how.format !== D3DFMT.ATI2
-            && ((rect.left | rect.top) % block !== 0
-                || (rect.right % block !== 0 && rect.right !== this.#width)
-                || (rect.bottom % block !== 0 && rect.bottom !== this.#height)))
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        // A surface that lives on the GPU is not copied back into the
-        // guest's own bytes, and the guest's bytes are not copied onto the
-        // GPU when the lock ends. The lock is right to succeed -- refusing
-        // it sends a program that asked for a lockable surface down a path
-        // it was not written for -- but it is two different wrongs
-        // depending on which way the program means to use it, and only one
-        // of them is a lost picture.
-        //
-        // Said apart because a read-only lock discards nothing, and warning
-        // that it does would be a false report of the more serious fault. A
-        // texture level is neither: its unlock uploads what was written.
-        const target = how.type === SURFACE_TYPE.RENDER_TARGET;
-        if (target || how.type === SURFACE_TYPE.DEPTH_STENCIL)
-        {
-            if (!(target && how.pixels))
-            {
-                how.divergence?.('Direct3D', (flags & D3DLOCK_READONLY) !== 0
-                    ? `a read of a ${how.type} surface is accepted and hands out guest`
-                        + ' memory that the rendered pixels are never copied into'
-                    : `a write to a ${how.type} surface is accepted and goes into guest`
-                        + ' memory that the unlock never copies to the surface, so what the'
-                        + ' program draws by hand is discarded');
-            }
-        }
-        this.#locked = true;
-        this.#family.locks++;
-        this.#lockRect = rect;
-        // The width for ATI1 and ATI2 (`pixelRowsTaken`).
-        const pitch = how.tight === true ? this.pitch : lockPitch(how.format, this.#width);
-        out.Pitch = pitch;
-        out.pBits = this.base
-            + (rect ? offsetOfRect(how.format, pitch, rect) : 0);
-        // The flags decide whether the backend may rename the storage or
-        // must write into it; whoever consumes this must see them.
-        this.#lockFlags = flags;
-        if (target && how.pixels)
-        {
-            // The pointer is handed out only once the bytes behind it
-            // are the target's pixels; the caller is suspended until then.
-            return how.pixels.readBack(this).then(()=>D3D_OK);
-        }
-        return D3D_OK;
+        return lockSurface(this.#how, this.#locks, this.place, this.#width, this.#height,
+            this.base, this, out, rect, flags);
     }
 
     UnlockRect(){
-        const how = this.#how;
-        if (!this.#locked)
-        {
-            // A context held on another surface of the resource is the
-            // resource's lock, and this is one of its surfaces.
-            // Only a level that could have been locked forgives: one in
-            // video memory that never could refuses (test_resource_access).
-            return (how.forgivesDoubleUnlock === true && surfaceIsLockable(how))
-                || (this.#family.dc !== null && this.#family.dc !== this)
-                ? D3D_OK
-                : D3DERR_INVALIDCALL;
-        }
-        this.#locked = false;
-        this.#family.locks--;
-        if (how.type === SURFACE_TYPE.RENDER_TARGET && how.pixels
-            && (this.#lockFlags & D3DLOCK_READONLY) === 0)
-        {
-            how.pixels.written(this);
-        }
-        if ((this.#lockFlags & (D3DLOCK_READONLY | D3DLOCK_NO_DIRTY_UPDATE)) === 0)
-        {
-            how.dirtied?.(this, this.#lockRect);
-        }
-        return D3D_OK;
+        return unlockSurface(this.#how, this.#locks, this.place, this);
     }
 
     /**
@@ -961,7 +1031,7 @@ class ResourceSurface {
      * @param {LockRectangle | null} rect
      */
     noteWritten(rect){
-        this.#how.dirtied?.(this, rect);
+        this.#how.dirtied?.(this.place, rect);
     }
 
     /**
@@ -976,8 +1046,8 @@ class ResourceSurface {
         // A surface that cannot be locked has no DC either: a back buffer
         // made without D3DPRESENTFLAG_LOCKABLE_BACKBUFFER (Wine's
         // test_lockable_backbuffer).
-        if (!layout || !surfaceIsLockable(how) || this.#locked || this.#family.dc !== null
-            || this.#family.locks > 0)
+        if (!layout || !surfaceIsLockable(how) || this.locked || this.#locks.dc !== null
+            || this.#locks.count > 0)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -996,7 +1066,7 @@ class ResourceSurface {
             return D3DERR_INVALIDCALL;
         }
         this.#dc = handle;
-        this.#family.dc = this;
+        this.#locks.dc = this;
         const answer = ()=>{
             out.dc = handle;
             return D3D_OK;
@@ -1015,17 +1085,14 @@ class ResourceSurface {
      * @param {number} handle @param {SurfaceGdi} gdi
      */
     ReleaseDC(handle, gdi){
-        if (this.#family.dc !== this || handle !== this.#dc)
+        if (this.#locks.dc !== this || handle !== this.#dc)
         {
             return D3DERR_INVALIDCALL;
         }
         gdi.deleteSurfaceDc(handle);
         this.#dc = null;
-        this.#family.dc = null;
-        this.#locked = true;
-        this.#family.locks++;
-        this.#lockFlags = 0;
-        this.#lockRect = null;
+        this.#locks.dc = null;
+        this.#locks.take(this.place, 0, null);
         return this.UnlockRect();
     }
 }
@@ -1403,6 +1470,8 @@ class ResourceTexture {
     #surfaces = [];
     /** What its surfaces are, one for all of them. @type {SurfaceOptions | null} */
     #surfaceHow = null;
+    /** Who takes its bytes up. @type {UnlockNotice | null} */
+    #unlocked = null;
     #block = 0;
     #faceBytes;
     #past;
@@ -1533,12 +1602,12 @@ class ResourceTexture {
      * What a lock of a level wrote, or a copy into it: a region of the top level
      * scaled up; a rectangle that is not one of the level is all of it.
      *
-     * @param {ResourceSurface} surface @param {LockRectangle | null} rect
+     * @param {number} place @param {LockRectangle | null} rect
      */
-    #levelWritten(surface, rect){
+    #levelWritten(place, rect){
         const { width, height } = this.#how;
-        const face = Math.floor(surface.place / this.levels);
-        const level = surface.place % this.levels;
+        const face = Math.floor(place / this.levels);
+        const level = place % this.levels;
         const part = rect && rectWithin(rect, levelExtent(width, level),
             levelExtent(height, level)) ? rect : null;
         this.#addDirty(face, part && {
@@ -1566,26 +1635,82 @@ class ResourceTexture {
             rejectsMalformedRects: how.rejectsMalformedRects,
             checksRectsInEveryPool: strict,
             clearsFailedLock: strict,
-            family: { locks: 0, dc: null },
-            dirtied: (surface, rect)=>this.#levelWritten(surface, rect),
+            locks: new SurfaceLocks(),
+            dirtied: (place, rect)=>this.#levelWritten(place, rect),
+            unlocked: (place, flags, rect)=>this.#unlocked?.(place, flags, rect),
         };
     }
 
+    /** @param {number} face @param {number} level @returns {number} its place, or -1 */
+    #placeOf(face, level){
+        return face < 0 || face >= this.#faces || level < 0 || level >= this.levels ? -1
+            : face * this.levels + level;
+    }
+
     /**
+     * A level's surface, made as the program asks for it: a lock of a level, or a renderer
+     * reading it, does without.
+     *
      * @param {number} face
      * @param {number} level
      * @returns {Surface | null}
      */
     #surfaceFor(face, level){
-        if (face < 0 || face >= this.#faces || level < 0 || level >= this.levels)
-        {
-            return null;
-        }
-        const place = face * this.levels + level;
-        return this.#surfaces[place] ??= new ResourceSurface(
+        const place = this.#placeOf(face, level);
+        return place < 0 ? null : this.#surfaces[place] ??= new ResourceSurface(
             this.#surfaceHow ??= this.#surfaceOptions(), levelExtent(this.#how.width, level),
-            levelExtent(this.#how.height, level), this.#chainOf(face) + this.#offsetOf(level),
-            this, place);
+            levelExtent(this.#how.height, level), this.levelBase(face, level), this, place);
+    }
+
+    /**
+     * Where a level it has lies.
+     *
+     * @param {number} face @param {number} level @returns {number}
+     */
+    levelBase(face, level){
+        return this.#chainOf(face) + this.#offsetOf(level);
+    }
+
+    /** @param {number} level @returns {number} the distance between a level's rows */
+    levelPitch(level){
+        return pitchFor(this.#how, levelExtent(this.#how.width, level));
+    }
+
+    /**
+     * Has every unlock of a level told, whichever way it was locked.
+     *
+     * @param {UnlockNotice} told  given a place, `face * levels + level`
+     */
+    watchUnlocks(told){
+        this.#unlocked = told;
+    }
+
+    /**
+     * @param {number} face @param {number} level @param {LockedRect} out
+     * @param {LockRectangle | null} rect @param {number} flags
+     */
+    #lock(face, level, out, rect, flags){
+        const place = this.#placeOf(face, level);
+        if (place < 0)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        const how = this.#surfaceHow ??= this.#surfaceOptions();
+        return lockSurface(how, /** @type {SurfaceLocks} */ (how.locks), place,
+            levelExtent(this.#how.width, level), levelExtent(this.#how.height, level),
+            this.levelBase(face, level), this.#surfaces[place] ?? null, out, rect, flags);
+    }
+
+    /** @param {number} face @param {number} level */
+    #unlock(face, level){
+        const place = this.#placeOf(face, level);
+        if (place < 0)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        const how = this.#surfaceHow ??= this.#surfaceOptions();
+        return unlockSurface(how, /** @type {SurfaceLocks} */ (how.locks), place,
+            this.#surfaces[place] ?? null);
     }
 
     /**
@@ -1736,14 +1861,12 @@ class ResourceTexture {
      * @param {number} [flags]
      */
     LockRect(level, out, rect = null, flags = 0){
-        const surface = this.#surfaceFor(0, level);
-        return surface ? surface.LockRect(out, rect, flags) : D3DERR_INVALIDCALL;
+        return this.#lock(0, level, out, rect, flags);
     }
 
     /** @param {number} level */
     UnlockRect(level){
-        const surface = this.#surfaceFor(0, level);
-        return surface ? surface.UnlockRect() : D3DERR_INVALIDCALL;
+        return this.#unlock(0, level);
     }
 
     /**
@@ -1754,8 +1877,7 @@ class ResourceTexture {
      * @param {number} [flags]
      */
     LockCubeRect(face, level, out, rect = null, flags = 0){
-        const surface = this.#surfaceFor(face, level);
-        return surface ? surface.LockRect(out, rect, flags) : D3DERR_INVALIDCALL;
+        return this.#lock(face, level, out, rect, flags);
     }
 
     /**
@@ -1763,9 +1885,15 @@ class ResourceTexture {
      * @param {number} level
      */
     UnlockCubeRect(face, level){
-        const surface = this.#surfaceFor(face, level);
-        const hr = surface ? surface.UnlockRect() : D3DERR_INVALIDCALL;
-        return surface && hr !== D3D_OK && this.#how.faceForgivesUnlock === true ? D3D_OK : hr;
+        const hr = this.#unlock(face, level);
+        if (hr === D3D_OK || this.#how.faceForgivesUnlock !== true
+            || this.#placeOf(face, level) < 0)
+        {
+            return hr;
+        }
+        const place = this.#placeOf(face, level);
+        this.#unlocked?.(place, this.#surfaceHow?.locks?.flags(place) ?? 0, null);
+        return D3D_OK;
     }
 }
 

@@ -6812,19 +6812,11 @@ export function createRenderer(options){
                 // The level's own storage, made if the program never touched
                 // it: a level it left unwritten is sampled as whatever lies
                 // there, which is what a real device does with such a level.
-                /** @type {{ surface?: any }} */
-                const held = {};
-                if ((record.faces === 6
-                    ? texture.GetCubeMapSurface(face, level, held)
-                    : texture.GetSurfaceLevel(level, held)) !== D3D_OK || !held.surface)
-                {
-                    continue;
-                }
-                held.surface.release();
+                const base = texture.levelBase(face, level);
+                const pitch = texture.levelPitch(level);
                 const part = isCompressed(record.format) ? undefined
                     : record.dirtyRects.get(subresource);
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
-                const pitch = held.surface.pitch;
                 // A rectangle's rows alone, read and widened, where all of the
                 // level is not wanted here: a dump takes the whole of it, and
                 // a level small enough keeps its texels whole (`tails`).
@@ -6834,7 +6826,7 @@ export function createRenderer(options){
                 {
                     const across = part.right - part.left;
                     const rows = part.bottom - part.top;
-                    const start = held.surface.base + part.top * pitch + part.left * texel;
+                    const start = base + part.top * pitch + part.left * texel;
                     uploadTexels(record.gpu, { format: gpuFormat, mipLevel: level,
                         width: across, height: rows,
                         layer: face, x: part.left, y: part.top }, ordered,
@@ -6849,9 +6841,9 @@ export function createRenderer(options){
                 }
                 uploadTexels(record.gpu,
                     { format: gpuFormat, mipLevel: level, width, height, layer: face },
-                    ordered, held.surface.base, record.format, pitch, keepsBlocks,
+                    ordered, base, record.format, pitch, keepsBlocks,
                     face === 0 && !keepsBlocks ? record : null);
-                tookIn?.(held.surface.base, isCompressed(record.format)
+                tookIn?.(base, isCompressed(record.format)
                     ? surfaceBytes(record.format, width, height) : height * pitch);
                 if (level === 0)
                 {
@@ -11350,7 +11342,6 @@ export function createRenderer(options){
                 entry.dirty = true;
                 contentVersion++;
             };
-            const surfaceLevel = texture.GetSurfaceLevel;
             /**
              * Whether an unlock leaves the GPU's copy as it is: a managed
              * texture's does after a read-only lock or one that asked for no
@@ -11358,42 +11349,28 @@ export function createRenderer(options){
              * d3d9 add_dirty_rect_test). Any other pool's lock writes the
              * texture it draws from.
              *
-             * @param {any} surface  A level's surface, or a volume texture's level.
+             * @param {number} flags  D3DLOCK
              */
-            const keepsCopy = surface=>texture.pool === D3DPOOL.MANAGED
-                && ((surface?.lockFlags ?? 0) & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
+            const keepsCopy = flags=>texture.pool === D3DPOOL.MANAGED
+                && (flags & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
             if (texture.volume === true)
             {
-                trackVolumeLevels(texture, entry, soiled, keepsCopy);
+                trackVolumeLevels(texture, entry, soiled,
+                    (/** @type {any} */ volume)=>keepsCopy(volume?.lockFlags ?? 0));
                 return;
             }
-            /**
-             * The rectangle a level's lock in force names, which is all its
-             * unlock adds to the dirty region (Wine's d3d9 add_dirty_rect_test);
-             * undefined for the whole level.
-             *
-             * @param {any} surface
-             */
-            const lockedPart = surface=>{
-                const rect = surface?.locked ? surface.lockRect : null;
-                return rect ? { left: rect.left, top: rect.top, right: rect.right,
-                    bottom: rect.bottom } : undefined;
-            };
-            const unlockLevel = texture.UnlockRect;
-            texture.UnlockRect = (/** @type {number} */ level)=>{
-                /** @type {{ surface?: any }} */
-                const held = {};
-                const got = surfaceLevel.call(texture, level, held) === D3D_OK;
-                const keeps = texture.pool === D3DPOOL.MANAGED && got && keepsCopy(held.surface);
-                const rect = lockedPart(held.surface);
-                held.surface?.release();
-                const hr = unlockLevel.call(texture, level);
-                if (hr === D3D_OK && !keeps)
+            // An unlock adds to the dirty region the rectangle its lock named, and all of the
+            // level for one that named none (Wine's d3d9 add_dirty_rect_test).
+            texture.watchUnlocks((/** @type {number} */ place, /** @type {number} */ flags,
+                /** @type {{ left: number, top: number, right: number, bottom: number }
+                 *     | null} */ rect)=>
+            {
+                if (!keepsCopy(flags))
                 {
-                    soiled(level, rect);
+                    soiled(place, rect ? { left: rect.left, top: rect.top, right: rect.right,
+                        bottom: rect.bottom } : undefined);
                 }
-                return hr;
-            };
+            });
             const addDirtyRect = texture.AddDirtyRect;
             if (typeof addDirtyRect === 'function')
             {
@@ -11417,57 +11394,24 @@ export function createRenderer(options){
                     return hr;
                 };
             }
-            const cubeSurface = texture.GetCubeMapSurface;
-            const unlockCube = texture.UnlockCubeRect;
-            if (faces === 6)
-            {
-                texture.UnlockCubeRect = (/** @type {number} */ face, /** @type {number} */ level)=>{
-                    /** @type {{ surface?: any }} */
-                    const held = {};
-                    const got = cubeSurface.call(texture, face, level, held) === D3D_OK;
-                    const keeps = texture.pool === D3DPOOL.MANAGED && got
-                        && keepsCopy(held.surface);
-                    const rect = lockedPart(held.surface);
-                    held.surface?.release();
-                    const hr = unlockCube.call(texture, face, level);
-                    if (hr === D3D_OK && !keeps)
-                    {
-                        soiled(face * levels + level, rect);
-                    }
-                    return hr;
-                };
-            }
             // Each level's storage is reachable through the level's own
             // surface too -- one object however many times it is asked for --
             // and a copy names that rather than the texture it belongs to. The
-            // surfaces are made on demand, so each is taken into care as it is
-            // first handed out.
-            const hooked = new WeakSet();
+            // surfaces are made on demand, so each is known as it is handed out.
+            const surfaceLevel = texture.GetSurfaceLevel;
+            const cubeSurface = texture.GetCubeMapSurface;
             /** @param {any} surface @param {number} face @param {number} level */
-            const hook = (surface, face, level)=>{
-                if (!surface || hooked.has(surface))
+            const known = (surface, face, level)=>{
+                if (surface && !textures.has(surface))
                 {
-                    return;
+                    textures.set(surface, entry);
+                    surfaceLevels.set(surface, level);
+                    surfaceFaces.set(surface, face);
                 }
-                hooked.add(surface);
-                textures.set(surface, entry);
-                surfaceLevels.set(surface, level);
-                surfaceFaces.set(surface, face);
-                const unlockSurface = surface.UnlockRect;
-                surface.UnlockRect = ()=>{
-                    const keeps = keepsCopy(surface);
-                    const rect = lockedPart(surface);
-                    const unlocked = unlockSurface.call(surface);
-                    if (unlocked === D3D_OK && !keeps)
-                    {
-                        soiled(face * levels + level, rect);
-                    }
-                    return unlocked;
-                };
             };
             texture.GetSurfaceLevel = (/** @type {number} */ level, /** @type {any} */ out)=>{
                 const hr = surfaceLevel.call(texture, level, out);
-                hook(hr === D3D_OK ? out.surface : null, 0, level);
+                known(hr === D3D_OK ? out.surface : null, 0, level);
                 return hr;
             };
             if (faces === 6)
@@ -11475,7 +11419,7 @@ export function createRenderer(options){
                 /** @param {number} face @param {number} level @param {any} out */
                 texture.GetCubeMapSurface = (face, level, out)=>{
                     const hr = cubeSurface.call(texture, face, level, out);
-                    hook(hr === D3D_OK ? out.surface : null, face, level);
+                    known(hr === D3D_OK ? out.surface : null, face, level);
                     return hr;
                 };
             }
@@ -11497,14 +11441,7 @@ export function createRenderer(options){
                     return was;
                 };
             }
-            /** @type {{ surface?: any }} */
-            const top = {};
-            if ((faces === 6 ? texture.GetCubeMapSurface(0, 0, top)
-                : texture.GetSurfaceLevel(0, top)) === D3D_OK)
-            {
-                top.surface.release();
-                entry.base = top.surface.base;
-            }
+            entry.base = texture.levelBase(0, 0);
         },
 
         /**

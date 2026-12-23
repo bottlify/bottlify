@@ -57,12 +57,12 @@ const SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
- *     loading?: number, textures?: number, shaders?: number, drawn?: number,
+ *     loading?: number, textures?: number, locked?: number, shaders?: number, drawn?: number,
  *     reserve?: number }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
 export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
-    loading = 0, textures = 0, shaders = 0, drawn = 0, reserve = 0 } = {})
+    loading = 0, textures = 0, locked = 0, shaders = 0, drawn = 0, reserve = 0 } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -131,10 +131,15 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
             /** `body` so many times, ebx counting down. @param {number} times @param {number[]} body */
             const repeat = (times, body)=>(times === 0 ? [] : [0xbb, ...u32(times), ...body,
                 0x4b, 0x0f, 0x85, ...u32(-(body.length + 7))]);
+            const created = device('CreateTexture', [push(16), push(16), push(LEVELS), push(0),
+                push(21), push(1), push(at('texture')), push(0)]);
             const level = [
+                // Filled as many a program does: through the texture, no surface asked for.
+                ...repeat(locked, [...created, ...Array.from({ length: LEVELS }, (_, k)=>[
+                    ...texture('LockRect', [push(k), push(at('rect')), push(0), push(0)]),
+                    ...texture('UnlockRect', [push(k)])]).flat()]),
                 ...repeat(textures, [
-                    ...device('CreateTexture', [push(16), push(16), push(LEVELS), push(0),
-                        push(21), push(1), push(at('texture')), push(0)]),
+                    ...created,
                     ...Array.from({ length: LEVELS }, (_, k)=>[
                         ...texture('GetSurfaceLevel', [push(k), push(at('surface'))]),
                         ...surface('LockRect', [push(at('rect')), push(0), push(0)]),

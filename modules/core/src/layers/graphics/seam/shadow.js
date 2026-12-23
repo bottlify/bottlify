@@ -2074,6 +2074,14 @@ export function createShadow(deps){
         },
 
         /**
+         * Whether the program was handed a surface of a texture, whose block has to hear of
+         * the texture's own locks.
+         *
+         * @param {object} texture @returns {boolean}
+         */
+        surfaced: texture=>containerNumbers.has(texture),
+
+        /**
          * A query's block, made on first use: its type, for the guest's
          * methods of an event query.
          *
@@ -2635,8 +2643,33 @@ export const levelIndex = args=>(args.length === 3 ? null : args.length === 4 ? 
 export function createLevelLocks({ shadowOf }){
     /** Each texture's levels the host has reached, by index. @type {WeakMap<object, any[]>} */
     const reached = new WeakMap();
-    /** Levels the host has locked once. @type {WeakSet<object>} */
-    const lockedOnce = new WeakSet();
+    /**
+     * The levels the host has locked once, by what they are levels of: a bit a level, kept
+     * so that a level locked only once is not made a surface for it.
+     *
+     * @type {WeakMap<object, number[]>}
+     */
+    const lockedOnce = new WeakMap();
+    /** Whether the host locks it for the first time. @param {any} object @param {number | null} index */
+    const firstLock = (object, index)=>{
+        const inside = index === null && object.container && typeof object.place === 'number';
+        const of = inside ? object.container : object;
+        const place = inside ? object.place : index ?? 0;
+        let words = lockedOnce.get(of);
+        if (!words)
+        {
+            words = [];
+            lockedOnce.set(of, words);
+        }
+        while (words.length <= place >> 5)
+        {
+            words.push(0);
+        }
+        const bit = 1 << (place & 31);
+        const first = (words[place >> 5] & bit) === 0;
+        words[place >> 5] |= bit;
+        return first;
+    };
 
     /**
      * A texture's level, taken and given back as GetSurfaceLevel and a
@@ -2738,14 +2771,19 @@ export function createLevelLocks({ shadowOf }){
          */
         locked(owner, object, index, locked){
             const shadow = shadowOf(owner);
-            const level = index === null ? object : levelOf(object, index);
-            if (!shadow || !level)
+            if (!shadow || (locked && firstLock(object, index)))
             {
                 return;
             }
-            if (locked && !lockedOnce.has(level))
+            // No block to tell: neither the guest nor the program has this level.
+            if (!locked && index !== null && !reached.get(object)?.[index]
+                && !shadow.surfaced(object))
             {
-                lockedOnce.add(level);
+                return;
+            }
+            const level = index === null ? object : levelOf(object, index);
+            if (!level)
+            {
                 return;
             }
             const info = locked ? describe(level) : null;

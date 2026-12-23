@@ -161,7 +161,7 @@
  "modules/core/src/layers/graphics/d3d9/half.js": 2,
  "modules/core/src/layers/graphics/d3d9/interfaces.js": 2,
  "modules/core/src/layers/graphics/d3d9/renderstates.js": 2,
- "modules/core/src/layers/graphics/d3d9/resources.js": 17,
+ "modules/core/src/layers/graphics/d3d9/resources.js": 16,
  "modules/core/src/layers/graphics/d3d9/samplerstates.js": 1,
  "modules/core/src/layers/graphics/d3d9/shader.js": 7,
  "modules/core/src/layers/graphics/d3d9/stateblock.js": 4,
