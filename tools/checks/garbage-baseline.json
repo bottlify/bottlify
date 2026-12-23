@@ -78,12 +78,12 @@
      "lookAsync cellar/src/bell.js": 225,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 3.28,
      "record modules/core/src/layers/graphics/opengl/context.js": 19.7,
-     "run modules/core/src/process/controller.js": 2080,
+     "run modules/core/src/process/controller.js": 338,
      "serve modules/core/src/layers/graphics/remote/ring.js": 227,
      "sleepOver cellar/src/bell.js": 62.8,
      "sleptAsync cellar/src/bell.js": 151,
      "tell cellar/src/wake.js": 6.72,
-     "turn cellar/src/bell.js": 763,
+     "turn cellar/src/bell.js": 123,
      "woken cellar/src/bell.js": 13.6
     },
     "numbers": 1280
@@ -93,7 +93,6 @@
      "(no JS caller)": 479,
      "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 6.1,
      "end modules/core/src/layers/graphics/webgpu/backend.js": 117,
-     "endFrame modules/core/src/layers/graphics/webgpu/internal/bindings.js": 60.7,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 9.6,
      "forget modules/core/src/layers/graphics/opengl/level-spill.js": 2.96,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 28.8,
@@ -108,8 +107,7 @@
      "sleepOver cellar/src/bell.js": 3.13,
      "sleptAsync cellar/src/bell.js": 11.6,
      "turn cellar/src/bell.js": 830,
-     "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 7.31,
-     "woken cellar/src/bell.js": 10.7
+     "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 7.31
     },
     "numbers": 248
    }
@@ -119,12 +117,12 @@
     "sites": {
      "(no JS caller)": 1340,
      "lookAsync cellar/src/bell.js": 465,
-     "run modules/core/src/process/controller.js": 4280,
+     "run modules/core/src/process/controller.js": 353,
      "serve modules/core/src/layers/graphics/remote/ring.js": 260,
      "sleepOver cellar/src/bell.js": 138,
      "sleptAsync cellar/src/bell.js": 328,
      "timedSync modules/core/src/layers/graphics/seam/shadow.js": 3.28,
-     "turn cellar/src/bell.js": 2090,
+     "turn cellar/src/bell.js": 129,
      "woken cellar/src/bell.js": 8.08
     },
     "numbers": 910
@@ -132,24 +130,18 @@
    "graphics": {
     "sites": {
      "(no JS caller)": 428,
-     "Clear modules/core/src/layers/graphics/d3d8/device.js": 58.9,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 168,
-     "clear modules/core/src/layers/graphics/d3d8/render.js": 70,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 141,
      "device.createBuffer modules/core/src/layers/graphics/webgpu/ledger.js": 3.44,
      "end modules/core/src/layers/graphics/webgpu/backend.js": 246,
-     "endFrame modules/core/src/layers/graphics/webgpu/internal/bindings.js": 54.6,
      "endSleep cellar/src/bell.js": 6.67,
      "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 477,
      "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 52.5,
-     "figures modules/core/src/layers/graphics/d3d8/render.js": 63.2,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 3.38,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 9.86,
-     "lockBuffer modules/core/src/layers/graphics/d3d8/render.js": 80.6,
      "lookAsync cellar/src/bell.js": 11.9,
      "over cellar/src/ring.js": 5.88,
      "present modules/core/src/layers/graphics/d3d8/render.js": 865,
-     "record modules/core/src/layers/graphics/d3d8/render.js": 203,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.55,
      "serve modules/core/src/layers/graphics/remote/ring.js": 525,
      "setVertexBuffer modules/core/src/layers/graphics/webgpu/backend.js": 4.39,
@@ -164,7 +156,6 @@
    "engine": {
     "sites": {
      "(no JS caller)": 1170,
-     "answered modules/core/src/layers/bridge/internal/callback.js": 21.5,
      "fill modules/core/src/layers/memory/internal/accessors.js": 1.96,
      "lookAsync cellar/src/bell.js": 439,
      "missAt modules/cork/src/runtime/runtime.js": 2.58,
@@ -173,7 +164,7 @@
      "sleepOver cellar/src/bell.js": 127,
      "sleptAsync cellar/src/bell.js": 284,
      "timedSync modules/core/src/layers/graphics/seam/shadow.js": 3.62,
-     "turn cellar/src/bell.js": 1730,
+     "turn cellar/src/bell.js": 66.6,
      "woken cellar/src/bell.js": 1.84
     },
     "numbers": 764
@@ -181,28 +172,22 @@
    "graphics": {
     "sites": {
      "(no JS caller)": 294,
-     "Clear modules/core/src/layers/graphics/d3d9/device.js": 63.2,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 172,
-     "clear modules/core/src/layers/graphics/d3d8/render.js": 50.8,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 140,
      "end modules/core/src/layers/graphics/webgpu/backend.js": 125,
-     "endFrame modules/core/src/layers/graphics/webgpu/internal/bindings.js": 70.2,
      "endSleep cellar/src/bell.js": 8.78,
      "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 486,
      "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 57.1,
-     "figures modules/core/src/layers/graphics/d3d8/render.js": 69,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 2.49,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 4.48,
      "lookAsync cellar/src/bell.js": 1.01,
      "over cellar/src/ring.js": 5.72,
      "present modules/core/src/layers/graphics/d3d8/render.js": 868,
-     "record modules/core/src/layers/graphics/d3d8/render.js": 195,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.54,
      "serve modules/core/src/layers/graphics/remote/ring.js": 244,
      "sleepOver cellar/src/bell.js": 1.79,
      "sleptAsync cellar/src/bell.js": 3.58,
-     "turn cellar/src/bell.js": 258,
-     "woken cellar/src/bell.js": 5.5
+     "turn cellar/src/bell.js": 258
     },
     "numbers": 496
    }

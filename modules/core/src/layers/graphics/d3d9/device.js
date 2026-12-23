@@ -3888,26 +3888,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            let areas = rects ? rects.slice(0, rectCount) : [];
-            if ((renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0)
-            {
-                const box = { x1: scissor.left, y1: scissor.top, x2: scissor.right,
-                    y2: scissor.bottom };
-                const rect = viewport.rect;
-                const whole = { x1: rect.x, y1: rect.y, x2: rect.x + rect.width,
-                    y2: rect.y + rect.height };
-                areas = (areas.length > 0 ? areas : [whole]).map(area=>({
-                    x1: Math.max(area.x1, box.x1),
-                    y1: Math.max(area.y1, box.y1),
-                    x2: Math.min(area.x2, box.x2),
-                    y2: Math.min(area.y2, box.y2),
-                })).filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
-                if (areas.length === 0)
-                {
-                    return D3D_OK;
-                }
-            }
-            renderer?.clear(model, areas, flags, color >>> 0, z, stencil);
+            const cut = (renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
+            renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
+                cut ? scissor : undefined);
             return D3D_OK;
         },
 

@@ -2373,11 +2373,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 drew(renderTarget);
             }
-            if (renderer)
-            {
-                renderer.clear(model, rects ? rects.slice(0, rectCount) : [],
-                    flags, color >>> 0, z, stencil);
-            }
+            renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount);
             return D3D_OK;
         },
 

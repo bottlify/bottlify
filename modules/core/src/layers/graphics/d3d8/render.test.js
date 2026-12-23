@@ -1355,6 +1355,9 @@ test('recorded: a lock with neither flag sends only the locked range when no dra
         assert.equal(out.buffer.Lock(200, 20, locked, D3DLOCK.NOOVERWRITE), D3D_OK);
         assert.equal(out.buffer.Unlock(), D3D_OK);
         await h.present();
+        assert.deepEqual(device.diagnostics().shapes.locks, {
+            '1024:none': 1, '1024:nooverwrite': 1,
+        });
 
         const writes = gpu.of('writeBuffer').filter((/** @type {any} */ call)=>
             call.buffer.descriptor.label.startsWith('vertices'));
@@ -2509,6 +2512,18 @@ test('states without number in a frame that never ends are let go of at a bound'
     assert.equal(device.diagnostics().preparedDropped, MOST);
 });
 
+test('the last uniform block can go without a draw from another run', async()=>{
+    const held = new WeakRef(uniformBlock({
+        worldViewProjection: IDENTITY,
+        viewport: viewportState({ x: 0, y: 0, width: 1, height: 1 }),
+        textureFactor: 0, fogColor: 0, alphaRef: 0,
+    }).buffer);
+    v8.setFlagsFromString('--expose-gc');
+    await new Promise(resolve=>setImmediate(resolve));
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.ok(held.deref() === undefined, 'the view of the stage words kept the storage');
+});
+
 test('a frame replayed holds nothing its commands named once its list is taken again', async()=>{
     const { device } = harness({ gpu: { quiet: true } });
     assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
@@ -2631,6 +2646,19 @@ test('recorded: a stride past the format\'s steps over the rest, and one short o
             .map((/** @type {any} */ call)=>call.descriptor?.vertex?.buffers?.[0]?.arrayStride);
         assert.ok(strides.includes(32), `pipelines read at ${strides}`);
     });
+
+test('present reads the counters the device draws into', async()=>{
+    const h = harness();
+    const figures = h.device.figures();
+    assert.equal(figures.last, null);
+    await twoDraws(h);
+    assert.equal(figures.draws, 2);
+    assert.equal(figures.last.draws, 2);
+    const snapshot = h.device.diagnostics();
+    await twoDraws(h);
+    assert.equal(figures.draws, 4);
+    assert.equal(snapshot.draws, 2);
+});
 
 test('recorded: a frame with nothing drawn still presents the back buffer', async()=>{
     const h = harness();
@@ -4205,7 +4233,9 @@ test('recorded: a draw that changes no state reuses the preparation before it', 
     assert.equal(lookups, 1, 'the pipeline was looked up once, not once a draw');
     assert.equal(draws[0].state, draws[1].state, 'one state object, not two alike');
     assert.equal(draws[0].stageBindings, draws[1].stageBindings);
-    assert.equal(draws[0].pipeline, draws[1].pipeline, 'and one entry in the frame pipeline list');
+    assert.equal(draws[0].pipeline, draws[1].pipeline);
+    assert.equal(draws[0].build, null, 'the arena lets go of the build after replay');
+    assert.equal(draws[1].build, null);
     assert.notEqual(draws[0].uniforms, draws[1].uniforms,
         'each draw still owns its own block in the arena');
 });
