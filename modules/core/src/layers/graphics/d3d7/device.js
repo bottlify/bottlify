@@ -489,8 +489,8 @@ export function createDirect3D7(ddraw, services = {}){
             },
             /** @param {number} _face @param {number} level */
             levelBase: (_face, level)=>levels[level].buffer,
-            /** Its rows lie as its format's do. */
-            levelPitch: ()=>undefined,
+            /** DirectDraw's rows, or the program's: longer than the format's. @param {number} level */
+            levelPitch: level=>levels[level].pitch,
             /** @type {import('../d3d9/resources.js').UnlockNotice} */
             written(){},
             /** @param {import('../d3d9/resources.js').UnlockNotice} told */
