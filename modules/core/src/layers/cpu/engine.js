@@ -151,9 +151,8 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
- * @property {(strayed: boolean) => void} [onFramesMapped]  Told as the executor's code reads the
- *     frame table from then on, whichever executor of the process found that it has to;
- *     `strayed`: for what one's flat code left to the interpreter.
+ * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
+ *     from then on, whichever executor of the process found that it has to.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -873,9 +872,11 @@ export function engineContractProblem(engineModule, url){
  *     pages until `runWhole` is told again.
  * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:
  *     a read past them leaves for the interpreter, and nothing is translated again.
- * @property {(strayed?: boolean) => void} [runLeft]  The space's frames lie in one run no more
- *     (`inRun`), or its code left too much to the interpreter (`strayed`): translated code reads
- *     the frame table from now on.
+ * @property {() => void} [runLeft]  The space's frames lie in one run no more (`inRun`): all
+ *     translated code reads the frame table from now on.
+ * @property {(at: number) => void} [runMissed]  The host's interpreter made the access a region
+ *     left before at `at`, which the space's run does not have: a region that keeps missing reads
+ *     the frame table from then on, no other.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.

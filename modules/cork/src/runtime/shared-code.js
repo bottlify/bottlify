@@ -67,11 +67,10 @@ const lowest = word=>31 - Math.clz32(word & -word);
  * What a runtime switches to for good and every executor of the process with it:
  * stores through esp tested (code was translated on a stack page), reads tested
  * (the program reached a page it cannot read), the frame table read (a host mapped
- * it past what flat addressing finds), and that for what flat code left to an interpreter,
- * or a page closed before that switch.
+ * it past what flat addressing finds), or a page closed before that switch.
  */
 export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2,
-    FRAMES_MAPPED: 4, CLOSED_UNDER_FLAT: 8, STRAYED: 16 });
+    FRAMES_MAPPED: 4, CLOSED_UNDER_FLAT: 8 });
 
 /**
  * The shared record at `at` of `memory` (a multiple of 64), as executor `index` (below 32) sees
