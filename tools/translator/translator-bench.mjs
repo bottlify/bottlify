@@ -16,9 +16,13 @@
  * `modules/cork/bench`, SQLite's speedtest1, a game's script frame in Lua and a scan of a text (`scan32`). A program whose
  * exit code or number of instructions differs between the trees is an error, not a figure.
  * Every count is `pe-count.mjs --windows whole`'s: machine instructions of an x86-64 host a
- * guest instruction, which one tree repeats to `FLOOR`, whatever else the machine does. A
- * program's first 300 million instructions stand apart from the rest: the way to good code, and
- * the code.
+ * guest instruction, which one tree repeats to `FLOOR`, whatever else the machine does.
+ *
+ * Two questions, two verdicts. `code` is the guest's own translated code, which a program runs
+ * for good. `start` is all the process does, V8's compiles too, in a program's first 300 million
+ * instructions, where most of it is our JavaScript and V8's compilers at work on both. The line
+ * under a row tells the whole of it by kind (`KINDS`): a program that goes on to new code does
+ * the start's work all along, and a sum then says nothing of the code.
  *
  * `--stretch FILE` puts a recorded stretch of a run first in the table: a game's own code in its
  * level (`tools/run/game.mjs --stretch`), which no program here stands for. It has no time by
@@ -40,6 +44,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, median } from '../lib/by-turns.mjs';
 import { isMain } from '../lib/common.mjs';
+import { KINDS } from '../lib/qemu-count.mjs';
 import { scanProgram } from '../fixtures/scan-program.mjs';
 
 /** What one tree's counts part by between runs, as a share: under it a row is level. */
@@ -89,7 +94,8 @@ export const ROWS = [
 export const stretchRow = file=>({ name: basename(file, '.stretch'), stretch: resolve(file),
     size: 1, fixed: true, args: ()=>'' });
 
-/** @typedef {{ code: number, all: number, compile: number, left: number }} Part */
+/** @typedef {import('../lib/qemu-count.mjs').Kinds & { code: number, all: number,
+ *     left: number }} Part  `code` the guest's own, `all` all but V8's compiles */
 /** @typedef {Part & { start: Part, rest: Part, regions: number, wasm: number, guest: number,
  *     exit: number }} Count  the whole, then its start and the rest */
 
@@ -112,6 +118,9 @@ export function verdictOf({ all, time, itself = 1 }){
     const says = count || clock;
     return says === 0 ? 'level' : says < 0 ? 'better' : 'worse';
 }
+
+/** All the process does in a part, V8's compiles too. @param {Part} part */
+const sumOf = part=>part.all + part.compile;
 
 /** @param {number[]} ratios */
 export const geomean = ratios=>Math.exp(ratios.reduce((sum, one)=>sum + Math.log(one), 0)
@@ -171,8 +180,9 @@ async function countOf(row, { root, cork }, stand){
     const guest = told.at.at(-1);
     const whole = (/** @type {keyof Part} */ field)=>(start[field] * begun
         + rest[field] * (guest - begun)) / guest;
-    return { code: whole('code'), all: whole('all'), compile: whole('compile'),
-        left: whole('left'), start, rest, regions: told.regions, wasm: told.wasm, guest,
+    const parts = /** @type {Part} */ (Object.fromEntries((/** @type {(keyof Part)[]} */ (
+        ['code', 'all', 'left', ...KINDS])).map(field=>[field, whole(field)])));
+    return { ...parts, start, rest, regions: told.regions, wasm: told.wasm, guest,
         exit: told.exit };
 }
 
@@ -247,19 +257,18 @@ if (isMain(import.meta.url))
     const [base, changed] = options.arms;
     console.log(`base ${base.root} ${JSON.stringify(base.cork)}\nnew  ${changed.root} ${
         JSON.stringify(changed.cork)}\nnode ${process.version}, whole programs, machine`
-        + ' instructions a guest instruction: the process but V8\'s compiles, all of a program,'
-        + ' its first 300 million instructions, and the rest; new over base in V8\'s code; V8\'s'
-        + ' compiles; exits a million, regions, KB of wasm made\n');
+        + ' instructions a guest instruction. code: the guest\'s own translated code; start: all'
+        + ' the process does in the first 300 million instructions; whole: in all of them; exits a'
+        + ' million, regions, KB of wasm made. Under a row the whole by kind.\n');
     const ratio = 'n/b'.padStart(6);
-    console.log(`${'program'.padEnd(15)}${['all', 'start', 'rest'].map(part=>part.padStart(14)
-        + ratio).join('')}  code${'compiles'.padStart(13)}${ratio}${'exits'.padStart(12)}${
-        'regions'.padStart(11)}${'wasm KB'.padStart(13)}${
-        options.launches > 0 ? '    time  itself' : ''}`);
+    console.log(`${'program'.padEnd(15)}${['code', 'start', 'whole'].map(part=>part.padStart(14)
+        + ratio).join('')}${'exits'.padStart(12)}${'regions'.padStart(11)}${
+        'wasm KB'.padStart(13)}${
+        options.launches > 0 ? '    time  itself' : ''}  code, start`);
     /** @type {Record<string, object>} */
     const told = {};
-    /** @type {Map<string, number>} */
-    const verdicts = new Map();
-    /** @type {{ bits: number, all: number, time?: number }[]} */
+    const verdicts = { code: /** @type {string[]} */ ([]), start: /** @type {string[]} */ ([]) };
+    /** @type {{ bits: number, code: number, start: number, time?: number }[]} */
     const ratios = [];
     for (const row of rows)
     {
@@ -271,23 +280,28 @@ if (isMain(import.meta.url))
         }
         const clock = options.launches > 0 && row.fixed !== true
             ? await timed(row, options) : {};
-        const all = is.all / was.all;
-        const verdict = verdictOf({ all, ...clock });
-        verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1);
-        ratios.push({ bits: /64$/.test(row.name) ? 64 : 32, all,
+        const code = is.code / was.code;
+        const start = sumOf(is.start) / sumOf(was.start);
+        const verdict = { code: verdictOf({ all: code, ...clock }),
+            start: verdictOf({ all: start }) };
+        verdicts.code.push(verdict.code);
+        verdicts.start.push(verdict.start);
+        ratios.push({ bits: /64$/.test(row.name) ? 64 : 32, code, start,
             ...'time' in clock ? { time: clock.time } : {} });
         told[row.name] = { base: was, new: is, ...clock, verdict };
         const pair = (/** @type {number} */ a, /** @type {number} */ b,
             /** @type {number} */ digits, /** @type {number} */ width)=>
             `${a.toFixed(digits)} ${b.toFixed(digits)}`.padStart(width);
-        const parts = [[was, is], [was.start, is.start], [was.rest, is.rest]].map(([a, b])=>
-            pair(a.all, b.all, 2, 14) + three(b.all / a.all).padStart(6)).join('');
-        console.log(`${row.name.padEnd(15)}${parts} ${three(is.code / was.code)}${
-            pair(was.compile, is.compile, 2, 13)} ${three(is.compile / was.compile)}${
-            pair(was.left, is.left, 1, 12)}${
-            pair(was.regions, is.regions, 0, 11)}${pair(was.wasm / 1024, is.wasm / 1024, 0, 13)}${
+        const parts = [[was.code, is.code], [sumOf(was.start), sumOf(is.start)],
+            [sumOf(was), sumOf(is)]].map(([a, b])=>
+            pair(a, b, 2, 14) + three(b / a).padStart(6)).join('');
+        console.log(`${row.name.padEnd(15)}${parts}${pair(was.left, is.left, 1, 12)}${
+            pair(was.regions, is.regions, 0, 11)}${
+            pair(was.wasm / 1024, is.wasm / 1024, 0, 13)}${
             'time' in clock ? three(clock.time).padStart(8) + three(clock.itself).padStart(8) : ''
-        }  ${verdict}`);
+        }  ${verdict.code}, ${verdict.start}`);
+        console.log(`    ${KINDS.map(kind=>`${kind} ${pair(was[kind], is[kind], 2, 0)}`)
+            .join(', ')}`);
     }
     for (const bits of [32, 64])
     {
@@ -296,11 +310,16 @@ if (isMain(import.meta.url))
         {
             const clocks = those.flatMap(({ time })=>(time === undefined ? [] : [time]));
             console.log(`${`${bits}-bit, geomean`.padEnd(29)}${
-                three(geomean(those.map(({ all })=>all))).padStart(6)}${clocks.length > 0
+                three(geomean(those.map(({ code })=>code))).padStart(6)}${
+                three(geomean(those.map(({ start })=>start))).padStart(20)}${clocks.length > 0
                 ? `   time ${three(geomean(clocks))}` : ''}`);
         }
     }
-    console.log([...verdicts].map(([verdict, n])=>`${n} ${verdict}`).join(', '));
+    for (const [of, said] of Object.entries(verdicts))
+    {
+        console.log(`${of}: ${[...new Set(said)].map(verdict=>
+            `${said.filter(one=>one === verdict).length} ${verdict}`).join(', ')}`);
+    }
     if (options.json !== undefined)
     {
         writeFileSync(options.json, `${JSON.stringify({ arms: options.arms, node: process.version,
