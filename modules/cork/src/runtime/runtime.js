@@ -26,7 +26,7 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
-import { TIER_SLOT, enterRegion } from '../emit/region.js';
+import { MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -246,7 +246,8 @@ export function createCorkRuntime(env){
                 // interpreter, or by translated code, which left at once.
                 stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
-            const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            const code = enterRegion(fn, label, budget, view(), layout, rangeParam)
+                & (1 << MARK_SHIFT) - 1;
             const retired = (counterWord() - before) >>> 0;
             translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);

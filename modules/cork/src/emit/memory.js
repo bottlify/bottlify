@@ -31,7 +31,7 @@ import { PageFlag, STORE_FLAGS, shutTo } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
-import { Exit, Local, STATE_PARAMS } from './region.js';
+import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
 import { closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
@@ -3239,13 +3239,14 @@ function leaveWindowIf(e, at, shared, name){
  * @param {E} e @param {number} at
  */
 function exitWindow(e, at){
+    const vector = missVector(e, HELD);
     if (at >= 0)
     {
-        e.exitAt(at, Exit.UNTRANSLATED, HELD);
+        e.exitAt(at, Exit.UNTRANSLATED, vector);
         return;
     }
     e.blockRetired--;
-    e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
+    e.exitAt(e.current.eip, Exit.UNTRANSLATED, vector);
     e.blockRetired++;
 }
 
@@ -4370,8 +4371,18 @@ function windowTest(e, size){
     e.close();
 }
 
+/**
+ * The vector of a way out at an access, `vector` with the region's mark above it where it is
+ * flat over a run: one that keeps missing it is told from the others its instruction was
+ * formed into (`runMissed`).
+ *
+ * @param {E} e @param {number} vector
+ */
+const missVector = (e, vector)=>(e.context.flat === true && e.layout.runBase !== undefined
+    ? vector | regionMark(guestOf(e.region.entry)) << 8 : vector);
+
 /** Leaves with #GP at the current instruction. @param {E} e */
-const faultHere = e=>e.exitBefore(e.current.eip, Exit.FAULT, 13);
+const faultHere = e=>e.exitBefore(e.current.eip, Exit.FAULT, missVector(e, 13));
 
 /**
  * Whether a store at `addr`, the stack pointer moved down by a push, goes

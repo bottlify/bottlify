@@ -275,6 +275,8 @@ const EMITTED = {
     242: '4a692567d6edda63',
     // A 32-bit rep counts one and looks at no budget.
     243: 'be780e0c884622fb',
+    // Flat code over a run names its region as it leaves: no module here is made over one.
+    244: 'be780e0c884622fb',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
