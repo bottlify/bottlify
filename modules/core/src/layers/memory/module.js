@@ -133,7 +133,7 @@ export function createMemoryModule(){
                 disposed: false,
             };
             state.regions = createRegionMap({
-                backed: address=>/** @type {any} */ (cpu).backed?.(address) !== false });
+                backed: address=>/** @type {any} */ (cpu).backed(address) });
 
             // Who wrote what into the guest, by name.
             const account = createWriterAccount({ table: log.metrics.table('memory', 'writers',
