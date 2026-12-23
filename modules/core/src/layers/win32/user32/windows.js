@@ -27,6 +27,7 @@ import {
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
 import { createObjectFunctions, resourceKey } from './objects.js';
+import { POPUP_CLASS, createMenuTracking } from './menu-track.js';
 import { createDialogFunctions } from './dialogs.js';
 import { createDesktopFunctions } from './desktops.js';
 import { createRawInput } from './rawinput.js';
@@ -144,6 +145,7 @@ const WM_NCLBUTTONDOWN = 0x00a1;
 const WM_RBUTTONDOWN = 0x0204;
 const WM_MBUTTONDOWN = 0x0207;
 const WM_MOUSELAST = 0x020d;
+const WM_CANCELMODE = 0x001f;
 const WM_KEYFIRST = 0x0100;
 const WM_KEYLAST = 0x0108;
 const WM_CAPTURECHANGED = 0x0215;
@@ -173,6 +175,7 @@ const SC_CLOSE = 0xf060;
 const SC_MINIMIZE = 0xf020;
 const SC_MAXIMIZE = 0xf030;
 const SC_RESTORE = 0xf120;
+const SC_MOUSEMENU = 0xf090;
 /** SW_RESTORE: back from minimised or maximised. */
 const SW_RESTORE = 9;
 /** System colours the frame is painted from. */
@@ -4028,6 +4031,19 @@ export function createWindowFunctions(host){
                 own=>(own !== 0 ? 1 : 0))));
 
     /**
+     * A message a loop of this side's is about to process, shown to the filter hooks as a MSG.
+     *
+     * @param {any} message @param {number} code @param {unknown} thread
+     */
+    const filtered = (message, code, thread)=>{
+        const at = host.allocate?.(L.MSG.SIZE) ?? 0;
+        return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+            writeMessage(guest, at, message, L);
+            return msgFilter(at, code, thread);
+        });
+    };
+
+    /**
      * Calls the first hook of a thread's chain of a type, or the one after `after`.
      *
      * @param {number} type @param {number | null} after  A hook handle, or null for the first.
@@ -6340,6 +6356,22 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * A key of the keyboard's goes to the window with the focus as it is taken, not as it was
+     * pressed: one pressed while the focus was on its way is the new window's. A window of
+     * another thread's has a queue of its own, and the key stays in this one's.
+     *
+     * @param {any} entry
+     */
+    const toFocus = entry=>{
+        const target = focusWindow() || activeWindow();
+        if (target !== 0 && target !== entry.hwnd && (entry.hwnd === 0 || !live(entry.hwnd)
+            || threadIdOf(live(target)?.thread) === threadIdOf(live(entry.hwnd)?.thread)))
+        {
+            entry.hwnd = target;
+        }
+    };
+
+    /**
      * Places the mouse messages a retrieval could take before its filter
      * looks at them, oldest first, up to the first the filter takes: the
      * range and the window a program asks for are those of the message as
@@ -6369,6 +6401,10 @@ export function createWindowFunctions(host){
             for (const entry of host.queue.queued(filter.thread ?? threadIdOf(thread)))
             {
                 const kind = entry.message >>> 0;
+                if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST && host.queue.fromInput(entry))
+                {
+                    toFocus(entry);
+                }
                 const client = kind >= WM_MOUSEMOVE ? kind : kind - WM_NCMOUSEMOVE + WM_MOUSEMOVE;
                 if (!asked.has(entry) && askable(entry)
                     && (inRange(client) || inRange(client + WM_NCMOUSEMOVE - WM_MOUSEMOVE)))
@@ -6669,6 +6705,11 @@ export function createWindowFunctions(host){
                 {
                     return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
                 }
+                if (hit === HTMENU)
+                {
+                    return send(record.hwnd, WM_SYSCOMMAND, SC_MOUSEMENU | HTMENU,
+                        message.lParam, thread);
+                }
                 if (hit === HTVSCROLL || hit === HTHSCROLL)
                 {
                     const point = pointOf(message.lParam);
@@ -6676,6 +6717,14 @@ export function createWindowFunctions(host){
                 }
                 return 0;
             }
+            // What was going on in the window by the mouse is given up: a menu, a drag.
+            case WM_CANCELMODE:
+                menuTracking.cancel(record.hwnd);
+                if (captured === record.hwnd)
+                {
+                    releaseCapture();
+                }
+                return 0;
             case WM_SYSCOMMAND:
                 // A CBT hook hears the command before it is carried out.
                 return andThen(askCbt(HCBT_SYSCOMMAND, message.wParam, message.lParam,
@@ -6688,6 +6737,10 @@ export function createWindowFunctions(host){
                     if (command === SC_CLOSE)
                     {
                         return send(record.hwnd, WM_CLOSE, 0, 0, thread);
+                    }
+                    if (command === SC_MOUSEMENU && (record.menu ?? 0) !== 0)
+                    {
+                        return menuTracking.press(record, pointOf(message.lParam), thread);
                     }
                     // The window menu's size commands, as ShowWindow carries
                     // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
@@ -7163,6 +7216,25 @@ export function createWindowFunctions(host){
     };
     const controls = createControlProcedures(controlHost);
     Object.assign(controlProcedures, controls.procedures);
+    const menuTracking = createMenuTracking({ host, controls: controlHost,
+        toolkit: controls.toolkit, live, deliver, translate, threadId: threadIdOf,
+        menuOf: handle=>menus.menuOf(handle),
+        submenuOf: item=>menus.submenuOf(item),
+        take: thread=>andThen(receiveSent(thread),
+            ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
+        // Each message is shown to the filter hooks as a MSG.
+        filter: (message, code, thread)=>(chainOf(WH_MSGFILTER, thread).length
+            + chainOf(WH_SYSMSGFILTER, thread).length === 0 ? 0
+            : filtered(message, code, thread)),
+        repaintBar: record=>barChanged(record),
+        bar: record=>{
+            const menu = menus.menuOf(record.menu);
+            const frame = geometry.frame(record);
+            const window = geometry.windowRect(record);
+            return menu && frame.menu > 0 ? { x: window.left + frame.edge,
+                y: window.top + frame.edge + frame.caption, layout: menus.layOut(record, menu) }
+                : null;
+        } });
 
     /**
      * Files a common-control class beside the user32 ones: a name a program
@@ -7232,7 +7304,8 @@ export function createWindowFunctions(host){
     };
     // Named by their atoms, so `#32769` and the atom 0x8001 are one spelling.
     ATOM_CLASSES.forEach(definition=>{
-        registerSystemClass({ ...definition, procedure: inertProcedure(definition.name) });
+        registerSystemClass({ ...definition, procedure: definition.name === POPUP_CLASS
+            ? menuTracking.procedure : inertProcedure(definition.name) });
         atoms.set(definition.atom, definition.name);
     });
     for (const name of INERT_CLASSES)
@@ -8381,7 +8454,7 @@ export function createWindowFunctions(host){
         let filter = owner === null ? undefined : lookFilters.get(owner);
         if (filter === undefined || filtersHeld.has(filter))
         {
-            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0 };
+            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0, program: true };
             if (owner !== null)
             {
                 lookFilters.set(owner, filter);
@@ -8513,7 +8586,7 @@ export function createWindowFunctions(host){
         const thread = host.callerThread?.();
         hasQueue(thread);
         const wanted = { hwnd: filter, first: filterMin >>> 0, last: filterMax >>> 0,
-            remove: true, thread: threadIdOf(thread) };
+            remove: true, thread: threadIdOf(thread), program: true };
         const next = ()=>andThen(receiveSent(thread), ()=>takeThrough(wanted, thread));
         /** @param {any} entry */
         const answer = entry=>{
@@ -8643,6 +8716,9 @@ export function createWindowFunctions(host){
                 });
             },
             barChanged: (record, change)=>barChanged(record, change),
+            trackPopup: (handle, flags, x, y, hwnd)=>menuTracking.popup(handle, flags, x, y, hwnd,
+                host.callerThread?.()),
+            endMenu: menuTracking.end,
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {

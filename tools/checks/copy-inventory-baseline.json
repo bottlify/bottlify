@@ -791,6 +791,9 @@
   "src/layers/win32/comdlg32/functions.js": {
    "guest -> host, string": 2
   },
+  "src/layers/win32/comdlg32/item-dialog.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/comdlg32/itemdialog.js": {
    "guest -> host, string": 12
   },

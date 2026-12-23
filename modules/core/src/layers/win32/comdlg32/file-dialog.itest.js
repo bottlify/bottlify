@@ -117,16 +117,13 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
             await twice(0);
             await twice(0);
         }, [1, 0, 1, words(12, 15)]);
-        // The name that is not there is refused, the box dismissed, and another picked. After a
-        // box the mouse is used: a key goes where the focus is as it comes, which may be nowhere.
-        dialog('GetOpenFileNameA', { flags: OFN_FILEMUSTEXIST },
-            async({ type, box, click, named })=>{
-                await type('none\n');
-                await box('File not found');
-                await click(2);
-                await named('old.ppk');
-                await type('\n');
-            }, [1, 0, 1, words(8, 12)]);
+        // The name that is not there is refused, the box dismissed, and another typed at once: a
+        // key pressed while the focus is on its way back is the name field's all the same.
+        dialog('GetOpenFileNameA', { flags: OFN_FILEMUSTEXIST }, async({ type, box })=>{
+            await type('none\n');
+            await box('File not found');
+            await type('old\n');
+        }, [1, 0, 1, words(8, 12)]);
         // A file that is there is asked about; No leaves the dialog up.
         dialog('GetSaveFileNameW', { name: 'old.ppk', flags: OFN_OVERWRITEPROMPT },
             async({ type, box, button })=>{
@@ -223,9 +220,6 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
                         && each.title === title);
                     await pressAt({ x: rect.left + 10, y: rect.top + 10 }, 1);
                 },
-                /** Waits for the name field to say so. */
-                named: (/** @type {string} */ name)=>seen(each=>each.className === 'Edit'
-                    && each.title === name),
                 /** A message box that says so, and the keys that answer it. */
                 box: async(/** @type {string} */ says, answer = '\n')=>{
                     /** @param {any} each */

@@ -860,3 +860,28 @@ test('modal calls wake only on a paint or send for their own thread', ()=>{
     queue.sent(7);
     assert.equal(count, 3);
 });
+
+test('what a program posts is taken before the input waiting, each in its own order', ()=>{
+    // GetMessage's documented order: posted messages, then input. A character TranslateMessage
+    // posts so comes before the next key, however fast the keys were pressed.
+    const [WM_CHAR, WM_APP] = [0x0102, 0x8000];
+    const queue = createMessageQueue();
+    /** A key by the input layer, which says where the pointer was. @param {number} key */
+    const press = key=>queue.post({ hwnd: 1, message: WM_KEYDOWN, wParam: key, lParam: 0, x: 0,
+        y: 0 });
+    /** @param {number} message @param {number} wParam */
+    const post = (message, wParam)=>queue.post({ hwnd: 1, message, wParam, lParam: 0 });
+    press(0x45);
+    press(0x0d);
+    const take = (/** @type {any} */ filter = {})=>{
+        const entry = queue.peek({ hwnd: null, first: 0, last: 0, remove: true, ...filter });
+        return entry && [entry.message, entry.wParam];
+    };
+    assert.deepEqual(take(), [WM_KEYDOWN, 0x45]);
+    post(WM_CHAR, 0x65);
+    post(WM_APP, 1);
+    assert.deepEqual(take({ first: WM_KEYDOWN, last: WM_KEYDOWN, remove: false }),
+        [WM_KEYDOWN, 0x0d], 'a filter for the key finds it past them');
+    assert.deepEqual([take(), take(), take(), take()],
+        [[WM_CHAR, 0x65], [WM_APP, 1], [WM_KEYDOWN, 0x0d], null]);
+});

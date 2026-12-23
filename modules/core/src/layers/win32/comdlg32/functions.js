@@ -31,6 +31,8 @@ import { after } from '../common/after.js';
 import { createRefusals } from '../common/refusal.js';
 import { signed } from '../../../system/signature.js';
 import { createFileDialog } from './file-dialog.js';
+import { createItemDialogs } from './item-dialog.js';
+import { ITEM_DIALOGS } from './itemdialog.js';
 import { createOpenFileName } from './open-file-name.js';
 
 /**
@@ -39,14 +41,14 @@ import { createOpenFileName } from './open-file-name.js';
  */
 const WHOLE_NAME = 32767;
 
+/** @typedef {Pick<import('./item-dialog.js').ItemHost, 'callMethod' | 'items'>} ShellSide */
 /**
- * `isWindow`: whether a handle names a window, which a dialog's owner has to; absent, any
- * non-zero owner is taken. `unattended`: nobody is at the screen to answer a dialog.
- * `dialogs`: what one is shown with; absent, none is.
+ * `isWindow`: whether a handle is a window's, as an owner's has to be; absent, any is taken.
+ * `dialogs`: what a dialog is shown with, `items` the shell's side of the item dialogs.
  *
  * @typedef {{ guest: import('../common/guest.js').Guest, isWindow?: (hwnd: number) => boolean,
  *     divergence?: (api: string, detail: string) => void, unattended?: boolean,
- *     dialogs?: import('./file-dialog.js').FileDialogHost }} CommonDialogHost
+ *     dialogs?: import('./file-dialog.js').FileDialogHost, items?: ShellSide }} CommonDialogHost
  */
 
 /** CDERR_STRUCTSIZE: the structure was not a size this understands. */
@@ -300,9 +302,13 @@ export function createCommonDialogFunctions(host){
         return 0;
     };
 
-    const ask = createOpenFileName({ guest, files: host.dialogs?.files,
-        unattended: host.unattended, divergence: host.divergence },
-    host.dialogs ? createFileDialog(host.dialogs) : null);
+    const { dialogs, items, unattended, divergence } = host;
+    const dialog = dialogs ? createFileDialog(dialogs) : null;
+    const ask = createOpenFileName({ guest, files: dialogs?.files, unattended, divergence },
+        dialog);
+    const itemDialogs = dialogs && items ? createItemDialogs({ guest, ...items, unattended,
+        divergence, dialog, files: dialogs.files, allocate: dialogs.allocate,
+        free: dialogs.release }) : null;
 
     /**
      * A file dialog: TRUE for a file chosen, else FALSE and why.
@@ -320,6 +326,8 @@ export function createCommonDialogFunctions(host){
     });
 
     return {
+        ...itemDialogs ? { [ITEM_DIALOGS]: itemDialogs } : {},
+
         /**
          * The file's name out of its path. Zero on success, the room needed
          * (terminator included) when the buffer is too small, and negative

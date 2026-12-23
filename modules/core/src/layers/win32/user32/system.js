@@ -508,6 +508,9 @@ const GCL_HICONSM = -34;
 const CS_VREDRAW = 0x0001;
 const CS_HREDRAW = 0x0002;
 
+/** What the mouse is doing in a window is to be given up. */
+const WM_CANCELMODE = 0x001f;
+
 /** The style bit EnableWindow sets, and the only one it touches. */
 const WS_DISABLED = 0x08000000;
 const WS_MINIMIZE = 0x20000000;
@@ -6985,26 +6988,34 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 const wasDisabled = (record.style & WS_DISABLED) !== 0;
                 const disable = (enable >>> 0) === 0;
-                record.style = disable
-                    ? (record.style | WS_DISABLED) >>> 0
-                    : (record.style & ~WS_DISABLED) >>> 0;
-                if (wasDisabled === disable)
-                {
-                    return wasDisabled ? 1 : 0;
-                }
-                // A change is announced, as Windows announces it: a control
-                // greys itself on WM_ENABLE, and a program watches for it.
-                // A window disabled while it has the keyboard focus loses it
-                // first, to no window (Wine's dialog.c test_DisabledDialogTest
-                // sees Windows leave the focus nowhere). The focus is the
-                // input state's, so only a thread sharing it takes it away;
-                // another thread's disabling leaves it (win.c test_enablewindow).
-                const WM_ENABLE = 0x000a;
-                const losing = disable && (host.focus?.() ?? 0) === (hwnd >>> 0)
-                    && callerHolds(hwnd >>> 0) !== 0
-                    ? host.setFocus(0, host.callerThread?.()) : 0;
-                return andThen(losing, ()=>andThen(sendMessage(hwnd, WM_ENABLE,
-                    disable ? 0 : 1, 0), ()=>(wasDisabled ? 1 : 0)));
+                const wasDoing = disable && !wasDisabled
+                    ? sendMessage(hwnd, WM_CANCELMODE, 0, 0) : 0;
+                return andThen(wasDoing, ()=>{
+                    if (!live(hwnd))
+                    {
+                        return 0;
+                    }
+                    record.style = disable
+                        ? (record.style | WS_DISABLED) >>> 0
+                        : (record.style & ~WS_DISABLED) >>> 0;
+                    if (wasDisabled === disable)
+                    {
+                        return wasDisabled ? 1 : 0;
+                    }
+                    // A change is announced, as Windows announces it: a control
+                    // greys itself on WM_ENABLE, and a program watches for it.
+                    // A window disabled while it has the keyboard focus loses it
+                    // first, to no window (Wine's dialog.c test_DisabledDialogTest
+                    // sees Windows leave the focus nowhere). The focus is the
+                    // input state's, so only a thread sharing it takes it away;
+                    // another thread's disabling leaves it (win.c test_enablewindow).
+                    const WM_ENABLE = 0x000a;
+                    const losing = disable && (host.focus?.() ?? 0) === (hwnd >>> 0)
+                        && callerHolds(hwnd >>> 0) !== 0
+                        ? host.setFocus(0, host.callerThread?.()) : 0;
+                    return andThen(losing, ()=>andThen(sendMessage(hwnd, WM_ENABLE,
+                        disable ? 0 : 1, 0), ()=>(wasDisabled ? 1 : 0)));
+                });
             },
         },
 
