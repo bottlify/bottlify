@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fakeDirectory } from './directory.fixture.js';
 import { collectFrom, placementOf, publish, saveBottle, saveLayer } from './index.js';
 import { collect } from './prefix.js';
 
@@ -104,69 +105,6 @@ test('what an app finished with is collected whole, system32 too, the setup left
         'WINDOWS\\system32\\d3dx9_30.dll', 'WINDOWS\\system32\\ddraw.dll',
         '.bottlify\\registry.json']);
 });
-
-/**
- * The origin's file system as far as a bottle saved into it goes: directories
- * by name, files whose writable streams write at a position, seek and close.
- */
-function fakeDirectory(){
-    /** @type {Map<string, any>} */
-    const entries = new Map();
-    return {
-        entries,
-        async getDirectoryHandle(/** @type {string} */ name, { create = false } = {}){
-            if (!entries.has(name) && create)
-            {
-                entries.set(name, fakeDirectory());
-            }
-            return entries.get(name);
-        },
-        async getFileHandle(/** @type {string} */ name, { create = false } = {}){
-            if (!entries.has(name) && create)
-            {
-                let bytes = new Uint8Array(0);
-                entries.set(name, {
-                    bytes: ()=>bytes,
-                    async createWritable(){
-                        let next = new Uint8Array(0);
-                        let at = 0;
-                        /** @param {Uint8Array} data @param {number} position */
-                        const put = (data, position)=>{
-                            if (position + data.length > next.length)
-                            {
-                                const grown = new Uint8Array(position + data.length);
-                                grown.set(next);
-                                next = grown;
-                            }
-                            next.set(data, position);
-                            at = position + data.length;
-                        };
-                        return {
-                            async write(/** @type {any} */ chunk){
-                                if (chunk instanceof Uint8Array)
-                                {
-                                    put(chunk, at);
-                                }
-                                else if (chunk.type === 'seek')
-                                {
-                                    at = chunk.position;
-                                }
-                                else
-                                {
-                                    put(chunk.data, chunk.position ?? at);
-                                }
-                            },
-                            async close(){
-                                bytes = next;
-                            },
-                        };
-                    },
-                });
-            }
-            return entries.get(name);
-        },
-    };
-}
 
 test('a bottle saved in the browser is the bundle a server would assemble, its program beside it',
     async()=>{
