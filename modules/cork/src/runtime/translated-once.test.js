@@ -17,7 +17,7 @@ import { createMachine } from '../machine.js';
 import { formRegion } from '../region.js';
 import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { NO_FACTS } from './region-facts.js';
-import { stopsOf, unrunStops } from './translated-once.js';
+import { stopsOf } from './translated-once.js';
 
 const MAIN = 0x1000;
 const CALLERS = 0x2000;
@@ -167,22 +167,17 @@ test('a callee that fits only after the unrun stop is checked for a copy too', a
     assert.equal(await dispatch(5), 0);
 });
 
-for (const loops of [true, false])
-{
-    test(`allocation for ${loops ? 'loop' : 'unrun'} stops`, async()=>{
-        const bytes = new Uint8Array(64);
-        for (let at = 0; at < bytes.length; at += 2)
-        {
-            bytes.set([0x75, 0xfe], at);
-        }
-        bytes[62] = 0xc3;
-        const region = formRegion(at=>bytes[at], 0);
-        assert.equal(region.blocks.length, 32);
-        const holder = ()=>NO_FACTS;
-        const seen = ()=>true;
-        const analyze = loops ? ()=>stopsOf(region, 0, holder, seen) : ()=>unrunStops(region, seen);
-        assert.deepEqual(analyze(), []);
-        const { heap } = await allocationPerCall(analyze, { calls: 160 });
-        assert.ok(heap < (loops ? 6000 : 3000), `${heap} B/region`);
-    });
-}
+test('allocation for loop stops', async()=>{
+    const bytes = new Uint8Array(64);
+    for (let at = 0; at < bytes.length; at += 2)
+    {
+        bytes.set([0x75, 0xfe], at);
+    }
+    bytes[62] = 0xc3;
+    const region = formRegion(at=>bytes[at], 0);
+    assert.equal(region.blocks.length, 32);
+    const analyze = ()=>stopsOf(region, 0, ()=>NO_FACTS, ()=>true);
+    assert.deepEqual(analyze(), []);
+    const { heap } = await allocationPerCall(analyze, { calls: 160 });
+    assert.ok(heap < 6000, `${heap} B/region`);
+});

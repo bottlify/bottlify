@@ -7,8 +7,7 @@
 /**
  * A region enters a loop or calls a short callee already held elsewhere
  * when that saves a copy without splitting a hot loop. Straight paths stay
- * together to avoid a transfer on every visit. Unvisited branches can wait
- * for the interpreter to find them hot.
+ * together to avoid a transfer on every visit.
  */
 
 import { MARK_X87, anyMarked, calleesOf, instructionCount, markAt, startAt, waysOn }
@@ -23,8 +22,6 @@ import { NO_FACTS } from './region-facts.js';
 const CALLEE = 1;
 /** A block of a function formed into its caller (`Walk.flags`). */
 export const INSIDE = 2;
-const FALLEN = 4;
-const MET = 8;
 
 /** A formed region's blocks are already in address order.
  * @param {Block[]} blocks @param {number} address */
@@ -71,15 +68,6 @@ export class Walk {
                 if (to >= 0)
                 {
                     this.flags[to] |= CALLEE;
-                }
-            }
-            if (exit.kind === 'fallthrough' || exit.kind === 'trap'
-                || (exit.kind === 'jcc' || exit.kind === 'loop') && exit.table === undefined)
-            {
-                const to = indexOf(blocks, exit.next);
-                if (to >= 0)
-                {
-                    this.flags[to] |= FALLEN;
                 }
             }
         }
@@ -356,58 +344,6 @@ export function stopsOf(region, entryTop, holderAt, holds){
 
 /** @param {Block} block */
 const hasX87 = block=>anyMarked(block, MARK_X87);
-
-/** Stop only at an unvisited jump destination still reachable from the
- * entry. A fall-through has no jump count, so its having run is unknown.
- * @param {Region} region @param {(address: number) => boolean} seen */
-export function unrunStops({ blocks, entry }, seen){
-    openTables();
-    try
-    {
-        const walk = new Walk(blocks);
-        const { flags, work } = walk;
-        /** @type {number[]} */
-        const stops = [];
-        const root = indexOf(blocks, entry);
-        if (root < 0)
-        {
-            return stops;
-        }
-        flags[root] |= MET;
-        work[0] = root;
-        let count = 1;
-        while (count)
-        {
-            const block = blocks[work[--count]];
-            const ways = waysOn(block, walk.way);
-            const calls = calleesOf(block.exit);
-            for (let i = 0; i < ways.length + calls.length; i++)
-            {
-                const address = i < ways.length ? ways[i] : calls[i - ways.length];
-                const at = indexOf(blocks, address);
-                if (at < 0 || flags[at] & MET)
-                {
-                    continue;
-                }
-                flags[at] |= MET;
-                if (!(flags[at] & FALLEN) && (flags[at] & CALLEE || !(flags[at] & INSIDE))
-                    && !seen(address))
-                {
-                    stops.push(address);
-                }
-                else
-                {
-                    work[count++] = at;
-                }
-            }
-        }
-        return stops.sort(ascending);
-    }
-    finally
-    {
-        closeTables();
-    }
-}
 
 /** The span of the region outside its callees.
  * @param {Region} region @returns {[number, number]} */

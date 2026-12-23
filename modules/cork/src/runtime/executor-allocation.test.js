@@ -16,7 +16,7 @@ import { keyOf } from './entries.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
-import { stopsOf, unrunStops } from './translated-once.js';
+import { stopsOf } from './translated-once.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 
 const ENTRY = 0x401000;
@@ -96,7 +96,6 @@ for (const bits of [32, 64])
     });
 
     for (const [name, analyze] of /** @type {const} */ ([
-        ['unrun', ()=>unrunStops(region, seen)],
         ['loops', ()=>stopsOf(region, 0, absent, facts.holds)],
         ['held', ()=>stopsOf(region, 0, held, facts.holds)],
     ]))

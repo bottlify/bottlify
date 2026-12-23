@@ -231,7 +231,7 @@ export function reachRows(formed, counts, seen){
 }
 
 /**
- * What lies past each stop of code that had not run (`unrunStops`), as the region formed
+ * What lies past each stop of code that had not run (`first-form.js`), as the region formed
  * without it shows: `loop`, a way from the stop comes back to it; `rejoins`, one leads into
  * code the region keeps; `ends`, neither.
  *

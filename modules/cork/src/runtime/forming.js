@@ -524,7 +524,7 @@ export function createForming(state){
             // headed there rather than at the function's start.
             const asked = batch.length;
             eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
-                // A callee that never ran is no more than a stop's code (`unrunStops`).
+                // A callee that never ran is no more than a stop's code (`first-form.js`).
                 if (batch.length < ceiling && (seen === null || seen(callee))
                     && entries.entryOf(callee, top) < 0 && translatable(callee)
                     && bringsIn(eip, callee)
