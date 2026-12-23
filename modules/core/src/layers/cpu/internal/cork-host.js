@@ -32,7 +32,7 @@ import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     framesBytes, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
-    bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
+    bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
@@ -2265,6 +2265,10 @@ export function createCorkHost(config){
     const copyIn = (bytes, offset, length, address)=>{
         if (length > WORDWISE_BYTES || (address & 3) !== 0)
         {
+            if (length !== bytes.length && copyWithinRun(ram, address, bytes, offset, length))
+            {
+                return;
+            }
             const data = length === bytes.length ? bytes : bytes.subarray(offset, offset + length);
             ram.set(data, address);
             return;
