@@ -12,11 +12,11 @@ import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
-    GUARD_PAGES, IMAGE_MAPPED, RELEASE_PART, TABLES, arenaRegion, createAddressIndex,
-    createHeapAllocator, createHeapFunctions,
+    GUARD_PAGES, IMAGE_MAPPED, PROCESS_ALLOCATE, RELEASE_PART, TABLES, arenaRegion,
+    createAddressIndex, createHeapAllocator, createHeapFunctions,
 } from './heap.js';
 import { argBytesOf } from '../../../system/signature.js';
-import { GUEST_HEAP } from './guest-heap.js';
+import { GUEST_HEAP, createGuestHeap } from './guest-heap.js';
 
 const HEAP_ZERO_MEMORY = 0x8;
 const HEAP_REALLOC_IN_PLACE_ONLY = 0x10;
@@ -428,6 +428,42 @@ test('GetProcessHeap answers with one handle for the life of the process', ()=>{
 
     assert.ok(heap !== 0);
     assert.equal(fns.GetProcessHeap.handler(), heap);
+});
+
+test('the allocator must know the guest heap whose handles it is given', ()=>{
+    const host = fakeHost();
+    const arena = host.arena;
+    const allocator = createHeapAllocator(arena);
+    const memory = accessorsOver(host.bytes);
+    const guestHeap = createGuestHeap({ allocator, arena, memory });
+    const other = createGuestHeap({ allocator, arena, memory });
+    for (const wrong of [undefined, allocator, other.wrap()])
+    {
+        assert.throws(()=>createHeapFunctions({ ...host, guestHeap, allocator: wrong }),
+            /guest heap allocator/);
+    }
+    const wrapped = Object.create(guestHeap.wrap());
+    const fns = createHeapFunctions({ ...host, guestHeap, allocator: wrapped });
+    const heap = fns.GetProcessHeap.handler();
+    const at = fns[PROCESS_ALLOCATE](27);
+    assert.ok(at);
+    assert.equal(fns.HeapSize.handler([heap, 0, at]), 27);
+    assert.equal(fns.HeapFree.handler([heap, 0, at]), 1);
+});
+
+test('a system allocation belongs to the process heap and honours its flags', ()=>{
+    const { host, fns } = setup();
+    const heap = fns.GetProcessHeap.handler();
+    assert.equal(fns[PROCESS_ALLOCATE](-1), 0);
+    const block = fns[PROCESS_ALLOCATE](27);
+    assert.ok(block);
+    assert.equal(fns.HeapSize.handler([heap, 0, block]), 27);
+    host.dirty(block, 27);
+    assert.equal(fns.HeapFree.handler([heap, 0, block]), 1);
+    const clean = fns[PROCESS_ALLOCATE](27, HEAP_ZERO_MEMORY);
+    assert.equal(clean, block);
+    assert.ok(all(host.bytes.subarray(clean, clean + 27), 0));
+    assert.equal(fns.HeapFree.handler([heap, 0, clean]), 1);
 });
 
 test('HeapSize reports what was asked for, not what was reserved', ()=>{
@@ -1594,6 +1630,8 @@ test('a refused allocation says what was asked and what was left', ()=>{
         /^\d+ bytes refused: the arena has \d+ largest free of \d+ free, \d+ used in 1 blocks \(heap 0x[0-9a-f]+ \d+ in 1\)$/,
         'with who holds what');
     assert.equal(reports[1][0], 'VirtualAlloc');
+    assert.equal(fns[PROCESS_ALLOCATE](ARENA.size * 2), 0);
+    assert.equal(reports[2][0], 'processHeapAllocate');
 });
 
 test('a reservation is a whole granule, and a commit inside it is whole pages', ()=>{

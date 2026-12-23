@@ -280,7 +280,7 @@ export function recordAnswer(wide, result){
  * A replacement address takes precedence over the original high word.
  * @param {number} value @param {bigint} [saved]
  */
-const carried = (value, saved)=>value >= 2 ** 32 ? BigInt(value)
+export const carried = (value, saved)=>value >= 2 ** 32 ? BigInt(value)
     : saved !== undefined && Number(saved & 0xffffffffn) === (value >>> 0) ? saved : undefined;
 
 /** @param {{ lParam: number, wide?: WideParams }} message */

@@ -783,6 +783,32 @@ test('a callback nobody can deliver is reported as owed, not as delivered', ()=>
     assert.equal(m.report()[0].deferred, false);
 });
 
+test('waveOut expands mu-law across the last byte in a mixer slot', async()=>{
+    const { createMixer } = await import('../../audio/output/mixer.js');
+    const { tableViews } = await import('../../audio/output/mix.js');
+    const mixer = createMixer({ made: soundMemory() });
+    const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
+    const { pcm, ring } = tableViews(mixer.table).slots[track.slot];
+    const end = pcm.length - 1;
+    track.write(new Uint8Array(end));
+    ring.consume(end);
+    const m = machine();
+    m.host.output = ()=>({ open: ()=>track });
+    m.put32(0x100, 7 | 1 << 16);
+    m.put32(0x104, 48000);
+    m.put32(0x108, 48000);
+    m.put32(0x10c, 1 | 8 << 16);
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, -1, 0x100, 0, 0, 0]), 0);
+    const device = m.get32(0x200);
+    m.memory.set([0x80, 0], 0x800);
+    m.put32(0x300, 0x800);
+    m.put32(0x304, 2);
+    assert.equal(m.winmm.waveOutPrepareHeader.handler([device, 0x300, 32]), 0);
+    assert.equal(m.winmm.waveOutWrite.handler([device, 0x300, 32]), 0);
+    assert.equal(ring.available(), 4);
+    assert.deepEqual([pcm[end], pcm[0], pcm[1], pcm[2]], [0x7c, 0x7d, 0x84, 0x82]);
+});
+
 test('a device with a real mixer retires even a very small buffer', async()=>{
     // Miles opens a wave device and writes one tiny buffer as a probe, then
     // waits for WOM_DONE before it will write anything else. A device that

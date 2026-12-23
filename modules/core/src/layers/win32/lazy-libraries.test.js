@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { createLazyLibraries } from './lazy-libraries.js';
 
 test('a library is made when first read, once, and its names are known before', ()=>{
@@ -22,6 +23,17 @@ test('a library is made when first read, once, and its names are known before', 
     assert.equal(lazy.table['A.dll'], lazy.table['A.dll']);
     assert.equal(makes, 1);
     assert.equal(lazy.made('B.dll'), false);
+});
+
+test('reading an existing entry does not capture the factory again', async()=>{
+    const lazy = createLazyLibraries();
+    lazy.define('A.dll', ()=>({ version: 3 }));
+    let seen = 0;
+    const made = await bytesPerCall(()=>{
+        seen = lazy.table['A.dll'].version;
+    });
+    assert.equal(seen, 3);
+    assert.ok(made < 8, `${made} bytes a lookup`);
 });
 
 test('a failed factory can retry and a made library can still be replaced', ()=>{

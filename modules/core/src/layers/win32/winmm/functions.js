@@ -664,24 +664,26 @@ export function createWinmmFunctions(host){
                 return withGuestBytes(guest, at, length, bytes=>track.write(bytes));
             }
             verifyGuestRange(guest, at, length);
-            return track.writeMade(length, (/** @type {Uint8Array} */ out,
-                /** @type {number} */ offset)=>guest.snapshot(at + offset, out.length, out));
+            return track.writeMade(length, guest.snapshot, at);
         }
         const samples = guestFields(guest, at, length);
         const alaw = companded === WAVE_FORMAT_ALAW;
-        /** @param {Uint8Array} out @param {number} offset */
-        const expand = (out, offset)=>{
-            let i = 0;
+        /**
+         * @param {number} offset @param {number} bytes @param {Uint8Array} out @param {number} into
+         */
+        const expand = (offset, bytes, out, into)=>{
+            let i = into;
+            const end = into + bytes;
             let source = Math.floor(offset / 2);
             if (offset % 2)
             {
                 out[i++] = expandG711(samples.getUint8(source++), alaw) >> 8;
             }
-            while (i < out.length)
+            while (i < end)
             {
                 const value = expandG711(samples.getUint8(source++), alaw);
                 out[i++] = value;
-                if (i < out.length)
+                if (i < end)
                 {
                     out[i++] = value >> 8;
                 }
@@ -693,7 +695,8 @@ export function createWinmmFunctions(host){
         }
         // External sinks may expose only the original synchronous push API.
         let frames = 0;
-        writeMade((_, part)=>{ frames += track.write(part); }, 0, length * 2, expand, 2);
+        writeMade((_, part)=>{ frames += track.write(part); }, 0, length * 2,
+            (part, offset)=>expand(offset, part.length, part, 0), 2);
         return frames;
     };
     /**

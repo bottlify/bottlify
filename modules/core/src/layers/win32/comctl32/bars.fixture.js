@@ -240,15 +240,7 @@ export function setupBars(gdiEngine){
         callerThread: ()=>THREAD,
         park: ()=>({ parked: true }),
         idle: ()=>new Promise(()=>{}),
-        dc: ()=>({
-            /** @param {number} hwnd @param {any} bounds */
-            get: (hwnd, bounds = null)=>gdi.windowContext(hwnd, bounds),
-            background: ()=>gdi.windowContext(0, null, true),
-            /** @param {number} hdc @param {any} bounds */
-            rebind: (hdc, bounds)=>gdi.rebindWindowContext(hdc, bounds),
-            /** @param {number} hwnd @param {number} hdc */
-            release: (hwnd, hdc)=>gdi.table.ReleaseDC.handler([hwnd, hdc]),
-        }),
+        dc: ()=>gdi.windowDcs,
         windowService: service=>{
             refreshContext = service.refreshContext;
             windowService = service;

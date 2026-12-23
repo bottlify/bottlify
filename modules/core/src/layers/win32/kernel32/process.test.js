@@ -55,7 +55,7 @@ function fakeHost({ arena = 0 } = {}){
     /** @type {number[]} */
     const sleeps = [];
     /** What the engine was handed to keep the clock block current. */
-    /** @type {(() => void)[]} */
+    /** @type {((times?: ArrayLike<number>) => void)[]} */
     const refreshes = [];
     let free = 0x2000;
     const clock = { uptimeMs: 0, wallMs: 0 };
@@ -95,7 +95,7 @@ function fakeHost({ arena = 0 } = {}){
                 assert.ok(free <= bytes.length, 'the fixture arena is big enough');
                 return at;
             },
-            /** @param {() => void} refresh */
+            /** @param {(times?: ArrayLike<number>) => void} refresh */
             publishClock: refresh=>refreshes.push(refresh),
         },
     };
@@ -1093,10 +1093,10 @@ for (const words of [false, true])
         // The block moves only when the engine says the clock did, which is what
         // makes the two answers agree: guest time does not pass while the guest is
         // the one running.
-        host.clock.uptimeMs = 2500;
         assert.equal(host.view.getUint32(block + CLOCK.TICKS, true), 1500);
-        host.refreshes[0]();
+        host.refreshes[0]([2500, 100000]);
         assert.equal(host.view.getUint32(block + CLOCK.TICKS, true), 2500);
+        host.clock.uptimeMs = 2500;
         assert.equal(host.view.getBigUint64(block + CLOCK.COUNTER, true), 2_500_000_000n,
             'a gigahertz of ticks: a million for every millisecond credited');
         fns.QueryPerformanceCounter.handler([out]);

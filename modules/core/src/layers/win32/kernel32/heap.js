@@ -297,6 +297,8 @@ export const STACKS = Symbol('thread stacks');
  */
 export const HEAP_USER_INFO = Symbol('heap user info');
 export const GLOBAL_MEMORY = Symbol('global memory');
+/** System libraries already have the bytes to request and need no guest argument list. */
+export const PROCESS_ALLOCATE = Symbol('process heap allocation');
 /**
  * VirtualQuery's state and protection of a page, and where the run of pages
  * answered alike ends, for the calls that ask the same question of the same
@@ -1503,6 +1505,13 @@ export function createHeapFunctions(host){
     // own so that everything guest memory is handed out from -- the heap, a DIB
     // section, COM task memory -- comes from the same free list rather than from
     // arenas carved up in advance into sizes nobody can predict.
+    const guestHeap = host.guestHeap ?? null;
+    // Only the wrapper for this heap knows a handle passed in place of
+    // options. The bare arena would take it for an allocation with no owner.
+    if (guestHeap && host.allocator?.guestHeap !== guestHeap)
+    {
+        throw new TypeError('expected the guest heap allocator for this process');
+    }
     const allocator = host.allocator ?? createHeapAllocator(host.arena);
     /** The arena's free bytes; a wrapped allocator without the running total walks its spans. */
     const freeInArena = ()=>(/** @type {any} */ (allocator).freeTotal?.()
@@ -1561,7 +1570,6 @@ export function createHeapFunctions(host){
         return nextHeap;
     };
 
-    const guestHeap = host.guestHeap ?? null;
     // A heap is its control block where the guest keeps its small blocks, and
     // a number of the host's own where the arena had no room for one.
     const makeHeap = ()=>guestHeap?.createHeap() || newHandle();
@@ -3415,6 +3423,21 @@ export function createHeapFunctions(host){
         return where;
     };
 
+    /** @param {number} heap @param {number} flags @param {number} size @param {string} api */
+    const allocateBlock = (heap, flags, size, api)=>{
+        const address = allocator.allocate(size, guestHeap ? heap : { owner: heap });
+        if (address === 0)
+        {
+            refused(api, size);
+            return 0;
+        }
+        if (flags & HEAP_ZERO_MEMORY)
+        {
+            zeroHandedOver(address, size);
+        }
+        return address;
+    };
+
     const table = {
         GetProcessHeap: {
             sig: 'HANDLE GetProcessHeap(VOID)',
@@ -3593,20 +3616,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
                     return 0;
                 }
-                const address = allocator.allocate(size, { owner: heap });
-                // Out of memory is a NULL, not an exception: the guest tests the
-                // pointer, and a throw here would take down a program that was
-                // prepared to handle the failure.
-                if (address === 0)
-                {
-                    refused('HeapAlloc', size);
-                    return 0;
-                }
-                if (flags & HEAP_ZERO_MEMORY)
-                {
-                    zeroHandedOver(address, size);
-                }
-                return address;
+                return allocateBlock(heap, flags, size, 'HeapAlloc');
             },
             ...routine('alloc'),
         },
@@ -4798,6 +4808,9 @@ export function createHeapFunctions(host){
             }
             return info ?? { value: undefined, flags: 0 };
         },
+        /** @param {number} size @param {number} [flags] */
+        [PROCESS_ALLOCATE]: (size, flags = 0)=>Number.isSafeInteger(size) && size >= 0
+            ? allocateBlock(processHeap, flags, size, 'processHeapAllocate') : 0,
         [GLOBAL_MEMORY]: globals,
         [IMAGE_MAPPED]: imageMapped,
         [RELEASE_PART]: releasePart,

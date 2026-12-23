@@ -73,13 +73,11 @@ export function createLazyLibraries(options = {}){
     /** @type {((library: Library, name: string) => void)[]} */
     const everyOne = [];
 
+    /** Only the first lookup needs to bind the factory to its code. @param {string} name */
+    const make = name=>made.get(name) ?? build(name);
+
     /** @param {string} name */
-    const make = name=>{
-        const already = made.get(name);
-        if (already !== undefined)
-        {
-            return already;
-        }
+    const build = name=>{
         const maker = /** @type {(code: any) => Library} */ (makers.get(name));
         const own = codeOf(name);
         const library = around(name, ()=>maker(own));
