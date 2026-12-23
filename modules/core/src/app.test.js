@@ -17,7 +17,7 @@ import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
     pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
-    PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, clockCredit, feedFilmSound,
+    PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
     runProcessId, runMemoryOf, flatBytesOf,
@@ -1158,7 +1158,7 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     // trip the browser stretched does not earn another at once.
     let now = 0;
     let trips = 0;
-    const yieldNow = pacedYield({
+    const { yield: yieldNow, resumed } = pacedYield({
         macrotask: async()=>{
             trips++;
             now += 3;
@@ -1171,6 +1171,7 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     now = 3;
     assert.equal(yieldNow(nothing), null);
     await yieldNow({ ...nothing, spun: 1 });
+    resumed();
     assert.equal(trips, 1, 'a turn that retired nothing yields at once');
     // An answer outstanding while threads still run waits out PENDING_YIELD_MS
     // since the last trip ended: the trips a turn behind a running loader
@@ -1180,15 +1181,18 @@ test('the loop yields at once for something pending, otherwise on a clock it res
         assert.equal(yieldNow({ ...nothing, ...pending }), null, 'not straight after a trip');
         now += PENDING_YIELD_MS;
         await yieldNow({ ...nothing, ...pending });
+        resumed();
     }
     assert.equal(trips, 3, 'and once the bound is up it does');
     await yieldNow({ ...nothing, suspended: 1, spun: 1 });
+    resumed();
     assert.equal(trips, 4, 'with nothing else running the answer is looked for at once');
     assert.equal(yieldNow({ ...nothing, idlers: 1 }), null,
         "a caller on the guest's own queue is not the host's to answer");
     assert.equal(yieldNow(nothing), null, 'and a trip resets the clock');
     now += 4;
     await yieldNow(nothing);
+    resumed();
     assert.equal(trips, 5, 'the interval is up');
     assert.equal(yieldNow(nothing), null, 'once');
     now += 3;
@@ -1198,7 +1202,7 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     assert.ok(yieldNow(nothing));
 
     let posted = false;
-    const signalled = pacedYield({
+    const { yield: signalled } = pacedYield({
         macrotask: async()=>{}, now: ()=>0, intervalMs: 4, signalled: ()=>posted,
     });
     assert.equal(signalled(nothing), null);
@@ -1418,29 +1422,6 @@ test('a film\'s sound a track has no room for is held and goes in as it drains',
     assert.equal(written.reduce((sum, bytes)=>sum + bytes, 0), 22050 * 4, 'every byte, once');
     assert.ok(written.every(bytes=>bytes % 4 === 0), 'and in whole frames');
     assert.equal(filmSoundOwed(ledger, 44100), 0);
-});
-
-test('the guest clock is credited with all the wall time between credits, capped', ()=>{
-    // Credited only for the slices the guest ran, the clock fell behind the
-    // wall by the loop's own share -- a tenth at a menu -- and a sound
-    // buffer's cursor, paced by that clock, fell behind the device by the same
-    // share, which the device filled with silence.
-    let wall = 1000;
-    /** @type {number[]} */
-    const advanced = [];
-    const credit = clockCredit(()=>wall, { advance: ms=>advanced.push(ms) }, 250);
-
-    wall += 3;
-    assert.equal(credit(), 3, 'a slice');
-    wall += 4;
-    assert.equal(credit(), 4, 'and the yield after it, not just the slice');
-    assert.equal(credit(), 0, 'nothing twice');
-
-    wall += 2000;
-    assert.equal(credit(), 250, 'a stall is capped');
-    wall += 2000;
-    assert.equal(credit(Infinity), 2000, 'a wait that was asked for is credited in full');
-    assert.deepEqual(advanced, [3, 4, 250, 2000]);
 });
 
 test('the space above the program moves up past an image too large for the fixed layout', ()=>{
@@ -2488,10 +2469,9 @@ test('a trip to the event loop makes nothing beside the trip itself', async()=>{
     let clock = 0;
     const trip = pacedYield({ macrotask: ()=>settled, now: ()=>clock++, intervalMs: 0 });
     const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 1 };
-    // The promise that resets the clock when the trip ends, and its reaction
-    // (97 bytes, node): no closure a trip, which makes it 152.
-    const bytes = await bytesPerAwait(()=>/** @type {Promise<void>} */ (trip(pending)));
-    assert.ok(bytes < 130, `${bytes.toFixed(1)} bytes a trip`);
+    assert.equal(trip.yield(pending), settled, 'the trip itself, with no reaction attached');
+    const bytes = await bytesPerAwait(()=>/** @type {Promise<void>} */ (trip.yield(pending)));
+    assert.ok(bytes < 16, `${bytes.toFixed(1)} bytes a trip`);
 });
 
 test('resource handles point at live PE data entries until their module goes away', ()=>{

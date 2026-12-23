@@ -22,7 +22,7 @@ import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
 import {
-    baseOf, compositionPlan, needsComposing,
+    baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
 import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
@@ -171,8 +171,8 @@ export function pageIsHidden(){
  * @param {Object} how
  * @param {() => boolean} how.hidden
  * @param {() => Promise<void>} how.macrotask
- * @param {() => Promise<void>} how.timer
- * @returns {Promise<void>}
+ * @param {() => Promise<unknown>} how.timer
+ * @returns {Promise<unknown>}
  */
 export function timedWait({ hidden, macrotask, timer }){
     return hidden() ? macrotask() : timer();
@@ -206,19 +206,8 @@ export const PAGE_YIELD_MS = 2;
 export const PENDING_YIELD_MS = 1;
 
 /**
- * A yield by need and by time, not by turn.
- *
- * The loop leaves the microtask queue when the host may have something to
- * deliver -- a call answered, a range arrived, a message posted, a turn that
- * retired nothing and so is waiting on the host -- and otherwise at most once
- * per `intervalMs`, which is what bounds how long an input event or a
- * decoder's output waits behind the guest. A caller parked on an empty
- * message queue is not such a thing: the loop lets it look again every turn
- * without the host, and what the page posts to it waits no longer than the
- * interval -- while a trip a turn, behind a thread that is copying, cost more
- * than the copying. The clock is reset when the trip ends, not when it
- * begins: a trip the browser stretched to compose a frame has already given
- * the thread away for that long.
+ * Measure the interval from the return to the run loop. A long trip to
+ * the event loop must not make the next one due immediately.
  *
  * @param {Object} deps
  * @param {() => Promise<void>} deps.macrotask
@@ -227,15 +216,12 @@ export const PENDING_YIELD_MS = 1;
  * @param {() => boolean} [deps.signalled]    Whether a message is known to be waiting.
  * @param {Record<string, number>} [deps.counts]  Counted into: each turn, by why it went to
  *     the event loop (`suspended`, `fetching`, `spun`, `signalled`, `interval`) or `kept`.
- * @returns {RunPacing['yield']}
+ * @returns {{ yield: RunPacing['yield'], resumed: () => void }}
  */
 export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
     let rested = now();
-    // Made once: a closure a trip was garbage at a trip a turn.
-    const rest = ()=>{
-        rested = now();
-    };
-    return pending=>{
+    /** @param {YieldPending} pending */
+    const trip = pending=>{
         // An answer outstanding is looked for at once only when the turn ran
         // nothing; while other threads run it waits out PENDING_YIELD_MS, since a
         // trip a turn behind a loader running beside a thread parked on
@@ -256,8 +242,12 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         {
             return null;
         }
-        return macrotask().then(rest);
+        return macrotask();
     };
+    const resumed = ()=>{
+        rested = now();
+    };
+    return { yield: trip, resumed };
 }
 
 /**
@@ -301,7 +291,6 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    const rested = ()=>{};
     // A nap to a deadline is an async wait's timeout, not a timer, so it is
     // neither clamped to milliseconds as nested timers are nor a message.
     // Spinning macrotasks to a deadline instead posted one message per lap -- a
@@ -311,14 +300,14 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
     return {
         counts: ()=>({ ...counts }),
         now,
-        yield: pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
+        ...pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
         wait({ timer, sleep, deadlineMs, wakes }){
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return inbound.idleAsync(Math.max(0, limit), undefined, wakes).then(rested);
+                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
             }
             if (!timer)
             {
@@ -329,7 +318,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
-                    return nap(limit).then(rested);
+                    return nap(limit);
                 }
                 return macrotask();
             }
@@ -339,15 +328,15 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
             const look = timedWait({
                 hidden,
                 macrotask,
-                timer: ()=>nap ? nap(limit, watch).then(rested) : new Promise(resolve=>{
+                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
                     const deadline = timerAt(deadlineOf(limit), resolve);
                     if (watch)
                     {
                         watch.clear = deadline.clear;
                     }
-                }),
+                })),
             });
-            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.()).then(()=>{})
+            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
                 : look;
         },
     };
@@ -384,7 +373,8 @@ export function virtualPacing({ macrotask, clock }){
                 land: ()=>make().then(resolve, reject) });
         }),
         yield: pending=>(coming.length > 0 && coming[0].due <= clock.now() ? landed()
-            : paced(pending)),
+            : paced.yield(pending)),
+        resumed: paced.resumed,
         async wait({ deadlineMs }){
             const fetch = coming.length > 0 ? Math.max(0, coming[0].due - clock.now()) : Infinity;
             clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
@@ -749,45 +739,6 @@ export function createFilmAudio(run, output, lost){
  */
 export function filmSoundOwed(ledger, played){
     return Math.max(0, ledger.taken - played) + Math.round(ledger.heldBytes * ledger.framesPerByte);
-}
-
-/**
- * Credits the guest's clock with the wall time that has passed, all of it.
- *
- * Between two slices of the guest the loop yields to the browser, mixes sound,
- * moves cursors and polls its own state, and none of that used to move the
- * guest's clock: it was credited only for the slices themselves. A program
- * then saw its clock run slow by whatever share of the wall the loop took --
- * a tenth at a menu -- and everything paced against a real device fell behind
- * by that share: a sound buffer's cursor lagged the device that plays it, and
- * the device filled the difference with silence, heard as a constant crackle.
- * A real clock runs while the machine is in a syscall too.
- *
- * Capped, because a stall is not time the program spent: a fetch that took a
- * second, a tab in the background, a debugger. Credited in full, a program
- * would wake to find a second gone and run a second's worth of frames at once.
- *
- * @param {() => number} source   The wall clock, in milliseconds.
- * @param {{ advance: (milliseconds: number) => void }} clock  The guest's.
- * @param {number} cap            The most one credit may be.
- * @returns {(limit?: number) => number} credits what passed since the last call
- *     and says how much; a limit of its own for a wait that was asked for in full
- */
-export function clockCredit(source, clock, cap){
-    // In an array: a variable a closure moves is a number boxed at every credit.
-    const creditedTo = new Float64Array([source()]);
-    return (limit = cap)=>{
-        const now = source();
-        const credit = Math.min(limit, Math.max(0, now - creditedTo[0]));
-        creditedTo[0] = now;
-        if (credit === 0)
-        {
-            // Asked again within one step of the host's clock: nobody is told of nothing.
-            return 0;
-        }
-        clock.advance(credit);
-        return credit;
-    };
 }
 
 /**
@@ -1880,18 +1831,17 @@ async function buildApp(options){
     const exitsAtFrameStart = { value: 0 };
     const writtenAtFrameStart = { value: 0 };
     const heapAtFrameStart = { value: 0 };
-    /** The graphics worker's frame times when the frame began (`WorkerFrameTimes`). */
-    /** @type {{ value: any }} */
-    const workerAtFrameStart = { value: null };
-    /** The graphics worker's frame times now, or null with no worker or no graphics layer. */
-    const workerFrameTimes = ()=>{
+    /** @param {any} [closing] Journal to receive the frame that ended. */
+    const markWorkerFrame = closing=>{
+        let graphics;
         try
         {
-            return core.api('graphics').workerFrameTimes?.() ?? null;
+            graphics = core.api('graphics');
         }
         catch {
-            return null;
+            return;
         }
+        graphics?.markWorkerFrame?.(closing);
     };
     /** The JS heap, where the runtime will say; a frame's growth is what the host allocated. */
     const heapReadable = ()=>/** @type {any} */ (globalThis.performance)?.memory !== undefined;
@@ -2269,7 +2219,7 @@ async function buildApp(options){
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
         programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
-        translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
+        translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
         blocks: ()=>blocks,
         bridge: ()=>bridge,
@@ -3234,12 +3184,10 @@ async function buildApp(options){
     }
     const sharedData = createSharedUserData({ memory, version, at: sharedAt,
         ownRegion: sharedOwn });
-    const refresh = ()=>sharedData?.refresh(kernel.clock.virtualTime(),
-        kernel.clock.wallClock());
     if (sharedData)
     {
-        refresh();
-        kernel.clock.whenMoved(refresh);
+        sharedData.refresh(kernel.clock.reading());
+        kernel.clock.whenMoved(sharedData.refresh);
         if (sharedData.tickWords !== null)
         {
             cpu.mirrorTicks(sharedData.tickWords);
@@ -3468,8 +3416,8 @@ async function buildApp(options){
     const clock = core.api('kernel').clock;
     const { hostClock } = core.api('kernel');
     const clockSource = hostClock.now;
-    const creditClock = clockCredit(clockSource, clock, CLOCK_CREDIT_CAP_MS);
-    kernel.refreshClockWith?.(()=>creditClock());
+    const creditClock = clock.creditFrom(clockSource, CLOCK_CREDIT_CAP_MS);
+    kernel.refreshClockWith?.(creditClock);
     // A wait whose object another process of the run may set is sat through
     // in real time, not skipped to its deadline (`othersRunningWith`).
     kernel.othersRunningWith?.(()=>options.othersRunning?.() ?? false);
@@ -4217,12 +4165,7 @@ async function startApp(options, onFailure){
                 : joinedRooms ? { scratches: joinedRooms.scratch } : {},
             // The run's windows, by which the screen is composed of every
             // process's picture while more than one has a window showing.
-            windows: ()=>{
-                const manager = system.windows?.manager;
-                return manager ? manager.topLevel().map((/** @type {any} */ state)=>({
-                    processId: state.processId, rect: state.rect, visible: state.visible,
-                    parent: state.parent })) : [];
-            },
+            windows: ()=>system.windows?.manager?.stack ?? [],
             foreground: ()=>{
                 const manager = system.windows?.manager;
                 const hwnd = manager?.foreground() ?? 0;
@@ -4480,7 +4423,7 @@ async function startApp(options, onFailure){
             // whose every thread waits on it would find nothing to wake it.
             othersRunning: ()=>Boolean(options.system) || starting.value > 0 || across.value > 0
                 || besides.size > 0
-                || [...standing].some(other=>other !== self) }))
+                || standing.size > (standing.has(self) ? 1 : 0) }))
             .catch(e=>{
                 if (given === undefined)
                 {
@@ -4829,7 +4772,6 @@ async function startApp(options, onFailure){
      */
     const runDesktop = own=>{
         const manager = system.windows?.manager;
-        const placed = manager ? manager.topLevel() : [];
         if (!manager)
         {
             return own();
@@ -4845,11 +4787,11 @@ async function startApp(options, onFailure){
                 layers.set(id, picture);
             }
         }
-        if (!needsComposing(placed))
+        const placed = manager.stack;
+        const showing = visibleProcess(placed);
+        if (showing !== -1)
         {
-            const showing = placed.find((/** @type {any} */ state)=>state.visible
-                && layers.has(state.processId))?.processId;
-            return (showing === undefined ? null : layers.get(showing)) ?? own();
+            return (showing === null ? null : layers.get(showing)) ?? own();
         }
         const foreground = manager.get(manager.foreground() ?? 0)?.processId ?? null;
         const base = baseOf(placed, layers, foreground);

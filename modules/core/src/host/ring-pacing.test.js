@@ -284,6 +284,7 @@ test('a thread still running gives the event loop a turn when the interval is up
         assert.equal(pacing.yield(quiet), null);
         clock = 5;
         await pacing.yield(quiet);
+        pacing.resumed?.();
         assert.equal(macrotasks(), 1);
         assert.equal(pacing.yield({ ...quiet, fetching: 1 }), null,
             'a fetch in flight waits a millisecond while the thread still runs');

@@ -24,29 +24,31 @@ const HOST_ANSWER_TICKS = 64;
 /** And for the answer of a call last answered from outside: one served at once this time. */
 const SHORT_LOOK_TICKS = 4;
 
-/** Settled already: awaited, it lets the microtasks queued before it run. */
-const SETTLED = Promise.resolve();
-
 /**
- * Lets the answer of the host call `thread` waits on arrive now, where it comes in microtasks,
- * and tells the bridge whether it did.
+ * One run looks for one answer at a time. Remember the call across
+ * microtasks since the answer itself can take its name off the stack.
+ * The loop awaits each tick directly.
  *
- * @param {{ awaitingHost?: boolean }} thread
  * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
  *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
- * @returns {Promise<number>} the microtasks waited
+ * @returns {(thread: { awaitingHost?: boolean }, ticks: number) => boolean}
  */
-export async function answerSoon(thread, bridge){
-    const call = bridge.hostCallOf(thread);
-    const limit = bridge.answeredOutside(call) ? SHORT_LOOK_TICKS : HOST_ANSWER_TICKS;
-    let tick = 0;
-    while (tick < limit && thread.awaitingHost)
-    {
-        await SETTLED;
-        tick++;
-    }
-    bridge.noteAnswer(call, thread.awaitingHost === true);
-    return tick;
+export function lookingForAnswer(bridge){
+    let call = '';
+    let limit = 0;
+    return (thread, ticks)=>{
+        if (ticks === 0)
+        {
+            call = bridge.hostCallOf(thread);
+            limit = bridge.answeredOutside(call) ? SHORT_LOOK_TICKS : HOST_ANSWER_TICKS;
+        }
+        if (thread.awaitingHost && ticks < limit)
+        {
+            return true;
+        }
+        bridge.noteAnswer(call, thread.awaitingHost === true);
+        return false;
+    };
 }
 
 /**
