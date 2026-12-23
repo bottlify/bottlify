@@ -78,6 +78,8 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  * @property {number} [control]       The x87 control word the call is made under.
  * @property {number} [status]        The x87 status word the call finds, its top aside.
  * @property {number} [mxcsr]         MXCSR as the call finds it; 0x1f80, its reset, by default.
+ * @property {number} [teb]           The calling thread's block in the data area, whose own
+ *                                    address is laid in it at each width's place.
  */
 
 /**
@@ -92,6 +94,21 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  *     with the x87 arguments (the last in ST0) as the call left them: EAX, an
  *     i64's EDX:EAX as a bigint, or a double that replaces them in ST0.
  */
+
+/**
+ * A case's bytes, the thread's block holding its own address where FS:[0x18]
+ * and GS:[0x30] read it.
+ *
+ * @param {Case} input @returns {[number, ArrayLike<number>][]}
+ */
+const bytesOf = ({ memory = [], teb })=>{
+    if (teb === undefined)
+    {
+        return memory;
+    }
+    const self = new Uint8Array(new BigUint64Array([BigInt(teb)]).buffer);
+    return [...memory, [teb + 0x18, self.subarray(0, 4)], [teb + 0x30, self]];
+};
 
 /** One machine per piece of code run by `runCode`, its translations kept. */
 /** @type {WeakMap<Uint8Array, ReturnType<typeof createTestMachine>>} */
@@ -302,7 +319,7 @@ export function equivalence(compiled, sources, model, long){
         }
         const span = spanOf(fn);
         m.write(DATA, new Uint8Array(span));
-        for (const [address, bytes] of input.memory ?? [])
+        for (const [address, bytes] of bytesOf(input))
         {
             m.write(address, Array.from(bytes));
         }
@@ -316,6 +333,7 @@ export function equivalence(compiled, sources, model, long){
             : type === 'ptr' ? BigInt((words[next++] ?? 0) >>> 0)
                 : argumentOf(words[next++] ?? 0, i)));
         const floats = fn.params.map(type=>type === 'f64' || type === 'f32' || type === 'f32bits');
+        new DataView(m.bytes().buffer).setBigUint64(m.layout.gsBase, BigInt(input.teb ?? 0), true);
         const before = m.read(DATA, span);
         const { entry, xmm, slots, halted } = callLong(m, CODE_64, { args, floats,
             returnTo: HALT, mxcsr: input.mxcsr });
@@ -491,7 +509,7 @@ export function equivalence(compiled, sources, model, long){
         const view = new DataView(m.memory.buffer);
         const span = spanOf(fn);
         new Uint8Array(m.memory.buffer, m.layout.ramBase + DATA, span).fill(0);
-        for (const [address, bytes] of input.memory ?? [])
+        for (const [address, bytes] of bytesOf(input))
         {
             m.write(address, Array.from(bytes));
         }
@@ -509,6 +527,7 @@ export function equivalence(compiled, sources, model, long){
             m.setReg(reg, value);
         }
         m.setEflags(2);
+        m.setFsBase(input.teb ?? 0);
         view.setUint16(m.layout.x87Control, input.control ?? 0x37f, true);
         view.setUint16(m.layout.x87Status, (input.status ?? 0) & 0xc7ff, true);
         view.setUint32(m.layout.mxcsr, input.mxcsr ?? 0x1f80, true);
@@ -638,7 +657,7 @@ export function equivalence(compiled, sources, model, long){
         let mxcsr = input.mxcsr ?? 0x1f80;
         const span = spanOf(compiledOf(name));
         const memory = new Uint8Array(span > 0 ? 1 << 20 : DATA);
-        for (const [address, bytes] of input.memory ?? [])
+        for (const [address, bytes] of bytesOf(input))
         {
             memory.set(Array.from(bytes), address);
         }
@@ -667,6 +686,7 @@ export function equivalence(compiled, sources, model, long){
         };
         const entry = guestEntry(source, functionOf(name), {
             pointerSize,
+            ...input.teb === undefined ? {} : { teb: ()=>/** @type {number} */ (input.teb) },
             readMemory: (address, length)=>{
                 reach(address, length, 'read');
                 return memory.subarray(address, address + length);

@@ -411,8 +411,16 @@ const POINTER_BYTES = 'pointerBytes';
 const POINTER_LOAD = 'ptr';
 const POINTER_STORE = 'setPtr';
 
+/**
+ * `teb()`, the calling thread's block, a pointer taken as `ptr`'s is: the
+ * block holds its own address, at FS:[0x18] in the i386 and GS:[0x30] in the
+ * x86-64. Its fields are loads of an offset chosen by `pointerBytes`.
+ */
+const THREAD_BLOCK = 'teb';
+
 const HELPERS = new Set([...Object.keys(LOADS), ...Object.keys(STORES), POINTER_LOAD,
-    POINTER_STORE, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host', 'compareExchange',
+    POINTER_STORE, THREAD_BLOCK, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host',
+    'compareExchange',
     ...X87_WORDS, ...FLOAT_BITS, ...INT64_PARTS, POINTER_BYTES]);
 
 const TABLE_KINDS = /** @type {const} */ ([
@@ -4585,10 +4593,16 @@ class FunctionCompiler {
         const name = callee.name;
         if (this.helpers.has(name))
         {
-            if (name === POINTER_LOAD && this.long)
+            if ((name === POINTER_LOAD || name === THREAD_BLOCK) && this.long)
             {
-                this.fail(node, 'ptr() loads a pointer: given to a pointer variable, returned, '
+                this.fail(node, `${name}() loads a pointer: given to a pointer variable, returned, `
                     + 'passed to a call or stored by setPtr');
+            }
+            if (name === THREAD_BLOCK)
+            {
+                this.arity(node, 0);
+                a.emit(0x64, 0xa1, ...le32(0x18));                         // mov eax, fs:[0x18]
+                return { where: 'eax', type: 'u32' };
             }
             if (Object.hasOwn(LOADS, name) || name === POINTER_LOAD)
             {
@@ -5101,6 +5115,13 @@ class FunctionCompiler {
      * @param {any} node
      */
     pointerToRax(node){
+        if (isPointerLoad(node) && node.callee.name === THREAD_BLOCK)
+        {
+            this.arity(node, 0);
+            this.a.emit(0x65, 0x48, 0x8b, 0x04, 0x25, ...le32(0x30));      // mov rax, gs:[0x30]
+            this.loaded = null;
+            return;
+        }
         if (isPointerLoad(node))
         {
             this.arity(node, 1);
@@ -5400,6 +5421,7 @@ class FunctionCompiler {
         /** Whether a declaration is annotated `@type {ptr}`. @param {any} node */
         const declaredPointer = node=>/@type\s+\{ptr\}/.test(leadingDoc(this.scope, node));
         if (![...scopes[0].values()].some(Boolean) && !this.helpers.has(POINTER_LOAD)
+            && !this.helpers.has(THREAD_BLOCK)
             && !/@type\s+\{ptr\}/.test(this.scope.text.slice(...this.node.range)))
         {
             return;
@@ -5509,9 +5531,9 @@ class FunctionCompiler {
                         this.fail(node, `${name} answers a pointer, whole only given to a `
                             + 'pointer variable, returned, passed to a call or stored by setPtr');
                     }
-                    if (helper && name === POINTER_LOAD && context !== 'pointer')
+                    if (helper && isPointerLoad(node) && context !== 'pointer')
                     {
-                        this.fail(node, 'ptr() loads a pointer, whole only given to a pointer '
+                        this.fail(node, `${name}() loads a pointer, whole only given to a pointer `
                             + 'variable, returned, passed to a call or stored by setPtr: its '
                             + '32 bits are u32() of the same address');
                     }
@@ -6289,10 +6311,10 @@ function isNull(node){
     return node.type === 'Literal' && node.value === 0;
 }
 
-/** Whether a node is `ptr(address)`, the load of a pointer. @param {any} node */
+/** Whether a node is `ptr(address)` or `teb()`, the load of a pointer. @param {any} node */
 function isPointerLoad(node){
     return node.type === 'CallExpression' && node.callee.type === 'Identifier'
-        && node.callee.name === POINTER_LOAD;
+        && (node.callee.name === POINTER_LOAD || node.callee.name === THREAD_BLOCK);
 }
 
 /**
