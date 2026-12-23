@@ -13,19 +13,18 @@
 import { releaseBlocks } from '../region.js';
 import { stopsOf, unrunStops } from './translated-once.js';
 
+/** @typedef {import('../region.js').Region} Region */
 /**
- * @typedef {import('../region.js').Region} Region
- * @typedef {Object} Surroundings
- * @property {(told: { stops?: number[], bases?: [number, number][] }, first: boolean)
- *     => Region} form  the region formed as told; `first`: before its bases are known
- * @property {((address: number) => boolean) | null} seen  whether the interpreters have jumped
- *     to an address; null where no host says, and then every address counts as run
- * @property {{ holderAt: (address: number, top: number) => number,
- *     holds: (facts: number, address: number) => boolean } | null} running  the running
- *     regions' code; null where code may be translated more than once
- * @property {(region: Region, unrun: number[]) => void} [note]  told of the region before any
- *     stop of its own
+ * `form`: the region formed as told, `first` before its bases are known; `seen`: whether the
+ * interpreters have jumped to an address, null where no host says and all counts as run;
+ * `running`: the running regions' code, null where code may be translated more than once;
+ * `note`: told of the region before any stop of its own.
+ * @typedef {{ seen: ((address: number) => boolean) | null, running: Running | null,
+ *     form: (told: { stops?: number[], bases?: [number, number][] }, first: boolean) => Region,
+ *     note?: (region: Region, unrun: number[]) => void }} Surroundings
  */
+/** @typedef {{ holderAt: (address: number, top: number) => number,
+ *     holds: (facts: number, address: number) => boolean }} Running */
 
 /**
  * @param {Surroundings} around @param {number} entryTop

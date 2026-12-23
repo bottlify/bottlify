@@ -149,8 +149,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
- * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
- *     from then on, whichever executor of the process found that it has to.
+ * @property {(strayed: boolean) => void} [onFramesMapped]  Told as the executor's code reads the
+ *     frame table from then on, whichever executor of the process found that it has to;
+ *     `strayed`: for what one's flat code left to the interpreter.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -337,6 +338,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
  * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
  *     code outside its own loops (`translated-once.js`). Default true.
+ * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
+ *     emits it, not on the engine's thread. Default true.
  * @property {boolean} [helpers]  A call to a compiler's or C runtime's function the dictionary
  *     knows by its bytes formed as what it does (`memcpy` as one `memory.copy`). Default true.
  * @property {readonly { name: string, does: string, code: ArrayLike<number> }[]} [helpersAlso]
@@ -866,8 +869,9 @@ export function engineContractProblem(engineModule, url){
  *     pages until `runWhole` is told again.
  * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:
  *     a read past them leaves for the interpreter, and nothing is translated again.
- * @property {() => void} [runLeft]  The space's frames lie in one run no more (`inRun`): translated
- *     code reads the frame table from now on.
+ * @property {(strayed?: boolean) => void} [runLeft]  The space's frames lie in one run no more
+ *     (`inRun`), or its code left too much to the interpreter (`strayed`): translated code reads
+ *     the frame table from now on.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.
@@ -912,9 +916,12 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
- * @property {(seen: (address: number) => boolean) => void} [seenWith]  Whether the
+ * @property {(seen: (address: number) => boolean,
+ *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest
  *     ways out (cork's `unrunStops`), and only a callee that ran is batched with its caller.
+ *     `place`: the bytes it reads, one per four of code and wrapping past `mask`, where they
+ *     lie in the run's memory, for a translator to read.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.

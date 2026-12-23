@@ -841,11 +841,9 @@ function shutWhole(flags, frame){
 }
 
 /**
- * Whether flat addressing (`ModuleContext.flat`) finds frames [from, to) where their entries
- * put them: each frame of the RAM at its own address (CHECK only with CLOSED, its pages'
- * flags telling which), each past it at the null frame or where an untested read wraps it
- * (`mapFramesThrough`); and whether one has a closed page, which only a tested read finds.
- * A space's run: each frame in it, or every page of it closed to flat code (`shutTo`).
+ * Whether flat addressing finds frames [from, to) where their entries put them: each of the
+ * RAM at its own address, each past it at the null frame or where an untested read wraps it, in
+ * a space's run each in it or closed to flat code; and whether one has a closed page.
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,

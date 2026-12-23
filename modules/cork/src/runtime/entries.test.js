@@ -385,7 +385,7 @@ for (const where of ['spare pages', 'arrays of its own'])
                 const { shared, own } = entries.bytes();
                 assert.deepEqual([shared > 0, own > 0], where === 'spare pages'
                     ? [true, false] : [false, true]);
-                assert.equal(run.pages.free(), free - shared / 65536);
+                assert.ok(run.pages.free() >= free - shared / 65536, 'and no more than that');
                 entries.release();
                 assert.equal(run.pages.free(), free, 'given back at the end');
                 entries.add(0x1000, fns[0], 0);

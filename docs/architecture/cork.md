@@ -171,6 +171,19 @@ for the access keeps testing one window for several (`closedReached`).
   (a compiler's helper, the C runtime's `memcpy`, `memset`, `strlen`, `sqrt` linked into the
   program) is formed as what the function does, and made as it is where that cannot be done whole
   ([cork's dictionary](../cork/how-it-works.md#functions-cork-knows-by-their-bytes)).
+- **A new region is formed where it is emitted.** One no store holds is formed by the translator
+  ([`first-batch.js`](../../modules/cork/src/runtime/first-batch.js)), its callees with it, and the
+  engine's thread takes it by its summary as it takes a stored one, only where the bytes there
+  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). What decides
+  its extent the translator reads in the run's memory with nothing locked, while the program runs:
+  the page flags, the marks of code that ran, the pages of the stacks, and the engine's tables of
+  entries and of what each region holds
+  ([`held-reader.js`](../../modules/cork/src/runtime/held-reader.js)). One of them read wrong makes
+  a region larger or smaller than it need be, never one that answers otherwise. Batches out at once
+  claim the entries they form ([`claims.js`](../../modules/cork/src/runtime/claims.js)): a later one
+  waits till those sent before have formed theirs, and gives way where they have its address. The
+  engine's thread forms where there is no translator, no memory shared with one, a block profile
+  is taken, or `formsApart` is `false`.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
@@ -270,8 +283,11 @@ for the access keeps testing one window for several (`closedReached`).
   be away: the program mapped one page at two addresses, mapped a file longer than 16 MiB (a
   shorter one is read as it is mapped), or the RAM ran short - until every page is back, a few times
   a run; for good once the program closed memory it had committed. An access to a page that lies
-  elsewhere for good is the interpreter's; a program that leaves it two million instructions so
-  within a second has its code read the frame table from then on, and the journal says so. The host
+  elsewhere is the interpreter's; a program that leaves it two million instructions so within a
+  second has its code read the frame table from then on - at once where that memory has no place in
+  the run, after five seconds of it where frames are kept from theirs by what others have there,
+  as those come home once it is gone ([`run-strays.js`](../../modules/core/src/layers/cpu/internal/run-strays.js)).
+  The journal says so, and the diagnostics why and how the frames lay (`runLeft`, `runHomes`). The host
   sees the RAM from the run on, a place in it the guest's own address. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once

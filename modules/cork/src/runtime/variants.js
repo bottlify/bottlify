@@ -47,7 +47,8 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
- * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every executor
+ * @param {(strayed: boolean) => void} [onFramesMapped]  told once flat addressing ends, on every
+ *     executor, and whether for what some executor's code left to an interpreter
  */
 export function createVariants(state, onStackChecks, onFramesMapped){
     const rt = /** @type {import('./state.js').State} */ (state);
@@ -83,13 +84,14 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         let known = precisionAt.get(region.entry);
         if (known === undefined)
         {
-            const single = (view().getUint16(layout.x87Control, true) & 0x300) === 0;
-            known = { precision: /** @type {X87Precision} */ (single ? 'narrow' : 'wide'),
-                misses: 0 };
+            known = { precision: precisionSet(), misses: 0 };
             precisionAt.set(region.entry, known);
         }
         return known.precision;
     };
+    /** The precision control the program has set now. @returns {X87Precision} */
+    const precisionSet = ()=>((view().getUint16(layout.x87Control, true) & 0x300) === 0
+        ? 'narrow' : 'wide');
     /** The x87 entries by the precision control they are compiled for. */
     const precisionCounts = ()=>{
         const counted = { wide: 0, narrow: 0, mixed: 0 };
@@ -139,17 +141,23 @@ export function createVariants(state, onStackChecks, onFramesMapped){
      *
      * @param {import('../region.js').Region} region @param {number} entryTop
      */
-    const precisionFlags = (region, entryTop)=>{
-        const precision = precisionOf(region);
+    const precisionFlags = (region, entryTop)=>
+        flagsOf(precisionOf(region), region.entry, entryTop);
+    /** The same for a region not formed yet, should it hold x87 code.
+     * @param {number} entry @param {number} entryTop */
+    const precisionNow = (entry, entryTop)=>flagsOf(settings.wideFirst !== true ? 'mixed'
+        : precisionAt.get(entry)?.precision ?? precisionSet(), entry, entryTop);
+    /** @param {X87Precision} precision @param {number} entry @param {number} entryTop */
+    const flagsOf = (precision, entry, entryTop)=>{
         const noStackRun = layout.stackHi !== undefined
             && view().getUint32(layout.stackHi, true) === 0;
 
         return { wide: precision === 'wide', narrow: precision === 'narrow',
             floats: precision === 'narrow' && settings.floatSingles !== false
-                && !roundedKeys.has(keyOf(region.entry, entryTop)),
-            frameFallback: (frameFallbacks.get(keyOf(region.entry, entryTop)) ?? 0)
+                && !roundedKeys.has(keyOf(entry, entryTop)),
+            frameFallback: (frameFallbacks.get(keyOf(entry, entryTop)) ?? 0)
                 | (noStackRun ? 1 : 0),
-            ownWindows: ownKeys.has(keyOf(region.entry, entryTop)) };
+            ownWindows: ownKeys.has(keyOf(entry, entryTop)) };
     };
     /**
      * What a job's emitter is told of its precision: nothing for `mixed`, the
@@ -332,8 +340,9 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     /** Where and when flat addressing ended, for the report.
      * @type {{ frame: number | undefined, retired: number } | null} */
     let mappedAt = null;
-    /** @param {number} [frame]  the first frame flat addressing did not find */
-    const framesMapped = frame=>{
+    /** @param {number} [frame]  the first frame flat addressing did not find
+     * @param {boolean} [strayed]  its code left too much to an interpreter for such */
+    const framesMapped = (frame, strayed = false)=>{
         if (mapped)
         {
             return;
@@ -341,14 +350,14 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         mapped = true;
         mappedAt = { frame, retired: rt.corkRetired ?? 0 };
         counts.mapSwitches++;
-        codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
+        codeShared?.raise(SharedSwitch.FRAMES_MAPPED | (strayed ? SharedSwitch.STRAYED : 0));
         const on = new Set([...regions].filter(record=>record.flat)
             .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
         }
-        onFramesMapped?.();
+        onFramesMapped?.(strayed);
     };
     // What a host wrote before this runtime was made, the runtime's own frames past the RAM
     // among it (`closeFramesPastRam`).
@@ -573,6 +582,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         precisionCounts,
         roundedKeys,
         precisionFlags,
+        precisionNow,
+        checkedKeys,
         precisionJob,
         get readsChecked(){
             return readsChecked

@@ -74,9 +74,9 @@ test('a reader of the tables answers as the thread that keeps them', async()=>{
         {
             step();
         }
-        const { keys, rows } = heldTables(entries, facts);
+        const { keys, rows } = heldTables(entries, facts, run.memory.buffer);
         assert.ok([...keys, ...rows].every(at=>at >= 0), 'the tables lie in the run');
-        const reader = createHeldReader(run.memory.buffer, heldTables(entries, facts));
+        const reader = createHeldReader(heldTables(entries, facts, run.memory.buffer));
         /** By entry, the facts of the region that made it. */
         const owner = new Map(regions.flatMap(({ slots, at })=>slots.map(slot=>[slot, at.facts])));
         for (let k = 0; k < 500; k++)
@@ -106,8 +106,8 @@ test('a reader over tables that hold anything answers, and comes back', async()=
     {
         step();
     }
-    const places = heldTables(entries, facts);
-    const reader = createHeldReader(run.memory.buffer, places);
+    const places = heldTables(entries, facts, run.memory.buffer);
+    const reader = createHeldReader(places);
     for (let round = 0; round < 60; round++)
     {
         // A page of a table by turns all ones, zeros, or what another would write there.

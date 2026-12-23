@@ -17,6 +17,7 @@ import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
+import { formBatch } from './first-batch.js';
 import { compileFunctions } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
@@ -97,6 +98,12 @@ function storedHere(stored, { name, names, spent }, memory, layout, features){
     ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
 }
 
+/** A batch's request with the regions formed here past those it named.
+ * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatch>} formed
+ * @returns {ReturnType<typeof readRequest>} */
+const withFormed = (asked, { jobs, pages })=>({ ...asked, jobs: [...asked.jobs, ...jobs],
+    ram: asked.ram && { ...asked.ram, pages: [...new Set([...asked.ram.pages, ...pages])] } });
+
 /**
  * A lent worker can serve several runtimes. Only the active batch may use
  * this thread's tables, and each connection owns its cache reader and clock.
@@ -153,7 +160,7 @@ function connection(send, loan = null){
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
-     *     from?: StoredWanted,
+     *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
      *     storeVersion?: number, frames?: boolean,
      *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
@@ -219,7 +226,16 @@ function connection(send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
-            const request = readRequest(words, data.record, setup.form);
+            const asked = readRequest(words, data.record, setup.form);
+            const formed = data.first === undefined ? null
+                : formBatch({ ...data.first, form: setup.form },
+                    index=>began(asked.jobs.length + index));
+            const request = formed === null ? asked : withFormed(asked, formed);
+            if (formed !== null)
+            {
+                options.progress = (/** @type {number} */ index)=>began(index < asked.jobs.length
+                    ? index : asked.jobs.length + formed.from[index - asked.jobs.length]);
+            }
             const batch = relinkBatch(request, layout, features, options, stored);
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
@@ -249,6 +265,8 @@ function connection(send, loan = null){
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
             send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
+                ...formed === null ? {}
+                    : { formed: { firsts: formed.firsts, stops: formed.stops } },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {

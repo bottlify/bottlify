@@ -47,7 +47,8 @@ export function createForming(state){
         formNew,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
-        askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, reformStep,
+        askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
+        reformStep,
         refused,
         refusedWhy,
         regionOfRecord,
@@ -368,7 +369,8 @@ export function createForming(state){
             ? queue.size : Math.max(batchSize, queue.size >> 2));
         forming = { batch: hottest(wanted), next: 0, formed: [], covered: new Set(), ceiling,
             takenAt: performance.now(),
-            forTranslator: freeTranslator() !== null || holding() && loading };
+            forTranslator: freeTranslator() !== null || holding() && loading,
+            firsts: rt.asksFirst() ? [] : null };
         return formOn();
     };
 
@@ -470,6 +472,13 @@ export function createForming(state){
                     continue;
                 }
                 codeShared.markForming(key);
+            }
+            if (record === null && step.firsts && recordMissing(step, store, eip, entryTop))
+            {
+                rt.missedInStore(store);
+                step.firsts.push(rt.firstOf(eip, entryTop));
+                covered.add(key);
+                continue;
             }
             const region = regionOfRecord(record, eip) ?? (record === null
                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
@@ -642,15 +651,18 @@ export function createForming(state){
                 formed.splice(at, 1);
             }
         }
+        // Those formed with the answer go in the same batch, past the store's lookups.
+        const { firsts } = step;
+        const whole = firsts?.length ? [...formed, ...firsts] : formed;
         if (store === null)
         {
-            return finishBatch(formed, null);
+            return finishBatch(whole, null);
         }
         const lookupAt = clock();
         if (looked === 'done')
         {
             counts.lookedUpNow++;
-            const published = finishBatch(formed, store);
+            const published = finishBatch(whole, store);
             // A batch the store answered whole has no answer to come back
             // with, which is what sends the next one for the asks still owed:
             // the next goes after this turn, as it would after the worker's.
@@ -672,7 +684,7 @@ export function createForming(state){
             {
                 one.waited = true;
             }
-            finishBatch(formed, store);
+            finishBatch(whole, store);
             sendNext();
         }, step.known);
         counts.lookupMs += clock() - lookupAt;

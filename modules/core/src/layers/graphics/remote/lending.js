@@ -462,15 +462,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 }
 
 /**
- * @typedef {Object} Borrower
- * @property {ReturnType<typeof createWriteStamps>} stamps
+ * @typedef {Object} Borrower @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
- * @property {(address: number, length: number) => number} placed  where a span of guest
- *     memory lies whole in the lending's memory, or -1
+ * @property {(address: number, length: number) => number} placed  a span's place, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
  * @property {number} from  where the program's memory begins in the lending's
- * @property {() => Uint8Array} past  the lending's memory from there on: a place less `from`
- *     is small where a space lies in one run past the RAM, and nothing is made to keep it
+ * @property {() => Uint8Array} past  its memory from there on, where a place is a small number
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
  */

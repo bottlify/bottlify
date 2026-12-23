@@ -236,6 +236,10 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
+    // What no store holds formed where it is emitted (`first-batch.js`).
+    formsApart: { kind: 'debug', value: true,
+        doc: '`false` forms every new region on the engine\'s thread, rather than on the'
+            + ' translator that emits it.' },
     // `helpers.js`, `emit/crt.js`; a list of entries: those alone (a test's).
     helpers: { kind: 'debug', value: true,
         doc: '`false` makes every call to a compiler\'s or C runtime\'s function the dictionary'

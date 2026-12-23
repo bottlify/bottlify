@@ -324,9 +324,13 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
  *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
- *     doing?: number, room?: Uint8Array[] | null }} Pending
+ *     doing?: number, room?: Uint8Array[] | null, first?: FirstAsk }} Pending
+ *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
+/** @typedef {{ fresh: any, request: Pick<Parameters<
+ *     typeof import('./first-batch.js').formBatch>[0], 'jobs' | 'ram' | 'around'> }} FirstAsk
+ *     fresh: how a region the translator adds is compiled */
 
 /**
  * A translation worker: loaded once it has answered its first message
@@ -395,8 +399,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * emitted here only should none be left at all.
  * `lookup`: the store's answers so far (`lookUpOn`), null once the store
  * cannot answer at once. `known`: what the store answered for the batch's
- * keys before they were formed (`recordBefore`). Decoding replaces an owned
- * record with its metadata. A borrowed record only ever contributes metadata.
+ * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
+ * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
+ * an owned record with its metadata. A borrowed record only ever contributes metadata.
  * @typedef {Uint8Array | import('./cache.js').CachedRegion | null} Candidate
  * @typedef {{ fetched: boolean,
  *     cached: (import('./cache.js').CachedRegion | null)[], wanted: string[] | null,
@@ -406,7 +411,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
- *     asking?: boolean }} Forming
+ *     asking?: boolean, firsts?: any[] | null }} Forming
  */
 
 /**
@@ -429,6 +434,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
  *     & ReturnType<typeof import('./relink.js').createRelink>
+ *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

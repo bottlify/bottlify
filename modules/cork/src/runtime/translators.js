@@ -83,9 +83,14 @@ export function createTranslators(state){
      * any top, or at its entry's where it has x87 in it -- a block whose stack
      * has another shape there is cut, and a candidate at its own top is formed
      * once the region is published.
-     * @param {{ region: import('../region.js').Region, entryTop: number }} one
+     * @param {{ region: import('../region.js').Region, entryTop: number, first?: boolean }} one
      */
     const coverKeys = one=>{
+        if (one.first === true)
+        {
+            // Not formed yet: what it will hold is known with the answer.
+            return [keyOf(one.region.entry, one.entryTop)];
+        }
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
         return one.region.entries.map(start=>keyOf(start, top));
     };
@@ -105,6 +110,7 @@ export function createTranslators(state){
             if (held === 0)
             {
                 coveredOut.delete(key);
+                rt.unclaim(key);
             }
             else
             {
@@ -182,10 +188,11 @@ export function createTranslators(state){
      */
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
-        const { id, store } = pending;
+        const { id, store, first } = pending;
         const version = rt.storeVersionFor(store);
         const room = pending.room = borrows(store)
-            ? batchRooms.forBatch(relink.jobs.length) : null;
+            ? batchRooms.forBatch(relink.jobs.length + (first?.request.jobs.length ?? 0))
+            : null;
         if (translator.progress)
         {
             Atomics.store(translator.progress, 0, 0);
@@ -194,7 +201,8 @@ export function createTranslators(state){
             ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                room, ahead: pending.ahead, ...version }, transfer);
+                ...first === undefined ? {} : { first: first.request }, room,
+                ahead: pending.ahead, ...version }, transfer);
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
@@ -214,7 +222,7 @@ export function createTranslators(state){
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
      *     busyMs?: number, made?: { needed: number, own: number },
-     *     compileMs?: number, packMs?: number }} data
+     *     compileMs?: number, packMs?: number, formed?: import('./first-batch.js').Formed }} data
      */
     const onWorkerResults = (translator, data)=>{
         const pending = translator.pending;
@@ -266,6 +274,14 @@ export function createTranslators(state){
             counts.inFlightMs += performance.now() - pending.at;
         }
         const publishedAt = clock();
+        let { metas = [] } = pending;
+        let { batch } = data;
+        if (pending.first !== undefined && data.formed !== undefined)
+        {
+            ({ metas, batch } = rt.formedApart(metas, pending.first.fresh,
+                pending.store, batch, data.formed));
+            covers.push(...cover(metas.filter(one=>one.first === false).flatMap(coverKeys)));
+        }
         // A credit's worth a call where the work here is bounded: a translator's
         // batch of a hundred regions held the thread for ten milliseconds
         // published at once, a relink of five hundred for six to fifteen. One
@@ -279,10 +295,14 @@ export function createTranslators(state){
         }
         else
         {
-            rt.publishBatch(pending.metas ?? [], data.batch, data.compiled ?? null, pending.store,
+            rt.publishBatch(metas, batch, data.compiled ?? null, pending.store,
                 rt.holding(), covers);
         }
         noteStall(pending.relink ? 'relink' : 'publish', publishedAt);
+        if (coveredOut.size === 0 && !batchesOut())
+        {
+            rt.unclaimAll();
+        }
         rt.sendNext();
     };
 
@@ -299,6 +319,10 @@ export function createTranslators(state){
                 inFlight.delete(keyOf(one.region.entry, one.entryTop));
             }
             uncoverKeys(pending.covers);
+            if (pending.first !== undefined)
+            {
+                rt.claimsAstray();
+            }
         }
         const at = translators.indexOf(translator);
         if (at >= 0)

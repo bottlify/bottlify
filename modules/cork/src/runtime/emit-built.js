@@ -23,7 +23,7 @@ import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
-import { readableFrameOffset } from './pages.js';
+import { createLiveBytes } from './live-bytes.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
 /**
@@ -427,76 +427,31 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     // where they lie in the guest's memory (`RelinkPages`).
     const byPage = ram === undefined ? new Map(pages) : null;
     const given = byPage ?? new Set(/** @type {RelinkPages} */ (ram).pages);
-    const memory = ram === undefined ? null : new Uint8Array(ram.buffer);
     // The pages a region may be formed over: its own, else the batch's, else the given.
     const batchFormable = formable === undefined ? given : new Set(formable);
-    // The page read last, kept: forming reads a region's bytes in runs.
+    const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
+    const { workspace, chunks } = decoder;
+    const live = ram === undefined ? null : createLiveBytes(ram, given, chunks);
+    // A writer could change a byte between its decoding and its hash. On shared memory both
+    // are given the first value observed.
+    const stable = live !== null && typeof SharedArrayBuffer !== 'undefined'
+        && /** @type {RelinkPages} */ (ram).buffer instanceof SharedArrayBuffer
+        ? live.stable : null;
+    // Of copied pages the one read last is kept: forming reads a region's bytes in runs.
     let lastPage = -1;
     /** @type {Uint8Array | undefined} */
     let lastBytes;
-    // Where the page read last starts in the guest's memory; -1 when it reads zeros.
-    let lastAt = -1;
     /** @param {number} address */
-    const read = address=>{
+    const copied = address=>{
         const page = address >>> 12;
         if (page !== lastPage)
         {
             lastPage = page;
-            if (memory === null || !ram)
-            {
-                lastBytes = /** @type {Map<number, Uint8Array>} */ (byPage).get(page);
-            }
-            else
-            {
-                // A page past the memory -- an import slot that names nowhere -- is zeros.
-                const physical = given.has(page)
-                    ? readableFrameOffset(memory, ram, ram.codeBase + page * 4096, 4096) : null;
-                const at = physical === null ? -1 : ram.ramBase + physical;
-                lastAt = at + 4096 <= memory.length ? at : -1;
-            }
-        }
-        if (memory !== null)
-        {
-            return lastAt < 0 ? 0 : memory[lastAt + (address & 0xfff)];
+            lastBytes = byPage?.get(page);
         }
         return lastBytes?.[address & 0xfff] ?? 0;
     };
-    const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
-    const { workspace, chunks } = decoder;
-    // A writer could change a byte between its decoding and its hash. On shared memory both
-    // are given the first value observed.
-    /** @type {Map<number, Int16Array> | null} */
-    const seen = ram && typeof SharedArrayBuffer !== 'undefined'
-        && ram.buffer instanceof SharedArrayBuffer ? new Map() : null;
-    // Keep only small runs of observed bytes. A jump to a distant page need
-    // not copy a page, and an unread byte (-1) may still change.
-    let lastRun = NaN;
-    /** @type {Int16Array} */
-    let bytes;
-    /** @param {number} address */
-    const stable = address=>{
-        const run = Math.floor(address / 256);
-        if (run !== lastRun)
-        {
-            const runs = /** @type {Map<number, Int16Array>} */ (seen);
-            let held = runs.get(run);
-            if (!held)
-            {
-                const index = runs.size;
-                held = chunks[index] ?? new Int16Array(256);
-                if (index < 64)
-                {
-                    chunks[index] = held;
-                }
-                runs.set(run, held.fill(-1));
-            }
-            bytes = held;
-            lastRun = run;
-        }
-        const offset = address & 255;
-        const byte = bytes[offset];
-        return byte < 0 ? bytes[offset] = read(address) : byte;
-    };
+    const read = live?.read ?? copied;
     // What forming found is shared between the regions told the same pages: a callee
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
@@ -516,14 +471,13 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
         } };
     /** @param {number} index */
     const formAt = index=>{
-        lastPage = -1;
         const job = jobs[index];
         // A shared leaf must describe the very same reads. A new snapshot
         // for each job can see another thread's writes between jobs.
-        if (seen)
+        live?.forget();
+        if (stable !== null)
         {
-            seen.clear();
-            lastRun = NaN;
+            lastShared = undefined;
         }
         else if (lastShared === undefined || !sameNumbers(own, job.formable))
         {
@@ -538,12 +492,12 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
         forming.callTargets = callTargets;
         forming.stops = stops;
         forming.baseOf = baseOf;
-        return formRegion(seen ? stable : read, job.entry, forming);
+        return formRegion(stable ?? read, job.entry, forming);
     };
     try
     {
         return emitJobs(jobs.length, index=>{
-            lastPage = -1;
+            live?.again();
             return jobs[index];
         }, layout, features, options, { form: formAt,
             ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
