@@ -18,6 +18,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { databaseBytes } from './database-writer.js';
 import { createMsiFunctions } from './functions.js';
+import { beginRollback } from './rollback.js';
 import {
     EXECUTE_SEQUENCE, MACHINE, machine, openPaths, packageDatabase, registryText, run, text, typed,
 } from './install.fixture.js';
@@ -275,6 +276,20 @@ test('what cannot be put back is a loss of its own, and everything else is put b
             assert.equal(host.registration.productState(PRODUCT), INSTALLSTATE.UNKNOWN, what);
         }
     }
+});
+
+test('a file whose replacing was refused stands, after the undoing too', async()=>{
+    const host = await before();
+    const was = await stateOf(host);
+    const { open } = host.files;
+    const engine = /** @type {any} */ ({ ...host });
+    const rollback = beginRollback(engine);
+    host.files.open = ()=>null;
+    assert.equal(engine.files.open(`${GAME}\\game.exe`, { write: true, create: true }), null);
+    host.files.open = open;
+    assert.equal(await text(host.files, `${GAME}\\game.exe`), 'MZ.1', 'put back at once');
+    await rollback.undo();
+    assert.deepEqual(await stateOf(host), was);
 });
 
 test('a rollback action that throws is said, and the rest is undone', async()=>{
