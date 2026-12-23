@@ -233,6 +233,32 @@ export class PageMarks
         return -1;
     }
 
+    /** Marks `[from, last]`. @param {number} from @param {number} last */
+    mark(from, last){
+        const low = Math.max(from - this.first, 0);
+        const high = Math.min(last - this.first, this.count - 1);
+        if (low > high)
+        {
+            return;
+        }
+        for (let word = low >>> 5; word <= high >>> 5; word++)
+        {
+            const mask = bitsFrom(Math.max(low, word << 5) & 31,
+                Math.min(high, (word << 5) + 31) & 31);
+            this.size += bitsIn(mask & ~this.words[word]);
+            this.words[word] |= mask;
+        }
+    }
+
+    /** Unmarks every page. */
+    clear(){
+        if (this.size > 0)
+        {
+            this.words.fill(0);
+            this.size = 0;
+        }
+    }
+
     /**
      * Unmarks `[from, last]`, and with `into`, marks over the same pages,
      * marks there what it unmarked here.
@@ -423,6 +449,22 @@ const siftDown = (root, count)=>{
 };
 
 /**
+ * What the watch says was written of `[from, to)` put among the pages not sent yet.
+ *
+ * @param {{ watch: { take: (address: number, length: number) => number[] },
+ *     dirty: PageMarks, parts?: Map<number, number[]> }} tracked
+ * @param {number} from @param {number} bytes  an address and a length
+ */
+const takeWritten = (tracked, from, bytes)=>{
+    const pages = tracked.watch.take(from, bytes);
+    for (let k = 0; k < pages.length; k++)
+    {
+        tracked.dirty.add(pages[k]);
+        tracked.parts?.delete(pages[k]);
+    }
+};
+
+/**
  * The parts of a buffer's `[from, to)` on pages its write watch says were
  * written since they were last taken: what is sent or uploaded of them as it
  * is, with no comparison, since a write the watch saw is all a comparison
@@ -438,9 +480,11 @@ const siftDown = (root, count)=>{
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
  *     its end (MinIndex and NumVertices as the program gave them): cut there, since
  *     the buffer's last page is often the next data's too
+ * @param {PageMarks | null} [asked]  the buffer's pages the watch was asked of already, whose
+ *     answer still stands: only the others are asked, and marked here
  * @returns {number}  how many numbers it wrote into `WRITTEN_SPANS`, two a span
  */
-export function writtenSpans(tracked, base, length, from, reach){
+export function writtenSpans(tracked, base, length, from, reach, asked = null){
     const spans = WRITTEN_SPANS;
     let count = 0;
     const to = Math.min(reach, length);
@@ -450,18 +494,27 @@ export function writtenSpans(tracked, base, length, from, reach){
     }
     const dirty = tracked.dirty;
     const parts = tracked.parts ??= new Map();
-    const pages = tracked.watch.take(base + from, to - from);
-    for (let k = 0; k < pages.length; k++)
+    // Page numbers whole, as the watch answers them: a buffer may lie past 4 GiB.
+    const last = Math.floor((base + to - 1) / 4096);
+    if (asked === null)
     {
-        dirty.add(pages[k]);
-        parts.delete(pages[k]);
+        takeWritten(tracked, base + from, to - from);
+    }
+    else
+    {
+        for (let page = asked.find(Math.floor((base + from) / 4096), last, false); page >= 0;
+            page = asked.find(page, last, false))
+        {
+            const known = asked.find(page, last, true);
+            const end = known < 0 ? last : known - 1;
+            takeWritten(tracked, page * 4096, (end - page + 1) * 4096);
+            asked.mark(page, end);
+        }
     }
     if (dirty.size === 0)
     {
         return 0;
     }
-    // Page numbers whole, as the watch answers them: a buffer may lie past 4 GiB.
-    const last = Math.floor((base + to - 1) / 4096);
     for (let page = dirty.find(Math.floor((base + from) / 4096), last, true); page >= 0;)
     {
         const clear = dirty.find(page, last, false);

@@ -163,11 +163,12 @@ function partOf(args){
 /**
  * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
  * its address then and its length, the engine's watch over its writes since, the pages not
- * lent whole since they were written (`dirty`, what was lent of them in `parts`), and those
- * a move left the played side without (`stale`, `sentTo`).
+ * lent whole since they were written (`dirty`, what was lent of them in `parts`), those a move
+ * left the played side without (`stale`), those asked about in run `askedRun` (`askedIn`).
  *
  * @typedef {{ base: number, length: number, dirty: Pages, parts?: Map<number, number[]>,
- *     stale?: Pages, watch: { take: (address: number, length: number) => number[] } }} Sent
+ *     stale?: Pages, watch: { take: (address: number, length: number) => number[] },
+ *     asked?: Pages, askedRun?: number }} Sent
  */
 
 /**
@@ -830,6 +831,28 @@ export function createRecording(options){
         return key;
     };
     /**
+     * The run of recorded calls being made (`RUN`), 0 outside one. A run's draws were put in
+     * the ring before it began, so what they read was stored, and its pages marked, by then: a
+     * page the watch was asked of for one draw is not asked again for the next. Only what the
+     * device writes inside the run is newer, and makes it another run here.
+     */
+    let runNow = 0;
+    let runs = 0;
+    /** The storage's pages asked about in this run; null outside one. @param {Sent} sent */
+    const askedIn = sent=>{
+        if (runNow === 0)
+        {
+            return null;
+        }
+        const asked = sent.asked ??= pageMarksOf(sent.base, sent.length);
+        if (sent.askedRun !== runNow)
+        {
+            sent.askedRun = runNow;
+            asked.clear();
+        }
+        return asked;
+    };
+    /**
      * What of `[from, to)` the played side may not have: with the engine's
      * write watch, the pages written since they were last sent, as they are
      * -- a write the watch saw is all a comparison could find, and comparing
@@ -840,9 +863,11 @@ export function createRecording(options){
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
      * @param {NumberList} into
+     * @param {import('../webgpu/internal/changed.js').PageMarks | null} [asked]
      */
-    const changedIn = (sent, from, to, into)=>{
-        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
+    const changedIn = (sent, from, to, into, asked = null)=>{
+        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to,
+            asked);
         for (let index = 0; index < count; index += 2)
         {
             into.push(sent.base + WRITTEN_SPANS[index]);
@@ -2101,12 +2126,17 @@ export function createRecording(options){
             let failed = true;
             try
             {
+                if (running)
+                {
+                    runNow = ++runs;
+                }
                 result = method.apply(target, applied);
                 failed = false;
             }
             finally
             {
                 depth--;
+                runNow = 0;
                 const lent = callLent;
                 lent.clear();
                 if (reads.length)
@@ -2636,7 +2666,13 @@ export function createRecording(options){
             }
         },
         claim: (address, length)=>claim(address, length),
-        writing: (address, length)=>claim(address, length),
+        writing(address, length){
+            if (runNow !== 0)
+            {
+                runNow = ++runs;
+            }
+            claim(address, length);
+        },
         settled(){
             return unanswered.size === 0 ? null
                 : Promise.allSettled([...unanswered]).then(()=>{});
@@ -2693,16 +2729,16 @@ export function createRecording(options){
                     first: true });
                 return;
             }
-            // The watch at every draw, however recently the range was sent:
-            // the program's other threads write while a call or a host entry
-            // runs, and reading the watch only takes its marks.
+            // The watch at every draw outside a run, however recently the range
+            // was sent: the program's other threads write while a call or a host
+            // entry runs, and reading the watch only takes its marks.
             const before = drawn.length;
             if (sent.stale !== undefined && sent.stale.size > 0)
             {
                 sent.stale.take(Math.floor((base + from) / 4096),
                     Math.floor((base + to - 1) / 4096), sent.dirty);
             }
-            changedIn(sent, from, to, drawn);
+            changedIn(sent, from, to, drawn, askedIn(sent));
             const now = checking();
             if (now)
             {

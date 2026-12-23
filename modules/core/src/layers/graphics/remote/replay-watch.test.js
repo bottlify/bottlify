@@ -592,6 +592,163 @@ test('a range a draw sends that could not be lent, read in place by the played s
     }
 });
 
+/**
+ * A seeded program whose calls are played in runs (`commands`): draws over buffers of two
+ * storages, moves between them, and copies the device itself makes into them.
+ *
+ * @param {number} seed @param {boolean} runs  whether its calls go in runs, or one by one
+ */
+async function runInRuns(seed, runs){
+    const next = random(seed);
+    const LENGTH = 0x9000;
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    let free = 0x1800;
+    const engine = watches();
+    let asked = 0;
+    const services = {
+        allocate: (/** @type {number} */ bytes)=>{
+            const at = free;
+            free += bytes;
+            return at;
+        },
+        guest: shared.guest,
+        checkDraws: ()=>1,
+        watchWrites: (/** @type {number} */ address, /** @type {number} */ length)=>{
+            const watch = engine.watchWrites(address, length);
+            return { take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+                asked += Math.floor((from + bytes - 1) / 4096) - Math.floor(from / 4096) + 1;
+                return watch.take(from, bytes);
+            } };
+        },
+    };
+    /** Pages asked for by the runs that close each step, the same both ways. */
+    let closing = 0;
+    /** Draws sent without a store made beside their run. */
+    let allowed = 0;
+    /** Another executor's store, made while a run is played. @type {(() => void) | null} */
+    let beside = null;
+    const factory = (/** @type {any} */ use)=>{
+        const device = {
+            /** @param {{ buffer?: any }} out */
+            CreateBuffer(out){
+                const storages = [use.allocate(LENGTH), use.allocate(LENGTH)];
+                out.buffer = { base: storages[0], length: LENGTH, usage: 0x200, storages };
+                return D3D_OK;
+            },
+            /** @param {any} buffer @param {number} from @param {number} to */
+            Draw(buffer, from, to){
+                use.drawsFrom?.(buffer, from, to);
+                return D3D_OK;
+            },
+            /** @param {any} buffer @param {number} which */
+            Move(buffer, which){
+                const left = buffer.base;
+                buffer.base = buffer.storages[which];
+                use.leftStorage?.(left, LENGTH, buffer);
+                return D3D_OK;
+            },
+            /** @param {any} buffer @param {number} at @param {number} value */
+            Fill(buffer, at, value){
+                if (use.backend === undefined)
+                {
+                    use.guest.setBytes(buffer.base + at, new Uint8Array(32).fill(value));
+                    engine.stored(buffer.base + at, 32);
+                }
+                return D3D_OK;
+            },
+            /** @param {[string, number, number, number][]} records @param {any[]} objects */
+            commands(records, objects){
+                for (const [name, object, a, b] of records)
+                {
+                    /** @type {any} */ (device)[name](objects[object], a, b);
+                    if (use.backend === undefined)
+                    {
+                        beside?.();
+                    }
+                }
+                return D3D_OK;
+            },
+        };
+        return device;
+    };
+    const played = playedDirect3D(factory, { ...deviceRooms(), ...services, backend: {},
+        writeBack: nothingWrittenBack, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(factory, { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
+    const buffers = [0, 1, 2].map(()=>{
+        /** @type {{ buffer?: any }} */
+        const out = {};
+        root.CreateBuffer(out);
+        return out.buffer;
+    });
+    const store = ()=>{
+        const at = 0x1800 + next(6 * LENGTH - 64);
+        shared.writing(at, 64);
+        shared.ram.fill(next(256), at, at + 64);
+        engine.stored(at, 64);
+    };
+    const stale = ()=>sender.drawChecks().at(-1)?.stale ?? 0;
+    for (let step = 0; step < 120; step++)
+    {
+        const before = stale();
+        for (let stores = next(4); stores > 0; stores--)
+        {
+            store();
+        }
+        const records = Array.from({ length: 1 + next(12) }, ()=>{
+            const object = next(buffers.length);
+            const what = next(24);
+            const from = next(LENGTH - 64);
+            return /** @type {[string, number, number, number]} */ (what < 2
+                ? ['Move', object, next(2), 0] : what === 2 ? ['Fill', object, from, next(256)]
+                    : ['Draw', object, from, from + 1 + next(LENGTH - from)]);
+        });
+        if (runs)
+        {
+            beside = next(6) === 0 ? store : null;
+            const read = beside === null;
+            root.commands(records, buffers);
+            beside = null;
+            // A draw may be sent without what another thread stores while its run is played.
+            allowed += read ? 0 : stale() - before;
+        }
+        else
+        {
+            for (const [name, object, a, b] of records)
+            {
+                root[name](buffers[object], a, b);
+            }
+        }
+        const soFar = asked;
+        // The next run's draws see what was stored beside this one.
+        root.commands(buffers.map((_, object)=>['Draw', object, 0, LENGTH]), buffers);
+        closing += asked - soFar;
+    }
+    return { asked: asked - closing, allowed, checks: sender.drawChecks() };
+}
+
+test('a run of draws asks the write watch of a page once, and sends what the program and the'
+    + ' device wrote', async()=>{
+    let once = 0;
+    let each = 0;
+    for (let seed = 1; seed <= 20; seed++)
+    {
+        const inRuns = await runInRuns(seed, true);
+        const alone = await runInRuns(seed, false);
+        for (const { checks, allowed } of [inRuns, alone])
+        {
+            assert.equal(checks.length, 1);
+            assert.ok(checks[0].draws > 300, 'the check compared the draws');
+            assert.equal(checks[0].stale, allowed, `seed ${seed}: ${checks[0].stale} stale: `
+                + JSON.stringify(checks[0].samples[0]));
+        }
+        once += inRuns.asked;
+        each += alone.asked;
+    }
+    assert.ok(once < each * 0.8, `${once} pages asked in runs, ${each} a draw at a time`);
+});
+
 test('a buffer locked again under a draw not sent is drawn as it was, the stash having no room',
     async t=>{
         // A program that fills a large buffer, draws it and locks it whole again: the copy of
