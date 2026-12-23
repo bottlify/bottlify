@@ -384,8 +384,8 @@ export function createTrackbarProcedure(host, tk){
             case WM_LBUTTONDOWN: {
                 const point = pointOf(message.lParam);
                 const { thumb, along } = layout(record);
-                return after(host.setFocus(record.hwnd, thread), ()=>{
-                    host.setCapture(record.hwnd);
+                return after(after(host.setFocus(record.hwnd, thread),
+                    ()=>host.setCapture(record.hwnd, thread)), ()=>{
                     if (inside(thumb, point) && (record.style & TBS_NOTHUMB) === 0)
                     {
                         held.dragging = true;
@@ -412,16 +412,10 @@ export function createTrackbarProcedure(host, tk){
                 const paged = held.paging;
                 held.dragging = false;
                 held.paging = false;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (!dragged && !paged)
-                {
-                    return 0;
-                }
-                return after(dragged ? tell(record, TB_THUMBPOSITION, thread) : 0,
-                    ()=>tell(record, TB_ENDTRACK, thread));
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+                    ()=>(!dragged && !paged ? 0
+                        : after(dragged ? tell(record, TB_THUMBPOSITION, thread) : 0,
+                            ()=>tell(record, TB_ENDTRACK, thread))));
             }
             case WM_CAPTURECHANGED:
                 held.dragging = false;
