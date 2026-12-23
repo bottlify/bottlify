@@ -1013,6 +1013,41 @@ test('a store into a source\'s frame not filled yet lands where its page lies, o
 
 // A fill whose bytes are on their way answers 'later': the thread waits for them where its
 // source waits, outside its section, and its access then reads them.
+test('a frame out for which no page can be made, as the disk refuses those that would leave, is'
+    + ' a fault said once, not asked for without end', async()=>{
+    const pageFile = testPageFile();
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile, run: await spaceRun(), onLoss: (/** @type {string} */ detail)=>{
+        losses.push(detail);
+    } });
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    h.writePhysical(0x40000008, Uint8Array.of(0x5a));
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x10000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 1);
+    // As the frames answer there: the put-outs begun wait for this thread's section, and
+    // outside it each is refused.
+    const { fault } = frames;
+    let asked = 0;
+    frames.fault = ()=>{
+        assert.ok(++asked < 20, 'asked again and again');
+        return asked % 2 === 1 ? 'later' : 'failed';
+    };
+    assert.throws(()=>h.readPhysical(0x40000008, 1), { code: 'GUEST_ACCESS' });
+    assert.equal(asked, 2);
+    assert.equal(losses.length, 1);
+    assert.match(losses[0], /could not be brought back/);
+    // Its bytes are where they were: there once the disk takes the others again.
+    frames.fault = fault;
+    h.back(0x40010000, 0x40020000);
+    frames.evictNow(0x40010000, 0x10000);
+    frames.settle();
+    h.readPhysical(0x40010000, 1);
+    assert.deepEqual([...h.readPhysical(0x40000008, 1)], [0x5a]);
+});
+
 test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const source = testSource({ later: [0x4001] });

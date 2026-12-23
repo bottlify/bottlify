@@ -1393,12 +1393,7 @@ export function createCorkHost(config){
         }
         for (let waited = false; ; waited = true)
         {
-            const answer = faultOf(opened, frame);
-            if (answer === 'ok')
-            {
-                fitRam();
-                return true;
-            }
+            let answer = faultOf(opened, frame);
             if (answer === 'later')
             {
                 const room = roomFor(1, ()=>faultOf(opened, frame));
@@ -1408,12 +1403,18 @@ export function createCorkHost(config){
                         + ` ${room.refused}`);
                     return false;
                 }
-                if (room === 'ok')
+                if (room !== 'ok' && room !== 'failed')
                 {
-                    fitRam();
-                    return true;
+                    continue;
                 }
-                continue;
+                // Refused outside the section, where what was begun inside it ends (the disk
+                // took none of the frames put out): asked anew it would begin the same again.
+                answer = room;
+            }
+            if (answer === 'ok')
+            {
+                fitRam();
+                return true;
             }
             if (answer !== 'filling')
             {
