@@ -1023,7 +1023,6 @@
   "src/layers/win32/gdi32/drawing.js": {
    "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 1,
    "guest read use": 2,
    "host -> guest (writeMemory)": 6
   },
@@ -1035,17 +1034,16 @@
    "block into a JS array (Array.from)": 1
   },
   "src/layers/win32/gdi32/functions.js": {
-   "block into block (.set)": 3,
+   "block into block (.set)": 6,
    "guest -> host (readMemory)": 5,
-   "guest -> host, string": 11,
-   "guest -> unverified destination": 5,
+   "guest -> host, string": 3,
+   "guest -> unverified destination": 4,
    "guest read use": 5,
-   "host -> guest (writeMemory)": 22
+   "host -> guest (writeMemory)": 19
   },
   "src/layers/win32/gdi32/metafiles.js": {
    "block into block (.set)": 6,
    "guest -> host (readMemory)": 3,
-   "guest -> host, string": 1,
    "guest -> unverified destination": 5,
    "guest read use": 3,
    "host -> guest (writeMemory)": 9

@@ -144,9 +144,9 @@
   "factories": 0
  },
  "win32/gdi32": {
-  "pairs": 39,
-  "bodies": 3,
-  "flags": 12,
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
   "factories": 0
  },
  "win32/gdiplus": {
