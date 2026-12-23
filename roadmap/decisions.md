@@ -2585,6 +2585,8 @@ starts a process for the pass. It is where an install that
 runs no guest code leaves a COM server's registration (A67, and DirectX's setup): the library's
 own DllRegisterServer writes what it writes. Revisit when a setup is found that leaves another
 program in RunOnce, or a registration that must run in a process of its own. *2026-11-17.*
+On a 64-bit Windows the machine's key is read in both views, a command's system32 being the
+folder its writer's width has. *2026-12-23.*
 
 **A262. IsOS answers OS_NT4ORGREATER and OS_XPORGREATER yes on Windows XP and no from Vista on.**
 The documentation today has both "Always returns FALSE"; it does not say from which Windows, and

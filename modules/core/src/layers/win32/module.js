@@ -6848,6 +6848,7 @@ export function createWin32Module(){
                 /** @param {number} address */
                 free: address=>heap.free(address),
                 guest,
+                machine64,
                 /** @param {string} layer */
                 need: layer=>config?.onLayerNeeded?.(layer),
                 // Only the server started by the installation can join its link once.
