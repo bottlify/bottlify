@@ -31,7 +31,7 @@ test('a width given as a flag and an export named from its base are counted', ()
     const found = placesIn(['const load = (id, wide)=>id; function f(isWide){} const g = widen=>1;'
         + `const both = name=>({ ${named}, [\`x\${name}\`]: 3 });`]);
     assert.deepEqual(found.map(({ kind, name })=>`${kind} ${name}`),
-        ['flags load', 'flags f', 'factories [`\u0024{name}A`]']);
+        ['flags load', 'flags f', `factories [\`\${name}A\`]`]);
 });
 
 test('a count past the baseline grew, one under it fell', ()=>{
