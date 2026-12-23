@@ -223,6 +223,12 @@ for (const { how, blocks, roomy, cramped, cores } of [
 test('a disk that takes no more ends the program or its block, said, never the wait', {
     timeout: 60_000 }, async()=>{
     const executable = program({ blocks: 7, threads: 3, seed: 5, steps: 6000 });
-    const { code, losses } = await run(executable, { ram: 128 * MiB, cores: 1, quota: 40 * MiB });
-    assert.ok(code === REFUSED || own(losses).length > 0, `${code.toString(16)}, nothing said`);
+    // Less than the frames out at once, a slot each: 40 MiB, too few for packs, hold them all.
+    for (const quota of [4 * MiB, 12 * MiB])
+    {
+        const said = await run(executable, { ram: 128 * MiB, cores: 1, quota }).then(
+            ({ code, losses })=>(code === REFUSED ? 'a block refused' : own(losses).join('; ')),
+            (/** @type {Error} */ error)=>error.message);
+        assert.match(said, /block refused|no page|brought back/, `${quota / MiB} MiB: ${said}`);
+    }
 });
