@@ -1015,24 +1015,32 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 
     return {
         /**
+         * `reserving`: address space only, its pages held as they are committed; `past`: past
+         * the arena's split (a 64-bit space's heap end); `whole`: the engine writes it through
+         * a view (a surface), so it is backed in one call, as a large block is, and is likely
+         * one run of the memory.
+         *
          * @param {number} bytes
-         * @param {Object} [options]
-         * @param {number} [options.alignment]
-         * @param {any} [options.owner]
-         * @param {boolean} [options.reserving]  address space only, its pages held as
-         *     they are committed
-         * @param {boolean} [options.past]  past the arena's split (a 64-bit space's heap end)
+         * @param {{ alignment?: number, owner?: any, reserving?: boolean, past?: boolean,
+         *     whole?: boolean }} [options]
          * @returns {number} the address, or 0 when nothing fits
          */
-        allocate(bytes, { alignment = least, owner = null, reserving = false, past = false } = {}){
+        allocate(bytes, { alignment = least, owner = null, reserving = false, past = false,
+            whole = false } = {})
+        {
             // A zero-byte request still yields a distinct pointer, because a
             // program compares it against NULL to decide whether it failed.
             const own = !reserving && bytes >= OWN_FRAMES_FROM;
             const capacity = own ? roundUp(bytes, FRAME)
                 : Math.max(least, roundUp(bytes, least));
-            if (own)
+            // What has to be free for it: a whole block past a frame begins on frames nobody
+            // has anything in, so they are backed in one call; the rest of its last is given on.
+            const room = whole && capacity > FRAME ? roundUp(capacity, FRAME) : capacity;
+            if (own || whole)
             {
-                alignment = Math.max(alignment, FRAME);
+                // Within a frame, a multiple of a power of two at least its size crosses no edge.
+                alignment = Math.max(alignment, Math.min(FRAME,
+                    2 ** Math.ceil(Math.log2(capacity))));
             }
             if (capacity > size)
             {
@@ -1042,9 +1050,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             // span begins on the least alignment, so at most this much.
             // Else a span of the size alone whose start the alignment already falls on.
             const part = past ? 1 : 0;
-            const exact = alignment > least ? fit(capacity, part) : null;
-            const span = fit(capacity + (alignment > least ? alignment - least : 0), part)
-                ?? (exact !== null && roundUp(exact.base, alignment) + capacity
+            const exact = alignment > least ? fit(room, part) : null;
+            const span = fit(room + (alignment > least ? alignment - least : 0), part)
+                ?? (exact !== null && roundUp(exact.base, alignment) + room
                     <= exact.base + exact.size ? exact : null);
             if (span === null)
             {

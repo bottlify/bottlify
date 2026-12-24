@@ -1245,7 +1245,7 @@ export function createGraphicsModule(){
              * presenter reads it the way it reads a DirectDraw primary.
              */
             const screens = createScreen({
-                allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH }),
+                allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH, whole: true }),
                 free: address=>config?.free?.(address),
                 bytesAt: (address, length)=>services.windowMemory(address, length),
                 size: ()=>services.screen,

@@ -3676,3 +3676,56 @@ test('a heap\'s block of frames of its own zeroes the kept frames it takes, and 
     runs.allocator.giveBackKept();
     assert.deepEqual(calls, [[GRANULARITY, 9 * GRANULARITY]], 'the guest heap\'s too, in one call');
 });
+
+test('a block asked for whole crosses no frame\'s edge or is backed in one call', ()=>{
+    const FRAME = 0x10000;
+    let state = 7;
+    /** @param {number} most */
+    const roll = most=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 0x1_0000_0000 * most);
+    };
+    /** What is backed, and by how many calls each: a call is one run of the memory. */
+    /** @type {Map<number, number>} */
+    const backed = new Map();
+    let call = 0;
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x4000000,
+        back: (from, to)=>{
+            call++;
+            for (let frame = Math.floor(from / FRAME); frame * FRAME < to; frame++)
+            {
+                backed.set(frame, backed.get(frame) ?? call);
+            }
+            return true;
+        },
+        unback: (from, to)=>{
+            for (let frame = Math.floor(from / FRAME); frame * FRAME < to; frame++)
+            {
+                backed.delete(frame);
+            }
+        } });
+    /** @type {number[]} */
+    const live = [];
+    for (let turn = 0; turn < 2000; turn++)
+    {
+        if (live.length > 40 || (live.length > 0 && roll(3) === 0))
+        {
+            allocator.free(live.splice(roll(live.length), 1)[0]);
+            continue;
+        }
+        const whole = roll(2) === 0;
+        const bytes = 1 + roll(roll(2) === 0 ? 5000 : 0x60000);
+        const at = allocator.allocate(bytes, { whole });
+        assert.notEqual(at, 0, `turn ${turn}`);
+        live.push(at);
+        if (whole)
+        {
+            const runs = new Set();
+            for (let frame = Math.floor(at / FRAME); frame * FRAME < at + bytes; frame++)
+            {
+                runs.add(backed.get(frame));
+            }
+            assert.equal(runs.size, 1, `turn ${turn}: ${bytes} bytes at ${at.toString(16)}`);
+        }
+    }
+});

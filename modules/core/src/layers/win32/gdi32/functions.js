@@ -558,7 +558,8 @@ const RASTER_FONTTYPE = 0x0001;
  * @property {import('../common/guest.js').Guest} guest
  * @property {{ open: (type: string, object: any) => number,
  *              close: (handle: number) => any }} handles
- * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} surfaces
+ * @property {{ allocate: (bytes: number, options?: { whole?: boolean }) => number,
+ *     free: (address: number) => void }} surfaces
  *           Where the bits of a DIB section come from. This layer decides how
  *           many bytes a format needs; it never decides where they live.
  * @property {(name: string, length: number) => { bytes: Uint8Array, release: () => void }} hold
@@ -3610,7 +3611,8 @@ export function createGdiFunctions(host){
                     // DIB section, in the selected one's format -- its depth,
                     // masks and colours, copied -- with bottom-up rows of its own.
                     const bytes = dibSize(cx | 0, cy | 0, shape.bitCount);
-                    const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+                    const address = bytes > 0xffffffff ? 0
+                        : host.surfaces.allocate(bytes, { whole: true });
                     if (address === 0)
                     {
                         return 0;
@@ -3803,7 +3805,8 @@ export function createGdiFunctions(host){
                 // An image whose bytes 32 bits cannot count is refused (Wine's
                 // test_dib_formats), and so is one the arena has no room for.
                 const bytes = dibSize(header.width, header.height, header.bitCount);
-                const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+                const address = bytes > 0xffffffff ? 0
+                    : host.surfaces.allocate(bytes, { whole: true });
                 if (address === 0)
                 {
                     return 0;
@@ -5704,7 +5707,8 @@ export function createGdiFunctions(host){
             if ((flags & LR_CREATEDIBSECTION) !== 0)
             {
                 const bytes = dibSize(across, down, source.bitCount);
-                const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+                const address = bytes > 0xffffffff ? 0
+                    : host.surfaces.allocate(bytes, { whole: true });
                 if (address === 0)
                 {
                     return 0;
