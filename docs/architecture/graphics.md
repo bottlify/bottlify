@@ -146,7 +146,9 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted.
+  once the frames that read them are submitted. The bytes of the worker's
+  buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
+  zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
   cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
   asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
