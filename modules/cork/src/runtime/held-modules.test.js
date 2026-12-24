@@ -350,6 +350,22 @@ async function thirdOverRoomForTwo(boundOf, bound){
     return { held, evictions, two };
 }
 
+test('a runtime that ended still reports, though its regions\' facts are gone', async()=>{
+    const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, heldDigests: true,
+        store: memoryTranslationStore(), bundleId: 'test' });
+    m.write(0x2000, [0xb8, ...le32(1), 0xf4]);
+    m.runtime.noteHot(0x2000, 0, 64);
+    await until(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+    const running = diagnostics(m);
+    assert.equal(running.heldDigests.regions.length, 1);
+    assert.equal(running.entered.regions.never, 1);
+    await m.runtime.flush();
+    m.runtime.releaseModules?.();
+    const ended = diagnostics(m);
+    assert.equal(ended.heldDigests, undefined);
+    assert.equal(ended.entered, undefined);
+});
+
 /** @type {[string, (bound: number) => Record<string, unknown>][]} */
 const BOUNDS = [['cacheBytes', bound=>({ cacheBytes: bound })], ['charge', bound=>{
     let taken = 0;

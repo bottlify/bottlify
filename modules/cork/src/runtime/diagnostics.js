@@ -673,11 +673,12 @@ export function createDiagnostics(state){
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
-            ...settings.heldDigests ? { heldDigests: heldDigests(rt.heldModules.values(),
-                rt.keyOfInstance, record=>rt.facts.spans(record.facts)) } : {},
-            ...spanned ? heldWeight(rt.heldModules.values(),
-                record=>rt.facts.spans(record.facts)) : {},
-            entered: rt.entered.report(),
+            // What reads the regions' facts has none to read once the runtime ended.
+            ...spanned && settings.heldDigests ? { heldDigests: heldDigests(
+                rt.heldModules.values(), rt.keyOfInstance,
+                record=>rt.facts.spans(record.facts)) } : {},
+            ...spanned ? { ...heldWeight(rt.heldModules.values(),
+                record=>rt.facts.spans(record.facts)), entered: rt.entered.report() } : {},
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
             // Of them, those not entered for `coldMs` (0: none let go so), with their
