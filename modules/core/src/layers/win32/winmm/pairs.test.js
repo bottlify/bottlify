@@ -82,6 +82,17 @@ const openBlock = (s, pointers)=>{
     return at;
 };
 
+/**
+ * mciSendCommand as the bridge hands it over: in a 64-bit process its DWORD_PTR flags whole,
+ * here with something in the half no flag is in.
+ *
+ * @param {Side} s @param {number} id @param {number} message @param {number} flags
+ * @param {number} at
+ */
+const sendCommand = (s, id, message, flags, at)=>
+    s.fns[`mciSendCommand${s.wide ? 'W' : 'A'}`].handler([id, message,
+        s.guest.pointerSize === 8 ? 1n << 60n | BigInt(flags) : flags, at]);
+
 gatePairs(side, {
     waveOutGetErrorText: s=>errorText(s, 'waveOutGetErrorText', 2),
     waveInGetErrorText: s=>errorText(s, 'waveInGetErrorText', 2),
@@ -122,7 +133,7 @@ gatePairs(side, {
     mciSendCommand: async(s, text)=>{
         const alias = s.kept(text).replace(/[ \0]/g, '_') || 'none';
         const open = openBlock(s, [s.put('waveaudio'), s.put(FILE), s.put(alias)]);
-        const answers = [await s.call('mciSendCommand', 0, MCI_OPEN,
+        const answers = [await sendCommand(s, 0, MCI_OPEN,
             OPEN_ELEMENT | OPEN_ALIAS | OPEN_TYPE, open)];
         assert.equal(s.call('mciGetDeviceID', s.put(alias)), 1, 'by its alias');
         const width = s.guest.pointerSize;
@@ -130,8 +141,8 @@ gatePairs(side, {
         const name = s.buffer(32);
         s.guest.setPtr(info + width, name);
         s.guest.set32(info + 2 * width, 32);
-        answers.push(await s.call('mciSendCommand', 1, MCI_INFO, INFO_FILE, info),
-            s.holds(name, FILE, 32), await s.call('mciSendCommand', 1, MCI_CLOSE, 0, 0));
+        answers.push(await sendCommand(s, 1, MCI_INFO, INFO_FILE, info),
+            s.holds(name, FILE, 32), await sendCommand(s, 1, MCI_CLOSE, 0, 0));
         return answers;
     },
     mciGetDeviceID: (s, text)=>s.call('mciGetDeviceID', s.put(s.kept(text))),
