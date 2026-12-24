@@ -161,6 +161,10 @@
   "layers/win32/kernel32/mapping.js": {
    "read uses": 1
   },
+  "layers/win32/kernel32/own-context.js": {
+   "read kept": 1,
+   "read uses": 1
+  },
   "layers/win32/kernel32/pipes.js": {
    "read branched": 2,
    "read uses": 2
