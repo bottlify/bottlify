@@ -2746,6 +2746,8 @@ function createDevice(options = {}){
             }
             renderer.dispose();
             adapter.release();
+            // What the seam keeps for it (`device-memory.itest.js`).
+            /** @type {any} */ (self).whenGone?.();
         },
     });
 
