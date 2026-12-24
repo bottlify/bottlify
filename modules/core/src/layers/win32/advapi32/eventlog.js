@@ -313,7 +313,7 @@ export function createEventLogFunctions(host){
     const handleOf = (handle, kind)=>{
         try
         {
-            const object = host.handles.resolve(handle >>> 0, 'eventlog');
+            const object = host.handles.resolve(handle, 'eventlog');
             return object && (kind === undefined || object.kind === kind) ? object : null;
         }
         catch (e){
@@ -747,7 +747,7 @@ export function createEventLogFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        host.handles.close(handle >>> 0);
+        host.handles.close(handle);
         return 1;
     };
 

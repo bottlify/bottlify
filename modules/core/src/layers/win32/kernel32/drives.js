@@ -554,11 +554,11 @@ export function createDriveFunctions(host){
      * @param {boolean} wide
      */
     const fits = (buffer, room, text, wide)=>{
-        if ((buffer >>> 0) === 0 || text.length + 1 > (room >>> 0))
+        if (buffer === 0 || text.length + 1 > room)
         {
             return false;
         }
-        guest.setText(wholeAddress(buffer), text, wide);
+        guest.setText(buffer, text, wide);
         return true;
     };
 
@@ -869,7 +869,7 @@ export function createDriveFunctions(host){
     const isPipeHandle = handle=>{
         try
         {
-            return host.handles?.resolve(handle >>> 0, 'pipe') != null;
+            return host.handles?.resolve(handle, 'pipe') != null;
         }
         catch {
             return false;
@@ -886,7 +886,7 @@ export function createDriveFunctions(host){
         {
             try
             {
-                const path = host.handles?.resolve(handle >>> 0, kind)?.path;
+                const path = host.handles?.resolve(handle, kind)?.path;
                 if (typeof path === 'string' && /^[A-Za-z]:/.test(path))
                 {
                     return `${path[0].toUpperCase()}:\\`;

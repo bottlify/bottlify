@@ -24,7 +24,6 @@
 import { STATUS } from './status.js';
 import { createRefusals } from '../common/refusal.js';
 import { blockLayouts } from '../kernel32/teb.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** The processor's breakpoint, as DbgBreakPoint raises it. */
 const STATUS_BREAKPOINT = 0x80000003;
@@ -117,11 +116,11 @@ export function createDebugFunctions(host){
      * @returns {number[]}
      */
     const slots = list=>{
-        if ((list >>> 0) === 0)
+        if (list === 0)
         {
             return [];
         }
-        return Array.from({ length: VARIADIC_SLOTS }, (_, at)=>guest.ptr(wholeAddress(list)
+        return Array.from({ length: VARIADIC_SLOTS }, (_, at)=>guest.ptr(list
             + at * guest.pointerSize));
     };
 

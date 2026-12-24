@@ -223,9 +223,9 @@ export function createProfileFunctions(host){
         : guest.cstr(wholeAddress(pointer), limit));
 
     /** text for the wide entry points. @param {number} pointer @param {number} limit */
-    const wideText = (pointer, limit)=>((pointer >>> 0) === 0
+    const wideText = (pointer, limit)=>(pointer === 0
         ? null
-        : guest.wstr(pointer >>> 0, limit) ?? null);
+        : guest.wstr(pointer, limit) ?? null);
 
     /**
      * Where the file named is. A bare name is in the Windows directory, a
@@ -400,21 +400,20 @@ export function createProfileFunctions(host){
      * @returns {number} what the call answers
      */
     const writeList = (buffer, size, names, wide = false, spare = 0)=>{
-        const room = size >>> 0;
-        if (room === 0)
+        if (size === 0)
         {
             return 0;
         }
         const whole = names.map(name=>`${name}\0`).join('');
-        if (whole.length + 1 + spare <= room)
+        if (whole.length + 1 + spare <= size)
         {
-            guest.setText(wholeAddress(buffer), whole, wide);
+            guest.setText(buffer, whole, wide);
             return whole.length;
         }
         // Cut two short: one NUL to end the name it cut, one to end the list.
-        const kept = room >= 2 ? whole.slice(0, room - 2) : '';
-        guest.setText(wholeAddress(buffer), room >= 2 ? `${kept}\0` : '', wide);
-        return Math.max(room - 2, 0);
+        const kept = size >= 2 ? whole.slice(0, size - 2) : '';
+        guest.setText(buffer, size >= 2 ? `${kept}\0` : '', wide);
+        return Math.max(size - 2, 0);
     };
 
     /**
@@ -423,13 +422,12 @@ export function createProfileFunctions(host){
      * @returns {number} what the call answers
      */
     const writeValue = (buffer, size, value, wide = false)=>{
-        const room = size >>> 0;
-        if (room === 0)
+        if (size === 0)
         {
             return 0;
         }
-        const kept = value.slice(0, room - 1);
-        guest.setText(wholeAddress(buffer), kept, wide);
+        const kept = value.slice(0, size - 1);
+        guest.setText(buffer, kept, wide);
         return kept.length;
     };
 
@@ -709,7 +707,7 @@ export function createProfileFunctions(host){
      * @param {number} buffer @param {number} size @param {boolean} [wide]
      */
     const readSection = (path, name, buffer, size, wide = false)=>{
-        if (name === null || (buffer >>> 0) === 0 || (size >>> 0) === 0)
+        if (name === null || buffer === 0 || size === 0)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
@@ -745,13 +743,13 @@ export function createProfileFunctions(host){
      * @returns {string[] | null}
      */
     const entriesOf = (list, wide)=>{
-        if ((list >>> 0) === 0)
+        if (list === 0)
         {
             return null;
         }
         /** @type {string[]} */
         const entries = [];
-        for (let at = wholeAddress(list); ;)
+        for (let at = list; ;)
         {
             const entry = wide
                 ? guest.wstr(at, MAX_VALUE * 2) ?? ''

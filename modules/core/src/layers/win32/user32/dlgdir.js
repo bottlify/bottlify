@@ -20,7 +20,6 @@
 
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText } from './unicode.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** DlgDirList's and LB_DIR's kinds of entry. */
 export const DDL_READONLY = 0x0001;
@@ -239,11 +238,11 @@ export function createDirectoryListFunctions({ host, call }){
      * @param {number} address @param {string} text @param {number} room @param {boolean} wide
      */
     const writeOut = (address, text, room, wide)=>{
-        if ((address >>> 0) === 0 || room <= 0)
+        if (address === 0 || room <= 0)
         {
             return;
         }
-        guest.setText(wholeAddress(address), text, wide, room);
+        guest.setText(address, text, wide, room);
     };
 
     /**
@@ -260,7 +259,7 @@ export function createDirectoryListFunctions({ host, call }){
             return 0;
         }
         const thread = host.callerThread?.();
-        const spec = (pathSpec >>> 0) === 0 ? '' : readText(host, pathSpec >>> 0, wide, MAX_PATH);
+        const spec = pathSpec === 0 ? '' : readText(host, pathSpec, wide, MAX_PATH);
         let attributes = kinds & ~DDL_POSTMSGS;
         if (attributes === DDL_DRIVES)
         {
@@ -292,7 +291,7 @@ export function createDirectoryListFunctions({ host, call }){
             }
             files.setCurrentDirectory(target);
         }
-        if ((pathSpec >>> 0) !== 0)
+        if (pathSpec !== 0)
         {
             writeOut(pathSpec, pattern, MAX_PATH, wide);
         }
@@ -351,7 +350,7 @@ export function createDirectoryListFunctions({ host, call }){
         const pick = (selected, length, at)=>after(
             ask(combo ? CB_GETLBTEXT : LB_GETTEXT, selected, at), ()=>{
                 const picked = selectedPath(guest.cstr(at, length + 1));
-                writeOut(out, picked.text, room | 0, wide);
+                writeOut(out, picked.text, room, wide);
                 return picked.directory ? 1 : 0;
             });
         return after(ask(combo ? CB_GETCURSEL : LB_GETCURSEL, 0, 0), selected=>((selected | 0) < 0

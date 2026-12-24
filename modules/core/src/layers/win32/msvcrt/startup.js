@@ -212,7 +212,7 @@ export function createStartupFunctions(host){
      * @param {number} address @param {number} value
      */
     const intThrough = (address, value)=>{
-        if (wholeAddress(address) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
         }

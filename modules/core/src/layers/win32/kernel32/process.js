@@ -1360,13 +1360,12 @@ export function createProcessFunctions(host){
      * @param {number[]} args @param {boolean} wide
      */
     const verify = ([pointer, typeMask, maskLow, maskHigh], wide)=>{
-        const at = wholeAddress(pointer);
-        const extended = at + (wide ? OSVERSIONINFO_W : OSVERSIONINFO_A).EXTENDED;
+        const extended = pointer + (wide ? OSVERSIONINFO_W : OSVERSIONINFO_A).EXTENDED;
         const answer = verifyVersion(told, {
-            major: guest.u32(at + 4),
-            minor: guest.u32(at + 8),
-            build: guest.u32(at + 12),
-            platformId: guest.u32(at + 16),
+            major: guest.u32(pointer + 4),
+            minor: guest.u32(pointer + 8),
+            build: guest.u32(pointer + 12),
+            platformId: guest.u32(pointer + 16),
             servicePackMajor: guest.u16(extended),
             servicePackMinor: guest.u16(extended + 2),
             suiteMask: guest.u16(extended + 4),

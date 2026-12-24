@@ -621,7 +621,7 @@ export function createSyncFunctions(host){
      */
     const onChildThread = (handle, name, address)=>{
         /** @type {import('./cross-process.js').ChildThread | null} */
-        const child = (handle >>> 0) === CURRENT_THREAD ? null : object(handle, 'process-thread');
+        const child = handle === CURRENT_THREAD ? null : object(handle, 'process-thread');
         if (!child)
         {
             return null;

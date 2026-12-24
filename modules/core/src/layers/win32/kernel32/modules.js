@@ -20,7 +20,6 @@
  * instruction is the address that works at the last.
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 
 /**
@@ -410,24 +409,23 @@ export function createModuleFunctions(host){
      * @param {boolean} wide
      */
     const moduleFileName = (handle, buffer, size, wide)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(handle >>> 0);
+        const module = handle === 0 ? host.find(null) : host.byBase(handle);
         if (!module)
         {
             host.setLastError(ERROR_MOD_NOT_FOUND);
             return 0;
         }
         const path = handle === 0 ? host.imagePath() : fileNameOf(module);
-        const room = size >>> 0;
-        if (room === 0)
+        if (size === 0)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        const fits = path.length < room;
-        guest.setText(wholeAddress(buffer), fits ? path : path.slice(0, room - 1), wide);
+        const fits = path.length < size;
+        guest.setText(buffer, fits ? path : path.slice(0, size - 1), wide);
         // A whole path clears the last error, as Windows' does.
         host.setLastError(fits ? 0 : ERROR_INSUFFICIENT_BUFFER);
-        return fits ? path.length : room;
+        return fits ? path.length : size;
     };
 
     /**
@@ -438,7 +436,7 @@ export function createModuleFunctions(host){
      * @param {boolean} wide @param {boolean} baseName
      */
     const moduleText = (handle, buffer, size, wide, baseName)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(handle >>> 0);
+        const module = handle === 0 ? host.find(null) : host.byBase(handle);
         if (!module)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
@@ -456,12 +454,12 @@ export function createModuleFunctions(host){
      * @param {string} text @param {number} buffer @param {number} size @param {boolean} wide
      */
     const cutText = (text, buffer, size, wide)=>{
-        if ((size >>> 0) === 0)
+        if (size === 0)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        return guest.setText(wholeAddress(buffer), text, wide, size >>> 0);
+        return guest.setText(buffer, text, wide, size);
     };
 
     /**
@@ -527,7 +525,7 @@ export function createModuleFunctions(host){
 
     /** @param {number} handle */
     const freeLibrary = handle=>{
-        const module = host.byBase(handle >>> 0) ?? host.dataFile?.(handle >>> 0) ?? null;
+        const module = host.byBase(handle) ?? host.dataFile?.(handle) ?? null;
         if (!module)
         {
             // A handle with the low bits set is a data file's, and one
@@ -548,18 +546,18 @@ export function createModuleFunctions(host){
      * @param {number} handles @param {number} size @param {number} needed
      */
     const enumModules = (handles, size, needed)=>{
-        if ((needed >>> 0) === 0)
+        if (needed === 0)
         {
             host.setLastError(ERROR_NOACCESS);
             return 0;
         }
         const bases = (host.list?.() ?? []).map(module=>module.base >>> 0);
-        const fits = Math.min(bases.length, Math.floor((size >>> 0) / handleSize));
+        const fits = Math.min(bases.length, Math.floor(size / handleSize));
         for (let at = 0; at < fits; at++)
         {
-            guest.setPtr(wholeAddress(handles) + at * handleSize, bases[at]);
+            guest.setPtr(handles + at * handleSize, bases[at]);
         }
-        guest.set32(wholeAddress(needed), bases.length * handleSize);
+        guest.set32(needed, bases.length * handleSize);
         return 1;
     };
 

@@ -25,7 +25,6 @@ import { readText } from './unicode.js';
 import { after } from '../common/after.js';
 import { isFatalBox } from './fatal.js';
 import { TEMPLATE_CLASS, dialogTemplate } from '../common/dialog-template.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const WM_INITDIALOG = 0x0110;
 const WM_COMMAND = 0x0111;
@@ -376,15 +375,15 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
     };
 
     /** @param {number} at @param {boolean} wide */
-    const textAt = (at, wide)=>((at >>> 0) === 0 ? ''
-        : readText(host, at >>> 0, wide, 0x10000));
+    const textAt = (at, wide)=>(at === 0 ? ''
+        : readText(host, at, wide, 0x10000));
     /**
      * A null caption is "Error", as documented.
      *
      * @param {number} at @param {boolean} wide
      */
-    const captionAt = (at, wide)=>((at >>> 0) === 0 ? 'Error'
-        : readText(host, at >>> 0, wide, 0x1000));
+    const captionAt = (at, wide)=>(at === 0 ? 'Error'
+        : readText(host, at, wide, 0x1000));
 
     /**
      * A string a MSGBOXPARAMS names: a pointer to one, or the id of one in
@@ -413,7 +412,7 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
      */
     const indirect = (params, wide)=>{
         /** @param {number} at */
-        const field = at=>guest.u32(wholeAddress(params) + at);
+        const field = at=>guest.u32(params + at);
         const instance = field(8);
         return messageBox(field(4), paramText(instance, field(12), wide) ?? '',
             paramText(instance, field(16), wide) ?? 'Error', field(20), wide);

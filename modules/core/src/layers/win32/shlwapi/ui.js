@@ -151,7 +151,7 @@ export function createUiFunctions(host, { A, W }){
         {
             guest.setBytes(at, W.sz(`shell.${name}`));
         }
-        return kernel32('CreateSemaphoreW', [0, initial >>> 0, SEMAPHORE_MOST,
+        return kernel32('CreateSemaphoreW', [0, initial, SEMAPHORE_MOST,
             name === null ? 0 : at]);
     }, 0);
 

@@ -118,7 +118,7 @@ export function createUnknownFunctions(host){
      * @param {number} held @param {number} out @param {number} absent
      */
     const handOut = async(held, out, absent)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }

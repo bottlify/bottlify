@@ -556,22 +556,22 @@ export function createIoCompletionPorts(host){
         {
             return port;
         }
-        if ((entries >>> 0) === 0 || (removed >>> 0) === 0)
+        if (entries === 0 || removed === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        if ((count >>> 0) === 0)
+        if (count === 0)
         {
             return STATUS.INVALID_PARAMETER;
         }
-        if (drain(port, entries >>> 0, count >>> 0, removed >>> 0) > 0)
+        if (drain(port, entries, count, removed) > 0)
         {
             return STATUS.SUCCESS;
         }
         const wait = nativeWait(timeout);
         return wait === 0 ? STATUS.TIMEOUT
-            : parkOn(port, { form: 'entries', bytes: 0, key: 0, overlapped: entries >>> 0,
-                removed: removed >>> 0 }, true, wait, STATUS.TIMEOUT);
+            : parkOn(port, { form: 'entries', bytes: 0, key: 0, overlapped: entries,
+                removed: removed }, true, wait, STATUS.TIMEOUT);
     };
 
     /**
@@ -586,21 +586,21 @@ export function createIoCompletionPorts(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if ((entries >>> 0) === 0 || (count >>> 0) === 0 || (removed >>> 0) === 0)
+        if (entries === 0 || count === 0 || removed === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        if (drain(port, entries >>> 0, count >>> 0, removed >>> 0) > 0)
+        if (drain(port, entries, count, removed) > 0)
         {
             host.setLastError(ERROR_SUCCESS);
             return 1;
         }
-        if ((timeout >>> 0) === 0)
+        if (timeout === 0)
         {
             return fail(WAIT_TIMEOUT);
         }
         return parkOn(port, { form: 'entries', bytes: 0, key: 0,
-            overlapped: entries >>> 0, removed: removed >>> 0 }, false, timeout >>> 0, 0,
+            overlapped: entries, removed }, false, timeout, 0,
         thread=>host.setLastErrorFor(thread, WAIT_TIMEOUT));
     };
 
@@ -646,13 +646,13 @@ export function createIoCompletionPorts(host){
      *
      * @param {number} pointer
      */
-    const nativeWait = pointer=>((pointer >>> 0) === 0 ? INFINITE
-        : Math.min(INFINITE - 1, Math.ceil(dueInMs(guest.i64(wholeAddress(pointer)),
+    const nativeWait = pointer=>(pointer === 0 ? INFINITE
+        : Math.min(INFINITE - 1, Math.ceil(dueInMs(guest.i64(pointer),
             kernel.clock.wallClock()))));
 
     /** @param {number} handle @returns {any | number} the port, or the status for a handle that names none */
     const nativePort = handle=>portOf(handle)
-        ?? (kernel.handles.typeOf(handle >>> 0) !== null ? STATUS.OBJECT_TYPE_MISMATCH
+        ?? (kernel.handles.typeOf(handle) !== null ? STATUS.OBJECT_TYPE_MISMATCH
             : STATUS.INVALID_HANDLE);
 
     /**
@@ -860,8 +860,8 @@ export function createIoCompletionPorts(host){
             return port;
         }
         const error = (status >>> 0) >>> 30 === 3 ? toDosError(status >>> 0) : 0;
-        post(port, { transferred: information >>> 0, key: wholeAddress(key),
-            overlapped: wholeAddress(apc),
+        post(port, { transferred: information >>> 0, key,
+            overlapped: apc,
             status: status >>> 0, ...error !== 0 ? { error } : {} });
         return STATUS.SUCCESS;
     };

@@ -1110,9 +1110,9 @@ export function createSetupapiFunctions(host){
         const bytes = new Uint8Array(DEFAULT_CONTEXT.SIZE);
         const view = new DataView(bytes.buffer);
         view.setUint32(0, DEFAULT_CONTEXT.MAGIC, true);
-        view.setUint32(DEFAULT_CONTEXT.OWNER, owner >>> 0, true);
-        view.setUint32(DEFAULT_CONTEXT.PROGRESS, progress >>> 0, true);
-        view.setUint32(DEFAULT_CONTEXT.MESSAGE, message >>> 0, true);
+        view.setUint32(DEFAULT_CONTEXT.OWNER, owner, true);
+        view.setUint32(DEFAULT_CONTEXT.PROGRESS, progress, true);
+        view.setUint32(DEFAULT_CONTEXT.MESSAGE, message, true);
         guest.setBytes(at, bytes);
         callbackContexts.add(at);
         return at;
@@ -2371,7 +2371,7 @@ export function createSetupapiFunctions(host){
      * @param {import('./devices.js').Device} device @param {number} scope @param {number} keyType
      */
     const devKeyPath = (device, scope, keyType)=>{
-        if ((keyType >>> 0) === DIREG_DEV)
+        if (keyType === DIREG_DEV)
         {
             return scopePath(scope, parametersPath(device.id));
         }

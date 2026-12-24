@@ -819,9 +819,9 @@ export function createNamedPipes(host){
         return standIn ? /** @type {PipesAcross} */ (host.across).state(standIn.id) : null;
     };
     /** @param {number} pointer @param {boolean} wide */
-    const nameAt = (pointer, wide)=>((pointer >>> 0) === 0 ? null
-        : wide ? guest.wstr(wholeAddress(pointer), NAME_BYTES)
-            : guest.cstr(wholeAddress(pointer), NAME_BYTES / 2));
+    const nameAt = (pointer, wide)=>(pointer === 0 ? null
+        : wide ? guest.wstr(pointer, NAME_BYTES)
+            : guest.cstr(pointer, NAME_BYTES / 2));
     /** The run's key for a pipe's name. @param {string} name */
     const keyOf = name=>{
         const prefix = PREFIXES.find(one=>name.toLowerCase().startsWith(one)) ?? PREFIXES[0];
@@ -1100,10 +1100,10 @@ export function createNamedPipes(host){
      */
     const doneAtOnce = (end, handle, overlapped, io)=>{
         const event = io ? io.event
-            : (overlapped >>> 0) === 0 ? 0 : guest.u32(wholeAddress(overlapped) + layout.event)
+            : overlapped === 0 ? 0 : guest.u32(overlapped + layout.event)
                 & ~1;
         if (end.signal && event === 0
-            && ((ctx.modes.get(handle >>> 0) ?? 0) & FILE_SKIP_SET_EVENT_ON_HANDLE) === 0)
+            && ((ctx.modes.get(handle) ?? 0) & FILE_SKIP_SET_EVENT_ON_HANDLE) === 0)
         {
             kernel.setEvent(end.signal);
         }
@@ -2139,9 +2139,9 @@ export function createNamedPipes(host){
         /** @type {Op} */
         const op = { kind: 'read', ctx: tell ? settling(tell) : ctx,
             thread: host.currentThread(), handle,
-            overlapped: waits ? 0 : overlapped >>> 0, buffer: buffer >>> 0,
-            length: length >>> 0, out: out >>> 0, native, end,
-            ...waits ? { statusAt: overlapped >>> 0 } : {}, ...async ? { async } : {},
+            overlapped: waits ? 0 : overlapped, buffer: buffer >>> 0,
+            length: length >>> 0, out, native, end,
+            ...waits ? { statusAt: overlapped } : {}, ...async ? { async } : {},
             ...native && io && !async ? { io } : {},
             ...routine !== 0 ? { routine } : {} };
         end.readers.push(op);
@@ -2341,9 +2341,9 @@ export function createNamedPipes(host){
                 && /** @type {any} */ (end).overlapped !== true;
             /** @type {Op} */
             const op = { kind: 'write', ctx, thread: host.currentThread(), handle,
-                overlapped: parks ? 0 : overlapped >>> 0, buffer: buffer >>> 0, length: count,
-                out: out >>> 0, native, end,
-                ...parks ? { statusAt: overlapped >>> 0 } : {}, ...async ? { async } : {},
+                overlapped: parks ? 0 : overlapped, buffer: buffer >>> 0, length: count,
+                out: out, native, end,
+                ...parks ? { statusAt: overlapped } : {}, ...async ? { async } : {},
                 ...native && io && !async ? { io } : {},
                 ...routine !== 0 ? { routine } : {} };
             entryOf.op = op;
@@ -2568,9 +2568,9 @@ export function createNamedPipes(host){
         }
         if (overlapped !== 0)
         {
-            overlappedResult(guest.set32, layout, wholeAddress(overlapped), STATUS.PENDING, 0);
+            overlappedResult(guest.set32, layout, overlapped, STATUS.PENDING, 0);
             void /** @type {Promise<AcrossAnswer>} */ (got).then(answer=>
-                host.completed?.(handle, 0, wholeAddress(overlapped), answer.status));
+                host.completed?.(handle, 0, overlapped, answer.status));
             return fail(ERROR_IO_PENDING);
         }
         return /** @type {Promise<AcrossAnswer>} */ (got).then(answered);
@@ -2931,7 +2931,7 @@ export function createNamedPipes(host){
         }
         if (host.across)
         {
-            return waitAcross(name, timeout >>> 0, tell);
+            return waitAcross(name, timeout, tell);
         }
         const pipe = pipeAt(keyOf(name));
         if (!pipe)
@@ -2942,8 +2942,8 @@ export function createNamedPipes(host){
         {
             return 1;
         }
-        const wait = (timeout >>> 0) === NMPWAIT_USE_DEFAULT_WAIT ? pipe.timeout
-            : timeout >>> 0;
+        const wait = timeout === NMPWAIT_USE_DEFAULT_WAIT ? pipe.timeout
+            : timeout;
         if (wait !== NMPWAIT_WAIT_FOREVER && wait === 0)
         {
             return fail(ERROR_SEM_TIMEOUT);
@@ -3065,8 +3065,8 @@ export function createNamedPipes(host){
         {
             return 0;
         }
-        return startRead(end, handle >>> 0, output, outputSize, count >>> 0,
-            overlapped >>> 0, false, undefined, 0, tell);
+        return startRead(end, handle >>> 0, output, outputSize, count,
+            overlapped, false, undefined, 0, tell);
     };
 
     /**
@@ -3084,24 +3084,23 @@ export function createNamedPipes(host){
     const transactAcross = (standIn, handle, input, inputSize, output, outputSize, count,
         overlapped, tell)=>
     {
-        const size = inputSize >>> 0;
         // A copy: the bytes go to the process at the pipe's other end.
         const got = /** @type {PipesAcross} */ (host.across).transact(standIn.id,
-            size === 0 ? new Uint8Array(0) : guest.snapshot(wholeAddress(input), size),
-            outputSize >>> 0);
+            inputSize === 0 ? new Uint8Array(0) : guest.snapshot(input, inputSize),
+            outputSize);
         if (!waits(got) && /** @type {AcrossAnswer} */ (got).refused)
         {
             const { status } = /** @type {AcrossAnswer} */ (got);
             return fail(status === STATUS_PIPE_CLOSING ? ERROR_NO_DATA : toDosError(status));
         }
         begin(overlapped);
-        const answer = transferAcross(standIn, handle, got, { out: count >>> 0,
-            overlapped: tell ? 0 : overlapped >>> 0, native: false, routine: 0,
+        const answer = transferAcross(standIn, handle, got, { out: count,
+            overlapped: tell ? 0 : overlapped, native: false, routine: 0,
             into: answered=>{
                 const bytes = answered.bytes ?? new Uint8Array(0);
                 if (bytes.length > 0)
                 {
-                    guest.setBytes(wholeAddress(output), bytes);
+                    guest.setBytes(output, bytes);
                 }
                 return bytes.length;
             } });
@@ -3749,14 +3748,14 @@ export function createNamedPipes(host){
             return answer(STATUS.IO_TIMEOUT);
         }
         const wait = !timed ? pipe.timeout : Number(-given / 10000n);
-        if (wait === 0 || (block >>> 0) === 0)
+        if (wait === 0 || block === 0)
         {
             return answer(STATUS.IO_TIMEOUT);
         }
         // The thread waits until an instance listens or the time runs out,
         // and the wait's status is written to its block either way.
         const thread = host.currentThread();
-        pipe.waiters.push({ ctx, thread, block: block >>> 0 });
+        pipe.waiters.push({ ctx, thread, block });
         waitedOn.add(pipe);
         kernel.block(thread, `pipe ${pipe.name}`,
             { deadline: kernel.timeNow() + wait, result: STATUS.IO_TIMEOUT });

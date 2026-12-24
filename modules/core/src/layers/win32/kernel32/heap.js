@@ -2432,14 +2432,13 @@ export function createHeapFunctions(host){
      * @param {'discard' | 'offer' | 'reclaim'} kind @param {number} address @param {number} size
      */
     const hinted = (kind, address, size)=>{
-        const at = wholeAddress(address);
         const bytes = sizeOf(size);
         // Committed to its end: past it another's pages would lose what they hold.
-        if (bytes === 0 || !committedTo(at, at + bytes))
+        if (bytes === 0 || !committedTo(address, address + bytes))
         {
             return ERROR_INVALID_PARAMETER;
         }
-        return host.hint?.(kind, at, at + bytes) === false ? ERROR_BUSY : ERROR_SUCCESS;
+        return host.hint?.(kind, address, address + bytes) === false ? ERROR_BUSY : ERROR_SUCCESS;
     };
 
     /**
@@ -3222,11 +3221,10 @@ export function createHeapFunctions(host){
      * @returns {number | null}
      */
     const placeholderAlloc = (pointer, bytes, type, protect, where)=>{
-        const kind = type >>> 0;
-        if ((kind & MEM_RESERVE_PLACEHOLDER) !== 0)
+        if ((type & MEM_RESERVE_PLACEHOLDER) !== 0)
         {
-            if (kind !== (MEM_RESERVE | MEM_RESERVE_PLACEHOLDER)
-                || (protect >>> 0) !== PAGE_NOACCESS)
+            if (type !== (MEM_RESERVE | MEM_RESERVE_PLACEHOLDER)
+                || protect !== PAGE_NOACCESS)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -3238,25 +3236,24 @@ export function createHeapFunctions(host){
             }
             return address;
         }
-        if ((kind & MEM_REPLACE_PLACEHOLDER) === 0)
+        if ((type & MEM_REPLACE_PLACEHOLDER) === 0)
         {
             return null;
         }
-        const rest = kind & ~MEM_REPLACE_PLACEHOLDER;
+        const rest = type & ~MEM_REPLACE_PLACEHOLDER;
         if ((rest & MEM_RESERVE) === 0 || (rest & ~(MEM_RESERVE | MEM_COMMIT)) !== 0)
         {
             host.setLastError(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const start = wholeAddress(pointer);
-        const block = allocator.blockContaining(start);
-        if (!block || !placeholders.has(block.address) || block.address !== start
+        const block = allocator.blockContaining(pointer);
+        if (!block || !placeholders.has(block.address) || block.address !== pointer
             || roundUp(sizeOf(bytes), PAGE_SIZE) !== block.capacity)
         {
             host.setLastError(ERROR_INVALID_ADDRESS);
             return 0;
         }
-        if (!privateProtection(protect >>> 0))
+        if (!privateProtection(protect))
         {
             host.setLastError(ERROR_INVALID_PARAMETER);
             return 0;
@@ -3264,15 +3261,15 @@ export function createHeapFunctions(host){
         // Exactly the placeholder's span, which a split may have left off
         // an allocation granule.
         const span = block.capacity;
-        if ((rest & MEM_COMMIT) !== 0 && !roomTo(start, start + span))
+        if ((rest & MEM_COMMIT) !== 0 && !roomTo(pointer, pointer + span))
         {
             // The placeholder stays: nothing of the commit was made.
-            return noRoom(span, start);
+            return noRoom(span, pointer);
         }
-        release(start, start + span);
-        reserveAt(start, span, rest, protect >>> 0);
-        replaced.add(start);
-        return start;
+        release(pointer, pointer + span);
+        reserveAt(pointer, span, rest, protect);
+        replaced.add(pointer);
+        return pointer;
     };
 
     /**
@@ -3365,16 +3362,16 @@ export function createHeapFunctions(host){
     const extendedParameters = (list, count)=>{
         const where = { alignment: 0, lowest: 0, highest: Infinity };
         // A count with no list to count is no list.
-        if (wholeAddress(list) === 0 && (count >>> 0) !== 0)
+        if (list === 0 && count !== 0)
         {
             return null;
         }
         const pointerSize = host.pointerSize ?? 4;
         /** @param {number} at */
         const pointerAt = at=>guest.ptr(at);
-        for (let index = 0; index < (count >>> 0); index++)
+        for (let index = 0; index < count; index++)
         {
-            const at = wholeAddress(list) + index * MEM_EXTENDED_PARAMETER.SIZE;
+            const at = list + index * MEM_EXTENDED_PARAMETER.SIZE;
             const kind = guest.u8(at);
             if (kind === MEM_EXTENDED_PARAMETER.NUMA_NODE)
             {

@@ -1054,20 +1054,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number} from @param {number} to
      */
     const translateBytes = (source, target, count, from, to)=>{
-        const at = wholeAddress(source);
-        const into = wholeAddress(target);
-        if (at === into)
+        if (source === target)
         {
             if (count)
             {
-                verifyGuestRange(guest, at, count);
-                verifyGuestRange(guest, at, count, 'write');
-                guest.writeInto(at, count, out=>transcodeSingleByte(out, from, to, out), true);
+                verifyGuestRange(guest, source, count);
+                verifyGuestRange(guest, source, count, 'write');
+                guest.writeInto(source, count, out=>transcodeSingleByte(out, from, to, out), true);
             }
             return;
         }
-        transformGuestRecords(guest, at, into, count, 1, 1, (out, first)=>{
-            guest.snapshot(at + first, out.length, out);
+        transformGuestRecords(guest, source, target, count, 1, 1, (out, first)=>{
+            guest.snapshot(source + first, out.length, out);
             transcodeSingleByte(out, from, to, out);
         });
     };
@@ -1093,31 +1091,29 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {boolean} toWide @param {boolean} terminated
      */
     const translateWide = (source, target, count, toWide, terminated)=>{
-        const at = wholeAddress(source);
-        const into = wholeAddress(target);
         const width = toWide ? 2 : 1;
         if (terminated)
         {
-            verifyGuestRange(guest, into, (count + 1) * width, 'write');
+            verifyGuestRange(guest, target, (count + 1) * width, 'write');
         }
         if (toWide)
         {
-            transformGuestRecords(guest, at, into, count, 1, 2, (out, first)=>{
+            transformGuestRecords(guest, source, target, count, 1, 2, (out, first)=>{
                 const bytes = out.subarray(0, out.length / 2);
-                guest.snapshot(at + first, bytes.length, bytes);
+                guest.snapshot(source + first, bytes.length, bytes);
                 oemToWideInto(bytes, out);
             });
         }
         else if (count)
         {
-            const view = guestFields(guest, at, count * 2);
-            transformGuestRecords(guest, at, into, count, 2, 1, (out, first)=>{
+            const view = guestFields(guest, source, count * 2);
+            transformGuestRecords(guest, source, target, count, 2, 1, (out, first)=>{
                 wideToOemInto(view, first, out);
             });
         }
         if (terminated)
         {
-            guest.fill(into + count * width, 0, width);
+            guest.fill(target + count * width, 0, width);
         }
     };
 
@@ -1145,12 +1141,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @returns {number} how many characters were written
      */
     const translateKey = (vk, scan, keyState, buffer, count, unit)=>{
-        if ((scan & SCAN_KEY_UP) !== 0 || (count | 0) < 1 || (buffer >>> 0) === 0)
+        if ((scan & SCAN_KEY_UP) !== 0 || count < 1 || buffer === 0)
         {
             return 0;
         }
-        const state = (keyState >>> 0) === 0 ? null
-            : guestFields(guest, wholeAddress(keyState), 256);
+        const state = keyState === 0 ? null
+            : guestFields(guest, keyState, 256);
         const character = characterOf(vk & 0xff, modifiersIn(state));
         if (character === null)
         {
@@ -1158,7 +1154,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         }
         // A WORD either way: ToAscii's buffer is one, and its high byte is
         // left clear rather than holding a stale half.
-        guest.setBytes(wholeAddress(buffer), new Uint8Array([character & 0xff,
+        guest.setBytes(buffer, new Uint8Array([character & 0xff,
             unit === 2 ? character >>> 8 : 0]));
         return 1;
     };
@@ -1332,7 +1328,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number} into @param {boolean} wide
      */
     const layoutName = (into, wide)=>{
-        if ((into >>> 0) === 0)
+        if (into === 0)
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;
@@ -1373,7 +1369,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const monitorFromBox = (box, flags)=>{
         const overlaps = box !== null && box.left < screen.width && box.right > 0
             && box.top < screen.height && box.bottom > 0;
-        return overlaps || (flags >>> 0) !== MONITOR_DEFAULTTONULL ? PRIMARY_MONITOR : 0;
+        return overlaps || flags !== MONITOR_DEFAULTTONULL ? PRIMARY_MONITOR : 0;
     };
 
     /**
@@ -1413,7 +1409,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const monitorInfo = (monitor, info, wide = false)=>{
         const CCHDEVICENAME = 32;
-        if ((monitor >>> 0) !== PRIMARY_MONITOR || (info >>> 0) === 0)
+        if (monitor !== PRIMARY_MONITOR || info === 0)
         {
             return 0;
         }
@@ -1923,7 +1919,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number} index
      */
     const atomRefused = index=>{
-        if ((index | 0) !== GCW_ATOM)
+        if (index !== GCW_ATOM)
         {
             return false;
         }
@@ -1943,7 +1939,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      *     the other encoding is answered as its handle.
      */
     const readClassLong = (cls, index, unicode = false)=>{
-        switch (index | 0){
+        switch (index){
             case GCL_STYLE:
                 return cls.style;
             case GCL_WNDPROC:
@@ -1970,11 +1966,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             default:
                 break;
         }
-        const at = index | 0;
         // Class extra bytes are storage the class asked for. Reading outside
         // them would be reading whatever happens to follow in our own record.
         cls.extra ??= new DataView(new ArrayBuffer(Math.max(cls.classExtra, 0)));
-        return at >= 0 && at + 4 <= cls.extra.byteLength ? cls.extra.getUint32(at, true) : 0;
+        return index >= 0 && index + 4 <= cls.extra.byteLength
+            ? cls.extra.getUint32(index, true) : 0;
     };
 
     /**
@@ -1987,16 +1983,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @returns {bigint}
      */
     const readClassLongPtr = (cls, index, unicode = false)=>{
-        const at = index | 0;
-        if (at >= 0)
+        if (index >= 0)
         {
             cls.extra ??= new DataView(new ArrayBuffer(Math.max(cls.classExtra, 0)));
-            return at + 8 <= cls.extra.byteLength ? cls.extra.getBigUint64(at, true) : 0n;
+            return index + 8 <= cls.extra.byteLength ? cls.extra.getBigUint64(index, true) : 0n;
         }
         const value = readClassLong(cls, index, unicode);
         // A procedure, a module and a menu's name are addresses, whole and
         // zero-extended; a handle or a count widens by its sign, as RAX does.
-        return at === GCL_WNDPROC || at === GCL_HMODULE || at === GCL_MENUNAME
+        return index === GCL_WNDPROC || index === GCL_HMODULE || index === GCL_MENUNAME
             ? BigInt(wholeAddress(value)) : BigInt.asUintN(64, BigInt(value | 0));
     };
 
@@ -2015,15 +2010,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             return 0n;
         }
         const previous = readClassLongPtr(cls, index, unicode);
-        const at = index | 0;
-        if (at < 0)
+        if (index < 0)
         {
             writeClassLong(cls, index, low, unicode);
         }
-        else if (at + 8 <= cls.extra.byteLength)
+        else if (index + 8 <= cls.extra.byteLength)
         {
-            cls.extra.setUint32(at, low >>> 0, true);
-            cls.extra.setUint32(at + 4, high >>> 0, true);
+            cls.extra.setUint32(index, low >>> 0, true);
+            cls.extra.setUint32(index + 4, high >>> 0, true);
         }
         return previous;
     };
@@ -2035,7 +2029,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const classWordAt = (cls, index)=>{
         cls.extra ??= new DataView(new ArrayBuffer(Math.max(cls.classExtra, 0)));
-        return (index | 0) >= 0 && (index | 0) + 2 <= cls.extra.byteLength ? index | 0 : null;
+        return index >= 0 && index + 2 <= cls.extra.byteLength ? index : null;
     };
 
     /**
@@ -2045,7 +2039,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      *     their own procedure (win.c test_IsWindowUnicode).
      */
     const writeClassLong = (cls, index, value, unicode = false)=>{
-        switch (index | 0){
+        switch (index){
             case GCL_STYLE:
                 cls.style = value >>> 0;
                 return;
@@ -2077,11 +2071,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             default:
                 break;
         }
-        const at = index | 0;
         cls.extra ??= new DataView(new ArrayBuffer(Math.max(cls.classExtra, 0)));
-        if (at >= 0 && at + 4 <= cls.extra.byteLength)
+        if (index >= 0 && index + 4 <= cls.extra.byteLength)
         {
-            cls.extra.setUint32(at, value >>> 0, true);
+            cls.extra.setUint32(index, value >>> 0, true);
         }
     };
 
@@ -2123,19 +2116,19 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const IMAGE_ICON = 1;
         const IMAGE_CURSOR = 2;
         const LR_LOADFROMFILE = 0x10;
-        switch (type >>> 0){
+        switch (type){
             case IMAGE_ICON:
                 return (flags & LR_LOADFROMFILE) !== 0
-                    ? loadIconFile(readText(host, name >>> 0, wide, MAX_PATH), size)
+                    ? loadIconFile(readText(host, name, wide, MAX_PATH), size)
                     : loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, wide,
                         size > 0 && height > 0 ? { width: size, height } : null);
             case IMAGE_CURSOR:
                 return (flags & LR_LOADFROMFILE) !== 0
-                    ? loadCursorFile(readText(host, name >>> 0, wide, MAX_PATH))
+                    ? loadCursorFile(readText(host, name, wide, MAX_PATH))
                     : loadResourceObject(host, 'cursor', RT_GROUP_CURSOR, instance, name, wide);
             case IMAGE_BITMAP:
                 return andThen((flags & LR_LOADFROMFILE) !== 0
-                    ? loadBitmapFile(readText(host, name >>> 0, wide, MAX_PATH))
+                    ? loadBitmapFile(readText(host, name, wide, MAX_PATH))
                     : loadBitmap(instance, name, wide), loaded=>{
                     const LR_CREATEDIBSECTION = 0x2000;
                     if ((flags & LR_CREATEDIBSECTION) === 0 || (loaded >>> 0) === 0
@@ -2273,7 +2266,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {string} path @param {number} size
      */
     const loadIconFile = (path, size)=>readImage(path, bytes=>{
-        const picture = iconFilePicture(bytes, (size | 0) > 0 ? size | 0 : metric(SM_CXICON));
+        const picture = iconFilePicture(bytes, size > 0 ? size : metric(SM_CXICON));
         return picture
             ? host.handles.open('icon', { hotSpot: picture.hotSpot, width: picture.width,
                 height: picture.height, picture })
@@ -2295,7 +2288,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const extractIcons = ([file, index, cx, cy, icons, ids, count], wide)=>{
         const volume = host.files;
-        const path = (readText(host, file >>> 0, wide, MAX_PATH) ?? '').trim();
+        const path = (readText(host, file, wide, MAX_PATH) ?? '').trim();
         // An empty name is ~0, not a count (Wine's resource test_PrivateExtractIcons).
         if (path === '')
         {
@@ -2305,24 +2298,23 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return 0;
         }
-        if ((icons >>> 0) === 0)
+        if (icons === 0)
         {
             return whenRead(readFileIcons(volume, path, -1), found=>found.count);
         }
         const sides = [[cx & 0xffff, cy & 0xffff], [cx >>> 16, cy >>> 16]]
             .filter(([across])=>across > 0);
-        const wanted = count >>> 0;
         /**
          * @param {number} made @returns {number | Promise<number>}
          */
         const next = made=>{
-            if (made >= wanted)
+            if (made >= count)
             {
                 return made;
             }
             const [across, down] = sides[made % sides.length]
                 ?? [metric(SM_CXICON), metric(SM_CYICON)];
-            const at = (index | 0) + Math.floor(made / sides.length);
+            const at = index + Math.floor(made / sides.length);
             return whenRead(readFileIcons(volume, path, at, across), found=>{
                 if (!found.picture?.bgra)
                 {
@@ -2335,10 +2327,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const bits = scaleBits(bitsFromPicture(found.picture), across, height);
                 const handle = host.handles.open('icon', { hotSpot, width: across, height,
                     bits, picture: pictureFromBits(bits, hotSpot) });
-                guest.set32s((icons >>> 0) + made * 4, [handle]);
-                if ((ids >>> 0) !== 0)
+                guest.set32s(icons + made * 4, [handle]);
+                if (ids !== 0)
                 {
-                    guest.set32s((ids >>> 0) + made * 4, [found.id ?? 0]);
+                    guest.set32s(ids + made * 4, [found.id ?? 0]);
                 }
                 return next(made + 1);
             });
@@ -2390,16 +2382,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const loadBitmap = (instance, name, wide)=>{
         const RT_BITMAP = 2;
-        const module = wholeAddress(instance);
-        const raw = wholeAddress(name);
-        if (module === 0)
+        if (instance === 0)
         {
             return 0;
         }
-        const key = raw < 0x10000 ? raw : readText(host, raw, wide, 256);
+        const key = name < 0x10000 ? name : readText(host, name, wide, 256);
         const found = /** @type {{ rva: number } | null | undefined} */ (
-            host.findResource?.(module, RT_BITMAP, key));
-        const base = host.moduleBase?.(module) ?? 0;
+            host.findResource?.(instance, RT_BITMAP, key));
+        const base = host.moduleBase?.(instance) ?? 0;
         if (!found || base === 0 || !host.bitmapFromDib)
         {
             return 0;
@@ -2682,11 +2672,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const DM_POSITION = 0x00000020;
         const DM_DISPLAYFLAGS = 0x00200000;
         const index = mode | 0;
-        if ((devMode >>> 0) === 0)
+        if (devMode === 0)
         {
             return 0;
         }
-        if ((name >>> 0) !== 0 && readText(host, name >>> 0, layout === DEVMODEW)
+        if (name !== 0 && readText(host, name, layout === DEVMODEW)
             .toUpperCase() !== DISPLAY_DEVICE_NAME)
         {
             return 0;
@@ -2740,7 +2730,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const changeDisplaySettings = (devMode, flags, layout = DEVMODEA)=>{
         const display = /** @type {{ registryWidth?: number, registryHeight?: number }} */ (screen);
-        if ((devMode >>> 0) === 0)
+        if (devMode === 0)
         {
             // A null mode means "go back to what the registry says": the
             // display's own size, which is where the launch put the screen,
@@ -2848,13 +2838,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const enumDisplayDevices = (device, index, out, wide)=>{
         const layout = wide ? DISPLAY_DEVICEW : DISPLAY_DEVICEA;
-        if ((out >>> 0) === 0 || guest.u32(out + layout.cb) < layout.SIZE)
+        if (out === 0 || guest.u32(out + layout.cb) < layout.SIZE)
         {
             return 0;
         }
         const adapter = device === null;
         const named = device !== null && device.toUpperCase() === DISPLAY_DEVICE_NAME;
-        if ((index >>> 0) !== 0 || (!adapter && !named))
+        if (index !== 0 || (!adapter && !named))
         {
             return 0;
         }
@@ -2901,7 +2891,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number} exStyle
      */
     const adjustWindowRect = (rect, style, menu, exStyle)=>{
-        if ((rect >>> 0) === 0)
+        if (rect === 0)
         {
             return 0;
         }
@@ -2909,7 +2899,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         // Scroll bars are not counted, as documented: the client rectangle
         // a program grows here is the one inside the frame alone. The menu
         // bar is counted whenever the caller says there is one.
-        const frame = frameOf(style >>> 0, exStyle >>> 0);
+        const frame = frameOf(style, exStyle);
         writeRect(guest, rect, {
             left: bounds.left - frame.edge,
             top: bounds.top - frame.edge - frame.caption - ((menu >>> 0) !== 0 ? MENU_HEIGHT : 0),
@@ -3353,132 +3343,131 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const MINIMIZEDMETRICS_SIZE = 20;
         const SPI_GETNONCLIENTMETRICS = 0x0029;
         const SPI_GETWORKAREA = 0x0030;
-        const asked = wholeAddress(action);
-        const number = numberSettings.get(asked);
+        const number = numberSettings.get(action);
         if (number)
         {
-            if (number.set === asked)
+            if (number.set === action)
             {
                 const given = (number.from === 'param' ? param : value) >>> 0;
                 number.value = SPI_KEPT_AS.get(number.get)?.(given) ?? given;
                 sayUnfollowed(number.get, number.value);
-                return settled(asked, ini);
+                return settled(action, ini);
             }
-            if ((value >>> 0) === 0)
+            if (value === 0)
             {
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            guest.set32s(value >>> 0, [number.value]);
+            guest.set32s(value, [number.value]);
             return 1;
         }
-        const structure = structureSettings.get(asked);
+        const structure = structureSettings.get(action);
         if (structure)
         {
-            return structureSetting(structure, asked, value >>> 0, ini);
+            return structureSetting(structure, action, value, ini);
         }
-        const metricSetting = metricSettings.get(asked);
+        const metricSetting = metricSettings.get(action);
         if (metricSetting)
         {
-            metricSetting.value = asked === SPI_SETMOUSEBUTTONSWAP ? ((param >>> 0) !== 0 ? 1 : 0)
-                : param >>> 0;
-            sayOnce(asked === SPI_SETMOUSEBUTTONSWAP
+            metricSetting.value = action === SPI_SETMOUSEBUTTONSWAP ? (param !== 0 ? 1 : 0)
+                : param;
+            sayOnce(action === SPI_SETMOUSEBUTTONSWAP
                 ? 'the buttons are reported as swapped and not swapped in input'
                 : 'a double click is recognised in the default rectangle; GetSystemMetrics'
                     + ' follows SPI_SETDOUBLECLK*');
-            return settled(asked, ini);
+            return settled(action, ini);
         }
-        if (asked === SPI_SETDOUBLECLICKTIME)
+        if (action === SPI_SETDOUBLECLICKTIME)
         {
-            clickTime.value = param >>> 0;
-            return settled(asked, ini);
+            clickTime.value = param;
+            return settled(action, ini);
         }
         // The icon spacing is set by uiParam with no pointer, an icon's width
         // at least, and read with one.
-        if (asked === SPI_ICONHORIZONTALSPACING || asked === SPI_ICONVERTICALSPACING)
+        if (action === SPI_ICONHORIZONTALSPACING || action === SPI_ICONVERTICALSPACING)
         {
-            const way = asked === SPI_ICONHORIZONTALSPACING ? 'across' : 'down';
-            if ((value >>> 0) !== 0)
+            const way = action === SPI_ICONHORIZONTALSPACING ? 'across' : 'down';
+            if (value !== 0)
             {
-                guest.set32s(value >>> 0, [iconSpacing[way]]);
+                guest.set32s(value, [iconSpacing[way]]);
                 return 1;
             }
             iconSpacing[way] = Math.max(param | 0, LEAST_ICON_SPACING);
-            return settled(asked, ini);
+            return settled(action, ini);
         }
-        if ((value >>> 0) === 0)
+        if (value === 0)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        switch (asked){
+        switch (action){
             case SPI_GETMOUSE:
-                guest.set32s(value >>> 0, mouseThresholds);
+                guest.set32s(value, mouseThresholds);
                 return 1;
             case SPI_SETMOUSE:
-                mouseThresholds = [0, 4, 8].map(at=>guest.u32(wholeAddress(value) + at));
-                return settled(asked, ini);
+                mouseThresholds = [0, 4, 8].map(at=>guest.u32(value + at));
+                return settled(action, ini);
             case SPI_GETICONTITLELOGFONT:
-                guest.setBytes(wholeAddress(value), logFontBytes(iconFont, wide));
+                guest.setBytes(value, logFontBytes(iconFont, wide));
                 return 1;
             case SPI_SETICONTITLELOGFONT:
-                iconFont = readFont(value >>> 0, wide);
-                return settled(asked, ini);
+                iconFont = readFont(value, wide);
+                return settled(action, ini);
             case SPI_GETICONMETRICS:
             case SPI_SETICONMETRICS: {
                 const size = 16 + (wide ? LOGFONTW_SIZE : LOGFONTA.SIZE);
-                if (guest.u32(wholeAddress(value)) !== size)
+                if (guest.u32(value) !== size)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const wrap = /** @type {{ value: number }} */ (
                     numberSettings.get(SPI_SETICONTITLEWRAP));
-                if (asked === SPI_SETICONMETRICS)
+                if (action === SPI_SETICONMETRICS)
                 {
                     const [across, down, titleWrap] = [4, 8,
-                        12].map(at=>guest.u32(wholeAddress(value) + at)
+                        12].map(at=>guest.u32(value + at)
                         | 0);
                     iconSpacing.across = Math.max(across, LEAST_ICON_SPACING);
                     iconSpacing.down = Math.max(down, LEAST_ICON_SPACING);
                     wrap.value = titleWrap >>> 0;
-                    iconFont = readFont((value >>> 0) + 16, wide);
-                    return settled(asked, ini);
+                    iconFont = readFont(value + 16, wide);
+                    return settled(action, ini);
                 }
-                guest.set32s((value >>> 0) + 4, [iconSpacing.across, iconSpacing.down,
+                guest.set32s(value + 4, [iconSpacing.across, iconSpacing.down,
                     wrap.value]);
-                guest.setBytes(wholeAddress(value) + 16, logFontBytes(iconFont, wide));
+                guest.setBytes(value + 16, logFontBytes(iconFont, wide));
                 return 1;
             }
             case SPI_GETHIGHCONTRAST: {
-                if (CONTRAST.get(wholeAddress(value), 'cbSize') !== CONTRAST.SIZE)
+                if (CONTRAST.get(value, 'cbSize') !== CONTRAST.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                CONTRAST.put(wholeAddress(value), { dwFlags: highContrast,
+                CONTRAST.put(value, { dwFlags: highContrast,
                     lpszDefaultScheme: schemeName(wide) });
                 return 1;
             }
             case SPI_SETHIGHCONTRAST:
-                if (CONTRAST.get(wholeAddress(value), 'cbSize') !== CONTRAST.SIZE)
+                if (CONTRAST.get(value, 'cbSize') !== CONTRAST.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                highContrast = CONTRAST.get(wholeAddress(value), 'dwFlags');
-                return settled(asked, ini);
+                highContrast = CONTRAST.get(value, 'dwFlags');
+                return settled(action, ini);
             case SPI_GETDESKWALLPAPER: {
                 const unit = wide ? 2 : 1;
-                const size = Math.min((wallpaper.length + 1) * unit, Math.max(param >>> 0, unit));
-                textField(wholeAddress(value), size, wallpaper, wide);
+                const size = Math.min((wallpaper.length + 1) * unit, Math.max(param, unit));
+                textField(value, size, wallpaper, wide);
                 return 1;
             }
             case SPI_SETDESKWALLPAPER:
-                wallpaper = readText(host, value >>> 0, wide);
-                return settled(asked, ini);
+                wallpaper = readText(host, value, wide);
+                return settled(action, ini);
             case SPI_GETNONCLIENTMETRICS:
-                return nonClientMetrics(value >>> 0, wide);
+                return nonClientMetrics(value, wide);
             case SPI_GETWORKAREA:
                 writeRect(guest, value, workAreaRect());
                 return 1;
@@ -3486,7 +3475,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             // the screen, the work area being where a program asks to put
             // its windows.
             case SPI_SETWORKAREA: {
-                const area = readRect(guest, value >>> 0);
+                const area = readRect(guest, value);
                 if (area.right <= area.left || area.bottom <= area.top)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -3495,34 +3484,34 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 workArea = area;
                 sayOnce('a window maximises over the whole screen whatever SPI_SETWORKAREA'
                     + ' says');
-                return settled(asked, ini);
+                return settled(action, ini);
             }
             // The width and the gaps are none at least, and the arrangement
             // is its four bits.
             case SPI_GETMINIMIZEDMETRICS:
             case SPI_SETMINIMIZEDMETRICS: {
-                if (guest.u32(wholeAddress(value)) !== MINIMIZEDMETRICS_SIZE)
+                if (guest.u32(value) !== MINIMIZEDMETRICS_SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                if (asked === SPI_GETMINIMIZEDMETRICS)
+                if (action === SPI_GETMINIMIZEDMETRICS)
                 {
-                    guest.set32s((value >>> 0) + 4, minimizedMetrics);
+                    guest.set32s(value + 4, minimizedMetrics);
                     return 1;
                 }
                 const [width, across, down, arrange] = [4, 8, 12, 16]
-                    .map(at=>guest.i32(wholeAddress(value) + at));
+                    .map(at=>guest.i32(value + at));
                 minimizedMetrics = [Math.max(width, 0), Math.max(across, 0), Math.max(down, 0),
                     arrange & 0xf];
-                return settled(asked, ini);
+                return settled(action, ini);
             }
             default:
-                if (!saidSettings.has(asked))
+                if (!saidSettings.has(action))
                 {
-                    saidSettings.add(asked);
+                    saidSettings.add(action);
                     host.divergence?.('SystemParametersInfo',
-                        `action 0x${asked.toString(16)} is not answered`);
+                        `action 0x${action.toString(16)} is not answered`);
                 }
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -3610,9 +3599,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return null;
         }
-        const given = (count >>> 0) > 0 && (list >>> 0) !== 0
-            ? Array.from({ length: count >>> 0 }, (_,
-                at)=>live(guest.u32(wholeAddress(list) + at * 4)))
+        const given = count > 0 && list !== 0
+            ? Array.from({ length: count }, (_,
+                at)=>live(guest.u32(list + at * 4)))
             : ordered();
         const size = host.geometry.clientSize(record);
         return {
@@ -3620,7 +3609,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 && (child.style & WS_CHILD) !== 0 && (child.style & WS_VISIBLE) !== 0
                 && (child.style & WS_CAPTION) === WS_CAPTION
                 && ((flags & MDITILE_SKIPDISABLED) === 0 || (child.style & WS_DISABLED) === 0)),
-            area: (rect >>> 0) !== 0 ? readRect(guest, rect >>> 0)
+            area: rect !== 0 ? readRect(guest, rect)
                 : { left: 0, top: 0, right: size.width, bottom: size.height },
         };
     };
@@ -3657,14 +3646,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number} bits @param {number} icon @param {number} width  0 for the system's size
      */
     const lookupIconId = (bits, icon, width)=>{
-        if ((bits >>> 0) === 0)
+        if (bits === 0)
         {
             return 0;
         }
-        const count = guest.u16(wholeAddress(bits) + 4);
+        const count = guest.u16(bits + 4);
         const cursor = (icon >>> 0) === 0;
         const size = width > 0 ? width : metric(cursor ? SM_CXCURSOR : SM_CXICON);
-        return groupImageId(guestFields(guest, wholeAddress(bits), 6 + count * 14), cursor,
+        return groupImageId(guestFields(guest, bits, 6 + count * 14), cursor,
             size)
             ?? 0;
     };
@@ -3819,12 +3808,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number[]} args @param {boolean} [wide]  Whether the name is UTF-16.
      */
     const registerName = ([name], wide = false)=>{
-        if ((name >>> 0) === 0)
+        if (name === 0)
         {
             return 0;
         }
-        const original = wide ? guest.wstr(wholeAddress(name), 0x20000).slice(0, MAX_NAME)
-            : guest.cstr(wholeAddress(name), MAX_NAME);
+        const original = wide ? guest.wstr(name, 0x20000).slice(0, MAX_NAME)
+            : guest.cstr(name, MAX_NAME);
         const key = original.toLowerCase();
         if (key.length === 0)
         {
@@ -3869,22 +3858,22 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        if (!record || (out >>> 0) === 0 || room <= 0)
+        if (!record || out === 0 || room <= 0)
         {
             return 0;
         }
-        return guest.setText(out >>> 0,
+        return guest.setText(out,
             real ? record.realClass ?? record.className : record.className, wide, room);
     };
 
     /** A power notification's handle let go. @param {number} handle */
     const unregisterPower = handle=>{
-        if (host.handles.typeOf?.(handle >>> 0) !== 'power-notification')
+        if (host.handles.typeOf?.(handle) !== 'power-notification')
         {
             host.setLastError?.(ERROR_INVALID_HANDLE);
             return 0;
         }
-        host.handles.close(handle >>> 0);
+        host.handles.close(handle);
         return 1;
     };
 

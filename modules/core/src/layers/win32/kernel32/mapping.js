@@ -686,7 +686,7 @@ export function createMappingFunctions(host){
     const processNamed = process=>{
         /** @type {import('./process-target.js').ProcessTarget} */
         const target = host.processTarget ? host.processTarget(process, PROCESS_VM_OPERATION)
-            : (process >>> 0) === CURRENT_PROCESS ? { here: true } : { error: 6 };
+            : process === CURRENT_PROCESS ? { here: true } : { error: 6 };
         if ('error' in target)
         {
             return target.error === 5 ? STATUS.ACCESS_DENIED : STATUS.INVALID_HANDLE;
@@ -714,12 +714,12 @@ export function createMappingFunctions(host){
 
     /** @param {number} pointer @param {boolean} wide @returns {string | null} */
     const nameOf = (pointer, wide)=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return null;
         }
-        return (wide ? guest.wstr(wholeAddress(pointer), WHOLE_NAME * 2)
-            : guest.cstr(wholeAddress(pointer), WHOLE_NAME)) || null;
+        return (wide ? guest.wstr(pointer, WHOLE_NAME * 2)
+            : guest.cstr(pointer, WHOLE_NAME)) || null;
     };
 
     /**

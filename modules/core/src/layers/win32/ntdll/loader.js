@@ -151,7 +151,7 @@ export function createLoaderFunctions({
             return STATUS.INVALID_PARAMETER;
         }
         const byAddress = (flags & GET_MODULE_HANDLE_EX_FROM_ADDRESS) !== 0;
-        const text = byAddress ? name : terminated(wholeAddress(name), 2);
+        const text = byAddress ? name : terminated(name, 2);
         const scratch = allocate(pointerSize);
         try
         {

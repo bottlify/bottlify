@@ -1941,12 +1941,11 @@ export function createDirectInput(
         {
             return DIERR_NOTINITIALIZED;
         }
-        const requested = type >>> 0;
         // A class is 0..4; anything above that names one device type, and the
         // class it belongs to is then "all" with the type filtering.
-        const byClass = requested <= DI8DEVCLASS_GAMECTRL;
-        const deviceClass = byClass ? requested : DI8DEVCLASS_ALL;
-        const deviceType = byClass ? 0 : requested;
+        const byClass = type <= DI8DEVCLASS_GAMECTRL;
+        const deviceClass = byClass ? type : DI8DEVCLASS_ALL;
+        const deviceType = byClass ? 0 : type;
 
         /** @type {{ guid: string, name: string, product: string,
          *           devType: number }[]} */

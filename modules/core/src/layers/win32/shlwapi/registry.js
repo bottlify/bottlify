@@ -14,7 +14,6 @@
  */
 
 import { u32Of } from './text.js';
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
@@ -299,7 +298,7 @@ export function createRegistryHelpers(host){
         {
             return ERROR_CALL_NOT_IMPLEMENTED;
         }
-        const room = (sizeOut >>> 0) === 0 ? 0 : guest.u32(wholeAddress(sizeOut));
+        const room = sizeOut === 0 ? 0 : guest.u32(sizeOut);
         const scratch = host.allocate(8);
         if (!scratch)
         {
@@ -339,15 +338,15 @@ export function createRegistryHelpers(host){
                     return status === ERROR_SUCCESS ? ERROR_CALL_NOT_IMPLEMENTED : status;
                 }
                 const needed = Math.max(stored, length * unit);
-                if ((typeOut >>> 0) !== 0)
+                if (typeOut !== 0)
                 {
                     guest.set32(typeOut, REG_SZ);
                 }
-                if ((sizeOut >>> 0) !== 0)
+                if (sizeOut !== 0)
                 {
                     guest.set32(sizeOut, needed);
                 }
-                if ((data >>> 0) === 0)
+                if (data === 0)
                 {
                     return ERROR_SUCCESS;
                 }

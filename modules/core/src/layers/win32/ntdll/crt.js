@@ -150,7 +150,7 @@ export function createNtdllCrt(host){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const buffer = args[slots] >>> 0;
+            const buffer = args[slots];
             const base = args[slots + 1] | 0;
             if (base < 2)
             {

@@ -643,7 +643,7 @@ export function createTimeFunctions(host){
     };
 
     /** The struct tm strftime reads, or null for none. @param {number} block */
-    const tmAt = block=>(wholeAddress(block) === 0 ? null : readTm(block));
+    const tmAt = block=>(block === 0 ? null : readTm(block));
 
     /** strftime of the wall clock's moment, for the fixed forms. @param {string} format */
     const stampOf = format=>strftime(format,
@@ -659,12 +659,12 @@ export function createTimeFunctions(host){
      * @param {(pointer: number, text: string) => void} write
      */
     const finishFormat = (destination, max, text, write)=>{
-        if (wholeAddress(destination) === 0 || (max >>> 0) === 0)
+        if (destination === 0 || max === 0)
         {
             fail(EINVAL);
             return 0;
         }
-        if (text === null || text.length + 1 > (max >>> 0))
+        if (text === null || text.length + 1 > max)
         {
             write(destination, '');
             fail(text === null ? EINVAL : ERANGE);
@@ -683,7 +683,7 @@ export function createTimeFunctions(host){
      */
     const readTimeNames = block=>timeNamesOf(Array.from({ length: LC_TIME_DATA.POINTERS },
         (_, at)=>{
-            const pointer = guest.ptr(wholeAddress(block) + at * pointerSize);
+            const pointer = guest.ptr(block + at * pointerSize);
             return pointer === 0 ? '' : guest.cstr(pointer, 256);
         }));
 

@@ -167,7 +167,7 @@ export function createCaret(host){
      */
     const owned = hwnd=>{
         const state = mine();
-        if (!state.caret || ((hwnd >>> 0) !== 0 && (hwnd >>> 0) !== state.caret.hwnd))
+        if (!state.caret || (hwnd !== 0 && hwnd !== state.caret.hwnd))
         {
             host.setLastError?.(ERROR_ACCESS_DENIED);
             return null;

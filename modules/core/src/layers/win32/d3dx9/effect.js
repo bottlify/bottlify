@@ -4669,11 +4669,11 @@ export function createEffects(host, helpers, options = {}){
                 + 'to this layer');
             return null;
         }
-        return host.resource(wholeAddress(module), name, 10);
+        return host.resource(module, name, 10);
     };
 
     /** A resource name: an ordinal or a string. @param {number} at @param {boolean} wide */
-    const resourceName = (at, wide)=>(wholeAddress(at) < 0x10000 ? wholeAddress(at)
+    const resourceName = (at, wide)=>(at < 0x10000 ? at
         : wide ? wideString(at) : cString(at));
 
     /**
@@ -4693,8 +4693,8 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /** @param {number} at @param {number} size */
-    const bytesAt = (at, size)=>wholeAddress(at) === 0 ? null
-        : { address: wholeAddress(at), size: size >>> 0 };
+    const bytesAt = (at, size)=>at === 0 ? null
+        : { address: at, size };
 
     const exports = {
         D3DXCreateEffect: { sig: 'HRESULT D3DXCreateEffect(LPDIRECT3DDEVICE9, LPCVOID pSrcData, '

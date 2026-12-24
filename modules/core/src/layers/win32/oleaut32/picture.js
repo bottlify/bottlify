@@ -485,7 +485,7 @@ export function createPictureObjects(host){
      * @returns {number | Promise<number>}
      */
     const render = (state, [hdc, x, y, cx, cy, xSrc, ySrc, cxSrc, cySrc])=>{
-        if ((cx | 0) === 0 || (cy | 0) === 0 || (cxSrc | 0) === 0 || (cySrc | 0) === 0)
+        if (cx === 0 || cy === 0 || (cxSrc | 0) === 0 || (cySrc | 0) === 0)
         {
             return E_INVALIDARG;
         }
@@ -519,8 +519,8 @@ export function createPictureObjects(host){
                 return after(lendUntil(16, at=>{
                     guest.set32(at, x);
                     guest.set32(at + 4, y);
-                    guest.set32(at + 8, (x | 0) + (cx | 0));
-                    guest.set32(at + 12, (y | 0) + (cy | 0));
+                    guest.set32(at + 8, x + cx);
+                    guest.set32(at + 12, y + cy);
                     return host.gdi32('PlayEnhMetaFile', [hdc, state.handle, at]);
                 }), ()=>S_OK);
             }

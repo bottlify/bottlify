@@ -67,8 +67,8 @@ export function createUsKeyFunctions(host){
         /** @type {number} */ (host.advapi32?.()[name].handler(args)) >>> 0;
 
     /** @param {'A' | 'W'} width @param {number} address */
-    const readName = (width, address)=>((address >>> 0) === 0 ? ''
-        : width === 'W' ? guest.wstr(address >>> 0, 0x10000) ?? ''
+    const readName = (width, address)=>(address === 0 ? ''
+        : width === 'W' ? guest.wstr(address, 0x10000) ?? ''
             : guest.cstr(address, 0x10000));
 
     /**
@@ -128,7 +128,7 @@ export function createUsKeyFunctions(host){
      * @param {'A' | 'W'} width @param {number[]} args @param {boolean} create
      */
     const openUs = (width, [path, access, relative, out, flags], create)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -136,8 +136,8 @@ export function createUsKeyFunctions(host){
         {
             return ERROR_CALL_NOT_IMPLEMENTED;
         }
-        const parent = (relative >>> 0) !== 0 ? keys.get(relative >>> 0) : null;
-        if ((relative >>> 0) !== 0 && !parent)
+        const parent = relative !== 0 ? keys.get(relative) : null;
+        if (relative !== 0 && !parent)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -146,9 +146,9 @@ export function createUsKeyFunctions(host){
             : (flags | 0) === 0;
         const wantMachine = create ? (flags & (SHREGSET_HKLM | SHREGSET_FORCE_HKLM)) !== 0 : true;
         const user = wantUser ? openKey(parent ? parent.user : HKEY_CURRENT_USER, sub,
-            access >>> 0, create) : 0;
+            access, create) : 0;
         const machine = wantMachine ? openKey(parent ? parent.machine : HKEY_LOCAL_MACHINE, sub,
-            access >>> 0, create) : 0;
+            access, create) : 0;
         if (user === 0 && machine === 0)
         {
             return ERROR_FILE_NOT_FOUND;
@@ -160,7 +160,7 @@ export function createUsKeyFunctions(host){
             return ERROR_OUTOFMEMORY;
         }
         keys.set(handle, { user, machine,
-            path: parent ? `${parent.path}\\${sub}` : sub, access: access >>> 0 });
+            path: parent ? `${parent.path}\\${sub}` : sub, access: access });
         guest.set32(out, handle);
         return ERROR_SUCCESS;
     };
@@ -280,12 +280,12 @@ export function createUsKeyFunctions(host){
             + 'DWORD dwDefaultDataSize)', (width, args)=>{
             const [handle, value, typeOut, data, sizeOut, ignoreUser, fallback, fallbackSize]
             = args;
-            const key = keys.get(handle >>> 0);
+            const key = keys.get(handle);
             if (!key)
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const room = (sizeOut >>> 0) !== 0 ? guest.u32(wholeAddress(sizeOut)) : 0;
+            const room = sizeOut !== 0 ? guest.u32(sizeOut) : 0;
             let status = ERROR_FILE_NOT_FOUND;
             for (const open of [(ignoreUser | 0) !== 0 ? 0 : key.user, key.machine])
             {
@@ -293,7 +293,7 @@ export function createUsKeyFunctions(host){
                 {
                     continue;
                 }
-                if ((sizeOut >>> 0) !== 0)
+                if (sizeOut !== 0)
                 {
                     guest.set32(sizeOut, room);
                 }
@@ -304,10 +304,10 @@ export function createUsKeyFunctions(host){
                     return status;
                 }
             }
-            if ((fallback >>> 0) !== 0 && (fallbackSize >>> 0) !== 0 && (data >>> 0) !== 0
-            && (sizeOut >>> 0) !== 0)
+            if (fallback !== 0 && fallbackSize !== 0 && data !== 0
+            && sizeOut !== 0)
             {
-                const length = Math.min(fallbackSize >>> 0, room);
+                const length = Math.min(fallbackSize, room);
                 guest.copy(data, wholeAddress(fallback), length);
                 guest.set32(sizeOut, length);
                 return ERROR_SUCCESS;
@@ -317,7 +317,7 @@ export function createUsKeyFunctions(host){
 
         ...both('LONG SHRegWriteUSValue(HUSKEY hUSKey, LPCSTR pszValue, DWORD dwType, '
             + 'const void *pvData, DWORD cbData, DWORD dwFlags)', (width, args)=>{
-            const key = keys.get(args[0] >>> 0);
+            const key = keys.get(args[0]);
             return key ? writeValue(width, key, args) : ERROR_INVALID_PARAMETER;
         }),
 
@@ -412,7 +412,7 @@ export function createUsKeyFunctions(host){
             + 'LPDWORD pcchValueNameLen, LPDWORD pdwType, void *pvData, LPDWORD pcbData, '
             + 'SHREGENUM_FLAGS enumRegFlags)', (width, args)=>{
             const [handle, index, name, size, type, data, dataSize, flags] = args;
-            const key = keys.get(handle >>> 0);
+            const key = keys.get(handle);
             const [open] = key ? sidesOf(key, flags) : [0];
             return open ? registry(`RegEnumValue${width}`, [open, index, name, size, 0, type,
                 data,
@@ -423,7 +423,7 @@ export function createUsKeyFunctions(host){
             + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen, '
             + 'SHREGENUM_FLAGS enumRegFlags)', (width, args)=>{
             const [handle, subKeys, subKeyLength, values, valueLength, flags] = args;
-            const key = keys.get(handle >>> 0);
+            const key = keys.get(handle);
             const [open] = key ? sidesOf(key, flags) : [0];
             return open ? registry(`RegQueryInfoKey${width}`, [open, 0, 0, 0, subKeys,
                 subKeyLength, 0, values, valueLength, 0, 0, 0]) : ERROR_INVALID_PARAMETER;

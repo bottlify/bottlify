@@ -201,7 +201,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
      * @param {number} font @param {number} out @param {boolean} wide
      */
     const toLogfont = (font, out, wide)=>{
-        const held = fonts.get(font >>> 0);
+        const held = fonts.get(font);
         if (!held || !out)
         {
             return InvalidParameter;

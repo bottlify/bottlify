@@ -95,7 +95,7 @@ export function createWinhttpFunctions(host){
     };
     /** A handle of one of `kinds`, or why not. @param {number} handle @param {string[]} kinds */
     const handleOf = (handle, kinds)=>{
-        const found = handles.get(handle >>> 0);
+        const found = handles.get(handle);
         if (!found)
         {
             return { error: ERROR_INVALID_HANDLE };

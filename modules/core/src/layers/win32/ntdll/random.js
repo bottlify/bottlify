@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * ntdll's random numbers over a seed the caller keeps.
@@ -51,9 +50,9 @@ export function createRandomFunctions(host){
 
     /** One step of the shuffle over the caller's seed. @param {number} pointer */
     const shuffled = pointer=>{
-        const first = uniformStep(guest.u32(wholeAddress(pointer)));
+        const first = uniformStep(guest.u32(pointer));
         const second = uniformStep(first);
-        guest.set32(wholeAddress(pointer), second);
+        guest.set32(pointer, second);
         const slot = second % TABLE;
         const drawn = table[slot];
         table[slot] = first;

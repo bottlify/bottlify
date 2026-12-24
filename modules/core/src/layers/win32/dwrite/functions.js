@@ -632,7 +632,7 @@ export function createDwriteFunctions(host){
 
     /** @param {number} at @param {number} size @param {number} out */
     const createStream = async(at, size, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
@@ -1637,7 +1637,7 @@ export function createDwriteFunctions(host){
 
     /** @param {string} api @param {number} out */
     const notMade = (api, out)=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             guest.setPtr(out, 0);
         }
@@ -1652,25 +1652,25 @@ export function createDwriteFunctions(host){
      * @param {Set<number>} set @param {number} loader
      */
     const register = async(set, loader)=>{
-        if ((wholeAddress(loader)) === 0)
+        if (loader === 0)
         {
             return E_INVALIDARG;
         }
-        if (set.has(wholeAddress(loader)) || host.objectAt(wholeAddress(loader)) === localLoader)
+        if (set.has(loader) || host.objectAt(loader) === localLoader)
         {
             return DWRITE_E_ALREADYREGISTERED;
         }
-        set.add(wholeAddress(loader));
-        await touch(wholeAddress(loader), 1);
+        set.add(loader);
+        await touch(loader, 1);
         return S_OK;
     };
     /** @param {Set<number>} set @param {number} loader */
     const unregister = async(set, loader)=>{
-        if ((wholeAddress(loader)) === 0 || !set.delete(wholeAddress(loader)))
+        if (loader === 0 || !set.delete(loader))
         {
             return E_INVALIDARG;
         }
-        await touch(wholeAddress(loader), 2);
+        await touch(loader, 2);
         return S_OK;
     };
 

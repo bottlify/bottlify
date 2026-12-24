@@ -439,21 +439,20 @@ function localeOf(lcid){
  * @param {number} locale @param {boolean} neutral
  */
 function localeTagOf(locale, neutral){
-    const asked = wholeAddress(locale);
-    if (asked === LOCALE_INVARIANT)
+    if (locale === LOCALE_INVARIANT)
     {
         return '';
     }
-    if (isDefault(asked))
+    if (isDefault(locale))
     {
         return MACHINE_LOCALE.name;
     }
-    const sorted = ALTERNATE_SORTS.get(asked);
+    const sorted = ALTERNATE_SORTS.get(locale);
     if (sorted !== undefined)
     {
         return sorted;
     }
-    const found = localeByLcid(asked);
+    const found = localeByLcid(locale);
     if (found === null)
     {
         return null;
@@ -1632,8 +1631,8 @@ export function createLocaleFunctions(host){
      * @param {number} allowed @returns {(args: number[]) => number}
      */
     const fixedLanguages = allowed=>([flags, count, buffer, size])=>
-        (namingFlags(flags >>> 0, allowed)
-            ? answerLanguages([UI_LANGUAGE], flags >>> 0, count >>> 0, buffer >>> 0, size >>> 0)
+        (namingFlags(flags, allowed)
+            ? answerLanguages([UI_LANGUAGE], flags, count, buffer, size)
             : ERROR_INVALID_PARAMETER);
     const systemLanguages = fixedLanguages(MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME
         | MUI_MACHINE_LANGUAGE_SETTINGS);
@@ -1646,17 +1645,16 @@ export function createLocaleFunctions(host){
      * @param {number[]} args
      */
     const threadPreferred = ([flags, count, buffer, size])=>{
-        const asked = flags >>> 0;
-        if (!namingFlags(asked, MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | MUI_UI_FALLBACK
+        if (!namingFlags(flags, MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | MUI_UI_FALLBACK
             | MUI_THREAD_LANGUAGES | MUI_FILTERS))
         {
             return ERROR_INVALID_PARAMETER;
         }
         const { languages } = languagesOf();
-        const merged = (asked & MUI_THREAD_LANGUAGES) !== 0 ? languages
-            : [...new Set(languages.length === 0 || (asked & MUI_UI_FALLBACK) !== 0
+        const merged = (flags & MUI_THREAD_LANGUAGES) !== 0 ? languages
+            : [...new Set(languages.length === 0 || (flags & MUI_UI_FALLBACK) !== 0
                 ? [...languages, UI_LANGUAGE] : languages)];
-        return answerLanguages(merged, asked, count >>> 0, buffer >>> 0, size >>> 0);
+        return answerLanguages(merged, flags, count, buffer, size);
     };
 
     /** A Win32 answer: TRUE, or FALSE with the error for GetLastError. @param {number} error */
@@ -2979,7 +2977,7 @@ export function createLocaleFunctions(host){
      * @param {number} name @param {(lcid: number) => number | Promise<number>} answer
      */
     const byName = (name, answer)=>{
-        const record = localeOfName(name >>> 0);
+        const record = localeOfName(name);
         return record === null ? refuse(ERROR_INVALID_PARAMETER) : answer(record.lcid);
     };
 
@@ -3012,7 +3010,7 @@ export function createLocaleFunctions(host){
      * @param {number} proc @param {number} flags @param {number} parameter
      */
     const enumerateLocaleNames = (proc, flags, parameter)=>{
-        if (!host.call || !host.allocate || wholeAddress(proc) === 0)
+        if (!host.call || !host.allocate || proc === 0)
         {
             return refuse(ERROR_INVALID_PARAMETER);
         }
@@ -3035,7 +3033,7 @@ export function createLocaleFunctions(host){
                 guest.setText(block, locale.name, true);
                 const kind = LOCALE_WINDOWS
                     | (locale.neutral ? LOCALE_NEUTRALDATA : LOCALE_SPECIFICDATA);
-                if (((await call(wholeAddress(proc), [block, kind, parameter], thread)) | 0) === 0)
+                if (((await call(proc, [block, kind, parameter], thread)) | 0) === 0)
                 {
                     break;
                 }

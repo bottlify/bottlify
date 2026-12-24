@@ -151,20 +151,19 @@ export function createMemoryFunctions(host){
                 }
                 const characters = (count >>> 0) * 2;
                 const needed = HEAD + characters + 2;
-                if ((returned >>> 0) !== 0)
+                if (returned !== 0)
                 {
-                    guest.setPtr(wholeAddress(returned), needed);
+                    guest.setPtr(returned, needed);
                 }
-                if ((length >>> 0) < needed)
+                if (length < needed)
                 {
                     return STATUS_BUFFER_OVERFLOW;
                 }
-                const out = wholeAddress(buffer);
-                guest.set16(out, characters);
-                guest.set16(out + 2, characters + 2);
-                guest.setPtr(out + guest.pointerSize, out + HEAD);
-                guest.copy(out + HEAD, at, characters);
-                guest.set16(out + HEAD + characters, 0);
+                guest.set16(buffer, characters);
+                guest.set16(buffer + 2, characters + 2);
+                guest.setPtr(buffer + guest.pointerSize, buffer + HEAD);
+                guest.copy(buffer + HEAD, at, characters);
+                guest.set16(buffer + HEAD + characters, 0);
                 return STATUS.SUCCESS;
             });
     };
@@ -254,8 +253,8 @@ export function createMemoryFunctions(host){
     const report = (baseOut, sizeOut, start, end)=>{
         const first = start - start % PAGE;
         const last = Math.ceil(end / PAGE) * PAGE;
-        guest.setPtr(wholeAddress(baseOut), first);
-        guest.setPtr(wholeAddress(sizeOut), last - first);
+        guest.setPtr(baseOut, first);
+        guest.setPtr(sizeOut, last - first);
     };
 
     return {

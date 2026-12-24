@@ -26,7 +26,6 @@ import { STARTF_USESTDHANDLES, startupInfoLayout, writeStartupInfo } from './sta
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
-import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
 
 /** Error codes this file can produce. */
@@ -298,11 +297,11 @@ export function createEnvironmentFunctions(host){
      * @param {string} path @param {number} buffer @param {number} size
      */
     const reportPath = (path, buffer, size)=>{
-        if ((size >>> 0) < path.length + 1)
+        if (size < path.length + 1)
         {
             return path.length + 1;
         }
-        guest.setText(wholeAddress(buffer), path, false);
+        guest.setText(buffer, path, false);
         return path.length;
     };
 
@@ -406,11 +405,11 @@ export function createEnvironmentFunctions(host){
      * @param {string} path @param {number} buffer @param {number} size
      */
     const reportWidePath = (path, buffer, size)=>{
-        if ((size >>> 0) < path.length + 1)
+        if (size < path.length + 1)
         {
             return path.length + 1;
         }
-        guest.setText(wholeAddress(buffer), path, true);
+        guest.setText(buffer, path, true);
         return path.length;
     };
 

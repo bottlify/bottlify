@@ -238,7 +238,7 @@ export function createLsaFunctions(host){
 
     /** @param {number} at  An LSA_UNICODE_STRING's address. @returns {string | null} */
     const unicodeAt = at=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return null;
         }
@@ -248,7 +248,7 @@ export function createLsaFunctions(host){
     };
     /** @param {number} at */
     const sidAt = at=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return null;
         }
@@ -264,8 +264,8 @@ export function createLsaFunctions(host){
      * @param {number} names @param {number} count @returns {string[] | null}
      */
     const rightsNamed = (names, count)=>{
-        const found = Array.from({ length: count >>> 0 }, (_, at)=>
-            RIGHTS.get((unicodeAt(wholeAddress(names) + at * 2 * width) ?? '').toLowerCase()));
+        const found = Array.from({ length: count }, (_, at)=>
+            RIGHTS.get((unicodeAt(names + at * 2 * width) ?? '').toLowerCase()));
         return found.includes(undefined) ? null : /** @type {string[]} */ (found);
     };
 

@@ -340,7 +340,7 @@ export function createMmioFunctions(host){
      * @param {number} handle
      */
     const fileOf = handle=>{
-        const file = open.get(handle >>> 0) ?? null;
+        const file = open.get(handle) ?? null;
         if (file?.procedure)
         {
             file.caller = host.callerThread?.() ?? null;

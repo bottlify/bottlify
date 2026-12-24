@@ -426,15 +426,14 @@ export function createMsvcrtFunctions(host){
      * @param {number} buffer @param {number} size @param {string} text
      */
     const cutWide = (buffer, size, text)=>{
-        const room = size >>> 0;
-        if (wholeAddress(buffer) === 0 || room === 0)
+        if (buffer === 0 || size === 0)
         {
             errno(EINVAL);
             return -1;
         }
-        const kept = text.slice(0, room - 1);
+        const kept = text.slice(0, size - 1);
         utf16.write(buffer, kept);
-        return text.length < room ? text.length : -1;
+        return text.length < size ? text.length : -1;
     };
 
     /**

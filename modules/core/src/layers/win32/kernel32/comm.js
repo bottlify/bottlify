@@ -93,7 +93,7 @@ export function createCommFunctions(host){
     const kindOf = handle=>{
         try
         {
-            return host.handles.typeOf?.(handle >>> 0) ?? null;
+            return host.handles.typeOf?.(handle) ?? null;
         }
         catch (e){
             void e;

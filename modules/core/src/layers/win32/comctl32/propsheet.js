@@ -1638,7 +1638,7 @@ export function createPropertySheetFunctions(host){
             host.divergence?.('PropertySheet', 'no window manager to make a sheet with');
             return -1;
         }
-        if (wholeAddress(header) === 0 || get(header, PSH, 'dwSize') < SHEET_1)
+        if (header === 0 || get(header, PSH, 'dwSize') < SHEET_1)
         {
             return -1;
         }

@@ -407,7 +407,7 @@ export function createSecurityFunctions(host){
         view.setUint32(ONE.OPERATION, NO_MULTIPLE_TRUSTEE, true);
         view.setUint32(ONE.FORM, form, true);
         view.setUint32(ONE.TYPE, TRUSTEE_IS_UNKNOWN, true);
-        width.set(view, ONE.NAME, wholeAddress(name));
+        width.set(view, ONE.NAME, name);
         guest.setBytes(trustee, bytes);
     };
 
@@ -1067,7 +1067,7 @@ export function createSecurityFunctions(host){
                         return 0;
                     }
                     guest.setBytes(at, part);
-                    return wholeAddress(at);
+                    return at;
                 };
                 const header = new Uint8Array(SD.SIZE);
                 const view = new DataView(header.buffer);

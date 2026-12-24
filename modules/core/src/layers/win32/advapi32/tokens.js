@@ -872,13 +872,13 @@ export function createTokenFunctions(host){
 
     /** The thread a handle names, or null. @param {number} handle */
     const threadNamed = handle=>{
-        if ((handle >>> 0) === CURRENT_THREAD)
+        if (handle === CURRENT_THREAD)
         {
             return callingThread();
         }
         try
         {
-            return host.handles.resolve(handle >>> 0, 'thread') ?? null;
+            return host.handles.resolve(handle, 'thread') ?? null;
         }
         catch (e){
             void e;
@@ -931,7 +931,7 @@ export function createTokenFunctions(host){
     const isToken = handle=>{
         try
         {
-            return host.handles.resolve(handle >>> 0, 'token') !== null;
+            return host.handles.resolve(handle, 'token') !== null;
         }
         catch (e){
             void e;
@@ -1114,12 +1114,12 @@ export function createTokenFunctions(host){
      * @param {number} descriptor
      */
     const descriptorAt = descriptor=>{
-        if ((descriptor >>> 0) === 0)
+        if (descriptor === 0)
         {
             return null;
         }
         return guest.u8(descriptor + SD.REVISION) === SECURITY_DESCRIPTOR_REVISION
-            && (guest.u16(descriptor + 2) & SE_SELF_RELATIVE) === 0 ? descriptor >>> 0 : null;
+            && (guest.u16(descriptor + 2) & SE_SELF_RELATIVE) === 0 ? descriptor : null;
     };
 
     /**
@@ -1132,22 +1132,21 @@ export function createTokenFunctions(host){
      * @returns {{ at: number, control: number, part: (slot: number) => number } | null}
      */
     const anyDescriptor = descriptor=>{
-        if ((descriptor >>> 0) === 0)
+        if (descriptor === 0)
         {
             return null;
         }
-        const at = wholeAddress(descriptor);
-        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
+        if (guest.u8(descriptor) !== SECURITY_DESCRIPTOR_REVISION)
         {
             return null;
         }
-        const control = guest.u16(at + SD.CONTROL);
+        const control = guest.u16(descriptor + SD.CONTROL);
         const relative = (control & SE_SELF_RELATIVE) !== 0;
         return {
-            at, control,
+            at: descriptor, control,
             part: slot=>{
-                const value = guest.u32(at + slot);
-                return relative && value !== 0 ? (at + value) >>> 0 : value;
+                const value = guest.u32(descriptor + slot);
+                return relative && value !== 0 ? (descriptor + value) >>> 0 : value;
             },
         };
     };
@@ -1295,7 +1294,7 @@ export function createTokenFunctions(host){
      * @param {number} sid
      */
     const addAce = (acl, type, mask, sid, flags = 0, revision = ACL_REVISION)=>{
-        const aces = (acl >>> 0) === 0 ? null : acesOf(acl);
+        const aces = acl === 0 ? null : acesOf(acl);
         if (aces === null)
         {
             return fail(ERROR_INVALID_ACL);
@@ -1326,9 +1325,9 @@ export function createTokenFunctions(host){
      * @param {number} acl @param {number} revision
      */
     const raiseRevision = (acl, revision)=>{
-        if ((revision >>> 0) > guest.u8(acl) && (revision >>> 0) <= 0xff)
+        if (revision > guest.u8(acl) && revision <= 0xff)
         {
-            guest.set8(acl, revision >>> 0);
+            guest.set8(acl, revision);
         }
     };
 
@@ -1539,7 +1538,7 @@ export function createTokenFunctions(host){
 
     /** @param {number} handle @returns {any} the token a handle names, or null */
     const tokenNamed = handle=>(isToken(handle)
-        ? host.handles.resolve(handle >>> 0, 'token') : null);
+        ? host.handles.resolve(handle, 'token') : null);
 
     /**
      * The SID an EXPLICIT_ACCESS's trustee names, laid out, or the error that
@@ -1764,22 +1763,22 @@ export function createTokenFunctions(host){
      * @param {number} process @param {number} out
      */
     const openProcessToken = (process, out)=>{
-        if ((process >>> 0) !== CURRENT_PROCESS)
+        if (process !== CURRENT_PROCESS)
         {
             try
             {
-                host.handles.resolve(process >>> 0, 'process');
+                host.handles.resolve(process, 'process');
             }
             catch (e){
                 void e;
                 return ERROR_INVALID_HANDLE;
             }
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', { process: process >>> 0 }));
+        guest.set32(out, host.handles.open('token', { process }));
         return ERROR_SUCCESS;
     };
 
@@ -1794,15 +1793,15 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        if ((newState >>> 0) === 0 && (previous >>> 0) !== 0)
+        if (newState === 0 && previous !== 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        if ((returnLength >>> 0) !== 0)
+        if (returnLength !== 0)
         {
             guest.set32(returnLength, 4);
         }
-        if ((previous >>> 0) !== 0)
+        if (previous !== 0)
         {
             guest.set32(previous, 0);
         }
@@ -1817,14 +1816,14 @@ export function createTokenFunctions(host){
 
     /** @param {number} handle @returns {object | null} the kernel object a handle names */
     const kernelObject = handle=>{
-        const pseudo = PSEUDO_OBJECTS.get(handle >>> 0);
+        const pseudo = PSEUDO_OBJECTS.get(handle);
         if (pseudo)
         {
             return pseudo;
         }
         try
         {
-            const object = host.handles.resolve(handle >>> 0);
+            const object = host.handles.resolve(handle);
             return object !== null && typeof object === 'object' ? object : null;
         }
         catch (e){
@@ -1943,7 +1942,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_NO_TOKEN;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -1983,7 +1982,7 @@ export function createTokenFunctions(host){
         {
             return { code: ERROR_INVALID_SECURITY_DESCR };
         }
-        if ((mapping >>> 0) === 0 || (privilegesLength >>> 0) === 0)
+        if (mapping === 0 || privilegesLength === 0)
         {
             return { code: ERROR_INVALID_PARAMETER };
         }
@@ -1992,12 +1991,12 @@ export function createTokenFunctions(host){
             guest.set32(privilegesLength, PRIVILEGE_SET_EMPTY);
             return { code: ERROR_INSUFFICIENT_BUFFER };
         }
-        if ((privileges >>> 0) !== 0)
+        if (privileges !== 0)
         {
             guest.fill(privileges, 0, PRIVILEGE_SET_EMPTY);
         }
         const map = [0, 4, 8, 12].map(offset=>guest.u32(mapping + offset));
-        const wanted = mapGeneric(desired >>> 0, map);
+        const wanted = mapGeneric(desired, map);
         const control = held.control;
         const dacl = held.part(SD.DACL);
         let allowed = 0;
@@ -2054,7 +2053,7 @@ export function createTokenFunctions(host){
     const accessCheck = (descriptor, token, desired, mapping, privileges, privilegesLength,
         granted, status)=>
     {
-        if ((granted >>> 0) === 0 || (status >>> 0) === 0)
+        if (granted === 0 || status === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }

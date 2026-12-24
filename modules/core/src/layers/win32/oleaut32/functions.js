@@ -2536,7 +2536,7 @@ export function createAutomationFunctions(host){
         }
         guest.fill(block, 0, 48);
         const invoke = guest.method(dispatch, 6);
-        return call(invoke, [dispatch, DISPID_VALUE, block + 32, lcid >>> 0,
+        return call(invoke, [dispatch, DISPID_VALUE, block + 32, lcid,
             DISPATCH_PROPERTYGET, block + 16, block, 0, 0], thread).then(hr=>{
             const value = (hr | 0) < 0 ? hr | 0 : readOperand(block);
             const owed = nothingOwed();

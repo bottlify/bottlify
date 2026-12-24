@@ -644,18 +644,17 @@ export function createObjectFunctions(options){
             const bytes = storage.bytes.fill(0);
             const mask = depth === 1 ? bytes : bytes.subarray(0, size);
             const colour = depth === 1 ? null : bytes.subarray(size);
-            if (wholeAddress(and))
+            if (and)
             {
-                guest.snapshot(wholeAddress(and), size, mask);
+                guest.snapshot(and, size, mask);
             }
             const pixels = depth === 1 ? mask.subarray(size) : null;
-            const source = wholeAddress(xor);
-            if (pixels && source)
+            if (pixels && xor)
             {
-                guest.snapshot(source, size, pixels);
+                guest.snapshot(xor, size, pixels);
             }
             const length = ((width * depth + 15) >>> 4) * 2 * height;
-            const image = pixels ?? (source ? guestFields(guest, source, length) : null);
+            const image = pixels ?? (xor ? guestFields(guest, xor, length) : null);
             const bgra = ddbToBgra(width, height, depth, mask, image, colour);
             const bits = { width, height, mask, colour, storage };
             handle = host.handles.open(kind, { hotSpot, width, height, bits,
@@ -1218,7 +1217,7 @@ export function createObjectFunctions(options){
             let bytes;
             try
             {
-                bytes = guestFields(guest, wholeAddress(address), size);
+                bytes = guestFields(guest, address, size);
             }
             catch {
                 return 0;
@@ -1265,11 +1264,10 @@ export function createObjectFunctions(options){
      * @param {boolean} wide
      */
     const flaggedItem = (uFlags, id, newItem, wide)=>{
-        const flags = wholeAddress(uFlags);
-        const separator = (flags & MF_SEPARATOR) !== 0;
-        const popup = (flags & MF_POPUP) !== 0;
-        const bitmap = (flags & MF_BITMAP) !== 0;
-        const text = !separator && !bitmap && (flags & MF_OWNERDRAW) === 0;
+        const separator = (uFlags & MF_SEPARATOR) !== 0;
+        const popup = (uFlags & MF_POPUP) !== 0;
+        const bitmap = (uFlags & MF_BITMAP) !== 0;
+        const text = !separator && !bitmap && (uFlags & MF_OWNERDRAW) === 0;
         return {
             // A popup's id is its submenu's handle, as MENUITEMINFO's wID
             // reads it back.
@@ -1277,19 +1275,19 @@ export function createObjectFunctions(options){
             // The layout flags are the item's type as MENUITEMINFO reads it
             // back, MF_BITMAP among them.
             type: (separator ? MFT_SEPARATOR : 0)
-                | (flags & (MF_OWNERDRAW | MF_BITMAP | MF_MENUBARBREAK | MF_MENUBREAK | MF_HELP)),
+                | (uFlags & (MF_OWNERDRAW | MF_BITMAP | MF_MENUBARBREAK | MF_MENUBREAK | MF_HELP)),
             // A separator is never chosen: it is grayed and disabled whatever
             // the flags say (Wine's menu test_CheckMenuRadioItem).
-            state: (flags & (MF_GRAYED | MF_DISABLED | MF_CHECKED | MF_HILITE))
+            state: (uFlags & (MF_GRAYED | MF_DISABLED | MF_CHECKED | MF_HILITE))
                 | (separator ? MF_GRAYED | MF_DISABLED : 0),
             submenu: popup ? id >>> 0 : 0,
-            data: (flags & MF_OWNERDRAW) !== 0 ? newItem >>> 0 : 0,
+            data: (uFlags & MF_OWNERDRAW) !== 0 ? newItem : 0,
             // A bitmap item's last argument is its HBITMAP, a magic
             // HBMMENU value or a handle.
-            bitmap: bitmap ? newItem >>> 0 : 0,
-            text: !text || (newItem >>> 0) === 0 ? ''
-                : readText(host, newItem >>> 0, wide, MAX_TEXT),
-            noText: text && (newItem >>> 0) === 0,
+            bitmap: bitmap ? newItem : 0,
+            text: !text || newItem === 0 ? ''
+                : readText(host, newItem, wide, MAX_TEXT),
+            noText: text && newItem === 0,
         };
     };
 
@@ -1871,17 +1869,15 @@ export function createObjectFunctions(options){
     const createFromResource = (bits, size, isIcon, version)=>{
         const ICON_RESOURCE_MIN = 0x00020000;
         const ICON_RESOURCE_MAX = 0x00030000;
-        const at = bits >>> 0;
-        const length = size >>> 0;
-        const ver = wholeAddress(version);
         const icon = (isIcon >>> 0) !== 0;
         const skip = icon ? 0 : 4;
-        if (at === 0 || length < skip + 40 || ver < ICON_RESOURCE_MIN || ver > ICON_RESOURCE_MAX)
+        if (bits === 0 || size < skip + 40 || version < ICON_RESOURCE_MIN
+            || version > ICON_RESOURCE_MAX)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const view = guestFields(guest, at + skip, Math.min(length, 0x100000) - skip);
+        const view = guestFields(guest, bits + skip, Math.min(size, 0x100000) - skip);
         const decoded = iconImage(view);
         if (!decoded)
         {
@@ -1890,7 +1886,7 @@ export function createObjectFunctions(options){
         }
         const { width, height, bgra } = decoded;
         const hotSpot = icon ? { x: width >> 1, y: height >> 1 }
-            : { x: guest.u16(at), y: guest.u16(at + 2) };
+            : { x: guest.u16(bits), y: guest.u16(bits + 2) };
         return host.handles.open(icon ? 'icon' : 'cursor', { hotSpot, width, height,
             picture: { width, height, hotSpot, bgra } });
     };
@@ -1900,15 +1896,14 @@ export function createObjectFunctions(options){
      * @param {number[]} args
      */
     const createAccelerators = ([table, count])=>{
-        const entries = count | 0;
-        if ((table >>> 0) === 0 || entries <= 0)
+        if (table === 0 || count <= 0)
         {
             return 0;
         }
-        const bytes = guestFields(guest, wholeAddress(table), entries * ACCEL_SIZE);
+        const bytes = guestFields(guest, table, count * ACCEL_SIZE);
         /** @type {AcceleratorEntry[]} */
         const read = [];
-        for (let index = 0; index < entries; index++)
+        for (let index = 0; index < count; index++)
         {
             const at = index * ACCEL_SIZE;
             read.push({

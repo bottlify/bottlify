@@ -678,7 +678,7 @@ export function createDialogFunctions(options){
         // procedure, which hands on to DefDlgProc, and its extra bytes, the
         // program's own after the dialog's.
         const ownClass = described.className === null ? null
-            : classNamed(described.className, wholeAddress(instance));
+            : classNamed(described.className, instance);
         if (described.className !== null && !ownClass)
         {
             host.setLastError?.(ERROR_CANNOT_FIND_WND_CLASS);
@@ -703,7 +703,7 @@ export function createDialogFunctions(options){
             | ((described.style & DS_MODALFRAME) !== 0 ? WS_EX_DLGMODALFRAME : 0)
             | (page || (dialogStyle & WS_CHILD) === 0 ? WS_EX_CONTROLPARENT : 0)) >>> 0;
         const menu = (dialogStyle & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : (described.menu
-            ? loadMenu(instance, described.menu) : classMenu(ownClass, wholeAddress(instance)));
+            ? loadMenu(instance, described.menu) : classMenu(ownClass, instance));
         const frame = frameOf(dialogStyle, exStyle, menu !== 0 ? MENU_HEIGHT : 0);
         const width = acrossFor(described.width, cell) + frame.edge * 2;
         const height = downFor(described.height, cell) + frame.edge * 2 + frame.caption
@@ -753,7 +753,7 @@ export function createDialogFunctions(options){
             style: (dialogStyle & ~WS_VISIBLE) >>> 0,
             exStyle,
             parent: parent >>> 0,
-            instance: instance >>> 0,
+            instance: instance,
             menu,
             wndProc: ownClass?.wndProc ?? 0,
             extra,
@@ -771,7 +771,7 @@ export function createDialogFunctions(options){
         // its object there and subclasses the procedure has done so before
         // the first message and the dialog's first control.
         const build = ()=>{
-            pointers.set(dialog.extra, DWLP.DLGPROC, wholeAddress(dialogFunc));
+            pointers.set(dialog.extra, DWLP.DLGPROC, dialogFunc);
             // Of the encoding of the call that made the dialog, which
             // Get/SetWindowLong(DWLP_DLGPROC) read and change as a window
             // procedure's.
@@ -823,7 +823,7 @@ export function createDialogFunctions(options){
                     style,
                     exStyle: extended,
                     parent: dialog.hwnd,
-                    instance: instance >>> 0,
+                    instance: instance,
                     id: control.id,
                     wndProc: cls ? cls.wndProc : 0,
                     ...placed,
@@ -844,8 +844,8 @@ export function createDialogFunctions(options){
                 // there finds NULL. The ceiling on this.
                 return after(record.wndProc !== 0 ? announce(record, [extended, 0,
                     control.createName, style, placed.x, placed.y, placed.width, placed.height,
-                    dialog.hwnd, control.id, instance >>> 0, control.data], false, thread) : 0,
-                ()=>after(picture(record, control, instance >>> 0, thread),
+                    dialog.hwnd, control.id, instance, control.data], false, thread) : 0,
+                ()=>after(picture(record, control, instance, thread),
                     ()=>createFrom(index + 1)));
             };
             // Every control is told the dialog's font once it exists and has
@@ -883,7 +883,7 @@ export function createDialogFunctions(options){
             return after(after(createFrom(0), ()=>setFonts()), initialise);
         };
         return after(announce(dialog, [exStyle, 0, 0, dialog.style, x, y, width, height,
-            parent >>> 0, 0, instance >>> 0, createParam], false, thread),
+            parent >>> 0, 0, instance, createParam], false, thread),
         (/** @type {number} */ made)=>(made === 0 ? 0 : build()));
     };
 
@@ -1274,7 +1274,7 @@ export function createDialogFunctions(options){
     const dialogBox = (instance, template, parent, dialogFunc, initParam, unicode = false)=>{
         // "If the function fails because the hWndParent parameter is
         // invalid, the return value is zero" (DialogBoxParam's documentation).
-        if ((parent >>> 0) !== 0 && !live(parent >>> 0))
+        if (parent !== 0 && !live(parent))
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
             return 0;
@@ -1299,11 +1299,11 @@ export function createDialogFunctions(options){
      * @param {number} instance @param {number} name
      */
     const templateAddress = (instance, name, wide = false)=>{
-        const raw = wholeAddress(name);
-        const key = raw < MAX_INTEGER_RESOURCE ? raw : readText(host, raw, wide, MAX_RESOURCE_NAME);
+        const key = name < MAX_INTEGER_RESOURCE ? name
+            : readText(host, name, wide, MAX_RESOURCE_NAME);
         const found = /** @type {{ rva: number } | null} */ (
-            host.findResource?.(instance >>> 0, RT_DIALOG, key) ?? null);
-        const base = host.moduleBase?.(instance >>> 0) ?? 0;
+            host.findResource?.(instance, RT_DIALOG, key) ?? null);
+        const base = host.moduleBase?.(instance) ?? 0;
         return found && base !== 0 ? base + found.rva : 0;
     };
 

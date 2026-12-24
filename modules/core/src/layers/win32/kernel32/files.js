@@ -1257,10 +1257,10 @@ export function createFileFunctions(host){
      */
     const completeWith = (thread, overlapped, routine, transferred)=>{
         overlappedResult(guest.set32, layout, overlapped, ERROR_SUCCESS, transferred);
-        if ((routine >>> 0) !== 0)
+        if (routine !== 0)
         {
             host.queueApc?.(thread, routine,
-                [ERROR_SUCCESS, transferred >>> 0, wholeAddress(overlapped)]);
+                [ERROR_SUCCESS, transferred >>> 0, overlapped]);
         }
         return 1;
     };
@@ -3783,7 +3783,7 @@ export function createFileFunctions(host){
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const pack64 = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
+    const pack64 = (lowPart, highPart)=>(BigInt(highPart) << 32n) | BigInt(lowPart);
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one
@@ -3883,8 +3883,8 @@ export function createFileFunctions(host){
     const finishOverlapped = (handle, file, count, pointer, pastEnd = false)=>{
         const pending = file.overlapped === true
             && (modeOf(file) & FILE_NO_INTERMEDIATE_BUFFERING) !== 0;
-        const skipsPort = !pending && (host.pipes?.skipsPortOnSuccess?.(handle >>> 0) ?? false);
-        host.ports?.completed(handle >>> 0, count, pointer,
+        const skipsPort = !pending && (host.pipes?.skipsPortOnSuccess?.(handle) ?? false);
+        host.ports?.completed(handle, count, pointer,
             pending && pastEnd ? STATUS_END_OF_FILE : 0, { port: skipsPort });
         return pending ? fail(ERROR_IO_PENDING) : 1;
     };
@@ -4352,22 +4352,22 @@ export function createFileFunctions(host){
         if (object(handle, 'device')?.device === 'mountmgr')
         {
             const answer = mountManagerControl(mountPointsOf(host), code,
-                input >>> 0 === 0 ? null
-                    : guestFields(guest, wholeAddress(input), inLength >>> 0),
-                output >>> 0 === 0 ? 0 : outLength >>> 0);
+                input === 0 ? null
+                    : guestFields(guest, input, inLength),
+                output === 0 ? 0 : outLength);
             if (answer.output)
             {
-                guest.setBytes(wholeAddress(output), answer.output);
+                guest.setBytes(output, answer.output);
             }
             return answer;
         }
         if (object(handle, 'file') || object(handle, 'directory'))
         {
             host.divergence?.('NtDeviceIoControlFile',
-                `control code 0x${(code >>> 0).toString(16)} sent to a file`);
+                `control code 0x${code.toString(16)} sent to a file`);
             return { status: STATUS_INVALID_DEVICE_REQUEST, information: 0 };
         }
-        return { status: (host.handles.typeOf?.(handle >>> 0) ?? null) === null
+        return { status: (host.handles.typeOf?.(handle) ?? null) === null
             ? STATUS_INVALID_HANDLE : STATUS_OBJECT_TYPE_MISMATCH, information: 0 };
     };
 
@@ -4424,7 +4424,7 @@ export function createFileFunctions(host){
             {
                 // A handle opened for overlapped I/O does not wait: the stream
                 // finishes the call through these, as Windows does.
-                const io = { event: event, apc, context: context };
+                const io = { event, apc, context };
                 const answer = writing
                     ? stream.write(handle, buffer, length, block, true, 0, 0, io)
                     : stream.read(handle, buffer, length, block, true, 0, io);
@@ -5142,7 +5142,7 @@ export function createFileFunctions(host){
      * @param {number} handle
      */
     const handlePath = handle=>{
-        const type = host.handles.typeOf?.(handle >>> 0);
+        const type = host.handles.typeOf?.(handle);
         if (type !== 'file' && type !== 'directory')
         {
             return null;
@@ -5469,7 +5469,7 @@ export function createFileFunctions(host){
                 const deleting = type === FILE_INFO.DISPOSITION ? view.getUint8(0) !== 0
                     : (view.getUint32(0, true) & FILE_DISPOSITION_FLAG_DELETE) !== 0;
                 // Deletion is the file's, asked through a handle that may delete it.
-                if (!allows(host.handles.access?.(handle >>> 0) ?? null, DELETE))
+                if (!allows(host.handles.access?.(handle) ?? null, DELETE))
                 {
                     return ERROR_ACCESS_DENIED;
                 }
@@ -5540,7 +5540,7 @@ export function createFileFunctions(host){
                 // A rename is the file's deletion from its name: the handle
                 // must hold it for deletion, and then holds it against every
                 // other open already.
-                if (!allows(host.handles.access?.(handle >>> 0) ?? null, DELETE))
+                if (!allows(host.handles.access?.(handle) ?? null, DELETE))
                 {
                     return ERROR_ACCESS_DENIED;
                 }
@@ -5648,7 +5648,7 @@ export function createFileFunctions(host){
      * @param {number} handle
      */
     const fileOrDirectory = handle=>{
-        const kind = host.handles.typeOf?.(handle >>> 0);
+        const kind = host.handles.typeOf?.(handle);
         const file = kind === 'file' || kind === 'directory' ? object(handle, kind) : null;
         return file ? { file, kind: /** @type {string} */ (kind) } : null;
     };
@@ -5677,7 +5677,7 @@ export function createFileFunctions(host){
         // Read before a rename's promise: informationError reads all of it first.
         const view = guestFields(guest, from, Math.max(length, size));
         const error = informationError(open.file, open.kind, type, view,
-            asked=>renameTarget(open.file.path, asked), handle >>> 0);
+            asked=>renameTarget(open.file.path, asked), handle);
         /** @param {InformationError} code */
         const answer = code=>(typeof code !== 'number' ? fail(code.error)
             : code === 0 ? 1 : fail(code));
@@ -5778,7 +5778,7 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_BAD_EXE_FORMAT);
         }
-        writeDwordIf(wholeAddress(out), kind);
+        writeDwordIf(out, kind);
         return 1;
     };
 

@@ -50,7 +50,7 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { fileAttributes, msToFileTime } from '../kernel32/filetime.js';
 import { WIN32_FIND_DATAA } from '../kernel32/files.js';
 import { urlOfShortcut } from './internet-shortcut.js';
-import { pointerWidth } from '../common/pointers.js';
+import { wholeAddress, pointerWidth } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -861,7 +861,7 @@ export function createShellFunctions(host){
     const environment = ()=>{
         const kernel32 = host.library?.('KERNEL32.dll');
         const block = kernel32
-            ? /** @type {number} */ (kernel32.GetEnvironmentStringsW?.handler([])) >>> 0 : 0;
+            ? /** @type {number} */ wholeAddress(kernel32.GetEnvironmentStringsW?.handler([])) : 0;
         if (!block || !kernel32)
         {
             return null;

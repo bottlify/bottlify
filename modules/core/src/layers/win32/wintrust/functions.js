@@ -397,8 +397,8 @@ export function createWintrustFunctions(host){
      */
     const element = (countAt, arrayAt, index, size)=>{
         const array = guest.u32(arrayAt);
-        return (index >>> 0) < guest.u32(countAt) && array !== 0
-            ? array + (index >>> 0) * size : 0;
+        return index < guest.u32(countAt) && array !== 0
+            ? array + index * size : 0;
     };
 
     return {

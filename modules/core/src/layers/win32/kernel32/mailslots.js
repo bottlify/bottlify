@@ -220,7 +220,7 @@ export function createMailslots(host){
             return { error: ERROR_ALREADY_EXISTS };
         }
         /** @type {Slot} */
-        const slot = { key, maxSize: maxSize >>> 0, timeout: timeout >>> 0, messages: [],
+        const slot = { key, maxSize, timeout: timeout >>> 0, messages: [],
             readers: [], asynchronous };
         slots.set(key, slot);
         return { handle: host.handles.open('mailslot', slot) };

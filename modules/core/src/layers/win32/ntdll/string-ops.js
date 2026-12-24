@@ -113,12 +113,12 @@ export function createStringOperations(host){
      * @param {number} at
      */
     const span = at=>{
-        const { length, buffer } = readDescriptor(wholeAddress(at));
+        const { length, buffer } = readDescriptor(at);
         return { from: buffer, length: buffer === 0 ? 0 : length };
     };
 
     /** The units of a wide counted string. @param {number} at */
-    const wideUnits = at=>textUnits(countedText(readDescriptor(wholeAddress(at)), true));
+    const wideUnits = at=>textUnits(countedText(readDescriptor(at), true));
 
     /** `count` UTF-16 units at `at`, read as they lie. @param {number} at @param {number} count */
     const unitsAt = (at, count)=>Array.from({ length: count },
@@ -191,7 +191,7 @@ export function createStringOperations(host){
      * @param {number} unit 1 or 2 @param {boolean} terminate
      */
     const copyInto = (destination, from, count, unit, terminate)=>{
-        const to = readDescriptor(wholeAddress(destination));
+        const to = readDescriptor(destination);
         const length = Math.min(count, to.maximumLength) & (unit === 2 ? ~1 : ~0);
         if (length > 0)
         {
@@ -201,7 +201,7 @@ export function createStringOperations(host){
         {
             guest.fill(to.buffer + length, 0, unit);
         }
-        writeDescriptor(destination >>> 0, { ...to, length });
+        writeDescriptor(destination, { ...to, length });
     };
 
     /**
@@ -219,7 +219,7 @@ export function createStringOperations(host){
         {
             return STATUS.SUCCESS;
         }
-        const to = readDescriptor(wholeAddress(destination));
+        const to = readDescriptor(destination);
         const length = to.length + count;
         if (length > to.maximumLength)
         {
@@ -230,7 +230,7 @@ export function createStringOperations(host){
         {
             guest.set16(to.buffer + length, 0);
         }
-        writeDescriptor(destination >>> 0, { ...to, length });
+        writeDescriptor(destination, { ...to, length });
         return STATUS.SUCCESS;
     };
 
@@ -333,7 +333,7 @@ export function createStringOperations(host){
     };
 
     /** @param {number} address */
-    const guidText = address=>guest.guid(wholeAddress(address));
+    const guidText = address=>guest.guid(address);
 
     return {
         RtlInitUnicodeStringEx: {
@@ -985,10 +985,10 @@ export function createStringOperations(host){
         const all = characters.reduce((total, character)=>total + character.length, 0);
         if (destination === 0)
         {
-            guest.set32(wholeAddress(written), all);
+            guest.set32(written, all);
             return unmapped ? SOME_NOT_MAPPED : STATUS.SUCCESS;
         }
-        const room = Math.floor((maximum >>> 0) / unit) * unit;
+        const room = Math.floor(maximum / unit) * unit;
         /** @type {number[]} */
         const out = [];
         for (const character of characters)
@@ -1001,9 +1001,9 @@ export function createStringOperations(host){
         }
         if (out.length > 0)
         {
-            guest.setBytes(wholeAddress(destination), Uint8Array.from(out));
+            guest.setBytes(destination, Uint8Array.from(out));
         }
-        guest.set32(wholeAddress(written), out.length);
+        guest.set32(written, out.length);
         if (out.length < all)
         {
             return STATUS.BUFFER_TOO_SMALL;

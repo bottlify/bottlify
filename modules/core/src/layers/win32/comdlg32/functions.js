@@ -130,7 +130,7 @@ export function createCommonDialogFunctions(host){
      * @param {number} address @param {number} size
      */
     const checked = (address, size)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return CDERR_INITIALIZATION;
         }
@@ -186,7 +186,7 @@ export function createCommonDialogFunctions(host){
         ? PDERR_RETDEFFAILURE : PDERR_NODEFAULTPRN);
 
     /** @param {number} hwnd */
-    const isOwner = hwnd=>(hwnd >>> 0) !== 0 && (host.isWindow?.(hwnd >>> 0) ?? true);
+    const isOwner = hwnd=>hwnd !== 0 && (host.isWindow?.(hwnd) ?? true);
 
     /**
      * FindText and ReplaceText: the structure checked as Windows checks it,
@@ -291,7 +291,7 @@ export function createCommonDialogFunctions(host){
             return -1;
         }
         const room = size & 0xffff;
-        if ((title >>> 0) === 0 || room < name.length + 1)
+        if (title === 0 || room < name.length + 1)
         {
             return name.length + 1;
         }

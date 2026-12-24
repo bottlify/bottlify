@@ -215,13 +215,13 @@ export function createProcessFunctions(host){
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        if ((flags >>> 0) > 1)
+        if (flags > 1)
         {
             return STATUS.INVALID_PARAMETER;
         }
         const listed = flags === 1 ? ids().reverse() : ids();
         let from = 0;
-        if ((previous >>> 0) !== 0)
+        if (previous !== 0)
         {
             const id = quietly(idOf, [previous]).result >>> 0;
             if (id === 0)
@@ -232,7 +232,7 @@ export function createProcessFunctions(host){
             from = listed.indexOf(id) + 1;
         }
         const inherit = (attributes & OBJ_INHERIT) !== 0 ? 1 : 0;
-        for (const id of from === 0 && (previous >>> 0) !== 0 ? [] : listed.slice(from))
+        for (const id of from === 0 && previous !== 0 ? [] : listed.slice(from))
         {
             const handle = quietly(open, [access, inherit, id]).result >>> 0;
             if (handle !== 0)
@@ -331,7 +331,7 @@ export function createProcessFunctions(host){
      */
     const environmentBytes = (block, own)=>{
         const current = block === 0 && kernel32.GetEnvironmentStringsW
-            ? kernel32.GetEnvironmentStringsW.handler([]) >>> 0 : 0;
+            ? wholeAddress(kernel32.GetEnvironmentStringsW.handler([])) : 0;
         const from = block !== 0 ? block
             : current !== 0 ? current : own !== 0 ? guest.ptr(own + PARAMETERS.Environment) : 0;
         if (from === 0)
@@ -579,7 +579,7 @@ export function createProcessFunctions(host){
      * @param {number} process @param {number} handle
      */
     const markSkipThreadAttach = (process, handle)=>{
-        const scratch = (process >>> 0) === OWN_PROCESS
+        const scratch = process === OWN_PROCESS
             ? wholeAddress(host.allocate(BASIC.SIZE)) : 0;
         const asked = scratch === 0 ? null : host.native?.('NtQueryInformationThread')
             ?.handler([handle, THREAD_BASIC_INFORMATION, scratch, BASIC.SIZE,
@@ -637,7 +637,7 @@ export function createProcessFunctions(host){
      * @param {string} api @param {number} handle @param {'SuspendThread' | 'ResumeThread'} call
      */
     const wholeProcess = (api, handle, call)=>{
-        if ((handle >>> 0) !== CURRENT_PROCESS)
+        if (handle !== CURRENT_PROCESS)
         {
             host.divergence?.(api, 'another process\'s threads are not reached; nothing done');
             return STATUS.NOT_IMPLEMENTED;

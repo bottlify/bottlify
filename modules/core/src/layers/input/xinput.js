@@ -98,13 +98,13 @@ export function createXInput(){
      */
     const slot = (index, valid)=>{
         asked++;
-        return (index >>> 0) < XUSER_MAX_COUNT && valid
+        return index < XUSER_MAX_COUNT && valid
             ? ERROR_DEVICE_NOT_CONNECTED
             : ERROR_BAD_ARGUMENTS;
     };
 
     /** @param {number} pointer */
-    const given = pointer=>(pointer >>> 0) !== 0;
+    const given = pointer=>pointer !== 0;
 
     /** DWORD XInputGetState(DWORD, XINPUT_STATE*) */
     const XInputGetState = {

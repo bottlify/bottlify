@@ -419,7 +419,7 @@ export function createFileTimeFunctions(host){
     const object = (handle, type)=>{
         try
         {
-            return host.resolveHandle(handle >>> 0, type);
+            return host.resolveHandle(handle, type);
         }
         catch (e){
             void e;

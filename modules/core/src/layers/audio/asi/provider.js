@@ -509,7 +509,7 @@ export function createMp3Provider(host){
     };
 
     /** @param {number} handle */
-    const streamOf = handle=>streams.get(handle >>> 0) ?? null;
+    const streamOf = handle=>streams.get(handle) ?? null;
 
     /**
      * The stream offset of the frame last decoded - before the first, of the

@@ -23,7 +23,7 @@
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
 import { LOWER, UPPER } from './inguest.js';
 import { compareMapped, transformBytes } from './byte-ranges.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth } from '../common/pointers.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -74,13 +74,12 @@ export function createLocaleFunctions(host){
      * @param {number} pointer @param {number} count
      */
     const lengthOf = (pointer, count)=>{
-        const limit = count | 0;
-        if (limit > 0)
+        if (count > 0)
         {
-            verifyGuestRange(guest, pointer, limit);
+            verifyGuestRange(guest, pointer, count);
         }
-        return limit === 0 ? 0
-            : guest.stringByteLength(pointer, false, limit < 0 ? MAX_STRING : limit);
+        return count === 0 ? 0
+            : guest.stringByteLength(pointer, false, count < 0 ? MAX_STRING : count);
     };
 
     /** The lconv, built once: its strings are the runtime's to keep. */
@@ -165,7 +164,7 @@ export function createLocaleFunctions(host){
         return 0;
     };
     /** @param {number} file */
-    const fileLock = file=>`file 0x${wholeAddress(file).toString(16)}`;
+    const fileLock = file=>`file 0x${file.toString(16)}`;
 
     return {
         /**

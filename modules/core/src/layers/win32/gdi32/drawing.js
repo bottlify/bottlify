@@ -391,7 +391,7 @@ function readGammaRamp(guest, address){
 const isEmpty = rect=>rect.right <= rect.left || rect.bottom <= rect.top;
 
 /** @param {number} mode  Whether it is ALTERNATE or WINDING. */
-const isFillMode = mode=>(mode | 0) === ALTERNATE || (mode | 0) === WINDING;
+const isFillMode = mode=>mode === ALTERNATE || mode === WINDING;
 
 /**
  * The masks GetDIBits reads a bitmap out in when it is asked for BI_BITFIELDS:
@@ -631,17 +631,17 @@ export function createDrawingFunctions(
      */
     const polygonsAt = (points, counts, polygons, least)=>{
         const many = polygons >>> 0;
-        if ((points >>> 0) === 0 || (counts >>> 0) === 0 || many === 0 || many > 0x10000)
+        if (points === 0 || counts === 0 || many === 0 || many > 0x10000)
         {
             return null;
         }
         const sizes = Array.from({ length: many },
-            (_, index)=>guest.u32(wholeAddress(counts) + index * 4));
+            (_, index)=>guest.u32(counts + index * 4));
         if (sizes.some(size=>size < least || size > 0x100000))
         {
             return null;
         }
-        const all = pointsAt(points >>> 0, sizes.reduce((sum, size)=>sum + size, 0));
+        const all = pointsAt(points, sizes.reduce((sum, size)=>sum + size, 0));
         let at = 0;
         return sizes.map(size=>all.slice(at, at += size));
     };
@@ -1195,8 +1195,8 @@ export function createDrawingFunctions(
      * @param {number} height
      */
     const deviceRect = (dc, x, y, width, height)=>{
-        const corner = toDevice(dc, { x: x | 0, y: y | 0 });
-        const far = toDevice(dc, { x: (x | 0) + (width | 0), y: (y | 0) + (height | 0) });
+        const corner = toDevice(dc, { x, y });
+        const far = toDevice(dc, { x: x + width, y: y + height });
         return { x: corner.x, y: corner.y, width: far.x - corner.x, height: far.y - corner.y };
     };
 
@@ -1495,15 +1495,15 @@ export function createDrawingFunctions(
     const arcIntoPath = (interfaces, handle, arc, joined)=>{
         if (joined)
         {
-            interfaces.lineTo(handle >>> 0, arc.start.x, arc.start.y);
+            interfaces.lineTo(handle, arc.start.x, arc.start.y);
         }
         else
         {
-            interfaces.moveToEx(handle >>> 0, arc.start.x, arc.start.y);
+            interfaces.moveToEx(handle, arc.start.x, arc.start.y);
         }
         for (const [first, second, end] of arc.curves)
         {
-            interfaces.bezierTo(handle >>> 0, first, second, end);
+            interfaces.bezierTo(handle, first, second, end);
         }
     };
 
@@ -1537,14 +1537,14 @@ export function createDrawingFunctions(
             arcIntoPath(interfaces, handle, directedArcCurves(dc, box), false);
             if (pie)
             {
-                interfaces.lineTo(handle >>> 0, centre.x, centre.y);
+                interfaces.lineTo(handle, centre.x, centre.y);
             }
             pathClose(dc.path);
-            interfaces.moveToEx(handle >>> 0, back.x, back.y);
+            interfaces.moveToEx(handle, back.x, back.y);
             return 1;
         }
         const points = directedArc(dc, box);
-        return interfaces.polygon(handle >>> 0, pie ? [centre, ...points] : points) ? 1 : 0;
+        return interfaces.polygon(handle, pie ? [centre, ...points] : points) ? 1 : 0;
     };
 
     /**
@@ -1556,7 +1556,7 @@ export function createDrawingFunctions(
     const lineThrough = (interfaces, handle, points)=>{
         for (const point of points)
         {
-            interfaces.lineTo(handle >>> 0, point.x, point.y);
+            interfaces.lineTo(handle, point.x, point.y);
         }
     };
 
@@ -1571,7 +1571,7 @@ export function createDrawingFunctions(
     const curveTo = (interfaces, handle, from, first, second, end)=>{
         if (interfaces.bezierTo)
         {
-            interfaces.bezierTo(handle >>> 0, first, second, end);
+            interfaces.bezierTo(handle, first, second, end);
             return;
         }
         lineThrough(interfaces, handle, bezierPoints(from, first, second, end).slice(1));
@@ -1619,7 +1619,7 @@ export function createDrawingFunctions(
         dc.path = null;
         if (parts.fill && figures.length > 0)
         {
-            interfaces.polyPolygon(handle >>> 0, figures.map(figure=>figure.points),
+            interfaces.polyPolygon(handle, figures.map(figure=>figure.points),
                 dc.polyFillMode, { fill: true, stroke: false });
         }
         if (parts.stroke)
@@ -1627,7 +1627,7 @@ export function createDrawingFunctions(
             const back = { ...dc.position };
             for (const { points, closed } of figures)
             {
-                interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
+                interfaces.moveToEx(handle, points[0].x, points[0].y);
                 lineThrough(interfaces, handle, closed ? [...points.slice(1), points[0]]
                     : points.slice(1));
             }
@@ -4784,27 +4784,27 @@ export function createDrawingFunctions(
     const getObject = ([handle, size, out], wide)=>{
         const record = objects.get(handle);
         const shape = record
-            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, wide,
+            ? describeObject(record, out === 0 ? 0 : size, wide,
                 guest.pointerSize === 8)
             : null;
         if (!shape)
         {
             return 0;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return shape.length;
         }
-        if ((size | 0) < shape.length)
+        if (size < shape.length)
         {
             return 0;
         }
-        if (host.canWrite && !host.canWrite(out >>> 0, shape.length))
+        if (host.canWrite && !host.canWrite(out, shape.length))
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;
         }
-        guest.setBytes(wholeAddress(out), shape);
+        guest.setBytes(out, shape);
         return shape.length;
     };
 
@@ -4828,15 +4828,15 @@ export function createDrawingFunctions(
             return 0;
         }
         const length = count >>> 0;
-        const text = (string >>> 0) === 0 || length === 0 ? ''
-            : guest.text(wholeAddress(string), wide, wide ? length * 2 : length, true);
+        const text = string === 0 || length === 0 ? ''
+            : guest.text(string, wide, wide ? length * 2 : length, true);
         // Advances the program gave are its own; without them the DC's
         // character spacing and justification decide.
-        const advances = (dx >>> 0) === 0 || length === 0
+        const advances = dx === 0 || length === 0
             ? spacedAdvances(dcOf(handle), text) ?? undefined
-            : Array.from({ length }, (_, index)=>guest.i32(wholeAddress(dx) + index * 4));
-        return interfaces.extTextOutA(handle >>> 0, x | 0, y | 0, options >>> 0,
-            (rect >>> 0) === 0 ? null : readRect(guest, rect), text, advances) ? 1 : 0;
+            : Array.from({ length }, (_, index)=>guest.i32(dx + index * 4));
+        return interfaces.extTextOutA(handle, x, y, options,
+            rect === 0 ? null : readRect(guest, rect), text, advances) ? 1 : 0;
     };
     /**
      * Gives the drawing layer the clip the DC's record holds again: what

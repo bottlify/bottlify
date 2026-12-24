@@ -512,7 +512,7 @@ export function createPathFunctions(host, { A, W }){
     const environment = ()=>{
         const kernel32 = host.library?.('KERNEL32.dll');
         const block = kernel32
-            ? /** @type {number} */ (kernel32.GetEnvironmentStringsW?.handler([])) >>> 0 : 0;
+            ? /** @type {number} */ wholeAddress(kernel32.GetEnvironmentStringsW?.handler([])) : 0;
         if (!block || !kernel32)
         {
             return null;

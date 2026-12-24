@@ -351,7 +351,7 @@ export function createDebuggerFunctions(host){
 
     /** @param {number} id @returns {any} the child of that id the kernel knows */
     const processOf = id=>kernel.processes.all().find(
-        (/** @type {any} */ made)=>(made.id >>> 0) === (id >>> 0)) ?? null;
+        (/** @type {any} */ made)=>(made.id >>> 0) === id) ?? null;
 
     /**
      * A call made in a child, answered on the calling thread; null where the
@@ -466,7 +466,7 @@ export function createDebuggerFunctions(host){
 
     /** @param {number} handle @returns {any} the process a handle names, or null */
     const processHandle = handle=>{
-        const plain = untagged(handle >>> 0);
+        const plain = untagged(handle);
         return kernel.handles.typeOf(plain) === 'process' ? kernel.handles.resolve(plain) : null;
     };
 
@@ -632,8 +632,8 @@ export function createDebuggerFunctions(host){
      */
     const continueEvent = (object, processId, threadId, status)=>{
         const child = debuggees().find(each=>each.debugged.object === object
-            && (each.id >>> 0) === (processId >>> 0)
-            && each.debugged.current?.report.threadId === (threadId >>> 0));
+            && (each.id >>> 0) === processId
+            && each.debugged.current?.report.threadId === threadId);
         if (!child)
         {
             return false;
@@ -650,8 +650,8 @@ export function createDebuggerFunctions(host){
      *
      * @param {number} pointer
      */
-    const timeoutAt = pointer=>((pointer >>> 0) === 0 ? INFINITE
-        : Math.min(Math.ceil(dueInMs(guest.i64(wholeAddress(pointer)),
+    const timeoutAt = pointer=>(pointer === 0 ? INFINITE
+        : Math.min(Math.ceil(dueInMs(guest.i64(pointer),
             kernel.clock.wallClock())), INFINITE - 1));
 
     /**
@@ -667,7 +667,7 @@ export function createDebuggerFunctions(host){
         {
             host.divergence?.('NtWaitForDebugEvent', 'an alertable wait is not ended by an APC');
         }
-        return waitOn(object, timeoutAt(timeout), state=>guest.setBytes(wholeAddress(out), state),
+        return waitOn(object, timeoutAt(timeout), state=>guest.setBytes(out, state),
             { woken: STATUS_SUCCESS, expired: STATUS_TIMEOUT, win32: false });
     };
 
@@ -678,12 +678,11 @@ export function createDebuggerFunctions(host){
      * @param {DebugObject} object @param {number} client @param {number} status
      */
     const nativeContinue = (object, client, status)=>{
-        if (!CONTINUE_STATUSES.has(status >>> 0) || (client >>> 0) === 0)
+        if (!CONTINUE_STATUSES.has(status >>> 0) || client === 0)
         {
             return STATUS_INVALID_PARAMETER;
         }
-        const at = wholeAddress(client);
-        return continueEvent(object, guest.u32(at), guest.u32(at + 4),
+        return continueEvent(object, guest.u32(client), guest.u32(client + 4),
             status >>> 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
     };
 

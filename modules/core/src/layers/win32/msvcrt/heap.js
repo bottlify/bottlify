@@ -206,7 +206,7 @@ export function createHeapFunctions(host){
         /** @returns {Promise<number>} */
         const attempt = ()=>(newHandler === 0
             ? Promise.resolve(0)
-            : callGuest(newHandler, [bytes >>> 0], thread).then(answer=>{
+            : callGuest(newHandler, [bytes], thread).then(answer=>{
                 if ((answer | 0) === 0)
                 {
                     return 0;

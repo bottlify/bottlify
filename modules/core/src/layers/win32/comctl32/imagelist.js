@@ -961,12 +961,12 @@ export function createImageLists(host){
     const ownStrip = (instance, name)=>{
         const own = host.ownInstance?.() ?? 0;
         const strip = /** @type {Record<number, { count: number, side: number }>} */ (
-            STANDARD_STRIPS)[name >>> 0];
-        if (own === 0 || (instance >>> 0) !== own || !strip)
+            STANDARD_STRIPS)[name];
+        if (own === 0 || instance !== own || !strip)
         {
             return null;
         }
-        host.divergence?.('ImageList_LoadImage', `comctl32's standard bitmap ${name >>> 0}`
+        host.divergence?.('ImageList_LoadImage', `comctl32's standard bitmap ${name}`
             + ' is left blank');
         return gdi('CreateBitmap', strip.count * strip.side, strip.side, 1, 32, 0) >>> 0;
     };

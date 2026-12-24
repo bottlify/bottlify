@@ -335,15 +335,15 @@ export function createPathFunctions(host){
      * @param {boolean} wide
      */
     const writeSecure = (pointer, size, text, wide)=>{
-        if (wholeAddress(pointer) === 0 || (size >>> 0) === 0 || text === null)
+        if (pointer === 0 || size === 0 || text === null)
         {
             fail(EINVAL);
             return EINVAL;
         }
         const units = wide ? Array.from(text, character=>character.charCodeAt(0))
             : Array.from(encodeAnsi(text));
-        const fits = units.length < (size >>> 0);
-        const written = fits ? [...units, 0] : [0, ...units.slice(1, (size >>> 0) - 1)];
+        const fits = units.length < size;
+        const written = fits ? [...units, 0] : [0, ...units.slice(1, size - 1)];
         const bytes = new Uint8Array(written.length * (wide ? 2 : 1));
         const view = new DataView(bytes.buffer);
         written.forEach((unit, at)=>{
@@ -356,7 +356,7 @@ export function createPathFunctions(host){
                 bytes[at] = unit;
             }
         });
-        guest.setBytes(wholeAddress(pointer), bytes);
+        guest.setBytes(pointer, bytes);
         if (fits)
         {
             return 0;
@@ -467,7 +467,7 @@ export function createPathFunctions(host){
         {
             bytes.set(encodeAnsi(name), layout.name);
         }
-        guest.setBytes(wholeAddress(address), bytes);
+        guest.setBytes(address, bytes);
     };
 
     /**

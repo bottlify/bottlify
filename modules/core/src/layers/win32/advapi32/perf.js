@@ -80,7 +80,7 @@ export function createPerfFunctions(host){
 
     /** @param {number} guid @param {number} out */
     const startProvider = (guid, out)=>{
-        if ((guid >>> 0) === 0 || (out >>> 0) === 0)
+        if (guid === 0 || out === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -99,15 +99,14 @@ export function createPerfFunctions(host){
      * @returns {{ at: number, counter: { type: number, byReference: boolean } } | number}
      */
     const counterOf = (provider, instance, id)=>{
-        const base = wholeAddress(instance);
-        const set = providers.has(provider >>> 0) ? instances.get(base) : undefined;
+        const set = providers.has(provider) ? instances.get(instance) : undefined;
         if (!set)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        const index = set.counters.findIndex(counter=>counter.id === (id >>> 0));
+        const index = set.counters.findIndex(counter=>counter.id === id);
         return index < 0 ? ERROR_NOT_FOUND
-            : { at: base + INSTANCE_HEADER + index * 8, counter: set.counters[index] };
+            : { at: instance + INSTANCE_HEADER + index * 8, counter: set.counters[index] };
     };
 
     /**

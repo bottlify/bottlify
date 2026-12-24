@@ -271,8 +271,7 @@ export function createDbghelpFunctions(host){
      */
     const describeModule = (address, info, layout)=>{
         const module = moduleAt(address);
-        const at = wholeAddress(info);
-        const size = at === 0 ? 0 : Number(read(guest, at, layout, 'SizeOfStruct'));
+        const size = info === 0 ? 0 : Number(read(guest, info, layout, 'SizeOfStruct'));
         if (!module || size < layout.TimeDateStamp)
         {
             return fail(0, module ? ERROR_INVALID_PARAMETER : ERROR_MOD_NOT_FOUND);
@@ -293,11 +292,11 @@ export function createDbghelpFunctions(host){
             }
             if (typeof value === 'string')
             {
-                guest.writeAnsi(at + offset, value, count);
+                guest.writeAnsi(info + offset, value, count);
             }
             else
             {
-                write(guest, at, layout, name, value);
+                write(guest, info, layout, name, value);
             }
         }
         return 1;

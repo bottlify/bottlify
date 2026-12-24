@@ -535,7 +535,7 @@ export function createShlwapiFunctions(host){
 
     /** A WORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOutWord = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set16(address, value);
         }

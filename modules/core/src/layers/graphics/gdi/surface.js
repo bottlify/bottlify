@@ -298,7 +298,7 @@ export function createSurface(options){
     const indexOf = pixel=>{
         const entries = /** @type {number[]} */ (palette);
         const remembered = nearest.get(pixel);
-        if (remembered !== undefined && (entries[remembered] >>> 0) === (pixel >>> 0))
+        if (remembered !== undefined && (entries[remembered] >>> 0) === pixel)
         {
             return remembered;
         }

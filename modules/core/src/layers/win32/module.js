@@ -923,8 +923,8 @@ export function createWin32Module(){
              * @param {Uint8Array | number} source @param {number} length
              */
             const byteVector = (source, length)=>{
-                const array = libraries['OLEAUT32.dll'].SafeArrayCreateVector
-                    .handler([17, 0, length]) >>> 0;
+                const array = wholeAddress(libraries['OLEAUT32.dll'].SafeArrayCreateVector
+                    .handler([17, 0, length]));
                 if (array !== 0 && length > 0)
                 {
                     const into = memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER);
@@ -3377,7 +3377,8 @@ export function createWin32Module(){
                     // The program's own stack sizes, from its optional header:
                     // SizeOfStackReserve and SizeOfStackCommit, 4 bytes each
                     // in PE32 and 8 in PE32+ (where they fit in the low half).
-                    const base = libraries['KERNEL32.dll'].GetModuleHandleW.handler([0]) >>> 0;
+                    const base = wholeAddress(
+                        libraries['KERNEL32.dll'].GetModuleHandleW.handler([0]));
                     if (base === 0)
                     {
                         return null;
@@ -3848,9 +3849,9 @@ export function createWin32Module(){
                 guest.writeAnsi(routine, 'D3DCompile');
                 try
                 {
-                    const module = (await kernel32.LoadLibraryA.handler([name])) >>> 0;
+                    const module = wholeAddress(await kernel32.LoadLibraryA.handler([name]));
                     return module === 0 ? 0
-                        : (await kernel32.GetProcAddress.handler([module, routine])) >>> 0;
+                        : wholeAddress(await kernel32.GetProcAddress.handler([module, routine]));
                 }
                 finally
                 {
@@ -5143,11 +5144,11 @@ export function createWin32Module(){
                         try
                         {
                             guest.writeAnsi(at, 'gdiplus.dll');
-                            const module = libraries['KERNEL32.dll'].GetModuleHandleA
-                                .handler([at]) >>> 0;
+                            const module = wholeAddress(libraries['KERNEL32.dll'].GetModuleHandleA
+                                .handler([at]));
                             guest.writeAnsi(at, name);
-                            return module === 0 ? 0 : await libraries['KERNEL32.dll']
-                                .GetProcAddress.handler([module, at]) >>> 0;
+                            return module === 0 ? 0 : wholeAddress(await libraries['KERNEL32.dll']
+                                .GetProcAddress.handler([module, at]));
                         }
                         finally
                         {
@@ -5292,10 +5293,10 @@ export function createWin32Module(){
                         const names = encodeAnsi(`${file}\0DriverProc\0`);
                         const at = wholeAddress(kernel32.GlobalAlloc.handler([0x40, names.length]));
                         guest.setBytes(at, names);
-                        const module = await kernel32.LoadLibraryA.handler([at]) >>> 0;
+                        const module = wholeAddress(await kernel32.LoadLibraryA.handler([at]));
                         const proc = module
-                            ? await kernel32.GetProcAddress
-                                .handler([module, at + file.length + 1]) >>> 0
+                            ? wholeAddress(await kernel32.GetProcAddress
+                                .handler([module, at + file.length + 1]))
                             : 0;
                         kernel32.GlobalFree.handler([at]);
                         return proc;

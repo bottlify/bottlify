@@ -16,6 +16,7 @@
  * them with CaseInSensitive set.
  */
 
+import { wholeAddress } from '../common/pointers.js';
 import { STATUS } from './status.js';
 import { foldName } from '../../../system/text.js';
 
@@ -76,7 +77,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
     };
     /** The process's block, kernel32's, read and given back. */
     const processEntries = ()=>{
-        const block = kernel32.GetEnvironmentStringsW.handler([]) >>> 0;
+        const block = wholeAddress(kernel32.GetEnvironmentStringsW.handler([]));
         try
         {
             return entries(block);

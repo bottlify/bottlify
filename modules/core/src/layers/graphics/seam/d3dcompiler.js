@@ -292,12 +292,12 @@ export function createCompilerSeam(deps){
  *     | { container: NonNullable<ReturnType<typeof readDxbc>> }}
      */
     const containerAt = (data, size)=>{
-        if (data === 0 || (size >>> 0) < HEADER)
+        if (data === 0 || size < HEADER)
         {
             return { hr: D3DERR_INVALIDCALL };
         }
         // Read where it lies: every caller repacks or copies out before anything else runs.
-        const bytes = checkedSpan(memory.guest, wholeAddress(data), size >>> 0);
+        const bytes = checkedSpan(memory.guest, data, size);
         const container = readDxbc(bytes, false);
         return container ? { container } : { hr: E_FAIL };
     };
