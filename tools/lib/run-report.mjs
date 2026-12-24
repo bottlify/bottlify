@@ -309,6 +309,32 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
             + ' of MB on the renderer\'s malloc; take each in a run of its own';
 }
 
+/**
+ * When an executor was opened by need or let go and by what share of a window, how often one
+ * came back within a minute, and the threads that ran whole windows with no call into the host:
+ * one that spins looks like one that computes, and may have had an executor for nothing.
+ *
+ * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
+ *     share: number }[], spun: Record<string, number> } | null | undefined} need
+ *     The scheduler's `executorNeed`.
+ * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
+ * @returns {string[]}
+ */
+export function describeNeed(need, room = null){
+    if (!need)
+    {
+        return ['executors by need: not measured'];
+    }
+    const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
+    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
+        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
+            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
+        need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
+        Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
+    ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
+        spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
+}
+
 /** How long after an executor opened its cost to the frames is looked for, and before it. */
 const OPENING_MS = 5000;
 
@@ -412,7 +438,7 @@ export function describeTakenOff(when, taken){
  * and retired. One that spins without a call stands ready and retires as if it computed: the
  * scheduler cannot tell it, and its instructions a ms are for the reader to compare.
  *
- * @param {{ ms: number[], most: number, mostOver: number, mostAt: number,
+ * @param {{ ms: number[], most: number, mostOver: number, mostAt: number, shares?: string,
  *     threads: Record<string, number[]> } | null | undefined} together
  *     The scheduler's `parallel`, with its `threadTimes`.
  * @returns {string[]}
@@ -430,6 +456,8 @@ export function describeTogether(together){
         (all / 1000).toFixed(1)} s of slices (${(100 * two / all).toFixed(1)} %), at most ${
         (100 * together.most).toFixed(1)} % of ${together.mostOver} seconds together, ${
         together.mostAt} s into the run`,
+    ...together.shares ? [`  each second's share, per cent, from the first slice to the last such`
+        + ` second: ${together.shares}`] : [],
     ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
         (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
         (instructions / 1e6).toFixed(0)} M`)];
