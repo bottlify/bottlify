@@ -3371,3 +3371,10 @@ and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and
 when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
 it at each call. The program is not told, the report is. Without a worker, and for a buffer the
 program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+
+**A331. In Safari, draws by indices the GPU itself wrote earlier in the same frame may be missing.**
+Safari 26.6.2 holds indices written between a draw's encoding and its submit to what an earlier
+frame's draw of the same range was proven against, and drops the draws of that buffer without a word
+(`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
+first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
+frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
