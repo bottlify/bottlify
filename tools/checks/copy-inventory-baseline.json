@@ -234,7 +234,7 @@
    "block into a JS array ([...])": 1,
    "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
-   "guest -> unverified destination": 5,
+   "guest -> unverified destination": 4,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
