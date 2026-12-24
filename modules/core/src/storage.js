@@ -742,12 +742,13 @@ export function opfsSession(key, directory){
          * @param {SessionChange[]} [changes]  what changed since the last save; none for all
          */
         save(session, changes){
-            const list = Array.isArray(session);
-            const files = list ? session : session.files ?? [];
-            const links = list ? null : linksBytes(session);
+            // A session is not made anew: that would read its registry.
+            const given = session && !Array.isArray(session) ? session : normaliseSession(session);
+            const files = given.files ?? [];
+            const links = linksBytes(given);
             // Read only where it is written: reading it makes it.
             const putRegistry = async(/** @type {any} */ into)=>{
-                const registry = list ? null : session.registry;
+                const { registry } = given;
                 if (registry)
                 {
                     await put(into, REGISTRY_ENTRY, registryBytes({ registry }));
