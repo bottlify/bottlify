@@ -16,7 +16,7 @@ import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP,
     DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER, DDSCL_NORMAL,
     DDSD_CAPS, DDSD_HEIGHT, DDSD_LPSURFACE, DDSD_MIPMAPCOUNT, DDSD_PITCH, DDSD_PIXELFORMAT,
-    DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,
+    DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, DDERR_INVALIDPIXELFORMAT,
 } from '../ddraw/constants.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -702,6 +702,124 @@ test('a texture let go of leaves the GPU, the device drawn here or in a worker',
         assert.ok(textures.gone >= 6, `${textures.gone} gone of ${textures.made}, two a frame`);
     }
 });
+
+test('a texture and a depth target bound without a reference are held by none, the device drawn'
+    + ' here or in a worker', async()=>{
+    // Wine's ddraw2 test_texturemapblend and test_rt_caps.
+    /** @type {number[][]} */
+    const counts = [];
+    for (const make of [createDirect3D7, loopback])
+    {
+        const gpu = createFakeDevice({ quiet: true });
+        const shared = await sharedGuest({ ramBytes: 1 << 20 });
+        let next = 0x10000;
+        const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
+            allocate: bytes=>(next += bytes + 0xfff & ~0xfff) - (bytes + 0xfff & ~0xfff) });
+        root.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
+        const d3d = make(root, { ...deviceRooms(),
+            backend: createBackend({ scratches: testScratch, device: gpu.device,
+                queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }), guest: shared.guest,
+            createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+            presenter: { claim(){}, release(){} } }, shared);
+        const made = (/** @type {number} */ caps)=>/** @type {any} */ (root.createSurface({
+            flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT
+                | ((caps & DDSCAPS_ZBUFFER) !== 0 ? DDSD_ZBUFFERBITDEPTH : 0),
+            caps, zBufferBitDepth: 16, width: 8, height: 8 }).surface);
+        const target = made(DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN);
+        const { device } = d3d.createDevice(DEVICE_IDS.TNLHAL, target, { legacy: true });
+        const references = (/** @type {any} */ surface)=>{
+            surface.addRef();
+            return surface.release();
+        };
+        const [held, unheld, depth] = [DDSCAPS_TEXTURE, DDSCAPS_TEXTURE,
+            DDSCAPS_ZBUFFER | DDSCAPS_3DDEVICE]
+            .map(made);
+        const own = [];
+        assert.equal(device.SetTexture(0, held), D3D_OK);
+        own.push(references(held));
+        assert.equal(device.SetTexture(0, unheld, { unheld: true }), D3D_OK);
+        own.push(references(held), references(unheld));
+        assert.equal(device.SetRenderTarget(depth, { unheldDepth: true }),
+            DDERR_INVALIDPIXELFORMAT);
+        own.push(references(depth));
+        await device.idle?.();
+        counts.push(own);
+    }
+    assert.deepEqual(counts, [[2, 1, 1, 1], [2, 1, 1, 1]]);
+});
+
+/**
+ * How many arguments a function declares, those with a default among them, which its `length`
+ * does not count; as many as there may be for a rest of them or a method of the recording's own,
+ * which sends all it is given or throws (`replay.js`).
+ *
+ * @param {Function} fn
+ */
+function declaredBy(fn){
+    const text = fn.toString().replace(/\/\*.*?\*\//gs, '');
+    if (text.includes('[native code]'))
+    {
+        return Infinity;
+    }
+    let [depth, count, at] = [0, 0, text.indexOf('(')];
+    for (let any = false; ; at++)
+    {
+        const one = text[at];
+        depth += '([{'.includes(one) ? 1 : ')]}'.includes(one) ? -1 : 0;
+        if (depth === 0)
+        {
+            return text.slice(0, at).includes('...') ? Infinity : count + (any ? 1 : 0);
+        }
+        if (one === ',' && depth === 1)
+        {
+            count++;
+            any = false;
+        }
+        else if (depth > 1 || /\w/.test(one))
+        {
+            any = true;
+        }
+    }
+}
+
+test('no method of a Direct3D 7 object drawn in a worker takes fewer arguments than its own',
+    async()=>{
+        assert.deepEqual([(/** @type {any} */ a, b = {}, c = [1, 2])=>[a, b, c], ()=>0,
+            (/** @type {any[]} */ ...all)=>all].map(declaredBy), [3, 0, Infinity]);
+        const [here, there] = await Promise.all([createDirect3D7, loopback].map(async make=>{
+            const gpu = createFakeDevice({ quiet: true });
+            const shared = await sharedGuest({ ramBytes: 1 << 20 });
+            const root = createDirectDraw({ version: 7, allocate: ()=>0x10000 });
+            root.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
+            const d3d = make(root, { ...deviceRooms(),
+                backend: createBackend({ scratches: testScratch, device: gpu.device,
+                    queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }), guest: shared.guest,
+                createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+                presenter: { claim(){}, release(){} } }, shared);
+            const target = root.createSurface({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+                caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 }).surface;
+            return { d3d, device: d3d.createDevice(DEVICE_IDS.TNLHAL, target, {}).device,
+                buffer: d3d.createVertexBuffer({ caps: 0, fvf: FVF_TL, numVertices: 4 }).buffer };
+        }));
+        /** @type {string[]} */
+        const own = [];
+        for (const [what, object] of Object.entries(here))
+        {
+            for (const [name, method] of Object.entries(object))
+            {
+                const other = /** @type {any} */ (there)[what][name];
+                if (typeof method === 'function' && typeof other === 'function')
+                {
+                    const taken = declaredBy(other);
+                    assert.ok(taken >= declaredBy(method),
+                        `${what}.${name}: ${taken} of ${declaredBy(method)}`);
+                    own.push(...taken === Infinity ? [] : [name]);
+                }
+            }
+        }
+        assert.ok(['SetTexture', 'SetRenderTarget', 'Clear', 'DrawPrimitive', 'createDevice']
+            .every(name=>own.includes(name)), `those declared again were compared: ${own}`);
+    });
 
 test('a draw that reads surfaces described before compares them and makes nothing', async()=>{
     // Each was written out as a string at every draw, a texture's with its levels.

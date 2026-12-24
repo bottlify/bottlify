@@ -21,6 +21,7 @@
     "test": "node tools/run/test-stages.mjs unit",
     "test:integration": "node tools/run/test-stages.mjs integration",
     "test:realtime": "npm run test:realtime -w @bottlify/core",
+    "test:jsc": "node tools/run/test-jsc.mjs",
     "test:tools": "node tools/run/test-stages.mjs unit tools",
     "check:boundaries": "node tools/checks/run-checks.mjs",
     "docs": "node tools/docs/site.mjs",

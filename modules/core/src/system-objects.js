@@ -103,8 +103,6 @@ export function objectHandlers({ table, run, wake, processes }){
         }
         return objectOf(id);
     };
-    /** @param {any} record */
-    const code = record=>record?.completed ? (record.exitCode ?? 0) >>> 0 : null;
 
     // A thread can wait on several objects at once. The queued record
     // belongs to one token, while ownership lasts only on the mutex itself.
@@ -345,32 +343,6 @@ export function objectHandlers({ table, run, wake, processes }){
                     object.abandoned = result === WaitResult.ABANDONED;
                     sync().releaseMutex(object, object.owner);
                 }
-            },
-
-            /**
-             * A process of the run by its id, wherever it runs: the number of
-             * the event its exit sets, which the process across the link waits
-             * on as on any object of the run's, and its exit code once it has
-             * one. Null for an id no process of the run has.
-             *
-             * @param {number} processId
-             * @returns {{ id: number, threadId: number, imagePath: string,
-             *     exitCode: number | null } | null}
-             */
-            process(processId){
-                const record = processes?.get(processId >>> 0);
-                if (!record?.exited)
-                {
-                    return null;
-                }
-                return { id: -1 - (processId >>> 0), threadId: record.threadId ?? 0,
-                    imagePath: String(record.imagePath ?? ''),
-                    exitCode: code(record) };
-            },
-
-            /** No image path or descriptor in a status poll. @param {number} processId */
-            exitCode(processId){
-                return code(processes?.get(processId >>> 0));
             },
 
             /** @param {number} id @param {number} threadId @returns {number | null} */
