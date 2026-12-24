@@ -288,7 +288,7 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
             return out;
         },
         /**
-         * Each worker's heap as a snapshot (`HeapProfiler.takeHeapSnapshot`), what it
+         * The page's heap and each worker's (`HeapProfiler.takeHeapSnapshot`): what it
          * holds and what holds it, one worker at a time: the chunks the browser sends
          * carry no session, so only one snapshot is in flight. Each is written to
          * `pathFor(index)` as it comes. The profiles' window may have ended.
@@ -299,7 +299,9 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
         async snapshots(pathFor){
             const out = [];
             let index = 0;
-            for (const [worker, { url }] of sessions)
+            // The page's own thread first, whose session is no worker's.
+            for (const [worker, { url }] of [...new Map([[pageSessionId,
+                { url: 'the page', name: '' }]]), ...sessions])
             {
                 const path = pathFor(index++);
                 if (await heapSnapshot(cdp, worker, path))

@@ -188,6 +188,22 @@ export function describeStoreModules(figures){
 }
 
 /**
+ * Which instruments of a run changed what its memory dump measured, or null where none did
+ * (`tools/run/README.md` has the figures).
+ *
+ * @param {{ memoryDumps: number[], cpuProfile: number, heapSnapshots: number[] }} options
+ * @returns {string | null}
+ */
+export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
+    const last = Math.max(...memoryDumps);
+    const by = [...cpuProfile > 0 ? ['--cpu-profile'] : [],
+        ...heapSnapshots.some(at=>at <= last) ? ['--heap-snapshot'] : []];
+    return memoryDumps.length === 0 || by.length === 0 ? null
+        : `the memory dump is not the run's own: ${by.join(' and ')} beside it put tens to hundreds`
+            + ' of MB on the renderer\'s malloc; take each in a run of its own';
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.

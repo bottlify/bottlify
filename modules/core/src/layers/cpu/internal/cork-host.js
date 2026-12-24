@@ -2696,13 +2696,15 @@ export function createCorkHost(config){
         return changed;
     };
 
+    /** How many bytes of the space's one run its memory reaches, as last seen. */
+    const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
+        .bytes : topSeen * 0x10000);
     /** Instructions interpreted while esp was a number off the run (`stackPastRun`). */
     let espAstray = 0;
     /** Whether esp lies in what the run's memory reaches, by the top last looked at. */
     const espInRun = ()=>(!long || blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) === 0)
         && engine.runReaches(blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true),
-            topWord === null ? /** @type {{ bytes: number }} */ (spaceRun).bytes
-                : topSeen * 0x10000);
+            runEnd());
     /**
      * What to do where esp lies off the space's one run, whose code makes plain accesses
      * through it: 0, nothing, it does not or they are tested by now. 2, they are from here on:
@@ -2729,7 +2731,9 @@ export function createCorkHost(config){
         const esp = blockView.getUint32(at, true)
             + (long ? blockView.getUint32(at + 4, true) * 2 ** 32 : 0);
         const frame = Math.floor((esp - 1) / 0x10000);
-        if (espAstray < ESP_ASTRAY && !(frame >= 0 && frame < spaceFrames && isBacked(frame)))
+        // The engine has memory of its own in the null range, where no stack lies.
+        if (espAstray < ESP_ASTRAY
+            && !(esp > engine.NULL_RANGE && frame < spaceFrames && isBacked(frame)))
         {
             return 1;
         }
