@@ -19,7 +19,7 @@ import {
 } from '../d3d10/constants.js';
 import { colouredPixelShader } from '../d3d10/shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, WIDTHS } from './played-fixtures.js';

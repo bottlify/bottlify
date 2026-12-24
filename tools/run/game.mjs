@@ -719,11 +719,14 @@ function parse(argv){
         placement: argv.includes('--placement') ? argv[argv.indexOf('--placement') + 1] : null,
         // Direct3D and OpenGL drawn in a graphics worker, the program's thread
         // keeping only their state, as the player runs them.
-        // Its frames come back as pictures, as the player's do; as bytes only
-        // on SwiftShader, which loses `mapAsync` once a worker holds a WebGPU
-        // canvas. Bytes cost the program's thread a texture upload a frame.
+        // It has the canvas and shows there, as the player's does; on SwiftShader, which
+        // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
+        // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
         graphicsWorker: argv.includes('--graphics-worker')
-            && (argv.some(arg=>/--use-webgpu-adapter=swiftshader/.test(arg)) ? 'pixels' : true),
+            && (/^(canvas|bitmap|pixels)$/.exec(argv[argv.indexOf('--graphics-worker') + 1]
+                ?? '')?.[0]
+                ?? (argv.some(arg=>/--use-webgpu-adapter=swiftshader/.test(arg)) ? 'pixels'
+                    : true)),
         // A GPU that takes every call and draws nothing, the devices played in
         // a graphics worker over it: what measures the engine alone, with no
         // software rasteriser taking the machine's cores and holding it for frames.
@@ -2030,7 +2033,7 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
-    say(`  frames presented: ${result.presents ?? 0}`);
+    say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
