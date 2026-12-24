@@ -418,9 +418,12 @@ const POINTER_STORE = 'setPtr';
  */
 const THREAD_BLOCK = 'teb';
 
+/** `tscLow()`, the low dword of the time-stamp counter (`rdtsc`): differences of it wrap. */
+const TIME_STAMP = 'tscLow';
+
 const HELPERS = new Set([...Object.keys(LOADS), ...Object.keys(STORES), POINTER_LOAD,
     POINTER_STORE, THREAD_BLOCK, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host',
-    'compareExchange',
+    'compareExchange', TIME_STAMP,
     ...X87_WORDS, ...FLOAT_BITS, ...INT64_PARTS, POINTER_BYTES]);
 
 const TABLE_KINDS = /** @type {const} */ ([
@@ -4787,6 +4790,14 @@ class FunctionCompiler {
             if (name === 'compareExchange')
             {
                 return this.compareExchange(node);
+            }
+            if (name === TIME_STAMP)
+            {
+                this.arity(node, 0);
+                // EDX, which a variable may have, is put back.
+                a.emit(0x52, 0x0f, 0x31, 0x5a);                            // push edx; rdtsc; pop
+                this.pushedAny = true;
+                return { where: 'eax', type: 'u32' };
             }
             if (name === 'mxcsr')
             {

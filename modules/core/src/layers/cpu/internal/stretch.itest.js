@@ -9,10 +9,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as engine from '@bottlify/cork';
 import { createMemory } from '@bottlify/cellar';
+import { spinProgram } from '../../../../../../tools/fixtures/spin-program.mjs';
 import { createApp } from '../../../app.js';
 import { createRunAccount } from '../../cache/account.js';
 import { createCorkHost } from './cork-host.js';
-import { openStretch, packStretch, playStretch } from './stretch.js';
+import { openStretch, packStretch, playStretch, stretchRecorder, trimStretch }
+    from './stretch.js';
 
 const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
 /** Where the stretch begins in the run and how long it is, in instructions. */
@@ -35,15 +37,20 @@ async function recorded(){
     return Buffer.concat(packStretch(record));
 }
 
-/** @param {any} record @param {Record<string, any>} cork */
-async function played(record, cork){
+/**
+ * The host a record's program ran on, with nothing in it.
+ * @param {any} record @param {Record<string, any>} cork
+ */
+async function bareHost(record, cork){
     const run = await createMemory({ memory: { hot: 2 ** 28, window: 2 ** 31 } });
     const { routines, ...config } = record.header.config;
-    const host = createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
+    return createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
         cork: { clock: 'virtual', worker: false, sliceMs: Infinity, helpersAlso: routines,
             ...cork } });
-    return playStretch(host, record);
 }
+
+/** @param {any} record @param {Record<string, any>} cork @param {object} [how] */
+const played = async(record, cork, how)=>playStretch(await bareHost(record, cork), record, how);
 
 test('a stretch of a run plays on a bare host, translated in any way or not at all, whatever it'
     + ' counts, and what the host did that the record lacks is found', async()=>{
@@ -69,6 +76,133 @@ test('a stretch of a run plays on a bare host, translated in any way or not at a
     await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
     assert.throws(()=>openStretch(new Uint8Array(bytes.subarray(0, bytes.length - 4))),
         /cut short/);
+});
+
+test('a stretch without the pages its program never meets plays as the whole one, whatever plays'
+    + ' it, and a page kept otherwise than it was is found', async()=>{
+    await engine.loadInterpreter();
+    const whole = openStretch(new Uint8Array(await recorded()));
+    const pagesOf = (/** @type {any} */ { image })=>image.reduce(
+        (/** @type {number} */ all, /** @type {Uint8Array} */ piece)=>all + piece.length, 0) / 4100;
+    /** @type {Set<number>} */
+    const touched = new Set();
+    const first = await played(whole, {}, { proof: false, touched });
+    const left = trimStretch(whole, touched);
+    assert.equal(pagesOf(left), touched.size);
+    assert.ok(touched.size > 0 && touched.size < pagesOf(whole),
+        `${touched.size} of ${pagesOf(whole)} pages`);
+    // Its sums are still the whole memory's.
+    await assert.rejects(played(left, {}), /is not the recorded one/);
+
+    await played(left, {}, { proof: 'anew' });
+    const bytes = Buffer.concat(packStretch(left));
+    for (const cork of [{}, { translate: false }])
+    {
+        assert.deepEqual(await played(openStretch(new Uint8Array(bytes)), cork), first);
+    }
+    const other = openStretch(new Uint8Array(bytes));
+    other.image[0][4 + 0x40] ^= 1;
+    await assert.rejects(played(other, {}), /stretch: /);
+});
+
+for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
+    'drawsAdds']))
+{
+    test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
+        + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
+            copies: ', a rep in every one', adds: ', counting in an SSE register',
+            drawsAdds: ', an SSE register with a part in it that others have too' }[turn]}`,
+    async()=>{
+        await engine.loadInterpreter();
+        const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
+            exitNotice: false, cpu: { cores: 1, stretch: true },
+            cork: { config: { clock: 'virtual' } } });
+        const asked = app.debug.stretch({ from: 1000, instructions: 5e7, proof: 1 });
+        await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+        const { record } = await asked;
+        await app.dispose();
+        const { cuts, cutAt } = record.header;
+        const tellsInRegisters = turn === 'draws' || turn === 'drawsAdds' || turn === 'adds';
+        assert.ok(cuts >= 2, `${cuts} cuts`);
+        assert.equal(cutAt.length, cuts);
+        const bytes = Buffer.concat(packStretch(record));
+        for (const cork of [{}, { helpers: false }, { translate: false }])
+        {
+            await played(openStretch(new Uint8Array(bytes)), cork);
+        }
+        // Without the words the loop stores, its registers alone tell one turn of it from
+        // another, or do not.
+        const bare = openStretch(new Uint8Array(bytes));
+        bare.header.cutAt.forEach((/** @type {any} */ cut)=>Object.assign(cut,
+            { stores: [], sum: 0 }));
+        if (!tellsInRegisters)
+        {
+            await assert.rejects(played(bare, {}), /stretch: the memory at/);
+        }
+        else
+        {
+            await played(bare, {});
+        }
+        // A byte of an SSE register that has no part in the loop may be a stale one, and is told;
+        // a general register is never excused, told by the loop or not.
+        const stale = openStretch(new Uint8Array(bytes));
+        const [{ state, tells }] = stale.header.cutAt;
+        // The SSE registers lie 179 bytes into the state.
+        const [EDI, XMM1, XMM7] = [7 * 4, 179 + 16, 179 + 7 * 16];
+        assert.ok(!tells.includes(EDI) && !tells.includes(XMM7), 'no part of the loop');
+        state[XMM7] ^= 1;
+        const { excused } = await played(stale, {});
+        assert.ok(excused.includes('xmm'), `${excused}`);
+        for (const byte of [EDI, ...tells.slice(0, 1)])
+        {
+            state[byte] ^= 1;
+            await assert.rejects(played(stale, {}), /stretch: not measured/);
+            state[byte] ^= 1;
+        }
+        // What the loop adds up in xmm1 is asked for where it alone tells a turn, and not
+        // where eax does as well: a known routine leaves such a register otherwise.
+        assert.equal(tells.includes(XMM1), turn === 'adds');
+        if (turn === 'adds' || turn === 'drawsAdds')
+        {
+            state[XMM7] ^= 1;
+            state[XMM1] ^= 1;
+            await (turn === 'adds' ? assert.rejects(played(stale, {}), /stretch: not measured/)
+                : played(stale, {}));
+        }
+        // Words the loop never has.
+        const elsewhere = openStretch(new Uint8Array(bytes));
+        elsewhere.header.cutAt[0].sum ^= 1;
+        await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+    });
+}
+
+test('a record of another form is refused by name, one from before cuts had theirs is read',
+    async()=>{
+        await engine.loadInterpreter();
+        const { header, ...pieces } = openStretch(new Uint8Array(await recorded()));
+        const as = (/** @type {object} */ how)=>openStretch(new Uint8Array(Buffer.concat(
+            packStretch({ header: { ...header, ...how }, ...pieces }))));
+        assert.throws(()=>as({ version: 2, cutAt: [[1, 2, 3]] }),
+            /not measured, a record of version 2 with its cuts in another form/);
+        assert.throws(()=>as({ version: 3, cutAt: [{ state: [1] }] }), /in another form/);
+        await played(as({ version: 3, cutAt: [] }), {});
+        assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
+        await played(as({ version: 2, cutAt: undefined }), {});
+    });
+
+test('a run whose writes are watched is not recorded, and says so', async()=>{
+    await assert.rejects(createApp({ executable: spinProgram(), exitNotice: false,
+        cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual',
+            watchWrites: [{ address: 0x401000, length: 4 }] } } }), /recorded without it/);
+});
+
+test('no other thread closes a page of a run recorded to read it in place', async()=>{
+    await engine.loadInterpreter();
+    const { header } = openStretch(new Uint8Array(await recorded()));
+    const host = await bareHost({ header }, {});
+    assert.equal(host.storesTested(0x400000, 4096), true, 'a page could be held');
+    stretchRecorder(host, engine, header.config);
+    assert.equal(host.storesTested(0x400000, 4096), false);
 });
 
 test('a stretch the run ends before is an answer that says so', async()=>{

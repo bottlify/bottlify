@@ -42,6 +42,8 @@ export const OPAQUE = 2;
 
 /** A hatch repeats every eight pixels, which is the size of the tile Windows uses. */
 const HATCH_PERIOD = 8;
+/** Where in the tile the straight lines are (Wine's dib.c "hatch brushes"). */
+const [LINE_ROW, LINE_COLUMN] = [3, 4];
 
 /** What a pattern reports where it paints nothing at all. */
 export const TRANSPARENT_PIXEL = -1;
@@ -57,15 +59,15 @@ function hatchCovers(style, x, y){
     const row = ((y % HATCH_PERIOD) + HATCH_PERIOD) % HATCH_PERIOD;
     switch (style | 0){
         case HS_HORIZONTAL:
-            return row === 0;
+            return row === LINE_ROW;
         case HS_VERTICAL:
-            return column === 0;
+            return column === LINE_COLUMN;
         case HS_FDIAGONAL:
             return column === row;
         case HS_BDIAGONAL:
             return ((column + row) % HATCH_PERIOD) === (HATCH_PERIOD - 1);
         case HS_CROSS:
-            return row === 0 || column === 0;
+            return row === LINE_ROW || column === LINE_COLUMN;
         case HS_DIAGCROSS:
             return column === row || ((column + row) % HATCH_PERIOD) === (HATCH_PERIOD - 1);
         default:

@@ -23,6 +23,7 @@
  * them.
  */
 
+import { wordsOf } from '../internal/buffer-words.js';
 import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
 
 /**
@@ -98,12 +99,26 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        const source = from.surface.bytes;
-        const target = to.surface.bytes;
+        const source = fresh(from).surface.bytes;
+        const target = fresh(to).surface.bytes;
+        if (source.buffer !== target.buffer)
+        {
+            // One taken before the memory grew, or one in frames apart, whose view is its own.
+            for (let y = 0; y < height; y++)
+            {
+                const at = (fromY + y) * from.pitch + fromX * 4;
+                target.set(source.subarray(at, at + width * 4), (toY + y) * to.pitch + toX * 4);
+            }
+            return;
+        }
+        const words = wordsOf(source.buffer);
+        let at = (source.byteOffset + fromY * from.pitch) / 4 + fromX;
+        let into = (target.byteOffset + toY * to.pitch) / 4 + toX;
         for (let y = 0; y < height; y++)
         {
-            const at = (fromY + y) * from.pitch + fromX * 4;
-            target.set(source.subarray(at, at + width * 4), (toY + y) * to.pitch + toX * 4);
+            words.copyWithin(into, at, at + width);
+            at += from.pitch / 4;
+            into += to.pitch / 4;
         }
     };
 
@@ -151,7 +166,7 @@ export function createScreen(options){
         const next = { ...made, retired: false };
         if (held)
         {
-            copyRows(fresh(held), 0, 0, next, 0, 0,
+            copyRows(held, 0, 0, next, 0, 0,
                 Math.min(width, held.width), Math.min(height, held.height));
             retire(held);
         }
@@ -196,33 +211,34 @@ export function createScreen(options){
         }
         stale = false;
         layout = now;
-        const base = backgroundSurface();
-        if (base)
-        {
-            target.surface.bytes.set(base.surface.bytes.subarray(0, base.pitch * base.height));
-        }
         const screen = { left: 0, top: 0, right: target.width, bottom: target.height };
-        for (const each of listed)
-        {
+        /** Each part of a window that is on the screen, bottom to top. */
+        const pieces = listed.flatMap(each=>{
             const held = each.shown ? windows.get(each.hwnd) : undefined;
             if (!held)
             {
-                continue;
+                return [];
             }
-            fresh(held);
-            const rect = each.rect;
+            const { rect } = each;
             const inside = { left: rect.left, top: rect.top,
                 right: rect.left + Math.min(held.width, rect.right - rect.left),
                 bottom: rect.top + Math.min(held.height, rect.bottom - rect.top) };
-            for (const piece of each.shape)
-            {
-                const cut = intersectRect(intersectRect(piece, inside), screen);
-                if (!isEmptyRect(cut))
-                {
-                    copyRows(held, cut.left - rect.left, cut.top - rect.top, target,
-                        cut.left, cut.top, cut.right - cut.left, cut.bottom - cut.top);
-                }
-            }
+            return each.shape.map(piece=>({ held, rect,
+                cut: intersectRect(intersectRect(piece, inside), screen) }))
+                .filter(({ cut })=>!isEmptyRect(cut));
+        });
+        // Nothing under one that fills the screen, as a game's window does, is seen.
+        const filling = pieces.reduce((last, { cut }, index)=>(cut.left === 0 && cut.top === 0
+            && cut.right === target.width && cut.bottom === target.height ? index : last), -1);
+        const base = filling < 0 ? backgroundSurface() : null;
+        if (base)
+        {
+            copyRows(base, 0, 0, target, 0, 0, target.width, target.height);
+        }
+        for (const { held, rect, cut } of pieces.slice(Math.max(0, filling)))
+        {
+            copyRows(held, cut.left - rect.left, cut.top - rect.top, target,
+                cut.left, cut.top, cut.right - cut.left, cut.bottom - cut.top);
         }
         return target;
     };

@@ -47,6 +47,39 @@ const meets = (range, address, length)=>length > 0 && address < range.address + 
 const slot = index=>index < KEEP ? index : KEEP + index % KEEP;
 
 /**
+ * Has every store an interpreter makes go through `write`, which makes it by `store`, told
+ * whether it was made.
+ * @param {(address: number, length: number, eip: number, store: () => boolean) => void} write
+ */
+export function storeObserver(write){
+    /** The wide interpreter splits after this point. Its locked swaps use a block directly.
+     * @param {any} target @param {{ faultEip: number }} owner
+     * @param {'write' | 'storeVector' | 'exchangeLocked' | 'exchangeQword'} method */
+    function observe(target, owner, method){
+        const original = target[method].bind(target);
+        target[method] = (/** @type {any[]} */ ...args)=>{
+            const address = Number(args[0]) + (target.blockBase ?? 0);
+            const length = method === 'exchangeQword' ? 8 : args[1];
+            let answer;
+            write(address, length, owner.faultEip, ()=>{
+                answer = original(...args);
+                return method === 'exchangeQword' ? answer === args[1] : answer !== false;
+            });
+            return answer;
+        };
+    }
+
+    /** @param {import('../interp.js').BlockMemory} block @param {{ faultEip: number }} owner */
+    function swaps(block, owner){
+        observe(block, owner, 'exchangeLocked');
+        observe(block, owner, 'exchangeQword');
+    }
+    return { observe, swaps };
+}
+
+/** @typedef {ReturnType<typeof storeObserver>} StoreObserver */
+
+/**
  * Every executor opens the same history. A matching store and its two snapshots are
  * one critical section so a later store cannot supply the earlier one's value.
  * @param {{ memory: WebAssembly.Memory, layout: Layout, at: number, ranges: Range[],
@@ -251,28 +284,8 @@ export function createWriteTrace({ memory, layout, at, ranges, read }){
         }
     }
 
-    /** The wide interpreter splits after this point. Its locked swaps use a block directly.
-     * @param {any} target @param {{ faultEip: number }} owner
-     * @param {'write' | 'storeVector' | 'exchangeLocked' | 'exchangeQword'} method */
-    function observe(target, owner, method){
-        const original = target[method].bind(target);
-        target[method] = (/** @type {any[]} */ ...args)=>{
-            const address = Number(args[0]) + (target.blockBase ?? 0);
-            const length = method === 'exchangeQword' ? 8 : args[1];
-            let answer;
-            write(address, length, tier, owner.faultEip, '', ()=>{
-                answer = original(...args);
-                return method === 'exchangeQword' ? answer === args[1] : answer !== false;
-            });
-            return answer;
-        };
-    }
-
-    /** @param {import('../interp.js').BlockMemory} block @param {{ faultEip: number }} owner */
-    function swaps(block, owner){
-        observe(block, owner, 'exchangeLocked');
-        observe(block, owner, 'exchangeQword');
-    }
+    const { observe, swaps } = storeObserver((address, length, eip, store)=>
+        write(address, length, tier, eip, '', store));
     return { runAs, observe, swaps, overlaps, write, report };
 }
 

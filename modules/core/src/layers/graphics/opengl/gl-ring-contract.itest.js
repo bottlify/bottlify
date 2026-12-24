@@ -1421,15 +1421,24 @@ Object.assign(CASES, {
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
 });
 
-test('every OpenGL call the ring takes leaves the context as the same call made at once',
-    { timeout: 300000 }, ()=>{
-        assert.deepEqual(Object.keys(CASES).sort(), Object.keys(GL_COMMANDS.COMMANDS).sort(),
-            'every call the ring carries has its cases, and only those');
-        const { wrong, taken } = gate(CASES);
+test('every call the ring carries has its cases, and only those', ()=>{
+    assert.deepEqual(Object.keys(CASES).sort(), Object.keys(GL_COMMANDS.COMMANDS).sort());
+});
+
+/** Tests the calls are made in, each those of its own index. */
+const PARTS = 4;
+for (let part = 0; part < PARTS; part++)
+{
+    test('every OpenGL call the ring takes leaves the context as the same call made at once'
+        + ` (${part + 1} of ${PARTS})`, { timeout: 300000 }, ()=>{
+        const cases = Object.fromEntries(Object.entries(CASES)
+            .filter((_, index)=>index % PARTS === part));
+        const { wrong, taken } = gate(cases);
         assert.deepEqual(wrong, [], 'the ring leaves every context as the calls made at once');
-        assert.deepEqual(Object.keys(CASES).filter(name=>!taken.has(name)), [],
+        assert.deepEqual(Object.keys(cases).filter(name=>!taken.has(name)), [],
             'each call has a case the routine takes, so the routine is exercised');
     });
+}
 
 /**
  * A step of a sequence, on the calling thread `on`: a call the routine is

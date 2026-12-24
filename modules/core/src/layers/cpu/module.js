@@ -1555,6 +1555,8 @@ export function createCpuModule(){
                 readF32: address=>started().readF32(address),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writeData: (address, bytes)=>started().writeData(address, bytes),
+                /** @param {number} to @param {number} from @param {number} length */
+                moveData: (to, from, length)=>started().moveData(to, from, length),
                 /** @param {number} address @param {number} value @param {number} length */
                 fillData: (address, value, length)=>started().fillData(address, value, length),
                 /** @param {number} address @param {number} value  a dword into data */

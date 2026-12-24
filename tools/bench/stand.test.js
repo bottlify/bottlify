@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import '../../modules/cork/src/testing/workspace.preload.js';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
 import { createMemory } from '@bottlify/cellar';
 import { testAccount } from '../../modules/core/src/layers/cpu/testing.fixture.js';

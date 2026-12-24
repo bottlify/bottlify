@@ -10,7 +10,7 @@
  * (`sound-delivery.itest.js`). Dev tooling: never imported by a package.
  */
 
-import { buildExe } from './make-pe.mjs';
+import { assemble, buildExe } from './make-pe.mjs';
 import { u32, push, pushArgs, call } from './gl-program.mjs';
 
 export const RATE = 48000;
@@ -29,6 +29,16 @@ const tone = frames=>{
     }
     return bytes;
 };
+
+/**
+ * The tone from its start again: [cursor] and [left] as they began, and a jump to `loop` from
+ * the code's length `here`.
+ *
+ * @param {(name: string) => number} at @param {number} loop @param {number} here
+ * @param {number} left
+ */
+const fromStart = (at, loop, here, left)=>[0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')),
+    0xc7, 0x05, ...u32(at('left')), ...u32(left), 0xe9, ...u32(loop - (here + 25))];
 
 /** @param {string} text @returns {number[]} a GUID's sixteen bytes */
 export const guid = text=>{
@@ -62,9 +72,11 @@ export const guid = text=>{
  * With `work`, the main thread makes a frame between its waits as a game
  * does, that many rounds of a two-instruction loop.
  *
- * @param {{ busy?: boolean, work?: number }} [options]
+ * `endless`: the tone begins again instead, for a run measured while it plays.
+ *
+ * @param {{ busy?: boolean, work?: number, endless?: boolean }} [options]
  */
-export function wasapiTone({ busy = false, work = 0 } = {}){
+export function wasapiTone({ busy = false, work = 0, endless = false } = {}){
     return buildExe({
         imports: {
             'ole32.dll': ['CoInitialize', 'CoCreateInstance'],
@@ -158,6 +170,10 @@ export function wasapiTone({ busy = false, work = 0 } = {}){
             bytes.push(0xa1, ...u32(at('left')), 0x2b, 0x05, ...u32(at('chunk')),
                 0xa3, ...u32(at('left')), 0x0f, 0x8f);
             bytes.push(...u32(loop - (bytes.length + 4)));
+            if (endless)
+            {
+                bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES));
+            }
             bytes.push(...call(iat, 'Sleep', [400]), ...call(iat, 'ExitProcess', [0]));
             if (busy)
             {
@@ -189,9 +205,11 @@ const WAVE_FRAMES = 960;
  * buffers of 20 ms, written once and then each written again with the next
  * stretch of the tone as its WHDR_DONE comes back, woken by an event
  * (CALLBACK_EVENT), until the tone is out; then it waits for it to be heard
- * and exits.
+ * and exits. `endless`: it starts the tone again instead.
+ *
+ * @param {{ endless?: boolean }} [options]
  */
-export function waveOutTone(){
+export function waveOutTone({ endless = false } = {}){
     /** @type {Record<string, number[]>} */
     const buffers = {};
     for (let n = 0; n < WAVE_BUFFERS; n++)
@@ -271,6 +289,10 @@ export function waveOutTone(){
             // cmp dword [left], 0; jg loop
             bytes.push(0x83, 0x3d, ...u32(at('left')), 0, 0x0f, 0x8f);
             bytes.push(...u32(loop - (bytes.length + 4)));
+            if (endless)
+            {
+                bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES));
+            }
             bytes.push(...call(iat, 'Sleep', [400]), ...call(iat, 'ExitProcess', [0]));
             return bytes;
         },
@@ -287,18 +309,20 @@ const DS_LEAST = RATE * 2 / 100;
  * the play cursor has left behind written again from the tone (two parts
  * where it wraps), until the tone and a buffer of silence after it are out;
  * then it waits for the buffer to be heard and exits. `endless`: it starts the
- * tone again instead, for a run that is measured while it plays.
+ * tone again instead, for a run that is measured while it plays. `voices`: that many buffers
+ * more, each looping the tone's first tenth of a second untouched, as a game's effects do.
  *
- * @param {{ endless?: boolean, reserve?: number }} [options]  `reserve`, `buildExe`'s
+ * @param {{ endless?: boolean, reserve?: number, voices?: number }} [options]  `reserve`,
+ *     `buildExe`'s
  */
-export function directSoundTone({ endless = false, reserve = 0 } = {}){
+export function directSoundTone({ endless = false, reserve = 0, voices = 0 } = {}){
     return buildExe({
         reserve,
         imports: {
             'DSOUND.dll': ['DirectSoundCreate'],
             'KERNEL32.dll': ['Sleep', 'ExitProcess'],
         },
-        codeSize: 0x400,
+        codeSize: 0x400 + voices * 0x120,
         data: {
             // WAVEFORMATEX: PCM, mono, 48 kHz, 16 bits.
             format: [1, 0, 1, 0, ...u32(RATE), ...u32(RATE * 2), 2, 0, 16, 0, 0, 0],
@@ -306,8 +330,7 @@ export function directSoundTone({ endless = false, reserve = 0 } = {}){
             // reserved, the format (set by the code), the 3D algorithm.
             desc: [...u32(36), ...u32(0x18000), ...u32(DS_BYTES), ...u32(0), ...u32(0),
                 ...new Array(16).fill(0)],
-            device: u32(0), buffer: u32(0), p1: u32(0), n1: u32(0), p2: u32(0), n2: u32(0),
-            play: u32(0), writer: u32(0), at: u32(0), amount: u32(0), cursor: u32(0),
+            device: u32(0), buffer: u32(0), at: u32(0), amount: u32(0), cursor: u32(0),
             left: u32(0),
             tone: [...tone(TONE_FRAMES), ...new Array(RATE * 2).fill(0)],
         },
@@ -326,47 +349,70 @@ export function directSoundTone({ endless = false, reserve = 0 } = {}){
                     0xff, 0x91, ...u32(slot * 4));
                 check();
             };
+            // What Lock and GetCurrentPosition answer lies on the stack, as a function's own
+            // variables do: [ebp + place].
+            const local = { p1: 0, n1: 4, p2: 8, n2: 12, play: 16, writer: 20 };
+            const pushTo = (/** @type {keyof typeof local} */ name)=>
+                bytes.push(0x8d, 0x45, local[name], 0x50);
+            const pushLocal = (/** @type {keyof typeof local} */ name)=>
+                bytes.push(0xff, 0x75, local[name]);
+            bytes.push(0x83, 0xec, 0x20, 0x89, 0xe5); //       sub esp, 32; mov ebp, esp
             const pushAt = (/** @type {string} */ name)=>bytes.push(0xff, 0x35, ...u32(at(name)));
             /** Locks [at] for [amount] bytes, copies the tone's next bytes into both parts, unlocks. */
             const write = ()=>{
-                bytes.push(...push(0), ...push(at('n2')), ...push(at('p2')), ...push(at('n1')),
-                    ...push(at('p1')));
+                bytes.push(...push(0));
+                pushTo('n2');
+                pushTo('p2');
+                pushTo('n1');
+                pushTo('p1');
                 pushAt('amount');
                 pushAt('at');
                 comPushed('buffer', 11);
                 bytes.push(0x8b, 0x35, ...u32(at('cursor')),
-                    0x8b, 0x3d, ...u32(at('p1')), 0x8b, 0x0d, ...u32(at('n1')), 0xf3, 0xa4,
-                    0x8b, 0x3d, ...u32(at('p2')), 0x8b, 0x0d, ...u32(at('n2')), 0xf3, 0xa4,
+                    0x8b, 0x7d, local.p1, 0x8b, 0x4d, local.n1, 0xf3, 0xa4,
+                    0x8b, 0x7d, local.p2, 0x8b, 0x4d, local.n2, 0xf3, 0xa4,
                     0x89, 0x35, ...u32(at('cursor')));
-                pushAt('n2');
-                pushAt('p2');
-                pushAt('n1');
-                pushAt('p1');
+                pushLocal('n2');
+                pushLocal('p2');
+                pushLocal('n1');
+                pushLocal('p1');
                 comPushed('buffer', 19);
             };
             bytes.push(...pushArgs([0, at('device'), 0]),
                 0xff, 0x15, ...u32(iat('DirectSoundCreate')));
             check();
             bytes.push(0xc7, 0x05, ...u32(at('desc') + 16), ...u32(at('format')));
-            // CreateSoundBuffer(&desc, &buffer, NULL)
-            bytes.push(...pushArgs([at('desc'), at('buffer'), 0]));
-            comPushed('device', 3);
-            // The whole buffer filled first.
-            bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')));
-            bytes.push(0xc7, 0x05, ...u32(at('at')), ...u32(0));
-            bytes.push(0xc7, 0x05, ...u32(at('amount')), ...u32(DS_BYTES));
-            write();
+            /** A buffer made in [buffer], the whole of it filled from the tone's start. */
+            const make = ()=>{
+                // CreateSoundBuffer(&desc, &buffer, NULL)
+                bytes.push(...pushArgs([at('desc'), at('buffer'), 0]));
+                comPushed('device', 3);
+                bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')));
+                bytes.push(0xc7, 0x05, ...u32(at('at')), ...u32(0));
+                bytes.push(0xc7, 0x05, ...u32(at('amount')), ...u32(DS_BYTES));
+                write();
+            };
+            /** Play(0, 0, DSBPLAY_LOOPING) */
+            const play = ()=>{
+                bytes.push(...push(1), ...push(0), ...push(0));
+                comPushed('buffer', 12);
+            };
+            for (let n = 0; n < voices; n++)
+            {
+                make();
+                play();
+            }
+            make();
             // What is left to write: the rest of the tone, and a buffer of silence behind it.
             bytes.push(0xc7, 0x05, ...u32(at('left')), ...u32(TONE_FRAMES * 2));
-            // Play(0, 0, DSBPLAY_LOOPING)
-            bytes.push(...push(1), ...push(0), ...push(0));
-            comPushed('buffer', 12);
+            play();
             const loop = bytes.length;
             bytes.push(...call(iat, 'Sleep', [5]));
-            bytes.push(...push(at('writer')), ...push(at('play')));
+            pushTo('writer');
+            pushTo('play');
             comPushed('buffer', 4);
             // amount = (play - at) mod size
-            bytes.push(0xa1, ...u32(at('play')), 0x2b, 0x05, ...u32(at('at')), 0x79, 5,
+            bytes.push(0x8b, 0x45, local.play, 0x2b, 0x05, ...u32(at('at')), 0x79, 5,
                 0x05, ...u32(DS_BYTES));
             // under the least: look again later
             bytes.push(0x3d, ...u32(DS_LEAST), 0x0f, 0x82);
@@ -382,13 +428,88 @@ export function directSoundTone({ endless = false, reserve = 0 } = {}){
             bytes.push(...u32(loop - (bytes.length + 4)));
             if (endless)
             {
-                bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')),
-                    0xc7, 0x05, ...u32(at('left')), ...u32(TONE_FRAMES * 2), 0xe9);
-                bytes.push(...u32(loop - (bytes.length + 4)));
+                bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES * 2));
             }
             // What is still in the buffer heard before it goes.
             bytes.push(...call(iat, 'Sleep', [300]), ...call(iat, 'ExitProcess', [0]));
             return bytes;
+        },
+    });
+}
+
+/** Where `lockingThreads`' worker lies in its code, its threads, and the locks each takes. */
+const LOCKER_AT = 0x300;
+const LOCKERS = 3;
+const LOCKED_TIMES = 3000;
+
+/**
+ * Threads that each lock the whole of one DirectSound buffer, count themselves in and out while
+ * they hold it, and unlock it, asking again where another has it. Exits 1 where no two were ever
+ * in together and each got it as often as it was to, and 0 otherwise.
+ */
+export function lockingThreads(){
+    return buildExe({
+        imports: {
+            'DSOUND.dll': ['DirectSoundCreate'],
+            'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'Sleep', 'ExitProcess'],
+        },
+        codeSize: 0x600,
+        data: {
+            format: [1, 0, 1, 0, ...u32(RATE), ...u32(RATE * 2), 2, 0, 16, 0, 0, 0],
+            desc: [...u32(36), ...u32(0x18000), ...u32(DS_BYTES), ...u32(0), ...u32(0),
+                ...new Array(16).fill(0)],
+            device: u32(0), buffer: u32(0), threads: new Array(4 * LOCKERS).fill(0),
+            inside: u32(0), together: u32(0), done: u32(0),
+        },
+        code: ({ iat, at, code })=>{
+            /** `[name]->method(...)`, its arguments pushed. */
+            const method = (/** @type {string} */ name, /** @type {number} */ slot)=>[
+                0xa1, ...u32(at(name)), 0x50, 0x8b, 0x08, 0xff, 0x91, ...u32(slot * 4)];
+            const main = [...pushArgs([0, at('device'), 0]),
+                0xff, 0x15, ...u32(iat('DirectSoundCreate')),
+                0xc7, 0x05, ...u32(at('desc') + 16), ...u32(at('format')),
+                ...pushArgs([at('desc'), at('buffer'), 0]), ...method('device', 3),
+                // Play(0, 0, DSBPLAY_LOOPING)
+                ...push(1), ...push(0), ...push(0), ...method('buffer', 12)];
+            for (let n = 0; n < LOCKERS; n++)
+            {
+                main.push(...call(iat, 'CreateThread', [0, 0, code(LOCKER_AT), 0, 0, 0]),
+                    0xa3, ...u32(at('threads') + 4 * n));
+            }
+            for (let n = 0; n < LOCKERS; n++)
+            {
+                main.push(...push(0xffffffff), 0xff, 0x35, ...u32(at('threads') + 4 * n),
+                    0xff, 0x15, ...u32(iat('WaitForSingleObject')));
+            }
+            // eax = done == LOCKERS * LOCKED_TIMES && together == 0
+            main.push(0x31, 0xc0, 0x81, 0x3d, ...u32(at('done')), ...u32(LOCKERS * LOCKED_TIMES),
+                0x75, 12, 0x83, 0x3d, ...u32(at('together')), 0, 0x75, 3, 0xb0, 1, 0x90,
+                0x50, 0xff, 0x15, ...u32(iat('ExitProcess')));
+            const locker = assemble(/** @type {any[]} */ ([
+                // push ebp; mov ebp, esp; sub esp, 16; push esi
+                0x55, 0x89, 0xe5, 0x83, 0xec, 0x10, 0x56,
+                0xbe, ...u32(LOCKED_TIMES),
+                { label: 'again' },
+                // Lock(0, 0, &p1, &n1, &p2, &n2, DSBLOCK_ENTIREBUFFER), its answers on the stack
+                ...push(2), 0x8d, 0x45, 0xf0, 0x50, 0x8d, 0x45, 0xf4, 0x50, 0x8d, 0x45, 0xf8, 0x50,
+                0x8d, 0x45, 0xfc, 0x50, ...push(0), ...push(0), ...method('buffer', 11),
+                0x85, 0xc0, { jump: 'jnz', to: 'wait' },
+                // mov eax, 1; lock xadd [inside], eax
+                0xb8, ...u32(1), 0xf0, 0x0f, 0xc1, 0x05, ...u32(at('inside')),
+                0x01, 0x05, ...u32(at('together')), //          add [together], eax: 0 where alone
+                0x8b, 0x45, 0xfc, 0xc6, 0x00, 0x55, //          the first sample written
+                0xf0, 0xff, 0x0d, ...u32(at('inside')), //      lock dec [inside]
+                0xff, 0x75, 0xf0, 0xff, 0x75, 0xf4, 0xff, 0x75, 0xf8, 0xff, 0x75, 0xfc,
+                ...method('buffer', 19),
+                0x85, 0xc0, { jump: 'jnz', to: 'out' }, //      refused: the thread ends short
+                0xf0, 0xff, 0x05, ...u32(at('done')), //        lock inc [done]
+                0x4e, { jump: 'jnz', to: 'again' },
+                { label: 'out' },
+                0x5e, 0xc9, 0x31, 0xc0, 0xc2, 0x04, 0x00, //    pop esi; leave; xor eax, eax; ret 4
+                { label: 'wait' },
+                ...call(iat, 'Sleep', [0]), { jump: 'jmp', to: 'again' },
+            ]));
+            return [...main, ...new Array(LOCKER_AT - main.length).fill(0x90), ...locker];
         },
     });
 }

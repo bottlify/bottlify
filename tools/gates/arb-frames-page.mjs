@@ -44,10 +44,10 @@ try
         gate.frames = clock.read(gate.frames, times);
     }, 100);
     app.run({ maxTurns: Number.MAX_SAFE_INTEGER }).then(
-        code=>{
+        (/** @type {number} */ code)=>{
             gate.ended = `exited with ${code}`;
         },
-        error=>{
+        (/** @type {any} */ error)=>{
             gate.ended = `failed: ${error.reason ?? ''} ${error.message}`;
         });
 } catch (e){
