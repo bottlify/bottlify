@@ -295,6 +295,8 @@ const EMITTED = {
     251: '0a186d2b393666dd',
     // Flat over a run, reads at the code's own addresses are looked at once, at the entry.
     252: 'cebaf8027ae84ae1',
+    // A copy that overlaps itself is told by its places in memory where the frame table is read.
+    253: '48c171526a267de9',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -4119,6 +4119,32 @@ export function placedPointer(e, pointer, use){
 }
 
 /**
+ * Pushes how many bytes the place of the guest address in `to` lies past that of `from`, both
+ * in frames taken (`takeFrame`): one frame may lie at two addresses, so a copy that overlaps
+ * itself is told by the memory. Of a memory64 the low half, which says no less often that two
+ * runs overlap. Flat, every frame lies at its home and the addresses say it.
+ *
+ * @param {E} e @param {number} to @param {number} from
+ */
+export function leadOf(e, to, from){
+    const { b } = e;
+    for (const pointer of [to, from])
+    {
+        b.localGet(pointer);
+        if (e.frames !== null)
+        {
+            inFrame(e, pointer, ()=>placedAddress(e));
+        }
+    }
+    if (e.frames !== null && e.layout.address === 'i64')
+    {
+        b.op(I64.sub).op(I64.wrap);
+        return;
+    }
+    b.op(I32.sub);
+}
+
+/**
  * No delta armed for the next access: one an earlier access of the instruction
  * armed (`framed` leaves it for the instruction's other accesses of its address)
  * belongs to another address.
