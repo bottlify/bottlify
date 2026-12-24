@@ -1228,6 +1228,39 @@ test('a closed handle\'s flags go with it: its number reused is neither inherite
         await filesystemModule.dispose();
     });
 
+test('a handle of the pipe device is duplicated, and each of the two closes', async()=>{
+    // Wine's ntdll pipe.c opens \\Device\\NamedPipe itself, which is no pipe's end.
+    const thread = { id: 1 };
+    const { view, libraries } = await build({
+        kernel: { handles: createHandleTable(), currentThread: ()=>thread },
+    });
+    const kernel32 = libraries['KERNEL32.dll'];
+    const ntdll = libraries['ntdll.dll'];
+    const FILE_PIPE_DEVICE = 0x11;
+    const FILE_FS_DEVICE = 4;
+    for (const name of ['\\Device\\NamedPipe', '\\Device\\NamedPipe\\'])
+    {
+        Array.from(name).forEach((letter, i)=>
+            view.setUint16(0x2100 + i * 2, letter.charCodeAt(0), true));
+        view.setUint16(0x2080, name.length * 2, true);
+        view.setUint16(0x2082, name.length * 2, true);
+        view.setUint32(0x2084, 0x2100, true);
+        [24, 0, 0x2080, 0x40, 0, 0].forEach((value, i)=>
+            view.setUint32(0x2040 + i * 4, value, true));
+        assert.equal(ntdll.NtOpenFile.handler([0x2000, 0x100080, 0x2040, 0x2010, 3, 0x20]), 0);
+        const device = view.getUint32(0x2000, true);
+        assert.equal(kernel32.DuplicateHandle.handler(
+            [0xffffffff, device, 0xffffffff, 0x2004, 0, 0, 2]), 1);
+        const copy = view.getUint32(0x2004, true);
+        assert.notEqual(copy, device);
+        assert.equal(kernel32.CloseHandle.handler([device]), 1);
+        assert.equal(ntdll.NtQueryVolumeInformationFile.handler(
+            [copy, 0x2010, 0x2020, 8, FILE_FS_DEVICE]), 0);
+        assert.equal(view.getUint32(0x2020, true), FILE_PIPE_DEVICE, 'the copy is the device yet');
+        assert.equal(kernel32.CloseHandle.handler([copy]), 1);
+    }
+});
+
 test('ntdll\'s handle calls are the ones kernel32 answers from: NtClose, NtDuplicateObject,'
     + ' a handle\'s flags', async()=>{
     // Wine's server: closing a protected handle is STATUS_HANDLE_NOT_CLOSABLE,

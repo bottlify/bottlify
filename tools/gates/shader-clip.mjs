@@ -20,11 +20,7 @@
  * `clip-distances` measures nothing, and the gate says so and exits 2.
  */
 
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { onGatePage } from './gate-page.mjs';
 import { generator } from './shader-cases.mjs';
 import { generateFixedFunction } from
     '../../modules/core/src/layers/graphics/webgpu/internal/fixedfunction.js';
@@ -35,7 +31,6 @@ import {
 } from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { isMain } from '../lib/common.mjs';
 
-const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 /** The target's side, in pixels. */
 const SIZE = 16;
 const FORMAT = FVF.XYZ | FVF.DIFFUSE;
@@ -194,46 +189,8 @@ async function main(){
     const count = Number(flag('--count', '40'));
     const seed = Number(flag('--seed', '1'));
     const cases = Array.from({ length: count }, (_, k)=>clipCase(seed * 1000003 + k));
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT, srcDir: TOOL_ROOT });
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed') });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'location.pathname.endsWith(\'shader-gate.html\')'
-                    + ' && document.readyState === \'complete\'',
-                returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})(); null` },
-            sessionId);
-        const answer = await cdp.send('Runtime.evaluate', {
-            expression: `clipRun(${JSON.stringify(cases)}, ${SIZE}).then(r => JSON.stringify(r))`,
-            awaitPromise: true, returnByValue: true,
-        }, sessionId);
-        if (answer.exceptionDetails)
-        {
-            throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-        }
-        const ran = JSON.parse(answer.result.value);
+    return await onGatePage([pageRunner], async call=>{
+        const ran = await call('clipRun', cases, SIZE);
         if (ran.error)
         {
             console.error(`not measured: ${ran.error}`);
@@ -280,13 +237,7 @@ async function main(){
                 : ''}`);
         console.log(`adapter: ${JSON.stringify(ran.adapter)}`);
         return passed === cases.length ? 0 : 1;
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
 }
 
 if (isMain(import.meta.url))

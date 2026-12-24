@@ -10,8 +10,9 @@
  * game's worker does that waits for work, and what a recorded run cannot end at a call. A
  * `still` one stores the counter alone, its registers the same at every turn, and one that
  * `copies` has them the same too and a `rep movsd` of the counter and what lies after it.
+ * One that `adds` counts in an SSE register, and `drawsAdds` does both.
  *
- *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies]
+ *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds]
  *
  * writes the program, which waits ROUNDS times and exits with the counter's low bits. Dev
  * tooling, like `make-pe.mjs`: never imported by a package.
@@ -27,7 +28,8 @@ const u32 = value=>[...new Uint8Array(Uint32Array.of(value).buffer)];
 /** Where the waiting thread's code lies in the code section. */
 const WAITER = 0x200;
 
-/** @param {{ rounds?: number, turn?: 'draws' | 'still' | 'copies' }} [shape] @returns {Uint8Array} */
+/** @param {{ rounds?: number, turn?: 'draws' | 'still' | 'copies' | 'adds'
+ *     | 'drawsAdds' }} [shape] @returns {Uint8Array} */
 export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'GetACP',
@@ -57,7 +59,11 @@ export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
                     0xbf, ...u32(at('table') + 0x200), 0xb9, ...u32(0x40), // to the table's half
                     0xf3, 0xa5, 0x5f, //               rep movsd; pop edi
                 ],
-                ...turn !== 'draws' ? [] : [
+                ...turn !== 'adds' && turn !== 'drawsAdds' ? [] : [
+                    0x66, 0x0f, 0x6e, 0xc7, //         movd xmm0, edi
+                    0x66, 0x0f, 0xfe, 0xc8, //         paddd xmm1, xmm0
+                ],
+                ...turn !== 'draws' && turn !== 'drawsAdds' ? [] : [
                     0x69, 0xc0, ...u32(1103515245), // imul eax, eax, a
                     0x05, ...u32(12345), //            add eax, c
                     0x89, 0xc2, 0xc1, 0xea, 0x18, //   mov edx, eax; shr edx, 24
@@ -86,7 +92,7 @@ if (isMain(import.meta.url))
     const [out, rounds = '3', turn = 'draws'] = process.argv.slice(2);
     if (!out)
     {
-        console.error('usage: node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies]');
+        console.error('usage: node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds]');
         process.exit(2);
     }
     writeFileSync(out, spinProgram({ rounds: Number(rounds), turn: /** @type {any} */ (turn) }));
