@@ -43,7 +43,7 @@ const properties = [
 
 /**
  * @typedef {{window: Record<string, number>, video: import('./video.js').Video,
- *     hwnd?: number}} Display
+ *     hwnd?: number, loaded?: boolean}} Display
  */
 
 /** @returns {Record<string, number>} */
@@ -65,6 +65,12 @@ export function videoWindow(guest, host, of){
     const freeing = [0];
     const styleArgs = [0, 0, 0];
     const parentArgs = [0, 0];
+
+    /** @param {string} method */
+    const withoutWindow = method=>{
+        host?.divergence?.(method, 'the built-in player has no separate video window', 'loss');
+        return S_OK;
+    };
 
     /** @param {Display} d */
     const disconnected = d=>d.hwnd !== undefined && !d.video.header;
@@ -164,6 +170,34 @@ export function videoWindow(guest, host, of){
             {
                 return VFW_E_NOT_CONNECTED;
             }
+            if (d.loaded && host)
+            {
+                // The caller can free its BSTR as soon as the setter returns.
+                const bytes = caption ? guest.stringByteLength(caption, true) : 0;
+                const text = bytes ? host.allocate(bytes) : 0;
+                if (bytes && !text)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                if (text)
+                {
+                    try
+                    {
+                        guest.copy(text, caption, bytes);
+                    }
+                    catch (e){
+                        host.free(text);
+                        throw e;
+                    }
+                }
+                if (d.window.caption)
+                {
+                    host.free(d.window.caption);
+                }
+                d.window.caption = text;
+                d.window.characters = bytes / 2;
+                return S_OK;
+            }
             const controls = native(d)?.controls;
             return d.hwnd && controls?.send ? result(await controls.send(d.hwnd,
                 WM_SETTEXT, 0, caption, host?.currentThread(), true)) : E_NOTIMPL;
@@ -181,12 +215,13 @@ export function videoWindow(guest, host, of){
             }
             const windows = native(d);
             const title = windows?.controls.live?.(d.hwnd ?? 0)?.title;
-            if (title === undefined || !host?.strings)
+            if ((title === undefined && !d.loaded) || !host?.strings)
             {
                 return E_NOTIMPL;
             }
             const strings = await host.strings();
-            allocation[1] = title.length;
+            allocation[0] = d.window.caption || 0;
+            allocation[1] = title?.length ?? d.window.characters ?? 0;
             const text = strings.SysAllocStringLen.handler(allocation);
             if (!text)
             {
@@ -194,9 +229,10 @@ export function videoWindow(guest, host, of){
             }
             try
             {
-                for (let i = 0; i < title.length; i++)
+                const caption = title ?? '';
+                for (let i = 0; i < caption.length; i++)
                 {
-                    guest.set16(text + i * 2, title.charCodeAt(i));
+                    guest.set16(text + i * 2, caption.charCodeAt(i));
                 }
                 guest.setPtr(out, text);
                 return S_OK;
@@ -221,7 +257,7 @@ export function videoWindow(guest, host, of){
             const controls = native(d)?.controls;
             if (!d.hwnd || !controls?.place)
             {
-                return E_NOTIMPL;
+                return d.loaded ? withoutWindow('IVideoWindow::SetWindowForeground') : E_NOTIMPL;
             }
             return result(await controls.place(d.hwnd, 0, 0, 0, 0, 0, focus ? 3 : 19,
                 host?.currentThread()));
@@ -236,7 +272,7 @@ export function videoWindow(guest, host, of){
             const windows = native(d);
             if (!d.hwnd || !windows?.user)
             {
-                return E_NOTIMPL;
+                return d.loaded ? withoutWindow('IVideoWindow::NotifyOwnerMessage') : E_NOTIMPL;
             }
             if (message === WM_MOVE || message === WM_SYSCOLORCHANGE || message === WM_ACTIVATEAPP
                 || message === WM_DISPLAYCHANGE
@@ -261,9 +297,13 @@ export function videoWindow(guest, host, of){
             {
                 return VFW_E_NOT_CONNECTED;
             }
-            if (!native(d)?.user)
+            if (!d.loaded && !native(d)?.user)
             {
                 return E_NOTIMPL;
+            }
+            if (d.loaded && hide)
+            {
+                withoutWindow('IVideoWindow::HideCursor');
             }
             d.window.hiddenCursor = hide ? OATRUE : 0;
             return S_OK;
@@ -373,8 +413,16 @@ export function videoWindow(guest, host, of){
                     ? (value & ~WS_VISIBLE) | (w.Visible ? WS_VISIBLE : 0) : value;
                 return change(windows, d.hwnd, w.WindowStyle, name, style);
             }
-            if ((name === 'BackgroundPalette' || name === 'BorderColor') && value
-                || (name === 'FullScreenMode' && d.hwnd))
+            if ((name === 'BackgroundPalette' || name === 'BorderColor') && value)
+            {
+                if (!d.loaded)
+                {
+                    return E_NOTIMPL;
+                }
+                withoutWindow(name === 'BackgroundPalette' ? 'IVideoWindow::put_BackgroundPalette'
+                    : 'IVideoWindow::put_BorderColor');
+            }
+            if (name === 'FullScreenMode' && d.hwnd)
             {
                 return E_NOTIMPL;
             }

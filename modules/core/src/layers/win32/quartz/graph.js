@@ -2050,6 +2050,11 @@ function createQuartz(host, base){
             destroy: ()=>{
                 playing.delete(state);
                 wakeFilter(state.readers);
+                if (state.window.caption)
+                {
+                    host.filters?.free(state.window.caption);
+                    state.window.caption = 0;
+                }
                 if (state.eventHandle !== 0)
                 {
                     host.events?.close(state.eventHandle);

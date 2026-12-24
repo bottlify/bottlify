@@ -353,6 +353,10 @@ sequenceDiagram
   Stop clears the abort. The renderer destroys the window on its last release.
   GetVideoPosition uses the same rectangles as IBasicVideo. The software renderer
   has no hardware overlay key, palette, clip list or change notifications.
+  For the built-in player the graph retains its own caption, cursor
+  flag, border colour and background palette setting. It accepts and
+  reports requests that need a separate video window, including focus
+  changes and forwarded owner messages.
   IVideoWindow uses the renderer's window for placement, visibility and
   captions. A renderer needs a connected input before it can control the
   window. AutoShow shows it on entering Pause or Run. The graph's built-in clip
