@@ -99,7 +99,7 @@ import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { createBorrower, placeOf } from './lending.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
-import { blockTexturesOn, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
+import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
@@ -793,11 +793,7 @@ export function serveGraphics(scope, deps){
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
         uploadsBy = ()=>bufferTotals(backend);
-        return { device, backend, adapter: {
-            vendor: adapter.info?.vendor ?? '',
-            architecture: adapter.info?.architecture ?? '',
-            description: adapter.info?.description ?? '',
-        } };
+        return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
 
     /**
