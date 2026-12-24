@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { openedRights } from './kernel32/access.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
@@ -4300,6 +4301,8 @@ export function createWin32Module(){
                             /** @param {any} node */
                             size: node=>volume.standInSize?.(node)
                                 ?? filesystem.size(node),
+                            /** @param {any} node @param {number} size */
+                            grow: (node, size)=>volume.truncateOrFetch(node, size),
                             /** @param {any} node */
                             retain: node=>volume.retain(node),
                             /** @param {any} node */
@@ -4696,7 +4699,7 @@ export function createWin32Module(){
                         // CreateFileMapping take, and a descriptor closes its
                         // handle through the same CloseHandle a program calls.
                         handles: {
-                            open: file=>handles.open('file', file),
+                            open: file=>handles.open('file', file, openedRights(file)),
                             file: handle=>{
                                 try
                                 {

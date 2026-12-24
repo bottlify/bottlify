@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
 import { createFileViews } from './file-views.js';
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -63,6 +63,7 @@ const PAGE_MASK = 0xff;
 const WRITABLE_PAGES = [0x04, 0x08, 0x40, 0x80];
 /** The protections whose writes reach the file: the copy-on-write ones never do. */
 const FILE_WRITING_PAGES = [0x04, 0x40];
+const EXECUTABLE_PAGES = [0x20, 0x40, 0x80];
 const PAGE_SIZE = 0x1000;
 /** What an image's view is mapped with: executed, its writes its own copies. */
 const PAGE_EXECUTE_WRITECOPY = 0x80;
@@ -100,7 +101,11 @@ const FILE_MAP_ALL_ACCESS = 0xf001f;
 const VIEW_RIGHTS = FILE_MAP_WRITE | FILE_MAP_READ | FILE_MAP_EXECUTE;
 
 /** A file handle's rights an executable section asks of it. */
+const FILE_READ_DATA = 0x0001;
+const FILE_WRITE_DATA = 0x0002;
 const FILE_EXECUTE = 0x0020;
+const GENERIC_READ = 0x80000000;
+const GENERIC_WRITE = 0x40000000;
 const GENERIC_EXECUTE = 0x20000000;
 const GENERIC_ALL = 0x10000000;
 
@@ -545,6 +550,7 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *              placeOf: (node: any) =>
  *                  import('../../filesystem/internal/memory-store.js').FilePlace | null,
  *              size?: (node: any) => number,
+ *              grow?: (node: any, size: number) => void | Promise<void>,
  *              retain: (node: any) => void,
  *              close: (node: any) => void,
  *              section?: (node: any, kind: 'readonly' | 'readwrite' | 'image') => any }} files
@@ -730,6 +736,25 @@ export function createMappingFunctions(host){
     };
 
     /**
+     * Whether a file's handle was opened for what a section of `page` asks of it: reading,
+     * writing for a read-write one, executing for an executable one. A directory is not.
+     *
+     * @param {number} handle @param {any} opened @param {number} page
+     */
+    const opensSection = (handle, opened, page)=>{
+        if (!SECTION_PAGES.includes(page))
+        {
+            // Refused as a protection.
+            return true;
+        }
+        const rights = host.handleAccess?.(handle) ?? GENERIC_ALL;
+        const granted = (/** @type {number} */ those)=>(rights & (those | GENERIC_ALL)) !== 0;
+        return !opened.directory && granted(FILE_READ_DATA | GENERIC_READ)
+            && (!FILE_WRITING_PAGES.includes(page) || granted(FILE_WRITE_DATA | GENERIC_WRITE))
+            && (!EXECUTABLE_PAGES.includes(page) || granted(FILE_EXECUTE | GENERIC_EXECUTE));
+    };
+
+    /**
      * A new section, or the status it is refused with: the checks
      * CreateFileMapping and NtCreateSection share. A section over a file is
      * SEC_FILE whatever was asked, keeping only its caching; the page file's
@@ -791,10 +816,37 @@ export function createMappingFunctions(host){
             // the largest.
             return { status: STATUS.SECTION_TOO_BIG };
         }
+        const writesFile = FILE_WRITING_PAGES.includes(page);
         // A size of zero over a file means the file's own size, which is
         // how a program maps a file whole without asking first.
-        return { node, writable, size: asked || length, attributes: SEC_FILE | caching,
-            writesFile: FILE_WRITING_PAGES.includes(page), protect: page };
+        const made = { node, writable, size: asked || length, attributes: SEC_FILE | caching,
+            writesFile, protect: page };
+        return writesFile && asked > length ? grownFor(made) : made;
+    };
+
+    /**
+     * A section larger than the file it writes makes the file as large as itself, there and
+     * then (CreateFileMapping's documentation).
+     *
+     * @param {Section} made @returns {SectionResult | Promise<SectionResult>}
+     */
+    const grownFor = made=>{
+        /** @param {unknown} error @returns {SectionResult} */
+        const refused = error=>{
+            if (!diskFull(error))
+            {
+                throw error;
+            }
+            return { status: STATUS.DISK_FULL };
+        };
+        try
+        {
+            const grown = host.files.grow?.(made.node, made.size);
+            return grown instanceof Promise ? grown.then(()=>made, refused) : made;
+        }
+        catch (e){
+            return refused(e);
+        }
     };
 
     /**
@@ -882,15 +934,7 @@ export function createMappingFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            // A directory has no bytes to map; a section asks no more of its
-            // file than its handle was opened for: writing for a read-write
-            // one, executing for an executable one.
-            const page = protect & PAGE_MASK;
-            const fileRights = opened ? host.handleAccess?.(file) ?? null : null;
-            if (opened?.directory || (opened && opened.write === false
-                    && FILE_WRITING_PAGES.includes(page))
-                || (fileRights !== null && [0x20, 0x40, 0x80].includes(page)
-                    && (fileRights & (FILE_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL)) === 0))
+            if (opened && !opensSection(file, opened, protect & PAGE_MASK))
             {
                 return fail(ERROR_ACCESS_DENIED);
             }
@@ -1088,6 +1132,10 @@ export function createMappingFunctions(host){
                 if ((file >>> 0) !== 0 && !opened)
                 {
                     return STATUS.INVALID_HANDLE;
+                }
+                if (opened && !opensSection(file, opened, page & PAGE_MASK))
+                {
+                    return STATUS.ACCESS_DENIED;
                 }
                 // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
                 if (wholeAddress(attributes) !== 0
