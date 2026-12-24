@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMixer } from '../../audio/output/mixer.js';
+import { soundMemory } from '../../audio/output/sound.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf, shapeOf } from '../../../system/signature.js';
 import { createWinmmFunctions } from './functions.js';
@@ -24,9 +26,10 @@ const twoSeconds = new Uint8Array(new Uint32Array([0x46464952, 36 + 16000, 0x455
 /**
  * winmm's MCI calls over one file, `C:\\sound.wav`, on a clock the test moves.
  *
- * @param {4 | 8} [width] @param {() => object} [device]  what its tracks have besides
+ * @param {4 | 8} [width] @param {boolean} [standing]  its tracks are the mixer's own, whose
+ *     device takes nothing
  */
-function machine(width = 4, device = ()=>({})){
+function machine(width = 4, standing = false){
     const memory = new Uint8Array(0x40000);
     const guest = guestOver(memory, width);
     let now = 0;
@@ -43,6 +46,7 @@ function machine(width = 4, device = ()=>({})){
         live.add(at);
         return at;
     };
+    const mixer = createMixer({ made: soundMemory(), now: ()=>now });
     const winmm = createWinmmFunctions({
         guest, now: ()=>now, allocate, free: at=>void live.delete(at),
         readFile: async name=>{
@@ -55,9 +59,9 @@ function machine(width = 4, device = ()=>({})){
             return { at, size: twoSeconds.length };
         },
         postMessage: (hwnd, message, flag, id)=>posted.push([hwnd, message, flag, id]),
-        output: ()=>({
+        output: ()=>(standing ? mixer : {
             open(){
-                const track = { written: 0, closed: false, ...device(),
+                const track = { written: 0, closed: false,
                     write(/** @type {Uint8Array} */ bytes){
                         track.written += bytes.length;
                     },
@@ -78,6 +82,7 @@ function machine(width = 4, device = ()=>({})){
     };
     return { table, guest, send, posted, tracks, live, advance: (/** @type {number} */ ms)=>{
         now += ms;
+        mixer.pump();
         winmm.tick();
     } };
 }
@@ -154,7 +159,9 @@ test('a wait lasts the play, or until another call cuts it short', async()=>{
 });
 
 test('a call that waits for a sound returns though the page\'s sound never starts', async()=>{
-    const m = machine(4, ()=>({ pending: ()=>16000 }));
+    const m = machine(4, true);
+    // The page has stood unclicked a while: nothing took a block of the mixer's.
+    m.advance(1000);
     await m.send('open C:\\sound.wav alias s');
     m.guest.writeAnsi(0x600, 'C:\\sound.wav');
     for (const [what, call] of /** @type {[string, () => Promise<any>][]} */ ([

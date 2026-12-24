@@ -82,7 +82,8 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings, describeTabMemory,
+    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeMemoryRoad, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -1001,6 +1002,7 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
+    say(`  ${describeMemoryRoad(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`

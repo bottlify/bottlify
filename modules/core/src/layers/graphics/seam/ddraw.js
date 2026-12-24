@@ -2662,6 +2662,7 @@ export function createDirectDrawSeam(
             const options = {
                 version,
                 emulated,
+                wide: guest.pointerSize === 8,
                 hardwareOnly,
                 textureFormat: textureFormatOffered,
                 surfaceCountOf,

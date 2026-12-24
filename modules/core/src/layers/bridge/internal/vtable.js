@@ -84,6 +84,8 @@ const LONG_WORD = 8;
  *           device's setter's record written into its command ring -- or
  *           undefined, for a call the slot's code is to make itself.
  * @property {string} [builtin]           IUnknown's three, which we implement here.
+ * @property {boolean} [atTrap]  AddRef or Release is the host's at every call, not the guest
+ *           routine that counts through the pointer it is given.
  * @property {number} [stranger]
  *           What a call through a pointer nobody published answers, where the
  *           runtime has its own word for it; E_POINTER otherwise.
@@ -319,7 +321,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         ? null
         : `${interfaceId}|${table.map(method=>{
             const declared = declaredBy(method, { method: true });
-            return `${method.builtin ?? ''}:${JSON.stringify(declared)}`;
+            return `${method.builtin ?? ''}${method.atTrap ? '!' : ''}:${JSON.stringify(declared)}`;
         }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own
@@ -469,7 +471,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 {
                     inPlace.set(trap, method.inPlace);
                 }
-                return method.builtin === 'addRef' || method.builtin === 'release'
+                return !method.atTrap
+                    && (method.builtin === 'addRef' || method.builtin === 'release')
                     ? countRoutine(method.builtin, trap)
                     : trap;
             });
