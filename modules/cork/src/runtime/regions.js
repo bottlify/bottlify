@@ -16,6 +16,7 @@
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
 import { createHolders } from './holders.js';
+import { createEntryTable } from './entry-table.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -36,8 +37,9 @@ export function createRegions(state){
      * @type {Record<string, number>}
      */
     const crtFormed = {};
-    /** @type {Map<number, RegionRecord>} entry index -> the region that made it */
-    const recordOf = new Map();
+    /** By an entry's index, the region that made it. */
+    const recordOf = /** @type {ReturnType<typeof createEntryTable<RegionRecord>>} */ (
+        createEntryTable());
     /**
      * Blocks of a region that left held at their own start, entered there with nothing
      * run, by eip * 16 + the entry's top (`heldOnEntry`): no entry of their region's
