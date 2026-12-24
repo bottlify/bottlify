@@ -104,6 +104,20 @@ test('a frame is one encoder and one submit, however many passes it has', ()=>{
     assert.equal(gpu.count('submit'), 1);
 });
 
+test('a colour to blend by is set where the pass has another, and again in the next pass', ()=>{
+    const { gpu, backend } = harness();
+    const frame = backend.beginFrame();
+    const pass = frame.beginPass({ target: target(backend) });
+    [0xff003366, 0xff003366, 0x80ffffff, 0xff003366].forEach(argb=>pass.setBlendColour(argb));
+    pass.setBlendConstant({ r: 1, g: 1, b: 1, a: 1 });
+    pass.setBlendColour(0xff003366);
+    frame.beginPass({ target: target(backend) }).setBlendColour(0xff003366);
+    frame.end();
+    const one = { r: 0, g: 0.2, b: 0.4, a: 1 };
+    assert.deepEqual(gpu.of('setBlendConstant').map((/** @type {any} */ call)=>call.color),
+        [one, { r: 1, g: 1, b: 1, a: 128 / 255 }, one, { r: 1, g: 1, b: 1, a: 1 }, one, one]);
+});
+
 test('a second submit inside a frame cannot be expressed', ()=>{
     const { gpu, backend } = harness();
 

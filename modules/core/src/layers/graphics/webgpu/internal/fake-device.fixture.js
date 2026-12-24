@@ -752,7 +752,8 @@ export function createFakeDevice(options = {}){
         };
         pass.setStencilReference = (/** @type {number} */ reference)=>
             record('setStencilReference', { reference });
-        pass.setBlendConstant = (/** @type {any} */ color)=>record('setBlendConstant', { color });
+        pass.setBlendConstant = (/** @type {any} */ color)=>
+            record('setBlendConstant', { color: { ...color } });
         pass.beginOcclusionQuery = (/** @type {number} */ index)=>
             record('beginOcclusionQuery', { index });
         pass.endOcclusionQuery = ()=>record('endOcclusionQuery', {});

@@ -48,7 +48,7 @@ import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import {
     LastSampled, NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey,
-    textureDimensionOf, variantsKey,
+    putLodBias, textureDimensionOf, variantsKey,
 } from './sampling.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -3543,7 +3543,8 @@ export function createRenderer(options){
      * @type {WeakMap<object, { page: number, offset: number, gpu: any,
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
-     *     stale: import('../webgpu/internal/changed.js').PageMarks }>}
+     *     stale: import('../webgpu/internal/changed.js').PageMarks,
+     *     parts: Map<number, number[]> | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3575,6 +3576,21 @@ export function createRenderer(options){
         return data;
     };
 
+    /** Storages of one buffer whose watch is kept: past them a new one is made. */
+    const STORAGES_WATCHED = 8;
+    /** @param {any[]} storages @param {number} page @param {number} offset @param {any} gpu */
+    const storageOf = (storages, page, offset, gpu)=>{
+        for (let index = storages.length - 1; index >= 0; index--)
+        {
+            const one = storages[index];
+            if (one.page === page && one.offset === offset && one.gpu === gpu)
+            {
+                return one;
+            }
+        }
+        return undefined;
+    };
+
     /** @param {any} buffer @param {any} gpu  the copy the bytes go into */
     const writtenOf = (buffer, gpu)=>{
         const base = buffer?.base;
@@ -3591,13 +3607,15 @@ export function createRenderer(options){
         {
             return known;
         }
-        const watch = options.watchWrites(base, buffer.length);
+        // A dynamic buffer moved: only the draws take what they reach of its new storage.
+        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
+        // It goes round a few storages: the watch over one it was on before serves again.
+        const before = moved ? storageOf(known.storages, page, offset, gpu) : undefined;
+        const watch = before?.watch ?? options.watchWrites(base, buffer.length);
         if (!watch)
         {
             return null;
         }
-        // A dynamic buffer moved: only the draws take what they reach of its new storage.
-        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
         if (moved)
         {
             // Looked at from now: only the look, not the pages, is wanted.
@@ -3610,10 +3628,27 @@ export function createRenderer(options){
                 watch.take(base, buffer.length);
             }
         }
+        if (before)
+        {
+            before.dirty.reset(false);
+            before.stale.reset(!watch.brought);
+            before.parts?.clear();
+            writtenPages.set(buffer, before);
+            return before;
+        }
         const tracked = { page, offset, gpu, watch,
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
-            stale: pageMarksOf(base, buffer.length, moved && !watch.brought) };
+            stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
+            /** @type {Map<number, number[]> | undefined} */
+            parts: undefined,
+            /** What was made of each storage of the buffer, the newest last. @type {any[]} */
+            storages: moved ? known.storages : [] };
+        tracked.storages.push(tracked);
+        if (tracked.storages.length > STORAGES_WATCHED)
+        {
+            tracked.storages.shift();
+        }
         writtenPages.set(buffer, tracked);
         return tracked;
     };
@@ -5497,6 +5532,19 @@ export function createRenderer(options){
         gpu.rewrite(drawBase + offset, part);
         return gpu;
     };
+    /**
+     * A part of a buffer out of the guest's memory into its copy: a view of each piece is made
+     * only where a draw not submitted yet may read other bytes there.
+     *
+     * @param {any} source @param {any} gpu @param {number} from @param {number} to
+     */
+    const takeGuest = (source, gpu, from, to)=>{
+        if (!gpu.takeIn(from, to - from, guest, source.base + from))
+        {
+            drawBase = from;
+            guest.foldBytes(source.base + from, to - from, rewriteDraw, gpu);
+        }
+    };
     /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
     const compareDraw = (gpu, offset, part)=>{
         const at = drawBase + offset;
@@ -5539,8 +5587,7 @@ export function createRenderer(options){
                 sendSystem(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
                 continue;
             }
-            guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
-                rewriteDraw, gpu);
+            takeGuest(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
         }
         // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
@@ -5644,8 +5691,7 @@ export function createRenderer(options){
         else
         {
             // Uploaded at the frame's end with the rest, as above.
-            drawBase = start;
-            guest.foldBytes(source.base + start, end - start, rewriteDraw, gpu);
+            takeGuest(source, gpu, start, end);
         }
         if (end < to)
         {
@@ -7813,7 +7859,7 @@ export function createRenderer(options){
                 : placeholderView(planned.dimension);
             const sampler = lod === planned.lod || planned.compared
                 ? planned.sampler
-                : programSamplerFor(model.stageStates(planned.stage), lod);
+                : planned.byLod[lod] ??= programSamplerFor(model.stageStates(planned.stage), lod);
             boundTextures[index] = texture;
             boundViews[index] = view;
             boundSamplers[index] = sampler;
@@ -8084,8 +8130,8 @@ export function createRenderer(options){
     const levelBiases = (model, floats, register, first)=>{
         for (let index = 0; index < 16; index++)
         {
-            floats[register * 4 + index] = lodBiasOf(model.stageStates(first + index)
-                .get(D3DTSS.MIPMAPLODBIAS) ?? 0);
+            putLodBias(floats, register * 4 + index,
+                model.stageStates(first + index).get(D3DTSS.MIPMAPLODBIAS) ?? 0);
         }
     };
 
@@ -8319,6 +8365,8 @@ export function createRenderer(options){
                 binding,
                 dimension: samplerDimension(entry.type),
                 lod,
+                /** Its samplers under a texture of another level of detail, by that. */
+                byLod: /** @type {any[]} */ ([]),
                 compared: entry.compared === true || entry.depthValue === true,
                 sampler: entry.compared === true ? comparisonSamplerFor(model.stageStates(stage))
                     : entry.depthValue === true ? depthSamplerFor(model.stageStates(stage))
@@ -12960,9 +13008,7 @@ export function createRenderer(options){
         const constant = command.state?.blendConstant;
         if (constant !== undefined)
         {
-            // D3DCOLOR is ARGB in a DWORD.
-            pass.setBlendConstant({ r: (constant >>> 16 & 0xff) / 255, g: (constant >>> 8 & 0xff) / 255,
-                b: (constant & 0xff) / 255, a: (constant >>> 24) / 255 });
+            pass.setBlendColour(constant);
         }
     }
 

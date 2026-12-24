@@ -481,6 +481,18 @@ export function createDynamicBuffer(options){
         return false;
     };
 
+    /** The live backing was written there: the next flush sends it. */
+    const rewritten = (/** @type {number} */ offset, /** @type {number} */ length)=>{
+        marked += length;
+        if (copied)
+        {
+            copied.frame += length;
+        }
+        dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
+        dirtyEnd = Math.max(dirtyEnd, offset + length);
+        touch();
+    };
+
     /** @returns {Backing} */
     const allocate = ()=>({
         gpu: options.device.createBuffer({
@@ -823,14 +835,26 @@ export function createDynamicBuffer(options){
                 copied.sameOverBytes += bytes.length;
             }
             shadowed().set(bytes, offset);
-            marked += bytes.length;
-            if (copied)
+            rewritten(offset, bytes.length);
+        },
+
+        /**
+         * `rewrite` of bytes that lie in memory, copied from there with no view of them made:
+         * where no draw not submitted yet reads there, so that nothing is compared.
+         *
+         * @param {number} offset @param {number} length
+         * @param {Pick<import('../../../../system/port.js').Port, 'snapshot'>} memory
+         * @param {number} address
+         * @returns {boolean}  whether they were taken
+         */
+        takeIn(offset, length, memory, address){
+            if (source || (readCount > 0 && readUnsubmitted(offset, offset + length)))
             {
-                copied.frame += bytes.length;
+                return false;
             }
-            dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
-            dirtyEnd = Math.max(dirtyEnd, offset + bytes.length);
-            touch();
+            memory.snapshot(address, length, shadowed(), offset);
+            rewritten(offset, length);
+            return true;
         },
 
         /**
