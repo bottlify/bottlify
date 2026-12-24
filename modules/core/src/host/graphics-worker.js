@@ -99,7 +99,14 @@ export async function leaveRun(run, worker){
     }
     console.error('the graphics worker did not leave its run, and is ended with the canvas:'
         + ` ${open}`);
-    await run.end(worker);
+    try
+    {
+        await run.end(worker);
+    }
+    catch {
+        // It died before, and the run let go of it then.
+        await worker.terminate();
+    }
     return null;
 }
 
