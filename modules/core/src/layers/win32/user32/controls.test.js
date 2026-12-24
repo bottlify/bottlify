@@ -1639,9 +1639,12 @@ async function listInHand(style){
         up: async()=>send(WM_LBUTTONUP, 0, 0),
         /** @param {number} code @param {boolean} [shift] */
         type: async(code, shift = false)=>{
-            context.keysDown[shift ? 'add' : 'delete'](VK_SHIFT);
+            // A key is down from its message's leaving the queue.
+            shift && context.key(WM_KEYDOWN, VK_SHIFT);
+            await context.pump();
             await send(WM_KEYDOWN, code, 1);
-            context.keysDown.delete(VK_SHIFT);
+            shift && context.key(WM_KEYUP, VK_SHIFT);
+            await context.pump();
         },
         selected: ()=>Array.from({ length: 10 }, (_, at)=>at).filter(at=>send(LB_GETSEL, at) > 0),
         anchor: ()=>send(LB_GETANCHORINDEX),

@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createMessageQueue } from './messages.js';
 import { createWindowFunctions } from './windows.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testDirectory } from './directory.fixture.js';
 
 const [RT_CURSOR_GROUP, RT_ICON_GROUP, RT_BITMAP, RT_DIALOG] = [12, 14, 2, 5];
 const [SS_LEFT, SS_ICON, SS_BITMAP, SS_REALSIZEIMAGE] = [0, 0x03, 0x0e, 0x0800];
@@ -43,6 +44,7 @@ function setup(width){
     };
     const fns = /** @type {any} */ (createWindowFunctions(/** @type {any} */ ({
         guest,
+        directory: testDirectory(),
         handles: { open, close: ()=>true },
         queue: createMessageQueue(),
         dispatch: ()=>0,
