@@ -15,7 +15,7 @@ import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesF
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
-import { PageFlag, readableFrameOffset } from './pages.js';
+import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
 import { relinkBatch } from './emit-built.js';
 import { keyOf } from './entries.js';
@@ -58,6 +58,10 @@ test('the write watch fills the caller list from its start and answers how many'
     assert.deepEqual(out, [1, 4], 'past the count the list is as it was');
     assert.equal(a.takeWrites(4096, 4, out), 0, 'a clean page: none');
     assert.equal(out.length, 2, 'the list keeps its room');
+});
+
+test('the record of two executors, in the program\'s RAM, takes no word a page', ()=>{
+    assert.ok(sharedCodeBytes(2) < 1 << 20, `${sharedCodeBytes(2)} bytes`);
 });
 
 test('a page stays held while any executor holds code on it', ()=>{
@@ -193,6 +197,92 @@ test('threads writing and looking at once: a store marked before a look is seen 
     assert.deepEqual([...seen], [...code], 'the last store to every page');
     assert.ok(reader.counts().looks > 100, 'the writers were met at work');
 });
+
+test('threads taking and leaving one page\'s code at once: whoever holds some finds it marked',
+    async()=>{
+        const [HOLDERS, ROUNDS] = [2, 200_000];
+        const layout = ownLayout({ ramSize: 1 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 1 << 20 });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const size = Math.ceil((at + sharedCodeBytes(HOLDERS)) / PAGE);
+        const ram = new WebAssembly.Memory({ initial: size, maximum: size, shared: true });
+        const met = await Promise.all(Array.from({ length: HOLDERS }, (_, i)=>
+            new Promise((resolve, reject)=>{
+                const worker = new Worker(`
+                    const { workerData: { ram, at, layout, record, pages, i, HOLDERS, ROUNDS },
+                        parentPort } = require('node:worker_threads');
+                    Promise.all([import(record), import(pages)]).then(([record, pages])=>{
+                        const table = pages.createPageTable(ram, { ...layout, processor: 1 },
+                            record.createSharedCode(ram, at, i));
+                        const met = new Int32Array(ram.buffer, 0, 1);
+                        Atomics.add(met, 0, 1);
+                        while (Atomics.load(met, 0) < HOLDERS);
+                        let unmarked = 0, narrow = 0;
+                        for (let n = 0; n < ROUNDS; n++)
+                        {
+                            table.markCode(0x5000 + i * 0x800, 1);
+                            const [from, to] = table.codeRange(5);
+                            const own = table.codeRange(5);
+                            unmarked += Number((table.get(5) & pages.PageFlag.HAS_CODE) === 0);
+                            narrow += Number(to === 0 || own[1] === 0);
+                            table.clearCode(5);
+                        }
+                        parentPort.postMessage({ unmarked, narrow });
+                    });`, { eval: true, workerData: { ram, at, layout, i, HOLDERS, ROUNDS,
+                    record: new URL('./shared-code.js', import.meta.url).href,
+                    pages: new URL('./pages.js', import.meta.url).href } });
+                worker.on('message', resolve);
+                worker.on('error', reject);
+            })));
+        assert.deepEqual(met, met.map(()=>({ unmarked: 0, narrow: 0 })));
+    });
+
+test('a page whose code goes in part stays marked throughout, for a store on another executor',
+    async()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 1 << 20 });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const size = Math.ceil((at + sharedCodeBytes(2)) / PAGE);
+        const ram = new WebAssembly.Memory({ initial: size, maximum: size, shared: true });
+        const table = createPageTable(ram, layout, createSharedCode(ram, at, 0));
+        // Word 0: 1 once the page is marked, 2 once this side has looked enough.
+        const said = new Int32Array(ram.buffer, 0, 1);
+        const worker = new Worker(`
+            const { ram, at, layout, record, pages }
+                = require('node:worker_threads').workerData;
+            Promise.all([import(record), import(pages)]).then(([record, pages])=>{
+                const table = pages.createPageTable(ram, { ...layout, processor: 1 },
+                    record.createSharedCode(ram, at, 1));
+                const said = new Int32Array(ram.buffer, 0, 1);
+                table.markCode(0x5000, 4096);
+                Atomics.store(said, 0, 1);
+                while (Atomics.load(said, 0) === 1)
+                {
+                    table.clearCode(5, 1, 2);
+                    table.markCode(0x5000, 4096);
+                }
+                table.clearCode(5, 1, 2);
+            });`, { eval: true, workerData: { ram, at, layout,
+            record: new URL('./shared-code.js', import.meta.url).href,
+            pages: new URL('./pages.js', import.meta.url).href } });
+        const ended = new Promise((resolve, reject)=>{
+            worker.on('error', reject);
+            worker.on('exit', resolve);
+        });
+        while (Atomics.load(said, 0) === 0)
+        {
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+        let down = 0;
+        for (let n = 0; n < 2_000_000; n++)
+        {
+            down += Number((table.get(5) & PageFlag.HAS_CODE) === 0);
+        }
+        Atomics.store(said, 0, 2);
+        await ended;
+        assert.equal(down, 0);
+        assert.deepEqual(table.codeRange(5), [1, 2], 'and is as wide as what is left');
+    });
 
 test('a store to a page found marked already is seen all the same, however the reader falls'
     + ' between the store and its mark', async()=>{
