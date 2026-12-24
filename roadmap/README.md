@@ -9,6 +9,7 @@
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
+- **[`addresses-without-memory.md`](addresses-without-memory.md):** a 32-bit program's memory found by a constant in a bottle of any size, and the bound that keeps the tab from growing (a plan).
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
 - **[`direct3d.md`](direct3d.md):** Direct3D 11 and 12.
