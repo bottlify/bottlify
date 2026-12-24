@@ -736,6 +736,10 @@ export async function openRunCache(opened = {}){
          */
         under: (/** @type {string} */ prefix)=>keeper.under(prefix),
 
+        /** A body that must not leave for nowhere until it is needed no more, by its name. */
+        need: (/** @type {string} */ name)=>keeper.need(name),
+        needNoMore: (/** @type {string} */ name)=>keeper.needNoMore(name),
+
         /**
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
