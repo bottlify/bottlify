@@ -976,6 +976,18 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gl-stages-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do the fixed stages act beside an OpenGL program as the specification has them?",
+   "command": "npm run cdp:stages",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-stages-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",

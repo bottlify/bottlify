@@ -280,6 +280,22 @@ test('the alpha test follows a fragment program as it does the fixed stage, befo
     }
 });
 
+test('a fragment stage has sixteen inputs at most, and clamps a sum before fog', ()=>{
+// Two-sided under planes the device does not clip by: sixteen inputs in all, the facing one.
+    const sided = generateDraw(state({ twoSide: true, clip: { count: 4, distances: false },
+        vertexProgram: program('!!ARBvp1.0\nOPTION ARB_position_invariant;\n'
+        + 'MOV result.color.back, vertex.color;\nMOV result.fogcoord, vertex.color;\nEND\n'),
+        fragmentProgram: program('!!ARBfp1.0\nMOV result.color, fragment.color;\nEND\n') })).code;
+    const passed = /struct VertexOut \{([^}]*)\}/.exec(sided)?.[1];
+    assert.equal(passed?.match(/@location/g)?.length, 15);
+    assert.match(sided, /@builtin\(front_facing\)/);
+    assert.match(generateDraw(state({ clip: { count: 5, distances: false } })).code, /clipHigh/);
+    const { code } = generateDraw(state({ colourSum: true,
+        fog: { mode: GL.EXP, fromCoordinate: false } }));
+    const sum = code.indexOf('clamp(current.rgb + input.secondary.rgb, vec3f(0.0), vec3f(1.0))');
+    assert.ok(sum > 0 && sum < code.indexOf('mix(uniforms.fogColor.rgb'));
+});
+
 test('flat shading marks the colour varyings flat', ()=>{
     const { code } = generateDraw(state({ flat: true }));
     assert.match(code, /@location\(0\) @interpolate\(flat\) color: vec4f/);
