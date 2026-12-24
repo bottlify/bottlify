@@ -30,7 +30,7 @@
  * compiled module for the bytes of any module alive in its process. Without
  * it each process of the run, ngen's `mscorsvw.exe` once an assembly, ran its
  * hot code in the baseline tier again until it tiered up anew. Only where the
- * engine is V8: JavaScriptCore is not known to hand a module compiled in one
+ * engine is V8: no other is known to hand a module compiled in one
  * worker to another by its bytes, and there the modules kept would cost up to
  * their cap and pay nothing.
  *
@@ -43,7 +43,7 @@
 
 import { writeRange } from '../../../system/port.js';
 import { neededBy, readsImmediately, reportingWrites, writeInput } from './store-writes.js';
-import { runsJavaScriptCore } from './gc-nudge.js';
+import { runsV8 } from './gc-nudge.js';
 import { errorText } from '../../../system/error-text.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
@@ -105,12 +105,12 @@ export const SHARED_MODULE_BYTES = 256 << 20;
 /**
  * Whether a module kept alive in one thread hands its compiled code to another
  * thread compiling the same bytes: V8 keeps one compiled module for the bytes
- * of any module alive in its process; JavaScriptCore is not known to.
+ * of any module alive in its process; no other engine is known to.
  *
  * @param {string} [agent]  the thread's agent string
  */
 function keepsCodeByBytes(agent = globalThis.navigator?.userAgent ?? ''){
-    return !runsJavaScriptCore(agent);
+    return runsV8(agent);
 }
 
 /**

@@ -1026,6 +1026,8 @@ function describeCork(cork, say){
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
         + ` ${mib(cork.moduleBytes ?? 0)} MB made (${cork.adoptedBytes === undefined
             ? 'taken: not measured' : `${mib(cork.adoptedBytes)} MB of it taken from the store`})`
+        + (cork.heldElsewhereBytes > 0 ? `, and ${mib(cork.heldElsewhereBytes)} MB that another`
+            + ' executor runs too and counts' : '')
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
@@ -1099,7 +1101,8 @@ function describeCork(cork, say){
         // What a guest byte of the running regions costs in held wasm, and the functions
         // their batches keep for regions gone (cork's `heldWeight`).
         say(`    weight: ${cork.heldGuestBytes > 0
-            ? `${(cork.heldBytes / cork.heldGuestBytes).toFixed(1)} wasm bytes a guest byte`
+            ? `${((cork.heldBytes + (cork.heldElsewhereBytes ?? 0)) / cork.heldGuestBytes)
+                .toFixed(1)} wasm bytes a guest byte`
             : 'no guest code held'} (${cork.heldGuestBytes} bytes of guest code held);`
             + ` functions of regions gone ${mib(cork.heldDeadBytes ?? 0)} MB of the held`
             + ' (by their share of their module)'
@@ -1451,8 +1454,8 @@ function describe(result, context, calls, symbols){
                 say('      answers by wait: not measured');
             }
         }
-        // Every executor holds the modules it took from the store too: the sum of what each
-        // made and holds counts a module once, what they took may be held by several.
+        // A module several executors run whole is counted by one of them (`heldElsewhereBytes`
+        // at the others): the sums have it once.
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
@@ -1463,7 +1466,8 @@ function describe(result, context, calls, symbols){
                 total + of(cork), 0) / 1048576).toFixed(1);
             say(`    held by the process: ${sum(cork=>cork.heldBytes - cork.adoptedBytes)} MB made`
                 + ` by the executor holding it, and ${sum(cork=>cork.adoptedBytes)} MB taken from`
-                + ' the store, some held by more than one');
+                + ` the store; ${sum(cork=>cork.heldElsewhereBytes ?? 0)} MB of it run by a second`
+                + ' executor or more, counted once');
         }
         else
         {
