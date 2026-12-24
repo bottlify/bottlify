@@ -7,9 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+    describeShare,
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeDrops, describeStart, describeCodeMarks,
+    describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -210,6 +211,18 @@ test('the relinked functions line says whence each came, and the batch rooms lin
         + ' 0.50 ms');
 });
 
+test('the share line is of what its own executor retired, no share of more than there was', ()=>{
+    assert.equal(describeShare({ translatedShare: 0.934, retired: 934, allRetired: 1000 }),
+        'share 93.4% (retired 934)');
+    assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 1000 }),
+        'share 0.0% (retired 0)');
+    assert.equal(describeShare({ translatedShare: 113.392, retired: 486e9, allRetired: 4286e6 }),
+        'share not measured (retired 486000000000 of 4286000000)');
+    assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 0 }),
+        'share not measured (retired 0 of 0)');
+    assert.equal(describeShare({}), 'share not measured (retired 0 of not measured)');
+});
+
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{
     assert.equal(describeModuleLives({ heldModules: 16, moduleLives: { instances: 47,
         instancesCollected: 25, compiled: 40, compiledCollected: 20 } }),
@@ -334,4 +347,21 @@ test('a full disk is answered with the option that gives room, by its code alone
     assert.equal(describeNoRoom(/** @type {any} */ ({ detail: 'no room to hold 1 bytes' }),
         { memory: 0, machine: 0 }), null);
     assert.equal(describeNoRoom(undefined, { memory: 0, machine: 0 }), null);
+});
+
+test('the page file is said with its holds, their peak and its refusals, or as not measured', ()=>{
+    const pageFile = { workingBytes: 2 ** 20, workingPieces: 1, workingPeak: 8 * 2 ** 20,
+        workingLimit: 8 * 2 ** 20, holds: 40, keptBytes: 39 * 2 ** 20, keptPieces: 39, put: 41,
+        putBytes: 41 * 2 ** 20, loaded: 2, copied: 1, diskFull: 0, outstanding: 0 };
+    const said = (/** @type {any} */ metrics)=>describePageFile([{ name: 'filesystem', metrics }]);
+    assert.equal(said({ pageFile }), 'page file: 1.0 MiB held for 1 pieces being written (at most'
+        + ' 8.0 MiB, put past 8.0 MiB), 40 holds taken; 39.0 MiB in 39 pieces in the cache, 41 put'
+        + ' (41.0 MiB), 2 brought into memory to be written, 1 copied as another held them;'
+        + ' 0 writes refused, 0 contents handed out');
+    assert.match(said({ pageFile: { ...pageFile, full: 'no room', diskFull: 3 } }),
+        /3 writes refused, 0 contents handed out; full: no room$/);
+    assert.match(said({ pageFile: { ...pageFile, workingPeak: undefined } }),
+        /at most not measured/);
+    assert.match(said({}), /none/);
+    assert.equal(describePageFile(undefined), 'page file: not measured');
 });

@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createThreadingFunctions, listProcesses } from './threading.js';
 import { compiledAt } from '../../../system/guest-code.js';
+import { LOOKS_BESIDE } from './sync-guest.js';
 import { COMPILED as SYNC_I386 } from './sync-guest.x86.js';
 import { COMPILED as SYNC_LONG } from './sync-guest.x64.js';
 import { loadedModules, serveCall } from './cross-process.js';
@@ -1918,15 +1919,17 @@ test('CompareObjectHandles says whether two handles name one object', ()=>{
 
 test('waits, sets and releases place the code of the process\'s width, their table\'s address in'
     + ' it', ()=>{
-    for (const [pointerSize, compiled] of /** @type {const} */ ([[4, SYNC_I386], [8, SYNC_LONG]]))
+    for (const [pointerSize, compiled, processors] of /** @type {const} */ ([
+        [4, SYNC_I386, 1], [4, SYNC_I386, 2], [8, SYNC_LONG, 1], [8, SYNC_LONG, 2]]))
     {
         const memory = new Uint8Array(1 << 20);
         let free = 0x1000;
         let words = 0;
         const fns = /** @type {any} */ (createThreadingFunctions(/** @type {any} */ ({
-            pointerSize, kernel: { placeWords: (/** @type {number} */ at)=>{
-                words = at;
-            } }, namedObjects: createNamedObjects(),
+            pointerSize, kernel: { processors: ()=>processors,
+                placeWords: (/** @type {number} */ at)=>{
+                    words = at;
+                } }, namedObjects: createNamedObjects(),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = free;
                 free += (bytes + 15) & -16;
@@ -1941,8 +1944,11 @@ test('waits, sets and releases place the code of the process\'s width, their tab
             assert.equal(fns[name].guestLong, true, `${name}: placed in a 64-bit process too`);
             const at = fns[name].guest({ register: ()=>0x7000_0000 });
             assert.deepEqual([...memory.subarray(at, at + record.code.length)],
-                [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words })],
-                `${name}: the code ${pointerSize * 8} bits build`);
+                [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words,
+                    // A mutex is looked at again only where its owner may run meanwhile.
+                    ...name === 'WaitForSingleObject' && processors > 1
+                        ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} })],
+                `${name}: the code ${pointerSize * 8} bits build on ${processors} processors`);
         }
     }
 });

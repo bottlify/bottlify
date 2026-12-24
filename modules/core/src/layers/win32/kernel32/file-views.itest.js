@@ -387,8 +387,8 @@ test('a run counts the views read whole, by why', { timeout: 60000 }, async t=>{
         assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [wordAt(0x40000)]);
         return copiedOf(app);
     };
-    assert.deepEqual(await counts(true), { small: 1, own: 1 });
-    assert.deepEqual(await counts(false), { awaited: 2, small: 1, own: 1 });
+    assert.deepEqual(await counts(true), { small: 1 });
+    assert.deepEqual(await counts(false), { awaited: 2, small: 1 });
 });
 
 for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
@@ -556,24 +556,62 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     }
 }
 
+/** `steps` over a file the program makes itself first, a copy of the bundle's.
+ * @param {Step[]} steps @returns {Step[]} */
+const overMade = steps=>[{ call: 'CopyFileA',
+    with: [{ text: 'C:\\data.bin' }, { text: 'C:\\made.bin' }, 0] },
+...steps.map(step=>(!('call' in step) ? step : { ...step, with: step.with.map(one=>(
+    typeof one === 'object' && 'text' in one && one.text === 'C:\\data.bin'
+        ? { text: 'C:\\made.bin' } : one)) }))];
+
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    test(`a large file the program made is mapped without reading it whole (${bits}-bit)`,
+        { timeout: 60000 }, async t=>{
+            const size = 32 * MIB;
+            const touched = [0, 5 * MIB + 4096, 17 * MIB + 8, size - 4];
+            const source = await countedBundle({ 'data.bin': patterned(size) });
+            t.after(()=>source.cleanup());
+            const app = await createApp({ ...machine(bits), bundle: source.bundle,
+                executable: programOf(bits, overMade([open('f', 'data.bin', READ | WRITE),
+                    section('s', 'f', PAGE_READWRITE), map('v', 's'),
+                    ...touched.map(at=>peek('v', at)), ...writeWord('f', 5 * MIB + 4096),
+                    peek('v', 5 * MIB + 4096), peek('v', 5 * MIB + 4100), unmap('v')])) });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+            assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
+                [...touched.map(wordAt), NEW, wordAt(5 * MIB + 4100)]);
+            const metrics = (/** @type {string} */ name)=>app.diagnostics().find(
+                (/** @type {any} */ layer)=>layer.name === name).metrics;
+            assert.equal(copiedOf(app), undefined, 'nothing read whole');
+            const { frames } = metrics('cpu');
+            assert.ok(frames.held <= 128, `${frames.held} frames held for four touched`);
+            assert.equal(metrics('filesystem').pageFile.outstanding, 0, 'its pieces let go of');
+            t.diagnostic(`${frames.held} frames held`);
+        });
+}
+
 for (const [how, options, packing] of RUNS.slice(0, 4))
 {
     for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     {
         test(`random programs over a file and its views see what Windows shows: ${how},`
             + ` ${bits}-bit`, { timeout: 120000 }, async t=>{
-            for (let seed = 1; seed <= 6; seed++)
+            // The last six over a file the program made.
+            for (let seed = 1; seed <= 12; seed++)
             {
-                const { original, steps, sees, left } = randomViews(seed);
+                const made = seed > 6;
+                const { original, steps, sees, left } = randomViews(made ? seed - 6 : seed);
                 assert.ok(sees.length > 20, 'the program looks at what it did');
                 const source = await countedBundle({ 'data.bin': original }, packing);
                 t.after(()=>source.cleanup());
-                const app = await createApp({ executable: programOf(bits, steps),
-                    ...machine(bits), ...options, bundle: source.bundle });
+                const app = await createApp({ ...machine(bits), ...options, bundle: source.bundle,
+                    executable: programOf(bits, made ? overMade(steps) : steps) });
                 t.after(()=>app.dispose());
                 assert.equal(await app.run({ timeoutMs: 50000 }), 0, `seed ${seed}`);
                 assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), sees, `seed ${seed}`);
-                const now = Buffer.from(await app.files.read('C:\\data.bin'));
+                const now = Buffer.from(await app.files.read(
+                    made ? 'C:\\made.bin' : 'C:\\data.bin'));
                 assert.ok(now.equals(left), `seed ${seed}: the file as the program left it`);
             }
         });

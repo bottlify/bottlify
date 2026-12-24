@@ -25,8 +25,11 @@
  * processor is named after); the layer refuses one that implements another,
  * rather than running a translator built for a different core and failing
  * somewhere inside it. Raised whenever a name here changes its meaning.
+ *
+ * 2: `takeWrites`' last argument is the first untested page of a range, not one page's answer;
+ * the `rdtsc` import leaves its count in the state page and gives nothing back.
  */
-export const ENGINE_CONTRACT = 1;
+export const ENGINE_CONTRACT = 2;
 
 /**
  * Why an engine module cannot run here, or null when it can.
@@ -153,8 +156,10 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
- * @property {() => void} [onRegionsDropped]  Told where a change of how code is made took the
- *     regions made before it: the host counts what runs anew, or none is asked for again.
+ * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
+ *     region that has entries from now on, each before its label. The host counts them anew:
+ *     they are met interpreted again only at another x87 top or once the region is gone, and a
+ *     count that stood at its most told of neither.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -225,6 +230,9 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [tablesZeroed]    The host made the tables zero itself: a memory just
  *     made, or one it zeroed where they lie. The entry hash is then not cleared at the start,
  *     which wrote every page of it. The cpu layer sets it. Default false.
+ * @property {((detail: string) => void) | null} [onLoss]  Told once of hot code left to the
+ *     interpreter because the copy the host hands of its bytes is not the code there. The cpu layer
+ *     sets it.
  * @property {boolean} [atomic]          Locked instructions (`lock`-prefixed read-modify-writes,
  *     `xchg` with memory) as wasm atomics, each indivisible on the shared memory: for a process
  *     whose threads run on more than one executor. Default false.
@@ -663,6 +671,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [transfers]      Transfers between regions, when counted (`countTransfers`).
  * @property {number} translatedShare  Instructions retired in the engine / retired, 0..1.
  * @property {number} retired          Instructions retired in the engine, for a frame's share.
+ * @property {number} allRetired       All its executor retired, the interpreter's too.
  * @property {number} cacheHits        Regions taken from the store.
  * @property {number} [forgotten]      Regions taken from the store and never entered.
  * @property {number} cacheMisses
@@ -911,7 +920,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
  *     back: it takes no batch from then on, and goes once the one it holds is answered.
  * @property {() => number} [translatedHere]  The milliseconds emitted on the
- *     machine's own thread, ever: what a pool reads as a process wanting a worker
+ *     machine's own thread, ever, and the times work waited for a worker instead: a pool
+ *     reads a rise as a process that wants one
  * @property {(page: number) => void} invalidatePage  A host or guest write into code.
  * @property {(address: number, size: number, own?: boolean) => void} stored  A write over
  *     `[address, address + size)`: the regions made of a byte it changed go; `own` when it is
@@ -940,10 +950,12 @@ export function engineContractProblem(engineModule, url){
  * @property {(page: number) => boolean} [storesTested]  Whether stores test the flags of
  *     this absolute guest page (address divided by 4096, rounded down). The low stack
  *     is shared by code blocks. A high rsp ends unchecked stack stores.
+ * @property {(page: number, last: number) => number} untestedFrom  The first page of a range
+ *     that `storesTested` answers false for, `last + 1` where none is.
  * @property {(address: number, length: number, written: number[],
- *     tested?: (page: number) => boolean) => number} [takeWrites]  Fill written from its
- *     start with the absolute pages changed or never armed, and answer how many. Both
- *     code blocks share the marks, so a page needs store checks in both. The write clock
+ *     untested?: (page: number, last: number) => number) => number} [takeWrites]  Fill
+ *     written from its start with the absolute pages changed or never armed, and answer how
+ *     many. Both code blocks share the marks, so a page needs store checks in both. The write clock
  *     accounts for other watches and stores in flight.
  * @property {(address: number, length: number) => void} [markWritten]  Bytes another
  *     thread wrote into guest memory in place: the armed pages they reach are marked.

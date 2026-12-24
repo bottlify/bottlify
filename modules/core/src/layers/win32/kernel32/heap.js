@@ -1015,24 +1015,32 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 
     return {
         /**
+         * `reserving`: address space, its pages held as committed; `past`: past the arena's split
+         * (a 64-bit space's heap end); `whole`: a surface's, backed in one call at 64 bits, so
+         * likely one run - a 32-bit process is one altogether.
+         *
          * @param {number} bytes
-         * @param {Object} [options]
-         * @param {number} [options.alignment]
-         * @param {any} [options.owner]
-         * @param {boolean} [options.reserving]  address space only, its pages held as
-         *     they are committed
-         * @param {boolean} [options.past]  past the arena's split (a 64-bit space's heap end)
+         * @param {{ alignment?: number, owner?: any, reserving?: boolean, past?: boolean,
+         *     whole?: boolean }} [options]
          * @returns {number} the address, or 0 when nothing fits
          */
-        allocate(bytes, { alignment = least, owner = null, reserving = false, past = false } = {}){
+        allocate(bytes, { alignment = least, owner = null, reserving = false, past = false,
+            whole = false } = {})
+        {
+            whole &&= least === ALIGNMENT_64;
             // A zero-byte request still yields a distinct pointer, because a
             // program compares it against NULL to decide whether it failed.
             const own = !reserving && bytes >= OWN_FRAMES_FROM;
             const capacity = own ? roundUp(bytes, FRAME)
                 : Math.max(least, roundUp(bytes, least));
-            if (own)
+            // What has to be free for it: a whole block past a frame begins on frames nobody
+            // has anything in, so they are backed in one call; the rest of its last is given on.
+            const room = whole && capacity > FRAME ? roundUp(capacity, FRAME) : capacity;
+            if (own || whole)
             {
-                alignment = Math.max(alignment, FRAME);
+                // Within a frame, a multiple of a power of two at least its size crosses no edge.
+                alignment = Math.max(alignment, Math.min(FRAME,
+                    2 ** Math.ceil(Math.log2(capacity))));
             }
             if (capacity > size)
             {
@@ -1042,9 +1050,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             // span begins on the least alignment, so at most this much.
             // Else a span of the size alone whose start the alignment already falls on.
             const part = past ? 1 : 0;
-            const exact = alignment > least ? fit(capacity, part) : null;
-            const span = fit(capacity + (alignment > least ? alignment - least : 0), part)
-                ?? (exact !== null && roundUp(exact.base, alignment) + capacity
+            const exact = alignment > least ? fit(room, part) : null;
+            const span = fit(room + (alignment > least ? alignment - least : 0), part)
+                ?? (exact !== null && roundUp(exact.base, alignment) + room
                     <= exact.base + exact.size ? exact : null);
             if (span === null)
             {
@@ -1970,10 +1978,10 @@ export function createHeapFunctions(host){
      *
      * @template T
      * @param {NonNullable<ReturnType<typeof imageAt>>} image @param {number} page
-     * @param {RegionAnswer<T>} answer @param {number} out
+     * @param {RegionAnswer<T>} answer @param {number} out @param {number} [until]
      * @returns {T}
      */
-    const imageAnswer = (image, page, answer, out = 0)=>{
+    const imageAnswer = (image, page, answer, out = 0, until = Infinity)=>{
         if (!image.kept)
         {
             const run = imageRun(image, page);
@@ -1987,7 +1995,7 @@ export function createHeapFunctions(host){
         takeImageCopies(image, page, taken);
         const protect = imagePageProtection(image, page);
         const copying = copyOnWrite(protect);
-        const end = image.base + image.layout.size;
+        const end = Math.min(image.base + image.layout.size, until);
         let to = page + PAGE_SIZE;
         while (to < end)
         {
@@ -2331,14 +2339,15 @@ export function createHeapFunctions(host){
 
     /**
      * VirtualQuery's MEMORY_BASIC_INFORMATION for an address below the top of
-     * the user's space, as its seven fields in order.
+     * the user's space, as its seven fields in order. A run walked page by page (a view's, an
+     * image's) is told no further than `until`: who asks of a few bytes walks no whole view.
      *
      * @template T
      * @param {number} at
-     * @param {RegionAnswer<T>} answer @param {number} out
+     * @param {RegionAnswer<T>} answer @param {number} out @param {number} [until]
      * @returns {T}
      */
-    const regionAnswer = (at, answer, out = 0)=>{
+    const regionAnswer = (at, answer, out = 0, until = Infinity)=>{
         // Not masked: a 64-bit process's address runs past 32 bits.
         const page = at - at % PAGE_SIZE;
         const arenaEnd = host.arena.base + host.arena.size;
@@ -2353,7 +2362,7 @@ export function createHeapFunctions(host){
             // Each page has the protection the view, or an image's section,
             // was mapped with until VirtualProtect gives it another; a run is
             // the pages that share one, as Windows answers a view.
-            const end = roundUp(view.base + view.length, PAGE_SIZE);
+            const end = Math.min(roundUp(view.base + view.length, PAGE_SIZE), until);
             // The writes found are taken only where they can change the
             // answer: through a copy-on-write run, in doubling steps ahead of
             // it (twice its pages at most), and at a copy-on-write page that
@@ -2391,7 +2400,7 @@ export function createHeapFunctions(host){
         const image = imageAt(page);
         if (image)
         {
-            return imageAnswer(image, page, answer, out);
+            return imageAnswer(image, page, answer, out, until);
         }
         if (inArena)
         {
@@ -4825,7 +4834,8 @@ export function createHeapFunctions(host){
          * @returns {{ state: number, protect: number, end: number }}  `end`: where
          *          the run of pages with this answer stops
          */
-        [PAGE_STATE]: address=>regionAnswer(address, pageState),
+        /** @param {number} address @param {number} [until] */
+        [PAGE_STATE]: (address, until)=>regionAnswer(address, pageState, 0, until),
         VirtualAllocEx: {
             wholeSizes: true,
             sig: 'LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD)',

@@ -18,6 +18,7 @@ import { registerHooks } from 'node:module';
 import { createApp } from './app.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { parsePe, rvaToFileOffset } from './layers/loader/internal/pe.js';
+import { guidBytes } from './system/guid.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 const LIBRARY = 'd3dx9_30.dll';
@@ -169,16 +170,14 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
 }
 
-const REGDB_E_CLASSNOTREG = 0x80040154;
-/** CLSID_MMDeviceEnumerator and IID_IUnknown, as they lie in memory. */
-const ENUMERATOR = [0x95, 0x03, 0xde, 0xbc, 0x2f, 0xe5, 0x7c, 0x46, 0x8e, 0x3d, 0xc4, 0x57,
-    0x92, 0x91, 0x69, 0x2e];
-const UNKNOWN = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+/** REGDB_E_CLASSNOTREG. */
+const ABSENT = 0x80040154;
+const UNKNOWN = guidBytes('{00000000-0000-0000-C000-000000000046}');
 
-/** A program that exits with what CoCreateInstance of MMDevAPI's enumerator answers. */
-const enumerates = ()=>buildExe({
+/** A program that exits with what CoCreateInstance of a class answers. @param {string} clsid */
+const creates = clsid=>buildExe({
     imports: { 'KERNEL32.dll': ['ExitProcess'], 'ole32.dll': ['CoInitialize', 'CoCreateInstance'] },
-    data: { clsid: ENUMERATOR, iid: UNKNOWN, out: new Array(8).fill(0) },
+    data: { clsid: [...guidBytes(clsid)], iid: [...UNKNOWN], out: new Array(8).fill(0) },
     code: ({ iat, at })=>[
         0x6a, 0, 0xff, 0x15, ...u32(iat('CoInitialize')),
         0x68, ...u32(at('out')), 0x68, ...u32(at('iid')), 0x6a, 1, 0x6a, 0,
@@ -196,10 +195,18 @@ test('a class of a later Windows is not registered, and its server is not asked 
     } });
     try
     {
-        for (const [windows, answer, servers] of /** @type {const} */ ([
-            ['winxp', REGDB_E_CLASSNOTREG, 0], ['win7', 0, 1]]))
+        // MMDevAPI's enumerator and the Games Explorer came with Vista, the firewall's manager
+        // with XP.
+        for (const [clsid, server, windows, answer] of /** @type {const} */ ([
+            ['{BCDE0395-E52F-467C-8E3D-C4579291692E}', '/mmdevapi.js', 'winxp', ABSENT],
+            ['{BCDE0395-E52F-467C-8E3D-C4579291692E}', '/mmdevapi.js', 'win7', 0],
+            ['{304CE942-6E39-40D8-943A-B913C40C9CD4}', '/hnetcfg/functions.js', 'win2000', ABSENT],
+            ['{304CE942-6E39-40D8-943A-B913C40C9CD4}', '/hnetcfg/functions.js', 'winxp', 0],
+            ['{9A5EA990-3034-4D6F-9128-01F3C61022BC}', '/gameux/functions.js', 'winxp', ABSENT],
+            ['{9A5EA990-3034-4D6F-9128-01F3C61022BC}', '/gameux/functions.js', 'win10', 0]]))
         {
-            const app = await createApp(/** @type {any} */ ({ executable: enumerates(), windows }));
+            const app = await createApp(/** @type {any} */ ({ executable: creates(clsid),
+                windows }));
             /** @type {any[]} */
             const lost = [];
             app.on('loss', (/** @type {any} */ payload)=>lost.push(payload));
@@ -212,7 +219,8 @@ test('a class of a later Windows is not registered, and its server is not asked 
                 await app.dispose();
             }
             assert.deepEqual(lost, [], windows);
-            assert.equal(loaded.filter(url=>url.endsWith('/mmdevapi.js')).length, servers, windows);
+            assert.equal(loaded.filter(url=>url.endsWith(server)).length, answer === 0 ? 1 : 0,
+                `${server} on ${windows}`);
         }
     }
     finally

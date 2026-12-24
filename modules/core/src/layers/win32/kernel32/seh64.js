@@ -39,7 +39,8 @@
 
 import { guestFields } from '../../../system/port.js';
 import { stepsThroughPromises } from '../../../system/steps.js';
-import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
+import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
+import { createRoutineFaults } from './routine-faults.js';
 import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, ownXmm, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
@@ -349,7 +350,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {() => { gpr: bigint[], eflags: number, xmm: Uint8Array, mxcsr: number }} longState
  *     The running thread's registers whole (`cpu.longState`).
  * @property {(registers: { rip: number, rsp: number, below?: number,
- *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
+ *     eflags: number, long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
  *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
  *     below `below`.
  * @property {(call: Omit<import('../../../system/steps.js').GuestCall, 'args'>
@@ -392,6 +393,16 @@ export function createSeh64(host){
     const stackGuard = createStackGuard({ guest, teb: ()=>host.teb?.() ?? 0,
         guardPages: host.guardPages });
     const { unwinder } = host;
+    /** Where a fault in a routine of ours that answers for it goes on. */
+    const routineFault = createRoutineFaults({
+        routineOf: unwinder.routineOf, currentThread: ()=>host.currentThread(),
+        general: context=>context.gpr,
+        /** @param {UnwindContext} context */
+        enter: (context, _routine, { at, args })=>{
+            const entered = copyContext(context);
+            return unwinder.enterRoutine(entered, args)
+                ? Object.assign(entered, { rip: at }) : null;
+        } });
     /** Steps through promises, for a caller that is no host call. @param {Steps} steps */
     const throughPromises = steps=>stepsThroughPromises(steps, host.callGuest);
     /**
@@ -550,6 +561,7 @@ export function createSeh64(host){
         rsp: stackOf(context),
         // The thread's own from here on, changed in place by a SetThreadContext.
         long: { gpr: context.gpr, xmm: context.xmm.slice(), mxcsr: context.mxcsr },
+        eflags: eflagsOf(context.eflags),
         ...below === undefined ? {} : { below },
     });
 
@@ -684,6 +696,10 @@ export function createSeh64(host){
             const unwound = unwinder.virtualUnwind(type, fn, context.rip, context);
             return { visit: { fn, handler: unwound.handler, handlerData: unwound.handlerData,
                 establisher: unwound.establisher, context: frameContext, memo } };
+        }
+        if (unwinder.unwindRoutine(context))
+        {
+            return {};
         }
         if (unwinder.known(context.rip))
         {
@@ -1172,6 +1188,12 @@ export function createSeh64(host){
         {
             return { handled: true, continuation: yield* goOn(laid) };
         }
+        const back = record.code === STATUS.ACCESS_VIOLATION
+            ? routineFault('handled', record.address, faultContext) : null;
+        if (back !== null)
+        {
+            return { handled: true, continuation: resumeOwned(back) };
+        }
         /** @type {Map<string, any>} */
         const memo = new Map();
         // An error's frames, traced before any handler runs -- a filter may
@@ -1476,6 +1498,12 @@ export function createSeh64(host){
             {
                 return { handled: true, continuation: resumeOwned(faultContext) };
             }
+            const back = fault.vector === 14 && touch === null && fault.inPage === undefined
+                ? routineFault('unheard', wholeAddress(faultContext.rip), faultContext) : null;
+            if (back !== null)
+            {
+                return { handled: true, continuation: resumeOwned(back) };
+            }
             const code = touch === 'overflow' ? STATUS.STACK_OVERFLOW
                 : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
                     : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
@@ -1600,7 +1628,7 @@ export function createSeh64(host){
                         {
                             unwinder.unwindLeaf(context);
                         }
-                        else
+                        else if (!unwinder.unwindRoutine(context))
                         {
                             break;
                         }

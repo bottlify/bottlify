@@ -2435,14 +2435,17 @@ async function buildApp(options){
         win32.heap().allocateAt(heapEnd, 2 ** 32 - heapEnd,
             { owner: 'no one', reserving: true, held: true });
         const image = programLoaded.codeBase === undefined ? null : programLoaded;
-        if (image !== null && !win32.heap().allocateAt(image.imageBase, image.sizeOfImage,
+        // Whole frames, as `claim` takes them.
+        const held = image === null ? 0
+            : Math.ceil(image.sizeOfImage / LIBRARY_ALIGN) * LIBRARY_ALIGN;
+        if (image !== null && !win32.heap().allocateAt(image.imageBase, held,
             { owner: 'image', reserving: true, held: true }))
         {
             throw new Error(`image: 0x${image.imageBase.toString(16)}+0x`
                 + `${image.sizeOfImage.toString(16)} is not free in its space`);
         }
         const parts = image === null ? [[2 ** 32, LONG_SPACE]]
-            : [[2 ** 32, image.imageBase], [image.imageBase + image.sizeOfImage, LONG_SPACE]];
+            : [[2 ** 32, image.imageBase], [image.imageBase + held, LONG_SPACE]];
         for (const [base, end] of parts.filter(([from, to])=>to > from))
         {
             memory.register({ name: `heap@${base.toString(16)}`, base, size: end - base,
@@ -2515,15 +2518,18 @@ async function buildApp(options){
          * A span of the heap's arena that nothing has been given -- at a base
          * for a library that can only live there, anywhere for one the
          * modules' space has no room for: the heap gives it up and its region
-         * is cut around it, the part above it a region of its own.
+         * is cut around it, the part above it a region of its own. Whole frames, as
+         * Windows gives addresses out, and their addresses alone: a frame shared or
+         * already backed is not mapped from a file.
          *
-         * @param {number | null} wanted @param {number} size
+         * @param {number | null} wanted @param {number} length
          */
-        claim: (wanted, size)=>{
+        claim: (wanted, length)=>{
+            const size = Math.ceil(length / LIBRARY_ALIGN) * LIBRARY_ALIGN;
             const heap = core.api('win32').heap();
             const base = wanted === null
-                ? heap.allocate(size, { alignment: LIBRARY_ALIGN, owner: 'image' })
-                : heap.allocateAt(wanted, size, { owner: 'image' }) ? wanted : 0;
+                ? heap.allocate(size, { alignment: LIBRARY_ALIGN, owner: 'image', reserving: true })
+                : heap.allocateAt(wanted, size, { owner: 'image', reserving: true }) ? wanted : 0;
             const region = base === 0 ? undefined : memory.find(base);
             if (!region || !region.name.startsWith('heap')
                 || base + size > region.base + region.size)

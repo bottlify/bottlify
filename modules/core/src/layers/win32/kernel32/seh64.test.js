@@ -36,6 +36,7 @@ function machine(returns, more = {}){
                 return null;
             },
             known: (/** @type {number} */ rip)=>rip >= 0x400000 && rip < 0x500000,
+            unwindRoutine: ()=>false,
             /** A leaf: the return address off the top of its stack. @param {any} context */
             unwindLeaf: context=>{
                 const rsp = Number(context.gpr[4]);

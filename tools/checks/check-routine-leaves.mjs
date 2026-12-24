@@ -27,10 +27,10 @@
  * The guest-code compiler's x86-64 (`*.x64.js`, from `@guestCode` sources) is
  * outside every function table too. A function it marks `leaf` is held to
  * the same rule, over the instructions its entry reaches (tables and
- * constants lie after them); the rest - a function that calls, pushes what an
- * expression holds or keeps a register for a loop - are counted and said, by
- * module: an unwind through one of those is wrong until they carry unwind
- * data, and the count is what that work is owed for. `--list` names them.
+ * constants lie after them); of the rest - a function that calls, pushes what an
+ * expression holds or keeps a register for a loop - each must be one the unwinder
+ * can read the caller's frame off (`kernel32/routine-frames.js`), or a fault in it
+ * ends the program where an `__except` was waiting. `--list` names them.
  *
  *     node tools/checks/check-routine-leaves.mjs [--list]
  */
@@ -42,6 +42,8 @@ import { MODE_64, decode } from '../../modules/cork/src/decode/decoder.js';
 import { X64 } from '../../modules/core/src/layers/graphics/seam/routines/assemble.js';
 import { ROUTINE_AT, routinesFor }
     from '../../modules/core/src/layers/graphics/seam/routines/catalog.fixture.js';
+import { compiledAt } from '../../modules/core/src/system/guest-code.js';
+import { callerFrameAt } from '../../modules/core/src/layers/win32/kernel32/routine-frames.js';
 import { isMain } from '../lib/common.mjs';
 
 const RSP = 4;
@@ -212,12 +214,20 @@ export async function compiledLeaves(){
             if (record.leaf !== true)
             {
                 others.set(name, [...others.get(name) ?? [], fn]);
+                const code = compiledAt(record, ROUTINE_AT, 0);
+                if (callerFrameAt(at=>/** @type {any} */ (decode(
+                    address=>code[address - ROUTINE_AT] ?? 0, at, MODE_64)),
+                { from: ROUTINE_AT, to: ROUTINE_AT + code.length }, ROUTINE_AT) === null)
+                {
+                    faults.push(`${name}: ${fn}, no leaf, does what routine-frames.js does`
+                        + ' not follow');
+                }
                 continue;
             }
             leaves++;
             for (const fault of reachedLeafFaults(record.code, ROUTINE_AT, record.host))
             {
-                faults.push(`${name}: ${fn} ${fault}`);
+                faults.push(`${name}: ${fn} ${fault}, marked a leaf`);
             }
         }
     }
@@ -240,7 +250,7 @@ if (isMain(import.meta.url))
     const compiled = await compiledLeaves();
     for (const fault of compiled.faults)
     {
-        console.error(`${fault}: the build marks it a leaf (scripts/guest-code/compile.mjs)`);
+        console.error(`${fault} (scripts/guest-code/compile.mjs)`);
         failed++;
     }
     if (failed > 0 || routines.length === 0 || compiled.leaves === 0)
@@ -252,7 +262,7 @@ if (isMain(import.meta.url))
     const others = [...compiled.others.values()].reduce((sum, names)=>sum + names.length, 0);
     console.log(`check-routine-leaves: ${routines.length} x86-64 routines and ${compiled.leaves} `
         + `compiled functions, each a leaf; ${others} compiled functions in `
-        + `${compiled.others.size} modules are no leaves and carry no unwind data`);
+        + `${compiled.others.size} modules are no leaves, each followed`);
     if (process.argv.includes('--list'))
     {
         for (const [name, names] of compiled.others)

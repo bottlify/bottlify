@@ -297,9 +297,6 @@
    "block copied (.slice)": 1,
    "block into block (.set)": 1
   },
-  "src/layers/graphics/gdi/screen.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/graphics/gdi/surface.js": {
    "block into block (.set)": 1
   },
@@ -797,6 +794,9 @@
   "src/layers/win32/comdlg32/open-file-name.js": {
    "guest -> host, string": 2
   },
+  "src/layers/win32/common/automation.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/common/compound-writer.js": {
    "block into block (.set)": 7
   },
@@ -1019,6 +1019,9 @@
   "src/layers/win32/dwrite/sfnt.js": {
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/gameux/functions.js": {
+   "guest -> host, string": 1
   },
   "src/layers/win32/gdi32/drawing.js": {
    "block into block (.set)": 1,
@@ -2067,7 +2070,6 @@
   "src/layers/win32/winmm/mmio.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
-   "guest -> host, string": 7,
    "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/winmm/player.js": {

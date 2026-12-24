@@ -192,7 +192,7 @@ async function run(profiler = null){
             epochs[0] = epoch;
             return epochs;
         },
-    });
+    }, shared.run);
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;

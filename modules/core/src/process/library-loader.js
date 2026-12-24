@@ -19,7 +19,7 @@ import { roomDenied } from '../system/byte-range.js';
 import { parsePe, readGuestExports, readGuestImports } from '../layers/loader/internal/pe.js';
 import { guestResource } from '../layers/loader/internal/resources.js';
 import { readGuestTls } from '../layers/loader/internal/tls.js';
-import { mapImage } from '../layers/loader/internal/image.js';
+import { imageLayout, mapImage } from '../layers/loader/internal/image.js';
 import { blockLayouts } from '../layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from '../layers/win32/kernel32/debug-events.js';
 import { searchesBesideProgram } from '../layers/win32/kernel32/modules.js';
@@ -1280,12 +1280,13 @@ export function createLibraryLoader(deps){
             return 0;
         }
         return (async()=>{
-            const file = (await openImageFile(filesystem, deps.blocks(), wanted, code=>{
+            const opened = await openImageFile(filesystem, deps.blocks(), wanted, code=>{
                 if (code === 'SHARING_VIOLATION')
                 {
                     errors.set(key, ERROR_SHARING_VIOLATION);
                 }
-            }))?.bytes ?? null;
+            });
+            const file = opened?.bytes ?? null;
             let image;
             try
             {
@@ -1339,11 +1340,19 @@ export function createLibraryLoader(deps){
                 return 0;
             }
             const region = `${name} as data at 0x${place.base.toString(16)}`;
-            memory.register({
+            // Not moved, whatever its base, and nothing of it the program's to write.
+            const laid = layout === 1
+                ? { size, runs: /** @type {[number, number, number][]} */ ([[0, 0, file.length]]),
+                    delta: 0, relocations: null, imageBaseAt: -1, width: /** @type {const} */ (4) }
+                : imageLayout(image, image.imageBase, file.length);
+            const { sourced } = memory.register({
                 name: region, base: place.base, size,
                 kind: memory.RegionKind.IMAGE, access: memory.Access.READ_WRITE,
+                ...opened?.lies ? { image: { place: opened.lies,
+                    layout: { ...laid, base: place.base, writable: [] } } } : {},
             });
-            if (layout === 1)
+            // Mapped from the file, each frame is read as it is touched; else all of it now.
+            if (!sourced && layout === 1)
             {
                 // The file as it is, a frame's worth at a time.
                 for (let at = 0; at < file.length; at += 0x10000)
@@ -1351,7 +1360,7 @@ export function createLibraryLoader(deps){
                     memory.writeBytes(place.base + at, file.at(at, 0x10000));
                 }
             }
-            else
+            else if (!sourced)
             {
                 // Laid out where it is mapped, not in a copy written there after.
                 const guest = memory.port();

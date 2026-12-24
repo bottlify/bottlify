@@ -201,6 +201,26 @@ test('a handler holding the processor calls back onto its own thread', async()=>
         `the frame at 0x${built.esp.toString(16)} is on main's own stack`);
 });
 
+test('a wait inside a callback begun after an await is a wait, and not the call that began it',
+    async()=>{
+        // _initterm walks its table so: the program's first wait inside an initialiser was taken
+        // for _initterm itself calling back, and counted runnable for as long as it lasted.
+        const machine = await bridge();
+        const { api, main } = machine;
+        api.register('TEST.dll!Walks', { argBytes: 4, handler: async()=>{
+            await null;
+            return api.callGuest({ entry: 0x00402000, thread: main });
+        } });
+        machine.trap(machine.lastTrap(), main, MAIN.top - 0x100);
+        await settle();
+        const inside = machine.resumed.at(-1);
+        assert.equal(inside.eip, 0x00402000);
+        assert.equal(/** @type {any} */ (main).awaitingHost, false, 'its callback is to run');
+        api.register('TEST.dll!Waits', { argBytes: 4, handler: ()=>new Promise(()=>{}) });
+        machine.trap(machine.lastTrap(), main, inside.esp - 0x100);
+        assert.equal(/** @type {any} */ (main).awaitingHost, true);
+    });
+
 test('a function the bridge cannot register is named in the journal, and thrown', async()=>{
     // It ends the program that imports it; from a worker nothing else says which one it was.
     const { api, log } = await bridge();

@@ -27,6 +27,7 @@ import { createApp, pagePacing } from '../../../src/app.js';
 import { WORKER_YIELD_MS, placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
@@ -1296,22 +1297,22 @@ export function scalars(layers){
 }
 
 /**
- * Asks the processes for their diagnostics until every executor has answered once: they answer
- * between slices, which on a busy game took longer than a moment, and one that had not was
- * missing from the run's report.
+ * Asks the processes for their diagnostics until every executor has answered since this began:
+ * they answer between slices, which on a busy game took longer than a moment, and one that had
+ * not was missing from the run's report, or in it with what it had said as the run began.
  *
  * @param {() => Promise<(any[] | null)[]>} ask  each process's layer tables, asked anew
  * @param {{ forMs?: number, everyMs?: number }} [limits]
  * @returns {Promise<number>}  the executors still without an answer
  */
 export async function executorsAnswered(ask, { forMs = 5000, everyMs = 250 } = {}){
-    const until = performance.now() + forMs;
+    const began = performance.now();
     for (;;)
     {
-        const waiting = (await ask()).flatMap(tables=>(tables ?? [])
-            .find((/** @type {any} */ one)=>one.name === 'cpu')?.metrics?.executors ?? [])
-            .filter((/** @type {any} */ one)=>one.waiting === true).length;
-        if (waiting === 0 || performance.now() >= until)
+        const found = await ask();
+        const waited = performance.now() - began;
+        const waiting = found.reduce((sum, tables)=>sum + executorsOut(tables, waited), 0);
+        if (waiting === 0 || waited >= forMs)
         {
             return waiting;
         }
@@ -2268,6 +2269,7 @@ export function createHarness(canvas, how = {}){
                     said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
                     // Why its last report was not answered, where it was not.
                     answer: one.answer ?? null, unanswered: one.unanswered ?? null,
+                    answeredMsAgo: one.answeredMsAgo ?? null,
                     // Its own translator's account, less the lists a profile run fills.
                     cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
                         : null })),

@@ -118,6 +118,10 @@ typedef struct
     long Filler1;
 } CStdPSFactoryBuffer;
 
+/* Its answer the CLIENT_CALL_RETURN union's integer. */
+__declspec(dllimport) __INTPTR_TYPE__ __cdecl NdrClientCall2(const MIDL_STUB_DESC *descriptor,
+    PFORMAT_STRING format, ...);
+
 /* Not dllimport: their addresses are constants, in tables. */
 void *__stdcall NdrOleAllocate(__SIZE_TYPE__ size);
 void __stdcall NdrOleFree(void *memory);

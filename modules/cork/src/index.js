@@ -24,7 +24,7 @@
 import { createCorkRuntime, translatorWorkerUrl } from './runtime/runtime.js';
 
 /** The version of the core's engine contract (`ENGINE_CONTRACT` in its `engine.js`) this implements. */
-export const contract = 1;
+export const contract = 2;
 
 /** This package's version, which the core names the processor after. */
 export { VERSION as version } from './version.js';
@@ -39,6 +39,7 @@ export {
     LOW_STATE, WRAP_SLACK, WRAP_WORD,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
+export { decode } from './decode/decoder.js';
 export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/write-trace.js';
 export { interpret, blockState, forgetRuns } from './interp.js';
 export { interpret64, blockState64 } from './interp64.js';

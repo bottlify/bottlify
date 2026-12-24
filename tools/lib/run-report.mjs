@@ -39,6 +39,20 @@ export function describeRelinked(cork){
 }
 
 /**
+ * How much of what an executor retired its translated code did. A part of more than there was,
+ * or of nothing, is no share: it says what was counted instead.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeShare(cork){
+    const { translatedShare: share, retired = 0, allRetired = 'not measured' } = cork;
+    return share >= 0 && share <= 1 && allRetired > 0
+        ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
+        : `share not measured (retired ${retired} of ${allRetired})`;
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *
@@ -185,6 +199,36 @@ export function describeStoreModules(figures){
     return `store modules: ${figures.held} held (${mib(figures.bytes)} MiB), ${figures.added}`
         + ` added, ${figures.hits} sent again, ${figures.dropped} let go, of them`
         + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
+}
+
+/**
+ * What the programs wrote to their files, in one line (the filesystem layer's `pageFile`):
+ * the memory held for pieces being written, which no disk relieves, and the pieces put in
+ * the run's cache, which may go to the disk.
+ *
+ * @param {any} layers  a run's layer diagnostics
+ * @returns {string}
+ */
+export function describePageFile(layers){
+    const metrics = (layers ?? []).find((/** @type {any} */ layer)=>
+        layer.name === 'filesystem')?.metrics;
+    const file = metrics?.pageFile;
+    if (!file)
+    {
+        return metrics ? 'page file: none, the files the program wrote are not in the run\'s cache'
+            : 'page file: not measured';
+    }
+    const mb = (/** @type {number | undefined} */ bytes)=>(bytes === undefined ? 'not measured'
+        : `${(bytes / 2 ** 20).toFixed(1)} MiB`);
+    const refused = ['refused', 'full', 'unread'].filter(what=>file[what] !== undefined)
+        .map(what=>`; ${what}: ${file[what]}`).join('');
+    return `page file: ${mb(file.workingBytes)} held for ${file.workingPieces} pieces being`
+        + ` written (at most ${mb(file.workingPeak)}, put past ${mb(file.workingLimit)}),`
+        + ` ${file.holds} holds taken;`
+        + ` ${mb(file.keptBytes)} in ${file.keptPieces} pieces in the cache, ${file.put} put`
+        + ` (${mb(file.putBytes)}), ${file.loaded} brought into memory to be written,`
+        + ` ${file.copied} copied as another held them; ${file.diskFull} writes refused,`
+        + ` ${file.outstanding} contents handed out${refused}`;
 }
 
 /**

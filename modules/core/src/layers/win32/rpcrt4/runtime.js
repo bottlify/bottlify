@@ -161,20 +161,20 @@ export function createRuntime(host){
 
     /**
      * A function's spec with each address it is handed made whole before its
-     * handler has it.
+     * handler has it, with where it was called from.
      *
-     * @template {{ handler: (args: number[]) => any }} T
+     * @template {{ handler: (args: number[], caller?: any) => any }} T
      * @param {T} spec
      * @returns {T}
      */
     const wholeAddressed = spec=>{
         const addresses = shapeOf(/** @type {any} */ (spec)).addresses ?? [];
-        return { ...spec, handler: (/** @type {number[]} */ args)=>{
+        return { ...spec, handler: (/** @type {number[]} */ args, /** @type {any} */ caller)=>{
             for (const at of addresses)
             {
                 args[at] = wholeAddress(args[at] ?? 0);
             }
-            return spec.handler(args);
+            return spec.handler(args, caller);
         } };
     };
 
