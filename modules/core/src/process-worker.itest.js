@@ -371,12 +371,11 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         assert.deepEqual(losses, []);
         // Read back, its frames come on the run's link to the worker, not by message.
         assert.deepEqual(fromWorker.filter(message=>message.type === 'frame'), []);
-        const frames = app.presenter().presented().history
-            .filter((/** @type {any} */ record)=>!record.failed);
-        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker,'
-            + ' and the run showed what came back');
-        assert.deepEqual([frames[0].w, frames[0].h], [64, 32],
-            'at the size of the child\'s back buffer');
+        // Slow to its first frame, the child has its window shown before it, the desktop's size.
+        const frames = app.presenter().presented().history.filter((/** @type {any} */ record)=>
+            !record.failed && record.w === 64 && record.h === 32);
+        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker, at'
+            + ' its back buffer\'s size, and the run showed what came back');
     });
 
 test('a tool reads the frames and the memory of a program in a worker of its own from that worker',
