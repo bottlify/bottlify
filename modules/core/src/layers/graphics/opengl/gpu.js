@@ -3701,7 +3701,7 @@ export function createGpuRenderer(services){
         // A vertex program takes the place of the fixed stage, lighting and all.
         state.lighting = scene.programs.vertex || vertexShader ? null
             : lightingStateOf(scene.lighting);
-        state.clip = vertexShader ? null : clipStateOf(scene);
+        state.clip = clipStateOf(scene);
         return state;
     };
 
@@ -3871,30 +3871,42 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The user clip planes a draw is clipped by: the fixed vertex stage
-     * writes a distance to each enabled one, which the device clips by where
-     * it can, and which the fragment stage discards by otherwise. A vertex
-     * program is clipped only where it is position-invariant (ARB_vertex_program,
-     * section 2.11), and a fragment program leaves no place to discard in: there
-     * the planes need the device.
+     * The user clip planes a draw is clipped by: a vertex stage passes on a distance to each
+     * enabled one, which the device clips by where it can and the fragment stage discards by
+     * otherwise. A vertex program is clipped only where it is position-invariant
+     * (ARB_vertex_program, section 2.11); a shader by the distances it writes, or by those of
+     * the vertex it writes for them, and one that writes neither leaves them undefined
+     * (2.1 section 2.12).
      *
      * @param {import('./pipeline.js').Scene} scene
-     * @returns {{ count: number, distances: boolean } | null}
+     * @returns {import('./arb-wgsl.js').ClipState | null}
      */
     const clipStateOf = scene=>{
         const count = Math.min(scene.clipPlanes.length, CLIP_PLANES);
-        if (count === 0
-            || (scene.programs.vertex && !scene.programs.vertex.ir.positionInvariant))
+        const { vertex, glsl } = scene.programs;
+        if (count === 0 || (vertex && !vertex.ir.positionInvariant))
         {
             return null;
         }
-        if (!clipDistances && scene.programs.fragment)
+        const linked = glsl?.linked;
+        const last = linked?.geometry ?? linked?.tessEvaluation ?? linked?.vertex;
+        if (!last)
         {
-            diverge('user clip planes were enabled under a fragment program on a device'
-                + ' without clip-distances, and nothing was clipped');
+            return { count, distances: clipDistances };
+        }
+        const written = last.uses.has('gl_ClipDistance');
+        if (!written && !last.uses.has('gl_ClipVertex'))
+        {
             return null;
         }
-        return { count, distances: clipDistances };
+        if (last !== linked?.vertex)
+        {
+            diverge('a geometry or tessellation shader wrote distances to the user clip planes,'
+                + ' and nothing was clipped');
+            return null;
+        }
+        return written ? { count, distances: clipDistances, written: [...scene.clipNumbers] }
+            : { count, distances: clipDistances };
     };
 
     /**

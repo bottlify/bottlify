@@ -2561,8 +2561,7 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
     const expected = sides.flatMap(side=>side.expected);
     const { uniformsBuilt, uniformsReused } = r.renderer.diagnostics();
     assert.ok(uniformsBuilt > 100 && uniformsReused > 100, `${uniformsBuilt} ${uniformsReused}`);
-    // On a device without clip-distances a fragment program cuts by no plane, and it is said.
-    assert.ok(r.divergences.every(detail=>/user clip planes/.test(detail)), r.divergences.join());
+    assert.deepEqual(r.divergences, []);
     // The fixed block bound at each draw.
     /** @type {Float32Array[]} */
     const given = [];
@@ -2598,7 +2597,7 @@ test('seeded draws fixed, half and wholly under programs, of two contexts in tur
         check(!vertex, UNIFORM.modelView, modelview);
         check(!vertex && textured, UNIFORM.textureMatrix, texture);
         check(!fragment && textured && blend, UNIFORM.envColor, env);
-        check(!vertex && !fragment && clip, UNIFORM.clipPlanes + 3, plane);
+        check((!vertex || invariant) && clip, UNIFORM.clipPlanes + 3, plane);
         check(!vertex && lit, UNIFORM.lightModelAmbient, ambient);
         check(tested, UNIFORM.misc, reference);
         assert.deepEqual(read, kept, `draw ${k}`);

@@ -105,7 +105,7 @@ import {
  * @property {LightingState | null} [lighting]
  *           the fixed pipeline's lighting, when it is on and no vertex
  *           program takes its place; absent or null draws unlit
- * @property {{ count: number, distances: boolean } | null} [clip]
+ * @property {import('./arb-wgsl.js').ClipState | null} [clip]
  *           the enabled user clip planes, in the uniform block's order, and
  *           whether the device clips by the distances a vertex stage writes
  *           (`clip-distances`) or the fragment stage discards what they cut
@@ -627,7 +627,8 @@ export function drawKey(state){
                 state.twoSide ? 't' : ''}`
             : '-',
         lightingKey(state.lighting),
-        state.clip ? `C${state.clip.count}${state.clip.distances ? 'd' : ''}` : '-',
+        state.clip ? `C${state.clip.count}${state.clip.distances ? 'd' : ''}${
+            state.clip.written ? `w${state.clip.written.join('')}` : ''}` : '-',
         state.fragmentProgram
             ? `fp${state.fragmentProgram.name}.${state.fragmentProgram.version}.`
                 + `${state.viewportHeight ?? 0}`
@@ -799,7 +800,8 @@ export function sameKeyInputs(a, b){
     }
     const ca = a.clip ?? null;
     const cb = b.clip ?? null;
-    if (ca !== cb && (!ca || !cb || ca.count !== cb.count || ca.distances !== cb.distances))
+    if (ca !== cb && (!ca || !cb || ca.count !== cb.count || ca.distances !== cb.distances
+        || String(ca.written ?? '') !== String(cb.written ?? '')))
     {
         return false;
     }
@@ -1109,16 +1111,31 @@ ${inputs}
 }
 
 /**
+ * The lines that pass on a vertex's distances to the user clip planes (2.1 section 2.12).
+ *
+ * @param {import('./arb-wgsl.js').ClipState} clip @param {(plane: number) => string} distance
+ */
+function clipDistances(clip, distance){
+    if (clip.distances)
+    {
+        return Array.from({ length: clip.count }, (_, plane)=>
+            `    out.clipDistances[${plane}] = ${distance(plane)};`);
+    }
+    const four = (/** @type {number} */ from)=>[0, 1, 2, 3].map(k=>(from + k < clip.count
+        ? distance(from + k) : '1.0')).join(', ');
+    return [`    out.clipLow = vec4f(${four(0)});`, `    out.clipHigh = vec4f(${four(4)});`];
+}
+
+/**
  * How every vertex stage ends, the fixed one or a program (2.1 section 2.15.4): its colours
  * clamped (2.14.6), the fog factor of its fog coordinate (3.10) and its distances to the user
  * clip planes (2.12).
  *
  * @param {DrawState} state @param {import('./arb-wgsl.js').StageVaryings} varyings
  * @param {string | null} fogCoordinate  null where a program wrote none
- * @param {string} [clipVertex]  the vertex the planes are measured from
  * @returns {string[]}
  */
-function vertexEnd(state, varyings, fogCoordinate, clipVertex = 'eyePosition'){
+function vertexEnd(state, varyings, fogCoordinate){
     const lines = ['color', 'secondary', ...(varyings.back ? ['backColor', 'backSecondary'] : [])]
         .map(name=>`    out.${name} = clamp(out.${name}, vec4f(0.0), vec4f(1.0));`);
     if (fogCoordinate !== null && (state.fog || varyings.fogCoord))
@@ -1133,25 +1150,8 @@ function vertexEnd(state, varyings, fogCoordinate, clipVertex = 'eyePosition'){
             lines.push('    out.fogCoord = c;');
         }
     }
-    const clip = state.clip;
-    if (clip)
-    {
-        const distance = (/** @type {number} */ plane)=>(plane < clip.count
-            ? `dot(${clipVertex}, uniforms.clipPlanes[${plane}])` : '1.0');
-        if (clip.distances)
-        {
-            for (let plane = 0; plane < clip.count; plane++)
-            {
-                lines.push(`    out.clipDistances[${plane}] = ${distance(plane)};`);
-            }
-        }
-        else
-        {
-            lines.push(`    out.clipLow = vec4f(${[0, 1, 2, 3].map(distance).join(', ')});`,
-                `    out.clipHigh = vec4f(${[4, 5, 6, 7].map(distance).join(', ')});`);
-        }
-    }
-    return lines;
+    return lines.concat(state.clip ? clipDistances(state.clip, plane=>
+        `dot(eyePosition, uniforms.clipPlanes[${plane}])`) : []);
 }
 
 /**
@@ -1264,10 +1264,6 @@ function fixedFragment(state){
         .join('\n');
 
     const fragmentBody = [
-        ...(state.clip && !state.clip.distances
-            ? ['    if (any(input.clipLow < vec4f(0.0)) || any(input.clipHigh < vec4f(0.0)))',
-                '    {', '        discard;', '    }']
-            : []),
         '    let primary = input.color;',
         '    var current = primary;',
     ];
@@ -1325,8 +1321,9 @@ export function generateDraw(state){
     const generated = state.glsl ? generateGlslDraw(state)
         : state.vertexProgram || state.fragmentProgram ? generateProgramDraw(state)
             : generateFixedDraw(state);
-    const made = state.stipple && generated.code !== ''
-        ? { ...generated, code: stippled(generated.code, state.stipple) } : generated;
+    const whole = cut(generated.code);
+    const made = { ...generated, code: state.stipple && whole !== ''
+        ? stippled(whole, state.stipple) : whole };
     const targets = state.targets?.length ?? 1;
     // The passes before a draw are texts of their own, and read the block as well.
     const glsl = /** @type {GlslStages | undefined} */ (/** @type {any} */ (made).glsl);
@@ -1351,6 +1348,19 @@ const sided = code=>(!/ backColor: vec4f/.test(code) ? code
     {
         input.color = given.backColor;
         input.secondary = given.backSecondary;
+    }
+`));
+
+/**
+ * A fragment stage that discards what the user clip planes cut, where the vertex stage passes
+ * it the distances because the device clips by none.
+ *
+ * @param {string} code
+ */
+const cut = code=>(!/ clipLow: vec4f/.test(code) ? code : code.replace(FRAGMENT_ENTRY, entry=>
+    `${entry}    if (any(input.clipLow < vec4f(0.0)) || any(input.clipHigh < vec4f(0.0)))
+    {
+        discard;
     }
 `));
 
@@ -1436,6 +1446,9 @@ function generateGlslDraw(state){
     const label = `gl:${drawKey(state)}`;
     const program = /** @type {NonNullable<DrawState['glsl']>} */ (state.glsl).program;
     const targets = state.targets?.length ?? 1;
+    const clip = state.clip ?? null;
+    const sides = !!state.twoSide && ['gl_BackColor', 'gl_BackSecondaryColor']
+        .some(name=>program.vertex?.uses.has(name));
     /** @type {import('./glsl-wgsl.js').StageOptions} */
     const options = {
         attributes: state.attributes, flat: state.flat, twoSide: !!state.twoSide,
@@ -1449,9 +1462,14 @@ function generateGlslDraw(state){
             .map(format=>(/sint$/.test(format) ? 'i32' : /uint$/.test(format) ? 'u32' : 'f32')),
         fixed: {
             texcoords: state.units.map(unit=>unit.index),
+            back: sides,
             end: coordinate=>vertexEnd({ ...state, clip: null },
-                { texcoords: [], fogCoord: false }, coordinate),
+                { texcoords: [], fogCoord: false, back: sides }, coordinate),
         },
+        // From what the shader writes: its distances, or the vertex they are taken from.
+        clipped: clip === null ? undefined : p=>clipDistances(clip, plane=>(clip.written
+            ? `${p}gl_ClipDistance[${clip.written[plane]}]`
+            : `dot(${p}gl_ClipVertex, uniforms.clipPlanes[${plane}])`)),
     };
     /** @type {GlslStages} */
     const stages = { vertex: null, fragment: null, samplers: [], blocks: [] };
@@ -1597,7 +1615,7 @@ ${stage.code}
             capture();
             const vertex = emitStage(program, 'vertex', options, null, 'glsl');
             const fragment = emitStage(program, 'fragment', options, vertex.fields, 'glsl');
-            parts.push(interfaceStruct(vertex.fields), vertex.code, fragment.code);
+            parts.push(interfaceStruct(vertex.fields, clip), vertex.code, fragment.code);
             stages.vertex = vertex.plan;
             stages.fragment = fragment.plan;
             stages.samplers = [...new Set([...vertex.usedSamplers, ...fragment.usedSamplers])];
@@ -1612,10 +1630,10 @@ ${stage.code}
         {
             capture();
             const fixedVaryings = { texcoords: state.units.map(unit=>unit.index),
-                fogCoord: false };
+                fogCoord: false, back: sides };
             const vertex = emitStage(program, 'vertex', options, null, 'fixed');
             const fragment = fixedFragment(state);
-            parts.push(vertexOutStruct(fixedVaryings, state.flat, null), vertex.code,
+            parts.push(vertexOutStruct(fixedVaryings, state.flat, clip), vertex.code,
                 fragment.bindings, fragment.main);
             stages.vertex = vertex.plan;
             stages.samplers = vertex.usedSamplers;
@@ -1629,9 +1647,9 @@ ${stage.code}
                 fogCoord: true,
             };
             const fragment = emitStage(program, 'fragment', options, null, 'fixed');
-            parts.push(fixedVertexIn(state), vertexOutStruct(varyings, state.flat, null),
+            parts.push(fixedVertexIn(state), vertexOutStruct(varyings, state.flat, clip),
                 SPHERE_MAP_FN, state.lighting ? lightingFunction(state.lighting) : '',
-                fixedVertexMain({ ...state, clip: null }, varyings), fragment.code);
+                fixedVertexMain(state, varyings), fragment.code);
             stages.fragment = fragment.plan;
             stages.samplers = fragment.usedSamplers;
             stages.blocks = fragment.usedBlocks;
@@ -1652,7 +1670,7 @@ ${stage.code}
     // takes no vertex struct, which WGSL does not have empty.
     const vertexIn = program.vertex && state.attributes.length > 0 ? fixedVertexIn(state) : '';
     const code = `${options.dualSource ? 'enable dual_source_blending;\n' : ''
-    }diagnostic(off, derivative_uniformity);
+    }${clip?.distances ? 'enable clip_distances;\n' : ''}diagnostic(off, derivative_uniformity);
 ${UNIFORM_STRUCT}
 ${vertexIn}
 ${parts.join('\n\n')}

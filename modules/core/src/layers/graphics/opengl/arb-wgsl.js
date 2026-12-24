@@ -1056,50 +1056,50 @@ function createContext(ir, inputs, varyings, analysed, block, viewportHeight = 0
 }
 
 /**
- * The varying struct both stages share: the vertex side declares it, the
- * fragment side reads it, and a program stage and a fixed stage agree on it
- * because both are generated against the same set.
- *
- * @param {StageVaryings} varyings
- * @param {boolean} flat
- * @param {{ count: number, distances: boolean } | null} [clip]  the user clip planes'
- *     distances: a builtin the device clips by, or two vectors the fragment discards by
+ * @typedef {Object} ClipState  what the user clip planes cut a draw by
+ * @property {number} count
+ * @property {boolean} distances  the device clips by them; otherwise a fragment is discarded
+ * @property {readonly number[]} [written]  the elements of gl_ClipDistance that are the
+ *     distances, where a shader writes them; otherwise they are taken to the planes
  */
-export function vertexOutStruct(varyings, flat, clip = null){
-    const interpolation = flat ? '@interpolate(flat) ' : '';
-    const next = 3 + varyings.texcoords.length + (varyings.fogCoord ? 1 : 0);
-    // The device's clip distances are a vertex output only, never a fragment
-    // input: a stage that writes them returns a struct of its own with them,
-    // and the fragment stage reads the rest by location as ever.
-    const clipFields = !clip || clip.distances ? []
-        : [`    @location(${next}) clipLow: vec4f,`, `    @location(${next + 1}) clipHigh: vec4f,`];
+
+/**
+ * The struct a vertex stage returns and the fragment stage reads: the position, `fields` each
+ * at the location of its place, and the user clip planes' distances. The device's are a vertex
+ * output only, never a fragment input: they lie in a struct of the vertex stage's own.
+ *
+ * @param {readonly string[]} fields @param {ClipState | null} [clip]
+ */
+export function stageStruct(fields, clip = null){
     // Invariant, so that two modules computing one position from the same
     // data agree to the bit: a depth-equal pass drawn through a different
     // module than the pass before it would otherwise be free to fight it.
-    const fields = [
-        '    @builtin(position) @invariant position: vec4f,',
-        `    @location(0) ${interpolation}color: vec4f,`,
-        `    @location(1) ${interpolation}secondary: vec4f,`,
-        '    @location(2) fog: f32,',
-        ...varyings.texcoords.map((set, i)=>`    @location(${3 + i}) tc${set}: vec4f,`),
-        ...(varyings.fogCoord
-            ? [`    @location(${3 + varyings.texcoords.length}) fogCoord: f32,`]
-            : []),
-        ...clipFields,
-        // The colours of a polygon seen from behind, chosen where the fragment stage begins.
-        ...(varyings.back ? ['backColor', 'backSecondary'].map((name, i)=>
-            `    @location(${next + clipFields.length + i}) ${interpolation}${name}: vec4f,`) : []),
-    ];
-    const clipped = clip?.distances
-        ? `
-struct VertexOutClipped {
-${fields.join('\n')}
-    @builtin(clip_distances) clipDistances: array<f32, ${clip.count}>,
-};`
-        : '';
+    const lines = ['    @builtin(position) @invariant position: vec4f,',
+        ...[...fields, ...(clip && !clip.distances ? ['clipLow: vec4f', 'clipHigh: vec4f'] : [])]
+            .map((field, k)=>`    @location(${k}) ${field},`)].join('\n');
     return `struct VertexOut {
-${fields.join('\n')}
-};${clipped}`;
+${lines}
+};${clip?.distances ? `
+struct VertexOutClipped {
+${lines}
+    @builtin(clip_distances) clipDistances: array<f32, ${clip.count}>,
+};` : ''}`;
+}
+
+/**
+ * The varying struct both stages share: a program stage and a fixed stage agree on it because
+ * both are generated against the same set.
+ *
+ * @param {StageVaryings} varyings @param {boolean} flat @param {ClipState | null} [clip]
+ */
+export function vertexOutStruct(varyings, flat, clip = null){
+    const interpolation = flat ? '@interpolate(flat) ' : '';
+    return stageStruct([`${interpolation}color: vec4f`, `${interpolation}secondary: vec4f`,
+        'fog: f32', ...varyings.texcoords.map(set=>`tc${set}: vec4f`),
+        ...(varyings.fogCoord ? ['fogCoord: f32'] : []),
+        // The colours of a polygon seen from behind, chosen where the fragment stage begins.
+        ...(varyings.back ? [`${interpolation}backColor: vec4f`,
+            `${interpolation}backSecondary: vec4f`] : [])], clip);
 }
 
 /**
@@ -1108,7 +1108,7 @@ ${fields.join('\n')}
  *
  * @param {ParsedProgram} ir @param {StageInput[]} inputs @param {StageVaryings} varyings
  * @param {number} [group]  the bind group the block sits in
- * @param {{ flat?: boolean, clip?: { count: number, distances: boolean } | null,
+ * @param {{ flat?: boolean, clip?: ClipState | null,
  *     end?: (fogCoordinate: string | null) => string[] }} [frame] @returns {EmitResult}
  */
 export function emitVertex(ir, inputs, varyings, group = VERTEX_PROGRAM_GROUP,

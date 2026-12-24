@@ -152,6 +152,7 @@ import { stippleKeeps } from './legacy-state.js';
  *     scissor: import('./raster.js').Box }} [viewportAt]  each viewport's rectangles
  *     (4.1), the first being the three above; read while the draw is recorded
  * @property {readonly (readonly number[])[]} clipPlanes  eye space, enabled only
+ * @property {readonly number[]} clipNumbers  which plane each of those is
  * @property {SceneLighting | null} lighting
  * @property {SceneFog | null} fog  what the fixed stages fog by, null with fog off
  * @property {SceneFog} fogState  the same values, off or on: what a program may read

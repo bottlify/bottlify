@@ -516,7 +516,8 @@ export function createSceneBuilder(kernel){
     const built = /** @type {any} */ ({
         modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
         clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
-        viewportAt: null, clipPlanes: NO_PLANES, lighting: null, fog: null, fogState: null,
+        viewportAt: null, clipPlanes: NO_PLANES, clipNumbers: null,
+        lighting: null, fog: null, fogState: null,
         units: NO_UNITS,
         current: null, blend: null, blendColor: null, perBuffer: null, samplers: null,
         target: null, readFramebuffer: null, twoSide: false, glslState, stencil: null,
@@ -543,6 +544,8 @@ export function createSceneBuilder(kernel){
         colour: /** @type {readonly number[]} */ (NO_PLANES), fromCoordinate: false };
     /** @type {(readonly number[])[]} */
     const planesBox = [];
+    /** Which of the six each of them is. @type {number[]} */
+    const planeNumbers = [];
 
     /** @returns {typeof built} */
     function scene(){
@@ -594,10 +597,11 @@ export function createSceneBuilder(kernel){
             {
                 if (clipPlanes === NO_PLANES)
                 {
-                    planesBox.length = 0;
+                    planesBox.length = planeNumbers.length = 0;
                     clipPlanes = planesBox;
                 }
                 planesBox.push(side.clipPlanes[i]);
+                planeNumbers.push(i);
             }
         }
 
@@ -650,6 +654,7 @@ export function createSceneBuilder(kernel){
         built.scissor = kernel.scissorBox(undefined, undefined, sceneBox);
         built.viewportAt = kernel.side.viewportAt;
         built.clipPlanes = clipPlanes;
+        built.clipNumbers = planeNumbers;
         built.lighting = lighting;
         built.fog = on(GL.FOG) ? fogBox : null;
         built.fogState = fogBox;
