@@ -183,6 +183,10 @@ const SC_KEYMENU = 0xf100;
 const VK_MENU = 0x12;
 const VK_F10 = 0x79;
 const VK_F4 = 0x73;
+const VK_APPS = 0x5d;
+const VK_SHIFT = 0x10;
+/** WM_CONTEXTMENU's place when the keyboard asked for it: (-1, -1). */
+const NO_PLACE = 0xffffffff;
 /** A system key message's lParam bit: ALT was down as the key was pressed. */
 const ALT_HELD = 0x20000000;
 /** A class whose windows have no Close. */
@@ -417,7 +421,7 @@ const lowLevelStructure = (kind, message)=>{
             carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time]);
     }
     const LLKHF_EXTENDED = 0x01, LLKHF_ALTDOWN = 0x20, LLKHF_UP = 0x80;
-    const VK_SHIFT = 0x10, VK_CONTROL = 0x11, RIGHT_SHIFT_SCAN = 0x36;
+    const VK_CONTROL = 0x11, RIGHT_SHIFT_SCAN = 0x36;
     const scan = (message.lParam >>> 16) & 0xff;
     const extended = ((message.lParam >>> 24) & 1) !== 0;
     let vk = message.wParam & 0xff;
@@ -6562,7 +6566,8 @@ export function createWindowFunctions(host){
 
     /**
      * Whether a window's menu has Close to choose, which its box and Alt+F4 are too: not in a
-     * CS_NOCLOSE class, nor where the program grayed the item or took it out.
+     * CS_NOCLOSE class, nor where the program grayed the item or took it out (that a gray one
+     * stops the key too is chosen, no test of Windows says it).
      *
      * @param {any} record
      */
@@ -6712,6 +6717,19 @@ export function createWindowFunctions(host){
                         host.queue.post({ hwnd: top.hwnd, message: WM_SYSCOMMAND,
                             wParam: SC_CLOSE, lParam: 0 });
                     }
+                }
+                // Shift+F10, the right button's click for a person without a mouse (msg.c
+                // WmShiftF10Seq): of no place, and F10 let go is the menu's still.
+                return message.message === WM_SYSKEYDOWN && (message.wParam & 0xff) === VK_F10
+                    && keyDown(VK_SHIFT, thread)
+                    ? andThen(send(record.hwnd, WM_CONTEXTMENU, record.hwnd, NO_PLACE, thread),
+                        ()=>0) : 0;
+            // The Menu key let go, posted as msg.c's WmVkAppsSeq has it.
+            case WM_KEYUP:
+                if ((message.wParam & 0xff) === VK_APPS)
+                {
+                    host.queue.post({ hwnd: record.hwnd, message: WM_CONTEXTMENU,
+                        wParam: record.hwnd, lParam: NO_PLACE });
                 }
                 return 0;
             case WM_SYSKEYUP: {

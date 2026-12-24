@@ -7535,6 +7535,53 @@ test('a Shift let go in another thread\'s window is up for the first when the pe
         }
     });
 
+test('Shift+F10 and the Menu key ask for the context menu without a mouse', async()=>{
+    // msg.c WmShiftF10Seq: sent to the window inside the key's own message, at (-1, -1), and F10
+    // let go is still the menu's key. WmVkAppsSeq: the Menu key's is posted once it is let go.
+    const [KEYDOWN, KEYUP, SYSKEYDOWN, SYSKEYUP] = [0x0100, 0x0101, 0x0104, 0x0105];
+    const [SYSCOMMAND, CONTEXTMENU] = [0x0112, 0x007b];
+    const [SHIFT, F10, APPS, SC_KEYMENU] = [0x10, 0x79, 0x5d, 0xf100];
+    const NOWHERE = 0xffffffff;
+    /** @type {number[][]} */
+    const seen = [];
+    const { fns, memory, queue } = listening(({ hwnd, message, wParam, lParam })=>{
+        if (message === SYSCOMMAND || message === CONTEXTMENU)
+        {
+            seen.push([hwnd, message, wParam >>> 0, lParam >>> 0]);
+            return 0;
+        }
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    const send = (/** @type {number} */ message, /** @type {number} */ key)=>
+        fns.SendMessageA.handler([child, message, key, 1]);
+    /** @param {number} down */
+    const shift = down=>{
+        const keys = new Uint8Array(256);
+        keys[SHIFT] = down;
+        queue.setSyncedKeyboard(keys);
+    };
+    await send(SYSKEYDOWN, F10);
+    assert.deepEqual(seen, [], 'F10 alone asks for none');
+    shift(0x80);
+    await send(SYSKEYDOWN, F10);
+    assert.deepEqual(seen.splice(0), [[child, CONTEXTMENU, child, NOWHERE]]);
+    await send(SYSKEYUP, F10);
+    assert.deepEqual(seen.splice(0), [[hwnd, SYSCOMMAND, SC_KEYMENU, 0]]);
+    shift(0);
+
+    await send(KEYDOWN, APPS);
+    await send(KEYUP, APPS);
+    assert.deepEqual(seen, [], 'posted, not sent');
+    const posted = queue.peek({ hwnd: null, first: CONTEXTMENU, last: CONTEXTMENU,
+        remove: true });
+    assert.deepEqual([posted?.hwnd, posted?.wParam, (posted?.lParam ?? 0) >>> 0],
+        [child, child, NOWHERE]);
+    await send(KEYUP, F10);
+    assert.equal(queue.peek({ hwnd: null, first: CONTEXTMENU, last: CONTEXTMENU,
+        remove: true }), null);
+});
+
 test('a window draws around a sibling over a child that clips its siblings, and its children'
     + ' under WS_CLIPCHILDREN, and under a top-level window over it', ()=>{
     // Inside one top-level window a visible region leaves out what is over
