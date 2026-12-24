@@ -3458,3 +3458,11 @@ frame's draw of the same range was proven against, and drops the draws of that b
 (`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
 first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
 frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
+
+**A332. An executor whose tables find no pages does not open, and nothing is moved for it.** Each past
+the first needs 12 MiB in a row, and a bottle long in use rarely has them free. Making them - the
+program's frames moved aside or put out - would be done on the process's thread in the middle of a
+frame, which the program shows as a hitch; without that executor it only runs as it did. So the
+pages are taken if they are free, else asked for again a second later, and the report counts the
+refusals (`executorRoom`). Until 2026-12-24 every process took the tables of all it was allowed at
+its birth: 36 MiB of a bottle at four, used or not. *2026-12-24.*

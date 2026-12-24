@@ -317,9 +317,10 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
  *     share: number }[], spun: Record<string, number> } | null | undefined} need
  *     The scheduler's `executorNeed`.
+ * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
  * @returns {string[]}
  */
-export function describeNeed(need){
+export function describeNeed(need, room = null){
     if (!need)
     {
         return ['executors by need: not measured'];
@@ -328,7 +329,8 @@ export function describeNeed(need){
     return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
         `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
             Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
-        need.soonAgain} back within a minute`,
+        need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
+        Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
     ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
         spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
 }

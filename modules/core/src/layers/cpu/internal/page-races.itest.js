@@ -90,7 +90,7 @@ for (const { name, change, tier, code, executors } of [
                 const ready = heard(worker);
                 await run.attach(worker, { extra: { stop, kept, tier, code: CODE,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
-                    config: { ...config, executor, slotAt: host.slotAt() } } });
+                    config: { ...config, executor, ...host.makeRoomFor(executor) } } });
                 assert.equal(await ready, 'ready');
             }
             const ends = Promise.all(workers.map(heard));
@@ -175,7 +175,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 await run.attach(worker, { extra: { stop, kept: new SharedArrayBuffer(0x10000),
                     tier: 'translated', code: CODE,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
-                    config: { ...config, executor: 1, slotAt: host.slotAt() } } });
+                    config: { ...config, executor: 1, ...host.makeRoomFor(1) } } });
                 assert.equal(await ready, 'ready');
                 const end = heard();
                 // Its loop made and running, with no page tested.
