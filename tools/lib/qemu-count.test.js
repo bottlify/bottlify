@@ -14,7 +14,7 @@ import { formRegion } from '../../modules/cork/src/region.js';
 import { emitBatch } from '../../modules/cork/src/runtime/emit-built.js';
 import { ownLayout } from '../../modules/cork/src/runtime/layout.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
-import { guestCode, kindOfName, linesOf, namedCounts, work } from './qemu-count.mjs';
+import { guestCode, kindOfName, linesOf, namedCounts, namedMisses, work } from './qemu-count.mjs';
 
 test('what V8 lists of a region, of a wasm function beside it, of our JavaScript and of its own'
     + ' builtins is each told as its kind', async()=>{
@@ -175,4 +175,20 @@ test('code V8\'s second compiler made in place is listed once the modules are ma
     {
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('misses the plugin models are told by kind and mark, with the lines the code lies in', ()=>{
+    // Two regions' blocks, the second over the end of a line, and a compiler's by its symbol.
+    const list = ['1000 80 r:r00401e80-0-turbofan', '2000 40 LazyCompile:*ours'];
+    const model = ['0 1000 40 9 - 1 1 0 2 5 3 1', '0 1050 20 1 - 1 0 0 0 0 0 0',
+        '0 9000 10 4 compile 7 0 0 0 0 0 0', 'end 0', '1 2000 8 1 - 0 0 0 0 0 0 1', 'end 1'];
+    const kinds = new Map(list.map(line=>[line, kindOfName(line.split(' ')[2])]));
+    assert.deepEqual([...kinds.values()], ['optimised', 'js']);
+    const [first, second] = namedMisses(model, list, 2);
+    assert.deepEqual(first.optimised, { whole: 128, touched: 128, hot: 64, code1: 2, code2: 1,
+        codePage: 0, target: 2, data1: 5, data2: 3, dataPage: 1 });
+    assert.equal(first.compile.code1, 7);
+    assert.deepEqual([second.optimised.touched, second.js.touched, second.js.dataPage], [0, 64, 1]);
+    assert.throws(()=>namedMisses(model.slice(0, 4), list, 2), /not measured: the model wrote 1/);
+    assert.throws(()=>namedMisses(['0 1000 40 9 - 1 1'], list, 1), /not measured: the plugin/);
 });
