@@ -466,6 +466,8 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
 /**
  * @typedef {Object} MappingHost
+ * @property {() => 'missing' | 'held' | 'enabled'} [globalPrivilege]
+ *           How the calling thread's token has SeCreateGlobalPrivilege.
  * @property {import('../../../system/byte-range.js').ByteRun} [run]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
@@ -853,12 +855,11 @@ export function createMappingFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if (!found && name !== null && /^global\\/i.test(name))
+            if (!found && name !== null && /^global\\/i.test(name)
+                && host.globalPrivilege?.() !== 'enabled')
             {
                 // Making a section in the global namespace takes
-                // SeCreateGlobalPrivilege, which a program started the usual
-                // way -- not elevated -- does not hold; opening one that a
-                // service made is allowed.
+                // SeCreateGlobalPrivilege enabled; opening one is allowed without.
                 return fail(ERROR_ACCESS_DENIED);
             }
             if (found)
@@ -1401,7 +1402,7 @@ export function createMappingFunctions(host){
                 // A copy-on-write section's view is written in memory alone:
                 // its pages are the process's own copies, never the file's.
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
-                    && ((access >>> 0) & (FILE_MAP_WRITE | FILE_MAP_ALL_ACCESS)) !== 0;
+                    && ((access >>> 0) & FILE_MAP_WRITE) !== 0;
                 const protection = viewProtection(access >>> 0);
                 const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;

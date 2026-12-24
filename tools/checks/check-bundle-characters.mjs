@@ -7,6 +7,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { isMain } from '../lib/common.mjs';
+import { wideCharacter } from './check-source-characters.mjs';
 
 // One character outside Latin-1 can double the storage for a whole script in WebKit.
 // esbuild leaves such characters in regular expressions.
@@ -22,11 +23,10 @@ export function checkBundles(dist){
     for (const file of files)
     {
         const path = join(file.parentPath, file.name);
-        const match = /[\u0100-\u{10ffff}]/u.exec(readFileSync(path, 'utf8'));
-        if (match)
+        const wide = wideCharacter(readFileSync(path, 'utf8'));
+        if (wide)
         {
-            const code = match[0].codePointAt(0)?.toString(16).toUpperCase().padStart(4, '0');
-            faults.push(`${relative(dist, path)} at offset ${match.index} contains U+${code}`);
+            faults.push(`${relative(dist, path)} at offset ${wide.index} contains ${wide.code}`);
         }
     }
     if (faults.length > 0)

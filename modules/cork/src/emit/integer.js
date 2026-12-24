@@ -4670,14 +4670,11 @@ function decimal(e, instruction){
     return true;
 }
 
-/** The bytes a unit of the budget pays for in the bulk paths, as a shift (`bulkTurn`). */
-const BULK_UNIT_SHIFT = 4;
-
 /**
  * What the bulk paths share (`bulkString`, `bulkScan`), with the step, +size
  * or -size, in t2: `run` leaves in t0 the elements of a turn -- as many as
- * ecx, the budget and the whole elements on each pointer's current page the
- * way the step goes allow -- and `clear` whether a pointer's page has none of
+ * ecx and the whole elements on each pointer's current page the way the step
+ * goes allow -- and `clear` whether a pointer's page has none of
  * some flags and its frame is not away, the frame taken for the turn (`takeFrame`).
  *
  * @param {E} e @param {number} size
@@ -4721,12 +4718,6 @@ function bulkTurn(e, size, up = ()=>e.b.localGet(Local.t2).i32const(size).op(I32
         /** @param {number[]} pointers */
         run(pointers){
             b.localGet(registerLocal(e, 1)).localSet(Local.t0);
-            // The elements the budget pays for, the budget taken at a page's
-            // worth at most so the shift cannot overflow.
-            const page = 4096 >> BULK_UNIT_SHIFT;
-            b.localGet(Local.budget).i32const(page).localGet(Local.budget).i32const(page)
-                .op(I32.ltS).select().i32const(BULK_UNIT_SHIFT - elementShift).op(I32.shl);
-            minInto();
             for (const pointer of pointers)
             {
                 room(pointer);
@@ -4776,19 +4767,12 @@ function countSet(e, instruction){
 }
 
 /**
- * A `rep movs` or `rep stos` of a count its block set (`mov ecx, 18; rep
- * movsd`: a compiler's copy of a structure, its clearing of one) and of few
- * bytes, made in place where the bulk path would take it whole in one turn:
- * DF clear, the budget for it, each run on one page with no flag the bulk
- * path tests, and the destination not just ahead of the source. Loads and
- * stores going up, sixteen bytes at a time where the engine has vectors and
- * eight where not, then the registers, the count and the budget as the bulk
- * path leaves them. It stands ahead of the instruction's loop: there the
- * count is the block's own, and each condition is a branch to the loop. The
- * bulk path's turn for a run of
- * 72 bytes was a call of the memory's copy and the reckoning of a turn about
- * it: a sound mixer's filter that copies its state for every sample spent
- * four parts in ten of its time there.
+ * A `rep movs` or `rep stos` of few bytes whose count its block set (`mov ecx, 18; rep
+ * movsd`: a structure's copy or clearing), made in place by loads and stores: DF clear, each
+ * run on one page with no flag the bulk path tests, the destination not just ahead of the
+ * source. Ahead of the instruction's loop, where the count is still the block's own; anything
+ * else branches to the loop. The bulk path's turn costs a call of the memory's copy: a sound
+ * mixer's filter that copies 72 bytes a sample spent four parts in ten of its time there.
  *
  * @param {E} e @param {Instruction} instruction
  */
@@ -4806,7 +4790,6 @@ function shortString(e, instruction){
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
     const movs = op === 'movs';
-    const units = (bytes + (1 << BULK_UNIT_SHIFT) - 1) >> BULK_UNIT_SHIFT;
     const simd = e.context.features.simd;
     // Each condition a branch to the bulk path of its own: one value of them
     // all was a flag made of every test, each time.
@@ -4824,8 +4807,6 @@ function shortString(e, instruction){
         bulk();
     };
     b.localGet(Local.flags).i32const(DF).op(I32.and);
-    bulk();
-    b.localGet(Local.budget).i32const(units).op(I32.ltS);
     bulk();
     clean(edi, e.context.shut | STORE_FLAGS);
     if (movs)
@@ -4891,11 +4872,6 @@ function shortString(e, instruction){
         b.localGet(pointer).i32const(bytes).op(I32.add).localSet(pointer);
     }
     b.i32const(0).localSet(ecx);
-    b.localGet(Local.budget).i32const(units).op(I32.sub).localTee(Local.budget)
-        .i32const(0).op(I32.leS);
-    e.openGuard('shortSpent', EMPTY);
-    e.exitAt(instruction.eip, Exit.BUDGET);
-    e.close();
     b.br(e.depthOf('done'));
     e.close();
 }
@@ -4903,23 +4879,15 @@ function shortString(e, instruction){
 /**
  * A `rep movs` or `rep stos` takes, per turn of its loop, every element that
  * lies wholly on the current page of each pointer the way DF goes (as far as
- * ecx and the budget go) at once: one flag test of those pages --
+ * ecx goes) at once: one flag test of those pages --
  * inaccessible for either, code for the destination -- then one
- * `memory.copy`, or a fill, over the bytes the run spans, with ecx, the
- * pointers, the count and the budget moved by the whole run. Anything else
+ * `memory.copy`, or a fill, over the bytes the run spans, with ecx and the
+ * pointers moved by the whole run. Anything else
  * takes the per-element path after it: an element across a page, a flagged
  * page, and a copy whose destination lies just ahead of its source the way
  * the copy goes (the processor reads there what it has just written, which a
- * memmove does not). What the run leaves -- registers, memory, count, the
- * budget exit on the instruction -- is what as many single elements leave.
- *
- * The budget is charged a unit for every 16 bytes the run moves, a begun one
- * whole, where the per-element path charges an element: the quantum is how
- * long a thread may hold the machine, and a fill or a copy of 16 bytes costs
- * about what one translated instruction does. Charged an element, a `rep` of
- * bytes would end its slice sixteen times as often as its time does, and
- * each end costs a turn of the host's scheduler and the rest of the `rep` on
- * an interpreter tier.
+ * memmove does not). What the run leaves is what as many single elements
+ * leave.
  *
  * @param {E} e @param {Instruction} instruction
  */
@@ -4933,8 +4901,6 @@ function bulkString(e, instruction){
     const movs = op === 'movs';
     const up = ()=>b.localGet(Local.t2).i32const(size).op(I32.eq);
     const turn = bulkTurn(e, size);
-    b.localGet(Local.budget).i32const(0).op(I32.gtS);
-    e.openIf('bulk', EMPTY);
     turn.run(movs ? [edi, esi] : [edi]);
     b.localGet(Local.t0).i32const(elementShift).op(I32.shl).localSet(Local.t1);
     b.localGet(Local.t0).i32const(0).op(I32.ne);
@@ -5005,14 +4971,7 @@ function bulkString(e, instruction){
             .localSet(pointer);
     }
     b.localGet(ecx).localGet(Local.t0).op(I32.sub).localSet(ecx);
-    b.localGet(Local.budget).localGet(Local.t1).i32const((1 << BULK_UNIT_SHIFT) - 1).op(I32.add)
-        .i32const(BULK_UNIT_SHIFT).op(I32.shrU).op(I32.sub).localSet(Local.budget);
-    b.localGet(Local.budget).i32const(0).op(I32.leS);
-    e.openGuard('bulkSpent', EMPTY);
-    e.exitAt(instruction.eip, Exit.BUDGET);
-    e.close();
     b.br(e.depthOf('again'));
-    e.close();
     e.close();
 }
 
@@ -5138,15 +5097,14 @@ function bulkRunLong(e, instruction, step){
 /**
  * A `repe` or `repne` `cmps` or `scas` passes over, per turn of its loop, the
  * elements that do not stop it among those that lie wholly on the pointers'
- * current pages the way DF goes (as far as ecx and the budget go), all but
+ * current pages the way DF goes (as far as ecx goes), all but
  * the last of them: a loop of a load, or two, and a compare, with ecx and
- * the pointers moved past them and the budget charged by their bytes as
- * `bulkString` charges. The element after them -- the one that stops the
- * instruction, or the last of the pages or of the count -- then takes the
+ * the pointers moved past them. The element after them -- the one that stops
+ * the instruction, or the last of the pages or of the count -- then takes the
  * per-element path, which sets the flags from it, tests the stop condition
- * and the budget, and faults on its page: however the instruction leaves --
- * done, out of budget, at a fault on the next page -- it leaves with the
- * flags of the last element it ran, as the processor does. A page that
+ * and faults on its page: done or at a fault on the next page, the
+ * instruction leaves with the flags of the last element it ran, as the
+ * processor does. A page that
  * cannot be read, an element across a page, and the last element on the way
  * take the per-element path alone.
  *
@@ -5162,8 +5120,6 @@ function bulkScan(e, instruction){
     const edi = registerLocal(e, 7);
     const cmps = op === 'cmps';
     const turn = bulkTurn(e, size);
-    b.localGet(Local.budget).i32const(0).op(I32.gtS);
-    e.openIf('passing', EMPTY);
     turn.run(cmps ? [edi, esi] : [edi]);
     b.localGet(Local.t0).i32const(1).op(I32.gtU);
     turn.clear(edi, e.context.shut);
@@ -5220,16 +5176,13 @@ function bulkScan(e, instruction){
         .op(I32.xor).localGet(Local.t1).op(I32.sub).localSet(Local.t0);
     b.localGet(ecx).localGet(Local.t0).i32const(elementShift).op(I32.shrU).op(I32.sub)
         .localSet(ecx);
-    b.localGet(Local.budget).localGet(Local.t0).i32const((1 << BULK_UNIT_SHIFT) - 1).op(I32.add)
-        .i32const(BULK_UNIT_SHIFT).op(I32.shrU).op(I32.sub).localSet(Local.budget);
-    e.close();
     e.close();
 }
 
 /**
  * The string instructions, with and without a repeat prefix: a loop over
- * ecx with the direction from DF, each iteration counted as one
- * instruction against the budget.
+ * ecx with the direction from DF. A `rep` is one instruction, run whole, as a
+ * processor counts its retired ones and as both interpreters do.
  *
  * @param {E} e @param {Instruction} instruction
  */
@@ -5267,18 +5220,6 @@ function stringInstruction(e, instruction){
     const compare = op === 'cmps' || op === 'scas';
     if (repeat)
     {
-        // Each iteration is counted as one instruction, and the instruction
-        // itself once more when it completes: N + 1 for N iterations, where a
-        // slice that stops it has charged the iterations it ran alone (and the
-        // interpreter counts a whole rep as one). The budget is looked at every
-        // iteration, and a slice that runs out in the middle leaves with EIP on
-        // the instruction, whose remaining count is what ecx, esi and edi then
-        // hold. Long mode's counts a `rep` as one instruction, run whole, as its
-        // interpreter counts and runs it.
-        if (!long)
-        {
-            e.blockRetired--;
-        }
         const bulky = !long && (op === 'movs' || op === 'stos')
             && e.context.undo === undefined && !fsSource;
         // Long mode's: pointers below 4 GiB (`bulkStringLong`).
@@ -5314,7 +5255,6 @@ function stringInstruction(e, instruction){
     // Each access is checked where it happens; a fault inside a `rep` leaves
     // EIP on the instruction with the count and the pointers as far as they
     // got, which is what the processor does too.
-    const counted = !repeat || long;
     /** @param {number} pointer */
     const checkedLoad = pointer=>{
         if (long)
@@ -5331,7 +5271,7 @@ function stringInstruction(e, instruction){
             }
             b.localSet(Local.addr);
         }
-        checkAccess(e, size, { counted, window: long });
+        checkAccess(e, size, { window: long });
         b.localGet(Local.addr).load(size === 8 ? 'i64' : loadKind(size),
             ram(e));
     };
@@ -5349,7 +5289,7 @@ function stringInstruction(e, instruction){
         {
             b.localGet(pointer).localSet(Local.addr);
         }
-        checkAccess(e, size, { counted, store: true, window: long });
+        checkAccess(e, size, { store: true, window: long });
         noteStore(e, size);
         b.localGet(Local.addr);
         pushValue();
@@ -5424,15 +5364,9 @@ function stringInstruction(e, instruction){
         {
             b.localGet(ecx).i32const(1).op(I32.sub).localSet(ecx);
         }
-        if (!long)
-        {
-            b.localGet(Local.budget).i32const(1).op(I32.sub).localSet(Local.budget);
-        }
         if (compare)
         {
-            // rep: stop when not equal; repne: stop when equal. Before the
-            // budget: an iteration that met its stop has ended the
-            // instruction, and a slice leaving on it would resume the scan.
+            // rep: stop when not equal; repne: stop when equal.
             b.localGet(Local.res).op(long ? I64.eqz : I32.eqz);
             if (prefixes.rep)
             {
@@ -5440,20 +5374,9 @@ function stringInstruction(e, instruction){
             }
             b.brIf(e.depthOf('done'));
         }
-        if (!long)
-        {
-            b.localGet(Local.budget).i32const(0).op(I32.leS);
-            e.openGuard('spent', EMPTY);
-            e.exitAt(instruction.eip, Exit.BUDGET);
-            e.close();
-        }
         b.br(e.depthOf('again'));
         e.close();
         e.close();
-        if (!long)
-        {
-            e.blockRetired++;
-        }
         e.pending = null;
     }
     return true;

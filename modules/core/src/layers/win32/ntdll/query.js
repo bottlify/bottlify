@@ -290,12 +290,11 @@ const MINIMUM_USER_ADDRESS = 0x00010000;
 const MAXIMUM_USER_ADDRESS = 0x7ffeffff;
 
 /**
- * The clock tick, in hundreds of nanoseconds. Nothing here interrupts on a
- * timer, so this is the interval a program is told it can expect rather than one
- * measured: the value a program of this era would have found on Windows, and the
- * one a caller that rounds a timeout up to a tick will produce sane numbers from.
+ * The interval the system's clock ticks at, in hundreds of nanoseconds: a 64th
+ * of a second, as Windows answers it on a PC (Wine's ntdll time.c). It is also
+ * the coarsest timer resolution there is (`time.js`).
  */
-const TIMER_RESOLUTION = 156250;
+export const CLOCK_TICK = 156_250;
 
 /** The priority a process started from the shell runs at. */
 const NORMAL_BASE_PRIORITY = 8;
@@ -984,7 +983,7 @@ export function createQueryFunctions(host){
 
                 const struct = new Uint8Array(SYSTEM_BASIC.SIZE);
                 const port = bufferPort(struct, width);
-                port.set32(SYSTEM_BASIC.TIMER_RESOLUTION, TIMER_RESOLUTION);
+                port.set32(SYSTEM_BASIC.TIMER_RESOLUTION, CLOCK_TICK);
                 port.set32(SYSTEM_BASIC.PAGE_SIZE, PAGE_SIZE);
                 // What the process actually has, not a figure chosen to look
                 // generous: a program sizes a cache from this, and one told about

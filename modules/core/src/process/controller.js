@@ -664,7 +664,7 @@ export function processController(deps){
                 threads: kernel.threads()
                     .filter((/** @type {any} */ one)=>named.has(one.name))
                     .map((/** @type {any} */ one)=>({
-                        name: one.name, stackTop: one.stackTop, stackLimit: one.stackLimit,
+                        name: one.name, stackBase: one.stackBase, stackLimit: one.stackLimit,
                     })),
                 events: recorded,
             };

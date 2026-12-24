@@ -16,6 +16,7 @@
  * time is system time less its bias.
  */
 
+import { CLOCK_TICK } from './query.js';
 import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -30,11 +31,9 @@ const DAY = 86_400n * SECOND;
 const EPOCH_1970 = 116_444_736_000_000_000n;
 const EPOCH_1980 = 119_600_064_000_000_000n;
 /**
- * The timer's resolutions in 100-nanosecond units: the coarsest the system
- * ticks at (15.625 ms) and the finest a program may ask for (0.5 ms), as
- * NtQueryTimerResolution reports them on a PC.
+ * The finest timer resolution a program may ask for (0.5 ms), in 100-nanosecond
+ * units, as NtQueryTimerResolution reports it on a PC; the coarsest is CLOCK_TICK.
  */
-const COARSEST = 156_250;
 const FINEST = 5_000;
 
 /** @param {number} year */
@@ -87,7 +86,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         free(scratch);
         return value;
     };
-    let resolution = COARSEST;
+    let resolution = CLOCK_TICK;
     let resolutionSet = false;
     /**
      * What a kernel32 call writes into a buffer of `size` bytes it is handed.
@@ -243,7 +242,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(wholeAddress(minimum), COARSEST);
+                guest.set32(wholeAddress(minimum), CLOCK_TICK);
                 guest.set32(wholeAddress(maximum), FINEST);
                 guest.set32(wholeAddress(current), resolution);
                 return STATUS.SUCCESS;
@@ -268,12 +267,12 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 let status = STATUS.SUCCESS;
                 if ((set & 0xff) !== 0)
                 {
-                    resolution = Math.min(COARSEST, Math.max(FINEST, desired >>> 0));
+                    resolution = Math.min(CLOCK_TICK, Math.max(FINEST, desired >>> 0));
                     resolutionSet = true;
                 }
                 else if (resolutionSet)
                 {
-                    resolution = COARSEST;
+                    resolution = CLOCK_TICK;
                     resolutionSet = false;
                 }
                 else

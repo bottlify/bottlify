@@ -101,6 +101,9 @@ function setup(full = false, absent = ''){
     let next = 0x40;
     /** @type {number[]} */
     const errors = [];
+    /** Files open now, how often: as on the volume, one that is open is not opened to be written. */
+    /** @type {Map<string, number>} */
+    const opens = new Map();
     const fns = /** @type {any} */ (createResourceUpdates({
         files: /** @type {any} */ ({
             stat: (/** @type {string} */ path)=>(disk.has(path)
@@ -108,7 +111,7 @@ function setup(full = false, absent = ''){
                     size: /** @type {Uint8Array} */ (disk.get(path)).length }
                 : null),
             open: (/** @type {string} */ path, /** @type {any} */ mode)=>{
-                if (!disk.has(path) && !mode.create)
+                if ((!disk.has(path) && !mode.create) || (mode.write && opens.has(path)))
                 {
                     return null;
                 }
@@ -116,6 +119,7 @@ function setup(full = false, absent = ''){
                 {
                     disk.set(path, new Uint8Array(0));
                 }
+                opens.set(path, (opens.get(path) ?? 0) + 1);
                 return { path };
             },
             readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (disk.get(node.path))),
@@ -139,7 +143,17 @@ function setup(full = false, absent = ''){
             /** @param {any} node @param {number} size */
             truncate: (node, size)=>disk.set(node.path, disk.get(node.path)?.slice(0, size)
                 ?? new Uint8Array(0)),
-            close: ()=>{},
+            close: (/** @type {any} */ node)=>{
+                const left = /** @type {number} */ (opens.get(node.path)) - 1;
+                if (left > 0)
+                {
+                    opens.set(node.path, left);
+                }
+                else
+                {
+                    opens.delete(node.path);
+                }
+            },
             remove: (/** @type {string} */ path)=>disk.delete(path),
             rename: (/** @type {string} */ from, /** @type {string} */ to)=>{
                 disk.set(to, /** @type {Uint8Array} */ (disk.get(from)));

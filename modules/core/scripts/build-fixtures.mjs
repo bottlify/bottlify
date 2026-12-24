@@ -75,6 +75,7 @@ const IMPORTS = {
             'RtlUnwindEx@24', 'SetFilePointer@16', 'GetFileSize@8', 'QueryPerformanceCounter@4',
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
+            'SetUnhandledExceptionFilter@4',
         ],
     },
     'SHELL32.dll': {
@@ -177,11 +178,13 @@ const IMPORTS = {
             'localeconv', 'mbrtowc', '_atoi64', 'malloc', 'calloc', 'realloc', 'free', '_msize',
             'sqrt', 'pow', 'fmod', '_hypot', 'ldexp', '_jn', 'atof', 'strtod', 'fabs', 'floor',
             '_copysign', '_cabs', '_gcvt', 'sqrtf', 'powf', 'atan2f',
+            '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z',
         ],
         decorated: ['_seh_longjmp_unwind@4'],
     },
     'VCRUNTIME140.dll': {
-        undecorated: ['_CxxThrowException@8', '__CxxFrameHandler3', '__C_specific_handler'],
+        undecorated: ['_CxxThrowException@8', '__CxxFrameHandler3', '__C_specific_handler',
+            '_set_se_translator'],
     },
     'VCRUNTIME140_1.dll': {
         undecorated: ['__CxxFrameHandler4'],
@@ -326,7 +329,8 @@ try
                 // Through assembly, so the exception tables can be rewritten.
                 const assembly = join(work, `${name}.s`);
                 run('clang', [...flags, '-fexceptions', '-fcxx-exceptions', '-fno-rtti',
-                    ...fh4 ? ['-DFRAME_HANDLER=__CxxFrameHandler4'] : [],
+                    ...fh4 ? ['-DFRAME_HANDLER=__CxxFrameHandler4',
+                        '-DSET_SE_TRANSLATOR="_set_se_translator"'] : [],
                     '-S', join(SOURCES, source), '-o', assembly]);
                 let text = await readFile(assembly, 'utf8');
                 if (fh4)
