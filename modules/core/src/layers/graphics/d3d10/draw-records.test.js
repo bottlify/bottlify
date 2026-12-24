@@ -49,7 +49,7 @@ const fill = (record, streams)=>{
     record.vertexStage.put(1, gpu('view'));
     record.pixelStage.put(3, gpu('sampler'));
     record.pixelStage.putBuffer(4, gpu('more constants'), 16, 32);
-    record.bind();
+    record.bind([gpu('tessellated')], [gpu('geometry')]);
     record.reads.add(7);
     record.occlusion = [gpu('counter')];
     record.indirect = { gpu: gpu('arguments'), offset: 0 };
@@ -61,7 +61,8 @@ test('a draw\'s record used again holds nothing of the frame before, and says th
         const record = records.take();
         fill(record, 3);
         // What the record keeps for its next draw, reached while it is handed out.
-        const kept = [record.groups.flat(), [...record.vertexBuffers], record.indexBuffer];
+        const kept = [record.groups.slice(0, 2).flat(), [...record.vertexBuffers],
+            record.indexBuffer];
         assert.equal(heldIn(kept).length, 7);
         const clear = { kind: 'clear', target: gpu('cleared') };
         records.give([clear, record]);

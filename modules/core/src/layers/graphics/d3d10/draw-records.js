@@ -32,7 +32,10 @@ export class BindingRun {
      * @param {number} count
      */
     begin(count){
-        this.list.length = count;
+        if (this.list.length !== count)
+        {
+            this.list.length = count;
+        }
         this.#count = 0;
     }
 
@@ -119,6 +122,8 @@ export class DrawRecord {
     vertexBuffers = [];
     /** @type {{ gpu: any, offset: number, stride: number }[]} */
     #streams = [];
+    /** One slot past the last with a stream. */
+    #bound = 0;
     /** @type {{ gpu: any, format: string, offset: number } | null} */
     indexBuffer = null;
     #index = { gpu: /** @type {any} */ (null), format: '', offset: 0 };
@@ -155,6 +160,7 @@ export class DrawRecord {
             this.vertexBuffers[slot] = null;
             return;
         }
+        this.#bound = Math.max(this.#bound, slot + 1);
         const stream = this.#streams[slot] ??= { gpu: null, offset: 0, stride: 0 };
         stream.gpu = gpu;
         stream.offset = offset;
@@ -183,7 +189,10 @@ export class DrawRecord {
 
     /** Its colour targets, by slot. @param {readonly any[]} drawn */
     into(drawn){
-        this.targets.length = drawn.length;
+        if (this.targets.length !== drawn.length)
+        {
+            this.targets.length = drawn.length;
+        }
         for (let slot = 0; slot < drawn.length; slot++)
         {
             this.targets[slot] = drawn[slot];
@@ -197,7 +206,11 @@ export class DrawRecord {
      */
     bind(tessellated = null, geometry = null){
         const { groups } = this;
-        groups.length = 2 + (tessellated ? 1 : 0) + (geometry ? 1 : 0);
+        const count = 2 + (tessellated ? 1 : 0) + (geometry ? 1 : 0);
+        if (groups.length !== count)
+        {
+            groups.length = count;
+        }
         groups[0] = this.vertexStage.list;
         groups[1] = this.pixelStage.list;
         if (tessellated)
@@ -216,7 +229,7 @@ export class DrawRecord {
         this.indexBuffer = this.scissor = this.occlusion = this.indirect = null;
         this.#index.gpu = null;
         // A slot at a time and not cut: a list cut and grown again is made again.
-        for (let slot = 0; slot < this.vertexBuffers.length; slot++)
+        for (let slot = 0; slot < this.#bound; slot++)
         {
             this.vertexBuffers[slot] = null;
             if (this.#streams[slot])
@@ -224,8 +237,16 @@ export class DrawRecord {
                 this.#streams[slot].gpu = null;
             }
         }
-        this.targets.fill(null);
-        this.groups.fill(null);
+        this.#bound = 0;
+        for (let slot = 0; slot < this.targets.length; slot++)
+        {
+            this.targets[slot] = null;
+        }
+        // The first two are lists of its own.
+        for (let index = 2; index < this.groups.length; index++)
+        {
+            this.groups[index] = null;
+        }
         this.reads.clear();
         this.vertexStage.clear();
         this.pixelStage.clear();
