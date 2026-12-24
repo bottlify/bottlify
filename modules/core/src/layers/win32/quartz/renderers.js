@@ -277,6 +277,7 @@ export function createRenderers(base, host, passThru){
                 state.generation++;
                 state.audio.track?.close();
                 state.audio.track = null;
+                state.audio.device = null;
                 releaseHeld(state);
             },
             receive: serialReceiver(async sample=>{
