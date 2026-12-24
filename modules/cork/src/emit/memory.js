@@ -153,11 +153,11 @@ function wrapIntoRam(b, layout, addr = Local.addr){
  * either end is a larger number than what lies between them. The word is read as the function
  * is entered: it only rises, and one gone stale has the access made by the interpreter.
  *
- * @param {E} e @param {number} width
+ * @param {E} e @param {number} width @param {number} [at]  the address's local
  */
-function pastRun(e, width){
+export function pastRun(e, width, at = Local.addr){
     const { b } = e;
-    b.localGet(Local.addr).i32const(NULL_RANGE).op(I32.sub);
+    b.localGet(at).i32const(NULL_RANGE).op(I32.sub);
     b.localGet(e.lazyLocal(ValType.i32, 'runTop'));
     if (width > WIDEST)
     {
