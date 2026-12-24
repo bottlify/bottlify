@@ -334,11 +334,13 @@ export function processController(deps){
                     // together. The timer is kept for the case it is right for,
                     // which is a machine that really can do nothing until the
                     // host answers.
-                    // A host answer can land during the yield. Only the fetch count is
-                    // sampled again here, after the queued callers have had their look.
+                    // A host answer can land during the yield, and its thread is ready then: a
+                    // wait for it would end by the look alone. So both are counted again here,
+                    // after the queued callers have had their look.
                     idle.fetching = fetching();
                     idle.idlers = queued;
-                    idle.suspended = onHost;
+                    idle.suspended = onHost === 0 ? 0
+                        : Math.max(0, bridge.waitingOnHost() - idlers.value.length);
                     idle.spun = spun;
                     idle.others = othersRung !== null;
                     idle.sleeps = pacing.sleeps?.() ?? false;
