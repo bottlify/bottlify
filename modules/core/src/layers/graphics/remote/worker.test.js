@@ -138,7 +138,9 @@ function rootOn(send, data){
  * @param {import('../../cache/scratch.js').Hold} [hold]
  * @param {typeof lent} [over]  the run it serves
  */
-async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent){
+async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent,
+    frames = 'count')
+{
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any[]} */
     const posted = [];
@@ -153,7 +155,7 @@ async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = l
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
             transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
-    scope.onmessage({ data: { type: 'open', frames: 'count' } });
+    scope.onmessage({ data: { type: 'open', frames } });
     await settle();
     return { gpu, scope, posted, told: linking.told, served, linking };
 }
@@ -1268,6 +1270,52 @@ test('the screen\'s next device is of the adapter the run asked for', async()=>{
         await linking.close();
     }
 });
+
+test('a frame that waited for its pipelines says when it was presented, not what came meanwhile',
+    async()=>{
+        const gpu = createFakeDevice({ pipelineDelayMs: 60 });
+        Object.assign(gpu.device, { queue: gpu.queue });
+        const { scope, linking, posted, served } = await openedWorker(gpu, (key, size, urgent)=>
+            roomyHold(`presented/${key}`, size, urgent), lent, 'bitmap');
+        linking.showing();
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
+            source: 0x100 });
+        try
+        {
+            const { device } = deviceOn(sender);
+            device.BeginScene();
+            assert.equal(device.SetFVF(0x004 | 0x040), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1,
+                new Uint8Array(20 * 3).fill(7), 20), D3D_OK);
+            device.EndScene();
+            const before = sharedNow();
+            void device.Present();
+            sender.flush();
+            await settle();
+            const presented = sharedNow();
+            assert.equal(gpu.count('submit'), 0, 'the frame waits');
+            // What the program does next, as letting its device go.
+            await new Promise(resolve=>setTimeout(resolve, 10));
+            device.BeginScene();
+            device.EndScene();
+            sender.flush();
+            const shown = ()=>posted.find(message=>message.type === 'frame');
+            for (const from = sharedNow(); !shown() && sharedNow() - from < 5000;)
+            {
+                await settle();
+            }
+            const frame = shown();
+            assert.ok(frame, 'shown once its pipelines came');
+            assert.ok(frame.at >= before && frame.at <= presented,
+                `${(frame.at - presented).toFixed(1)} ms after it was presented`);
+        }
+        finally
+        {
+            sender.close();
+            served.close();
+            await linking.close();
+        }
+    });
 
 test('each process\'s frames keep a slot of their own, say whose they are, and are sent in turn',
     async()=>{
