@@ -179,6 +179,8 @@
     "src/system/opfs-file.js",
     "src/system/owned-bytes.js",
     "src/system/port.js",
+    "src/system/files-unread.js",
+    "src/system/put.js",
     "src/system/records.js",
     "src/system/signature.js",
     "src/system/text.js",

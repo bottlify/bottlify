@@ -314,7 +314,10 @@ export async function buildSystemHost(deps){
         ...Object.fromEntries(LAYER_NAMES.map(name=>[name, false])),
         log: { categories: { ...CALLS_OFF, ...options.log?.categories },
             capacity: options.log?.capacity, bytes: options.log?.bytes, now, run: options.run },
-        filesystem: { volume: system.volume },
+        // What a file read as it is saved misses of the bundle under it, mounted below.
+        filesystem: { volume: system.volume,
+            fetchBlocks: (/** @type {any[]} */ needed)=>system.bundle?.fetch(needed)
+                ?? Promise.resolve() },
     });
     const filesystem = core.api('filesystem');
     const journal = core.api('log');

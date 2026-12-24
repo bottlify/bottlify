@@ -16,7 +16,7 @@ import { createApp } from '../../../app.js';
 import {
     JOURNAL, countedBundle, patterned, programOf, sweptOf, wordAt, wordsOf,
 } from '../../../../../../tools/fixtures/file-programs.mjs';
-import { randomViews } from '../../../../../../tools/fixtures/random-views.mjs';
+import { OTHER, randomPair, randomViews } from '../../../../../../tools/fixtures/random-views.mjs';
 
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Operand} Operand */
@@ -555,6 +555,41 @@ for (const [how, options, packing] of RUNS.slice(0, 4))
                 const now = Buffer.from(await app.files.read('C:\\data.bin'));
                 assert.ok(now.equals(left), `seed ${seed}: the file as the program left it`);
             }
+        });
+    }
+}
+
+for (const [how, options, packing] of RUNS)
+{
+    for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+    {
+        test(`two processes taking turns over a file, grown and cut between them, see one file:`
+            + ` ${how}, ${bits}-bit`, { timeout: 120000 }, async t=>{
+            const apart = options.concurrency !== undefined;
+            const happened = { grown: 0, cut: 0, refused: 0 };
+            for (let seed = 1; seed <= (apart ? 3 : 6); seed++)
+            {
+                const { original, programs: [first, second], left, ends } = randomPair(seed,
+                    { apart });
+                happened.grown += ends.grown;
+                happened.cut += ends.cut;
+                happened.refused += ends.refused;
+                const source = await countedBundle({ 'data.bin': original }, packing);
+                t.after(()=>source.cleanup());
+                const app = await createApp({ executable: programOf(bits, first.steps),
+                    files: [{ path: OTHER.path,
+                        bytes: programOf(bits, second.steps, OTHER.journal) }],
+                    ...machine(bits), ...options, bundle: source.bundle });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 50000 }), 0, `seed ${seed}`);
+                assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), first.sees,
+                    `seed ${seed}: the first process`);
+                assert.deepEqual(wordsOf(await app.files.read(OTHER.journal)), second.sees,
+                    `seed ${seed}: the second`);
+                const now = Buffer.from(await app.files.read('C:\\data.bin'));
+                assert.ok(now.equals(left), `seed ${seed}: the file as they left it`);
+            }
+            assert.ok(Math.min(...Object.values(happened)) > 0, JSON.stringify(happened));
         });
     }
 }

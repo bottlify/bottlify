@@ -241,6 +241,8 @@ export async function layerConfig(deps){
             // the first stands on the first one's, its writes and all, rather
             // than on a copy of it.
             volume: options.system?.volume,
+            // What a file read as it is saved misses of the bundle under it.
+            fetchBlocks: fetchBundleBlocks,
             watchReads: options.watchFileReads === true,
         },
         media: {

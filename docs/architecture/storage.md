@@ -106,8 +106,10 @@ flowchart TD
   `current` cut short names no generation, and nothing is removed for it.
 - **What the program writes is not held in memory whole:** an installer that unpacks a gigabyte
   holds the 8 MiB of pieces it is writing in memory of its own and the rest in the run's cache,
-  inside its budget and on its disk past it; its first write into a file the bundle carries copies
-  that file into the writable layer a mebibyte at a time.
+  inside its budget and on its disk past it; a file the bundle carries that it writes into, cuts,
+  renames or links is laid over the bundle's: the pieces (1 MiB) it changes are held, the rest read
+  where the bundle keeps them. One a session holds is brought in whole at its first change, as a
+  save puts another in its place.
 - **The run's cache is one kind of the machine's account** (`createRunAccount` in
   [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments and its
   keeper's records count against the machine's memory beside the guests' memories, and a take of

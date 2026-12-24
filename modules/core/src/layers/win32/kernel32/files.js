@@ -634,11 +634,11 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any) => void} [sayFull]  Such a write refused for good.
  * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean)
  *     => number | Promise<number>} [writeOrFetch]
- *           write, or a promise when the file must be copied up from blocks
+ *           write, or a promise when what it changes must be made of blocks
  *           not resident yet -- see WriteFile.
  * @property {(node: any, size: number) => void} truncate
  * @property {(node: any, size: number) => void | Promise<void>} [truncateOrFetch]
- *           truncate, or a promise when the file must be copied up from blocks
+ *           truncate, or a promise when what it changes must be made of blocks
  *           not resident yet -- as writeOrFetch.
  * @property {(node: any) => void} close
  * @property {(node: any) => void} [retain]  one more hold, which a close gives back
@@ -2331,7 +2331,7 @@ export function createFileFunctions(host){
 
     /**
      * Moves a file's end to `at`: 0, or the error that refuses it, or a
-     * promise of either while the blocks a copy up needs are fetched. A file
+     * promise of either while the blocks it needs of the bundle are fetched. A file
      * a section or a view maps can grow and cannot be cut shorter, which would
      * take pages from under the mapping (ERROR_USER_MAPPED_FILE).
      *
@@ -2359,7 +2359,7 @@ export function createFileFunctions(host){
         {
             return 0;
         }
-        // Parked on the blocks a copy up needs, as a write is: a fetch that
+        // Parked on the blocks it needs of the bundle, as a write is: a fetch that
         // fails is a loss, said, and the device's error.
         return /** @type {Promise<void>} */ (done).then(()=>0, (/** @type {any} */ e)=>{
             if (diskFull(e))

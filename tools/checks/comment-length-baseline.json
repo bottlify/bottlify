@@ -89,7 +89,7 @@
  "modules/core/src/layers/filesystem/internal/run-folder.js": 2,
  "modules/core/src/layers/filesystem/internal/session-source.js": 1,
  "modules/core/src/layers/filesystem/internal/shared-sharing.js": 1,
- "modules/core/src/layers/filesystem/internal/tree.js": 12,
+ "modules/core/src/layers/filesystem/internal/tree.js": 11,
  "modules/core/src/layers/filesystem/internal/union-source.js": 1,
  "modules/core/src/layers/filesystem/internal/volume-link.js": 3,
  "modules/core/src/layers/filesystem/module.js": 11,
