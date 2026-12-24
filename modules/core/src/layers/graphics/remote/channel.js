@@ -9,9 +9,14 @@
  * sender on the side the program runs on, the receiver where the played
  * device draws, a root's two rings between them (`ring.js`).
  *
- * Calls are written in batches in the ring. A call needing an answer
- * goes at once, as does a present. Past `framesAhead` the guest thread
- * waits until the played side catches up, leaving the sender free.
+ * Calls go in batches, every call made in a turn of the sender's thread
+ * built in place in the ring as it is made. A call the caller waits for goes
+ * at once, and its answer comes back as a promise; so does a present, which
+ * is answered at once unless the played side has more than `framesAhead`
+ * presents still to finish, and then when it has caught up -- the bound on
+ * how far behind the program the pictures are. A promise parks the program's
+ * thread, never the sender's; only a ring with no room holds the sender's
+ * thread, reading what comes back meanwhile, until the played side frees some.
  *
  * Sender to receiver:  a batch, as `wire.js` writes it (`KIND.BATCH`), with
  *                      the time it was sent on the clock both threads read;
@@ -195,17 +200,12 @@ function ownViews(value){
  */
 
 /**
- * @typedef {(value: number) => import('../../../system/host-wait.js').HostWait | null} HoldAnswer
- */
-
-/**
  * The program's side: the transport a recording writes to.
  *
  * @param {Object} options
  * @param {RootRings} options.rings
  * @param {boolean} [options.serve]  what comes back is read as it comes; false leaves it to
  *     `take`, for a caller that drives both sides itself
- * @param {HoldAnswer} [options.holdAnswer]
  * @param {number} [options.framesAhead]  presents the played side may still owe before one waits
  * @param {(flush: () => void) => void} [options.later]  how a batch waits for the end of the turn
  * @param {SenderEvents} [options.on]
@@ -224,7 +224,7 @@ function ownViews(value){
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS, holdAnswer })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
@@ -304,19 +304,42 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let leaving = null;
     let presented = 0;
     /**
-     * A guest thread can owe only one answer at a time. Link the
-     * threads themselves in present order, including any JS callers.
-     * @typedef {import('../../../system/host-wait.js').Waiter} Held
+     * A present waiting for the played side, and the one after it: linked rather than listed,
+     * since a list emptied every frame is made again every frame.
+     *
+     * @typedef {{ count: number, name: string, said: string, since: number, result: any,
+     *     settle: (result: any) => void, next: Held | null }} Held
      */
-    /** @type {Held | null} */
+    /** The first and the last waiting. @type {Held | null} */
     let first = null;
     /** @type {Held | null} */
     let last = null;
-    /** @param {Held} one @param {number} count @param {string} name */
-    const hold = (one, count, name)=>{
+    /** Let go of, to be filled again. @type {Held | null} */
+    let passed = null;
+    /** What settles the promise made last. @type {(result: any) => void} */
+    let settling = ()=>{};
+    const settles = (/** @type {(result: any) => void} */ resolve)=>{
+        settling = resolve;
+    };
+    /**
+     * The promise made last settled with `result` once `count` presents are done.
+     *
+     * @param {number} count @param {string} name @param {any} result
+     */
+    const hold = (count, name, result)=>{
+        const one = passed ?? { count, name: '', said: '', since: 0, result, settle: settling,
+            next: null };
+        passed = one.next;
+        if (one.name !== name)
+        {
+            one.name = name;
+            one.said = `${name} (held)`;
+        }
         one.count = count;
-        one.label = name === 'Present' ? 'Present (held)' : `${name} (held)`;
         one.since = now();
+        one.result = result;
+        one.settle = settling;
+        one.next = null;
         if (last)
         {
             last.next = one;
@@ -337,9 +360,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             {
                 last = null;
             }
-            one.next = null;
-            waited(one.label, one.since);
-            one.release();
+            waited(one.said, one.since);
+            one.settle(one.result);
+            one.result = undefined;
+            one.next = passed;
+            passed = one;
         }
     };
     /** What the played side's diagnostics said last. @type {any} */
@@ -690,12 +715,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
-    /** @param {number} owed @param {string} name @param {any} result */
-    const promised = (owed, name, result)=>new Promise(resolve=>{
-        hold({ count: 0, since: 0, label: '', next: null, release: ()=>resolve(result) },
-            owed, name);
-    });
-
     /**
      * The answer to the call of `number`.
      *
@@ -763,14 +782,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 {
                     return undefined;
                 }
-                const caller = typeof result === 'number' && (result & 0x80000000) === 0
-                    ? holdAnswer?.(result) : null;
-                if (!caller)
-                {
-                    return promised(owed, name, result);
-                }
-                hold(caller, owed, name);
-                return caller;
+                const passing = new Promise(settles);
+                hold(owed, name, result);
+                return passing;
             }
             // Lent bytes are claimed when the program locks them again, often
             // the next frame: the batch goes at once, so the played side has
