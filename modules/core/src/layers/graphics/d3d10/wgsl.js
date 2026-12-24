@@ -3627,6 +3627,14 @@ function vertexPullOf(pull, inputs, registers){
 }
 
 /**
+ * What a shader drawn with binds of its own: the entries `linkProgram` gives its stage's group,
+ * less those the link adds, the streams pulled and the early depth test's.
+ *
+ * @param {TranslatedShader} shader @param {number} visibility
+ */
+export const ownEntries = (shader, visibility)=>declarations(shader, 0, visibility).entries;
+
+/**
  * Writes the two entry points around a vertex and a pixel shader body, with the
  * interface between them numbered once for both.
  *
