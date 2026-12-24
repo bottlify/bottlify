@@ -2449,3 +2449,109 @@ test('on a one-bit section a pen\'s colour is the entry its background is not', 
     fns.SetPixel.handler([dc, 0, 0, BLUE]);
     assert.equal(guest.u8(bits), 0);
 });
+
+test('a picture into eight bits keeps its entries whichever way it comes, if no deeper', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT, PIXELS] = [0x2000, 0x3000, 0x4000];
+    /** @param {number} at @param {number} length */
+    const read = (at, length)=>Array.from({ length }, (__, index)=>guest.u8(at + index));
+    const GREY = Array.from({ length: 256 }, (__, index)=>index * 0x010101);
+    /** @param {number} bitCount @param {number[]} colors */
+    const header = (bitCount, colors)=>guest.set32s(HEADER, [40, 256, -1, 1 | bitCount << 16, 0, 0,
+        0, 0, colors.length, 0, ...colors]);
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    header(8, GREY);
+    const bitmap = fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0]);
+    fns.SelectObject.handler([dc, bitmap]);
+    const bits = guest.u32(OUT);
+    /** What each depth holds across 256 pixels, and the grey each pixel is. */
+    const pictures = [1, 4, 8, 24, 32].map(bitCount=>{
+        const count = Math.min(256, 2 ** bitCount);
+        const tones = Array.from({ length: 256 }, (__, x)=>(count === 256 ? x
+            : Math.floor(x % count * 255 / (count - 1))));
+        const row = new Uint8Array(256 * Math.max(8, bitCount) / 8);
+        tones.forEach((grey, x)=>{
+            if (bitCount > 8)
+            {
+                row.fill(grey, x * bitCount / 8, x * bitCount / 8 + 3);
+                return;
+            }
+            const index = count === 256 ? x : x % count;
+            row[x * bitCount >> 3] |= index << 8 - bitCount - (x * bitCount & 7);
+        });
+        return { bitCount, tones, row, colors: bitCount > 8 ? [] : Array.from({ length: count },
+            (__, index)=>Math.floor(index * 255 / (count - 1)) * 0x010101) };
+    });
+    /** @type {Record<string, () => unknown>} */
+    const ways = {
+        SetDIBitsToDevice: ()=>fns.SetDIBitsToDevice.handler([dc, 0, 0, 256, 1, 0, 0, 0, 1, PIXELS,
+            HEADER, 0]),
+        StretchDIBits: ()=>fns.StretchDIBits.handler([dc, 0, 0, 256, 1, 0, 0, 256, 1, PIXELS,
+            HEADER, 0, 0xcc0020]),
+        SetDIBits: ()=>fns.SetDIBits.handler([dc, bitmap, 0, 1, PIXELS, HEADER, 0]),
+        BitBlt: ()=>{
+            const from = fns.CreateCompatibleDC.handler([0]);
+            fns.SelectObject.handler([from, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0,
+                0])]);
+            guest.setBytes(guest.u32(OUT), Uint8Array.from(read(PIXELS, 1024)));
+            fns.BitBlt.handler([dc, 0, 0, 256, 1, from, 0, 0, 0xcc0020]);
+        },
+    };
+    for (const { bitCount, tones, row, colors } of pictures)
+    {
+        for (const [way, draw] of Object.entries(ways))
+        {
+            header(bitCount, colors);
+            guest.fill(PIXELS, 0, 1024);
+            guest.setBytes(PIXELS, row);
+            guest.fill(bits, 0x55, 256);
+            draw();
+            assert.deepEqual(read(bits, 256), tones.map(grey=>(bitCount > 8
+                ? (grey & 0xf8) | 4 : grey)), `${way} of ${bitCount} bits`);
+        }
+    }
+    // Moved within itself, and stretched onto itself.
+    guest.setBytes(bits, Uint8Array.from({ length: 256 }, (__, index)=>index));
+    fns.BitBlt.handler([dc, 1, 0, 255, 1, dc, 0, 0, 0xcc0020]);
+    assert.deepEqual(read(bits + 1, 255), [...Array(255).keys()]);
+    fns.StretchBlt.handler([dc, 0, 0, 128, 1, dc, 1, 0, 64, 1, 0xcc0020]);
+    assert.deepEqual(read(bits, 128), Array.from({ length: 128 }, (__, x)=>x >> 1));
+});
+
+test('a DIBINDEX is drawn as the index it is, past the table too, one too deep as the first', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT] = [0x2000, 0x3000];
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    // Eight bits, a table of white, black and white again.
+    guest.set32s(HEADER, [40, 4, -1, 1 | 8 << 16, 0, 0, 0, 0, 3, 0, 0xffffff, 0, 0xffffff]);
+    fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0])]);
+    const bits = guest.u32(OUT);
+    const DIBINDEX = 0x10ff0000;
+    fns.SetPixel.handler([dc, 0, 0, DIBINDEX | 2]);
+    fns.SetPixel.handler([dc, 1, 0, DIBINDEX | 200]);
+    fns.SetPixel.handler([dc, 2, 0, DIBINDEX | 300]);
+    fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([DIBINDEX | 7])]);
+    fns.PatBlt.handler([dc, 3, 0, 1, 1, 0xf00021]);
+    assert.deepEqual([0, 1, 2, 3].map(x=>guest.u8(bits + x)), [2, 200, 0, 7]);
+});
+
+test('a bit of a monochrome bitmap is a word equal to the background\'s, spare bits too', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT] = [0x2000, 0x3000];
+    const [dc, mono] = [0, 0].map(()=>fns.CreateCompatibleDC.handler([0]));
+    fns.SelectObject.handler([mono, fns.CreateBitmap.handler([16, 1, 1, 1, 0])]);
+    guest.set32s(HEADER, [40, 2, -1, 1 | 16 << 16, 0, 0, 0, 0, 0, 0]);
+    fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0])]);
+    const bits = guest.u32(OUT);
+    // X1R5G5B5 white, and the same with its spare bit set.
+    guest.set32s(bits, [0xffff7fff | 0]);
+    const seen = ()=>[0, 1].map(x=>fns.GetPixel.handler([mono, x, 0]) & 0xffffff);
+    fns.SetBkColor.handler([dc, 0xffffff]);
+    fns.BitBlt.handler([mono, 0, 0, 2, 1, dc, 0, 0, 0xcc0020]);
+    assert.deepEqual(seen(), [0xffffff, 0]);
+    // StretchDIBits has no background: white, whatever the bitmap's own is.
+    fns.PatBlt.handler([mono, 0, 0, 2, 1, 0x42]);
+    fns.SetBkColor.handler([mono, 0x123456]);
+    fns.StretchDIBits.handler([mono, 0, 0, 2, 1, 0, 0, 2, 1, bits, HEADER, 0, 0xcc0020]);
+    assert.deepEqual(seen(), [0xffffff, 0]);
+});

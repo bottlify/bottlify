@@ -12,6 +12,7 @@
  */
 
 import { TRANSPARENT_PIXEL } from './brush.js';
+import { INDEXED, MONOCHROME } from './surface.js';
 import {
     combineRow, combineWord, ropUsesDestination, ropUsesPattern, ropUsesSource,
 } from './rop.js';
@@ -40,6 +41,10 @@ export function wordsOf(surface){
     const mine = draw = (draw + 1) >>> 0;
     const { pixels, words, draws } = known;
     return pixel=>{
+        if (pixel >= INDEXED)
+        {
+            return toWord(pixel);
+        }
         const at = Math.imul(pixel, 0x9e3779b1) >>> 20;
         if (draws[at] !== mine || pixels[at] !== pixel >>> 0)
         {
@@ -68,6 +73,18 @@ export const fiveBits = pixel=>(pixel & 0xf8f8f8) | 0x040404;
  */
 export const cutsColours = (dest, src)=>dest.bitCount === 8
     && (src.depth ?? src.bitCount ?? 32) > 8;
+
+/**
+ * A conversion to monochrome that is 1 for one pixel alone: the source's own word is compared
+ * where it can be, its unused bits and all - a white whose spare bit is set is not the white of a
+ * background (Wine's dib.c "BitBlt dst 1-bpp ddb").
+ *
+ * @typedef {((pixel: number) => number) & { word?: number }} Conversion
+ * @param {number} match @param {number} [word]
+ * @returns {Conversion}
+ */
+export const monoWhere = (match, word)=>Object.assign((/** @type {number} */ pixel)=>
+    MONOCHROME[(pixel >>> 0) === match ? 1 : 0], { word });
 
 /**
  * Whether two surfaces' words mean the same colours, so that one's are the other's: the same
@@ -135,7 +152,7 @@ const room = (index, length)=>{
  * @typedef {{ dest: Surface, area: import("./contract.js").Rect, src: Surface | null,
  *     shiftX: number, shiftY: number, backward: boolean, table: number, background: number,
  *     pattern: import("./contract.js").PatternSource | null,
- *     convert: ((pixel: number) => number) | null,
+ *     convert: Conversion | null,
  *     mask: ((x: number, y: number) => boolean) | null }} RowBlit
  */
 
@@ -158,6 +175,8 @@ export function blitRows(blit){
     const patterns = pattern ? room(1, count) : own;
     const sources = src ? room(2, count) : own;
     const raw = src !== null && !convert && sameWords(src, dest);
+    // A conversion to monochrome that names the one word that is 1.
+    const match = convert?.word;
     const solid = pattern?.solid;
     const looks = mask !== null || pattern !== null && solid === undefined
         || ropUsesDestination(table);
@@ -186,6 +205,14 @@ export function blitRows(blit){
         if (src && raw)
         {
             src.loadWords?.(y + shiftY, area.left + shiftX, count, sources, 0);
+        }
+        else if (src && match !== undefined && src.loadWords)
+        {
+            src.loadWords(y + shiftY, area.left + shiftX, count, sources, 0);
+            for (let i = 0; i < count; i++)
+            {
+                sources[i] = sources[i] === match ? 1 : 0;
+            }
         }
         else if (src)
         {

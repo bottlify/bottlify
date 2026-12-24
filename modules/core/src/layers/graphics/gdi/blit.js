@@ -28,10 +28,10 @@
  */
 
 import { combineRow, combineWord, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
-import { blitRows, cutsColours, drawPixel, fiveBits, wordsOf } from './words.js';
+import { blitRows, cutsColours, drawPixel, fiveBits, wordsOf, monoWhere } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
-    MONOCHROME, colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
+    colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
 } from './surface.js';
 
 /** SRCCOPY's table: the source, whatever the destination and the pattern. */
@@ -132,7 +132,7 @@ export function sourceConversion({ src, dest, textColor, bkColor, srcBkColor }){
     {
         const background = colorToPixel(srcBkColor);
         const match = src.nearest ? src.nearest(background) : background;
-        return pixel=>((pixel >>> 0) === match ? MONOCHROME[1] : MONOCHROME[0]);
+        return monoWhere(match, src.toWord?.(background));
     }
     return null;
 }
@@ -378,7 +378,7 @@ function snapshot(src, left, top, width, height){
             copy.write(x, y, src.read(left + x, top + y));
         }
     }
-    return copy;
+    return Object.assign(copy, { depth: src.depth ?? src.bitCount });
 }
 
 /**

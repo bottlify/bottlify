@@ -43,7 +43,8 @@ import {
     polygon, polyline, rectangle,
 } from './shapes.js';
 import {
-    MONOCHROME, colorToPixel, intersectRect, isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
+    INDEXED, MONOCHROME, colorToPixel, intersectRect,
+    isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
 } from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
 import { extTextOut, textExtent } from './text.js';
@@ -360,6 +361,19 @@ export function createGdiDrawing(options = {}){
     };
 
     /**
+     * `resolveColor`, but a DIBINDEX on a bitmap that has a table is the index itself, and one
+     * the bitmap's depth cannot say is the first (Wine's bitmap.c test_dibsections).
+     *
+     * @param {any} context @param {number} color
+     */
+    const exactColor = (context, color)=>{
+        const { palette, mono, bitCount } = context.surface;
+        const index = color & 0xffff;
+        return (color & 0xffff0000) >>> 0 === 0x10ff0000 && palette && !mono
+            ? INDEXED + (index < 2 ** bitCount ? index : 0) : resolveColor(context, color);
+    };
+
+    /**
      * The colour a pen or a brush draws a COLORREF in. On a one-bit DIB section one that its
      * table does not have is the entry the background is not nearest to, unless it is the
      * background itself (Wine's dib.c "h and v solid lines" and "PaintRgn" on "1": blue is 0
@@ -368,10 +382,11 @@ export function createGdiDrawing(options = {}){
      * @param {any} context @param {number} color
      */
     const inkColor = (context, color)=>{
-        const named = resolveColor(context, color);
+        const named = exactColor(context, color);
         const { bitCount, mono, palette } = context.surface;
         const pixel = colorToPixel(named);
-        if (bitCount !== 1 || mono || !palette || nearestEntry(palette, pixel).exact)
+        if (bitCount !== 1 || mono || !palette || named >= INDEXED
+            || nearestEntry(palette, pixel).exact)
         {
             return named;
         }
@@ -468,8 +483,8 @@ export function createGdiDrawing(options = {}){
     const conversionOf = (context, from)=>sourceConversion({
         src: from.surface,
         dest: context.surface,
-        textColor: resolveColor(context, context.state.textColor),
-        bkColor: resolveColor(context, context.state.bkColor),
+        textColor: exactColor(context, context.state.textColor),
+        bkColor: exactColor(context, context.state.bkColor),
         srcBkColor: resolveColor(from, from.state.bkColor),
     });
 
@@ -650,7 +665,7 @@ export function createGdiDrawing(options = {}){
             {
                 return CLR_INVALID;
             }
-            const pixel = colorToPixel(resolveColor(context, color));
+            const pixel = colorToPixel(exactColor(context, color));
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
@@ -1510,7 +1525,7 @@ export function createGdiDrawing(options = {}){
                 width: context.surface.width,
                 height: context.surface.height,
                 rop: PATCOPY,
-                pattern: solidPattern(resolveColor(context, color)),
+                pattern: solidPattern(inkColor(context, color)),
             }));
         },
     };
