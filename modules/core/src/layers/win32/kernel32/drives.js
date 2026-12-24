@@ -189,6 +189,10 @@ export const volumeName = letter=>{
  * @returns {{ letter: string, rest: string } | null}
  */
 export const onVolume = path=>{
+    if (!path.startsWith('\\\\'))
+    {
+        return null;
+    }
     const found = /^\\\\[?.]\\Volume\{[^}]*\}(\\|$)/i.exec(path);
     if (!found)
     {

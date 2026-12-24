@@ -176,7 +176,7 @@ export const PIPE_CLIENT = Symbol('pipeClient');
  *
  * @param {string} name
  */
-export const isPipeName = name=>PREFIXES.some(prefix=>
+export const isPipeName = name=>name.startsWith('\\\\') && PREFIXES.some(prefix=>
     name.toLowerCase().startsWith(prefix) && name.length > prefix.length);
 
 /**

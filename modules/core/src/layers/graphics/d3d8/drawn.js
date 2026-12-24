@@ -5,7 +5,7 @@
  */
 
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
-import { D3DPOOL } from '../d3d9/constants.js';
+import { inGuestAlone } from '../internal/held-by.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
@@ -79,8 +79,8 @@ const reportClamped = (drawsFrom, buffer, from, to)=>{
 };
 
 /**
- * Tells `reads` what the processor reads of managed buffers, whose bytes are guest memory's
- * alone (A302), to make a draw: the indices of one rewritten, and the vertices of points.
+ * Tells `reads` what the processor reads of buffers whose bytes are guest memory's alone
+ * (`inGuestAlone`), to make a draw: the indices of one rewritten, and the vertices of points.
  *
  * @param {((address: number, length: number) => void) | undefined} reads
  * @param {Map<number, number>} states  the device's render states @param {number} type  D3DPT
@@ -102,19 +102,19 @@ export function reportProcessorReads(reads, states, type, stream, first, count, 
     if (!points && fill !== D3DFILL.WIREFRAME && type !== D3DPT.TRIANGLEFAN
         && !(type === D3DPT.TRIANGLESTRIP && states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT))
     {
-        if (indices.pool === D3DPOOL.MANAGED
+        if (inGuestAlone(indices)
             && (type === D3DPT.TRIANGLESTRIP || type === D3DPT.LINESTRIP))
         {
             noteStrip(reads, indices, startIndex, indexCount);
         }
         return;
     }
-    if (indices.pool === D3DPOOL.MANAGED)
+    if (inGuestAlone(indices))
     {
         const size = indexBytes(indices);
         reportRange(reads, indices, startIndex * size, (startIndex + indexCount) * size);
     }
-    if (points && stream.buffer?.pool === D3DPOOL.MANAGED)
+    if (points && stream.buffer && inGuestAlone(stream.buffer))
     {
         const from = (stream.offset ?? 0) + first * stream.stride;
         reportRange(reads, stream.buffer, from, from + count * stream.stride);

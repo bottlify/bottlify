@@ -47,7 +47,8 @@ test('a module holds its functions, what it exports and what its closures keep',
         text += part;
     }
     const chunk = modulesOf(CHUNK);
-    const { modules } = heapByModule(JSON.parse(text), id=>(scripts[id] === url ? chunk : null));
+    const { modules } = heapByModule(JSON.parse(text), (_, id)=>
+        (scripts[id] === url ? chunk : null));
     const [a, b] = ['src/a.js', 'src/deep/b.js'].map(name=>modules.get(name)?.data ?? 0);
     assert.ok(a > 30000 * 8 && a < 30000 * 8 * 1.6, `its table of doubles: ${a}`);
     assert.ok(b > 20000 * 12 + 40000 * 8 && b < (20000 * 24 + 40000 * 8) * 1.6,

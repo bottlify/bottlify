@@ -60,7 +60,7 @@ const VIEW_SHAPE = Object.freeze({
 
 /**
  * @typedef {Object} MappedSubresource
- * @property {Uint8Array} data
+ * @property {Uint8Array | null} data  null where they are in guest memory alone
  * @property {number} rowPitch
  * @property {number} depthPitch
  * @property {number} [address]  where the bytes are in guest memory, when they are there
@@ -318,7 +318,7 @@ class Resource extends ComObject {
             this.#dcHeld = false;
             return { hr: E_OUTOFMEMORY };
         }
-        return { hr: S_OK, data: held.data, rowPitch: held.rowPitch, ready };
+        return { hr: S_OK, data: held.data ?? undefined, rowPitch: held.rowPitch, ready };
     }
 
     /**

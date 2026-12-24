@@ -578,6 +578,8 @@ const CALL_TEXT = {
  * @param {(at: number) => void} [deps.free] Release guest samples or an effects workspace.
  * @param {(bytes: number) => number} deps.allocate  Guest memory for a buffer's samples.
  * @param {() => number} deps.now   The guest's clock, in milliseconds.
+ * @param {import('./buffers.js').ReadClock} [deps.readClock]  The clock a device's cursor is
+ *        carried on by, where it is another: the counter a program follows it by.
  * @param {(object: any, interfaceId: string) => number} deps.publishInterface
  * @param {(event: number) => void} [deps.signal]  Signals an event a notification names.
  * @param {(entry: number, args: number[], thread?: any) => Promise<number>} [deps.callGuest]
@@ -615,7 +617,8 @@ const CALL_TEXT = {
  *        seam tested alone has one.
  */
 export function createDirectSound({
-    run, guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
+    run, guest, allocate, free, now, readClock, publishInterface, signal, callGuest,
+    callerThread, divergence,
     mtaUsage, clockRow = {},
     pointerSize = 4, createInstance, played, soundDevice = ()=>true,
 })
@@ -1672,7 +1675,7 @@ export function createDirectSound({
             guest.fill(address, resolved.bitsPerSample === 8 ? 0x80 : 0, bytes);
 
             const buffer = createSoundBuffer({
-                run, bytes, address, format: resolved, now, primary, capabilities: flags,
+                run, bytes, address, format: resolved, now, readClock, primary, capabilities: flags,
                 // The device's own, which the program can ask for again after
                 // releasing every reference it had.
                 kept: primary ? ()=>root.references > 0 : undefined,
@@ -1719,6 +1722,7 @@ export function createDirectSound({
                 address: source.address,
                 format: source.format,
                 now,
+                readClock,
                 capabilities: source.capabilities,
                 touched: ()=>awake.add(copy),
             });

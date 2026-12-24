@@ -5,6 +5,7 @@
  */
 
 import { FilesUnread } from '../../system/files-unread.js';
+import { createRecent } from '../../system/recent.js';
 import { ErrorCode, fsError } from './internal/errors.js';
 import { fetchToSave } from './internal/fetch-to-save.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
@@ -30,6 +31,28 @@ const MOVE_CHUNK = 1 << 20;
  * @returns {string[]}
  */
 const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
+
+/**
+ * A store path on its drive, as a program writes it.
+ *
+ * @param {string} drive @param {string} path
+ */
+const onDrive = (drive, path)=>(/\/|^\\|\\\\|\\$/.test(path)
+    ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
+
+/**
+ * What a tree said of a name, this caller's own, with its places on the drive.
+ *
+ * @param {any} entry @param {string} drive @param {readonly string[]} components
+ * @param {string} [name]  of an entry in the folder they lead to
+ */
+function onVolume(entry, drive, components, name){
+    const path = `${drive}:\\${components.join('\\')}`;
+    entry.path = name === undefined ? path : components.length === 0 ? path + name
+        : `${path}\\${name}`;
+    entry.identity = onDrive(drive, entry.identity);
+    return entry;
+}
 
 /** How often a read asks again for blocks it had fetched, before it fails. */
 const MISS_FETCHES = 5;
@@ -509,12 +532,20 @@ export function createFilesystemModule(){
             // relative path resolves to something even before anyone sets it.
             state.directories = createDirectoryState({ drive: [...state.drives.keys()][0] });
 
+            /** Where the last paths resolved lie, for the next question of each.
+             * @type {ReturnType<typeof createRecent<object, any>>} */
+            const located = createRecent(4);
             /**
              * @param {string} path
              * @param {boolean} [allowWildcard]
              */
             const locate = (path, allowWildcard = false)=>{
                 const resolved = resolveInView(path);
+                const known = located.get(resolved);
+                if (known !== undefined && known.tree === state.drives.get(resolved.drive))
+                {
+                    return known;
+                }
                 if (resolved.device)
                 {
                     throw Object.assign(
@@ -535,12 +566,19 @@ export function createFilesystemModule(){
                     throw fsError(ErrorCode.NO_SUCH_DRIVE,
                         `No drive ${resolved.drive}: is mounted`);
                 }
-                return {
+                const at = {
                     tree,
                     drive: resolved.drive,
                     components: resolved.components,
                     key: `${foldName(resolved.drive)}:${foldName(resolved.components.join('\\'))}`,
                 };
+                // Not a pattern's: only an enumeration may ask of one.
+                if (!resolved.wildcard)
+                {
+                    located.keep(resolved, at);
+                    tree.remember?.(at.components);
+                }
+                return at;
             };
 
             /**
@@ -840,7 +878,7 @@ export function createFilesystemModule(){
                         }
                         for (const path of tree.writableDirectories())
                         {
-                            out.push(formatPath(key, splitComponents(path)));
+                            out.push(onDrive(key, path));
                         }
                     }
                     return out;
@@ -959,8 +997,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive, components } = locate(path);
                     const entry = tree.stat(components);
-                    return entry ? { ...entry, path: formatPath(drive, components),
-                        identity: formatPath(drive, splitComponents(entry.identity)) } : null;
+                    return entry && onVolume(entry, drive, components);
                 },
 
                 /**
@@ -1040,7 +1077,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive } = locate(path);
                     return tree.namesOf(locate(path).components).map(
-                        (/** @type {string} */ name)=>formatPath(drive, splitComponents(name)));
+                        (/** @type {string} */ name)=>onDrive(drive, name));
                 },
 
                 /**
@@ -1074,11 +1111,7 @@ export function createFilesystemModule(){
                         : { directory: path, pattern };
                     const { tree, drive, components } = locate(split.directory);
                     return tree.list(components, split.pattern ?? undefined).map(
-                        (/** @type {any} */ entry)=>({
-                            ...entry,
-                            path: formatPath(drive, [...components, entry.name]),
-                            identity: formatPath(drive, splitComponents(entry.identity)),
-                        }));
+                        (/** @type {any} */ entry)=>onVolume(entry, drive, components, entry.name));
                 },
 
                 /** @param {string} path @returns {boolean} true when it was created. */
@@ -1305,16 +1338,16 @@ export function createFilesystemModule(){
                         }
                         for (const record of tree.links())
                         {
-                            out.push({ owner: formatPath(key, splitComponents(record.owner)),
+                            out.push({ owner: onDrive(key, record.owner),
                                 names: record.names.map((/** @type {string} */ path)=>
-                                    formatPath(key, splitComponents(path))),
+                                    onDrive(key, path)),
                                 ...record.junction ? { junction: true } : {},
                                 ...record.reparse ? { reparse: record.reparse } : {},
                                 ...record.id !== undefined ? { id: record.id } : {},
                                 ...record.attributes !== undefined
                                     ? { attributes: record.attributes } : {},
                                 ...record.target
-                                    ? { target: formatPath(key, splitComponents(record.target)) }
+                                    ? { target: onDrive(key, record.target) }
                                     : {} });
                         }
                     }
@@ -1508,17 +1541,29 @@ export function createFilesystemModule(){
                         mustNotBeCurrent(locate(from), from);
                         // Into its own subtree it would never finish: each
                         // name moved makes another under the one being moved.
-                        // Windows refuses it.
-                        if (locate(to).key.startsWith(`${locate(from).key}\\`))
+                        // Windows refuses it. A reparse point is moved by itself.
+                        const { tree } = leavingName;
+                        const here = tree === arrivingName.tree;
+                        if (here && !entry.reparseTag
+                            && tree.holds(leavingName.components, arrivingName.components))
                         {
                             throw fsError(ErrorCode.SHARING_VIOLATION,
                                 `${from} cannot be moved into itself, to ${to}`);
                         }
                         this.createDirectory(to);
-                        if (locate(from).tree === locate(to).tree)
+                        if (here)
                         {
-                            locate(from).tree.carryFile(locate(from).components,
-                                locate(to).components);
+                            tree.carryFile(leavingName.components, arrivingName.components);
+                        }
+                        if (entry.reparseTag)
+                        {
+                            // What it stands for stays where it is.
+                            const point = tree.reparseOf(leavingName.components);
+                            arrivingName.tree.setReparse(arrivingName.components,
+                                { ...point, target: here && entry.junction
+                                    ? splitComponents(entry.junction) : null });
+                            this.removeDirectory(from);
+                            return;
                         }
                         for (const child of this.list(from))
                         {

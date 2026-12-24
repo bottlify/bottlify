@@ -839,6 +839,53 @@
     },
     "numbers": 849
    }
+  },
+  "load": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/win32/kernel32/files.js": 353,
+     "(anonymous) modules/core/src/layers/win32/kernel32/vfs.js": 107,
+     "account modules/core/src/layers/kernel/internal/threads.js": 0.11,
+     "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 23.3,
+     "allocate modules/core/src/layers/win32/kernel32/heap.js": 73.1,
+     "backRange modules/core/src/layers/cpu/internal/cork-host.js": 43.1,
+     "close modules/core/src/layers/filesystem/internal/handles.js": 88.7,
+     "decode modules/core/src/system/text.js": 232,
+     "deviceOf modules/core/src/layers/win32/kernel32/vfs.js": 143,
+     "driveRelative modules/core/src/layers/win32/kernel32/files.js": 157,
+     "findByte modules/core/src/layers/memory/internal/accessors.js": 58.2,
+     "foldName modules/core/src/system/text.js": 143,
+     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 307,
+     "formatPath modules/core/src/layers/filesystem/internal/paths.js": 202,
+     "fullPath modules/core/src/layers/win32/kernel32/files.js": 372,
+     "insert modules/core/src/layers/win32/kernel32/heap.js": 117,
+     "isAbsolute modules/core/src/layers/win32/kernel32/files.js": 79.5,
+     "libraryAt modules/core/src/layers/win32/kernel32/files.js": 70,
+     "lookUp modules/core/src/layers/filesystem/internal/tree.js": 154,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.122,
+     "nameRefusal modules/core/src/layers/win32/kernel32/files.js": 164,
+     "onDrive modules/core/src/layers/filesystem/module.js": 165,
+     "onVolume modules/core/src/layers/filesystem/module.js": 184,
+     "open modules/core/src/layers/filesystem/internal/handles.js": 365,
+     "open modules/core/src/layers/filesystem/module.js": 131,
+     "open modules/core/src/layers/win32/kernel32/vfs.js": 74.8,
+     "openPath modules/core/src/layers/win32/kernel32/files.js": 65.9,
+     "openPathOnce modules/core/src/layers/win32/kernel32/files.js": 492,
+     "parentOf modules/core/src/layers/win32/kernel32/files.js": 23.2,
+     "read modules/core/src/layers/filesystem/internal/page-file.js": 76,
+     "remember modules/core/src/layers/filesystem/internal/tree.js": 29.7,
+     "remove modules/core/src/layers/win32/kernel32/heap.js": 40.8,
+     "resolve modules/core/src/layers/filesystem/module.js": 140,
+     "settled modules/core/src/layers/win32/kernel32/heap.js": 28.6,
+     "stat modules/core/src/layers/filesystem/internal/page-file.js": 86.6,
+     "stat modules/core/src/layers/filesystem/internal/tree.js": 303,
+     "stat modules/core/src/layers/win32/kernel32/vfs.js": 266,
+     "systemProgramAt modules/core/src/layers/win32/programs/table.js": 103,
+     "tell modules/core/src/layers/win32/kernel32/vfs.js": 82.2,
+     "wildcardName modules/core/src/layers/win32/kernel32/files.js": 78.9
+    },
+    "numbers": 83.9
+   }
   }
  }
 }

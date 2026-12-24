@@ -144,13 +144,19 @@ export function programInPlaceOf(executable){
  * @returns {string | null}  its routine
  */
 export function systemProgramAt(path){
-    const { folder, name } = splitPath(path);
-    const program = SYSTEM_PROGRAMS.get(name);
+    // By its name first: most paths asked after name no program.
+    const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+    const program = SYSTEM_PROGRAMS.get(path.slice(cut + 1).trim().toLowerCase());
+    if (program === undefined)
+    {
+        return null;
+    }
+    const { folder } = splitPath(path);
     // What stands in the system folder stands in the 32-bit one too.
-    const directories = program?.directories ?? [SYSTEM_DIRECTORY];
+    const directories = program.directories ?? [SYSTEM_DIRECTORY];
     const homes = directories.includes(SYSTEM_DIRECTORY)
         ? [...directories, WOW64_DIRECTORY, SYSNATIVE_DIRECTORY] : directories;
-    return program && homes.some(each=>each.toLowerCase() === folder) ? program.routine : null;
+    return homes.some(each=>each.toLowerCase() === folder) ? program.routine : null;
 }
 
 /** @param {string} path */

@@ -160,6 +160,9 @@ const IMPORTS = {
         ],
     },
     'DDRAW.dll': { undecorated: ['DirectDrawCreateEx@16'] },
+    'D3D8.dll': {
+        undecorated: ['Direct3DCreate8@4'],
+    },
     'D3D9.dll': {
         undecorated: ['Direct3DCreate9@4'],
     },
@@ -281,6 +284,9 @@ const PROGRAMS = [
     // DirectDraw at both widths, from one source.
     { name: 'ddraw', source: 'ddraw.c', cxx: false },
     { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
+    // Devices of Direct3D 8, 9 and 11 let go of one after another, their calls still played.
+    { name: 'devices', source: 'devices.c', cxx: false },
+    { name: 'devices64', source: 'devices.c', cxx: false, x64: true },
     // Which card the machine has, asked of every API at both widths.
     { name: 'card', source: 'card.c', cxx: false },
     { name: 'card64', source: 'card.c', cxx: false, x64: true },
