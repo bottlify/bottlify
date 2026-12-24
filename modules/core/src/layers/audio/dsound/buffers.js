@@ -486,7 +486,7 @@ export function createSoundBuffer({
         }
         cursor[SHOWN] = Math.max(cursor[SHOWN], reported + carriedSince(REPORTED_AT));
         // Whoever follows an older report was shown as far as the clock has taken that one.
-        if (cursor[FOLLOWED] >= 0)
+        if (cursor[FOLLOWED] >= 0 && cursor[FOLLOWED_AT] !== cursor[REPORTED_AT])
         {
             cursor[SHOWN] = Math.max(cursor[SHOWN],
                 cursor[FOLLOWED] + carriedSince(FOLLOWED_AT));
@@ -1223,7 +1223,9 @@ export function createSoundBuffer({
                 return null;
             }
             const { voice } = device;
+            // From here by the clock, where it plays on.
             anchorByte = playCursor();
+            anchorMs = now();
             heldFrames += voice.held;
             device = null;
             return voice;
