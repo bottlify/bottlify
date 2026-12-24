@@ -188,8 +188,8 @@ export function createCxxThreadFunctions(crt, host,
             const padStart = host.allocateCode(pad.length);
             const handler = codeWith(COMPILED.onceUnwound, pointer, addresses);
             const guarded = host.allocateCode(GUARD.HANDLER + handler.length);
-            guest.setBytes(guarded, guardCode(guarded + GUARD.HANDLER, long));
-            guest.setBytes(guarded + GUARD.HANDLER, handler);
+            guest.setBytes(guarded, Uint8Array.of(...guardCode(guarded + GUARD.HANDLER, long),
+                ...handler));
             if (long)
             {
                 kernel32().RtlAddFunctionTable.handler([guarded + GUARD.ENTRY, 1, guarded, 0]);
@@ -458,13 +458,13 @@ const GUARD = { UNWIND: 32, ENTRY: 48, HANDLER: 64 };
  */
 const guardCode = (handler, long)=>{
     const code = new Uint8Array(GUARD.HANDLER).fill(0xcc);
-    const word = (/** @type {number} */ x)=>[x & 0xff, x >>> 8 & 0xff, x >>> 16 & 0xff, x >>> 24];
+    const dword = (/** @type {number} */ x)=>[x & 0xff, x >>> 8 & 0xff, x >>> 16 & 0xff, x >>> 24];
     // sub rsp, 56; mov [rsp+40], r8; mov rax, rcx; mov rcx, rdx; call rax; nop; add rsp, 56;
     // ret: a return address in the epilogue would be past the handler.
     const own = long ? [0x48, 0x83, 0xec, 0x38, 0x4c, 0x89, 0x44, 0x24, 0x28, 0x48, 0x89, 0xc8,
         0x48, 0x89, 0xd1, 0xff, 0xd0, 0x90, 0x48, 0x83, 0xc4, 0x38, 0xc3]
         // push [esp+12]; push handler; push fs:[0]; mov fs:[0], esp
-        : [0xff, 0x74, 0x24, 0x0c, 0x68, ...word(handler), 0x64, 0xff, 0x35, 0, 0, 0, 0,
+        : [0xff, 0x74, 0x24, 0x0c, 0x68, ...dword(handler), 0x64, 0xff, 0x35, 0, 0, 0, 0,
             0x64, 0x89, 0x25, 0, 0, 0, 0,
             // push [esp+20]; call [esp+20]; add esp, 4; pop fs:[0]; add esp, 8; ret
             0xff, 0x74, 0x24, 0x14, 0xff, 0x54, 0x24, 0x14, 0x83, 0xc4, 0x04,
@@ -473,8 +473,8 @@ const guardCode = (handler, long)=>{
     if (long)
     {
         // Version 1 with a handler of both kinds, a prologue of four bytes, one code: 56 off RSP.
-        code.set([0x19, 4, 1, 0, 4, 0x62, 0, 0, ...word(GUARD.HANDLER)], GUARD.UNWIND);
-        code.set([...word(0), ...word(own.length), ...word(GUARD.UNWIND)], GUARD.ENTRY);
+        code.set([0x19, 4, 1, 0, 4, 0x62, 0, 0, ...dword(GUARD.HANDLER)], GUARD.UNWIND);
+        code.set([...dword(0), ...dword(own.length), ...dword(GUARD.UNWIND)], GUARD.ENTRY);
     }
     return code;
 };

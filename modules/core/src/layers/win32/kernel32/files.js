@@ -3022,7 +3022,7 @@ export function createFileFunctions(host){
 
     const getCurrentDirectory = bothForms('DWORD GetCurrentDirectory(DWORD nBufferLength, '
         + 'LPSTR lpBuffer)', ([size, buffer], text)=>
-        text.write(buffer >>> 0, size, files.currentDirectory()));
+        text.write(wholeAddress(buffer), size, files.currentDirectory()));
 
     const getFullPathName = oneName('DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
         + 'LPSTR *lpFilePart)', ([name, size, buffer, filePart], text)=>{
