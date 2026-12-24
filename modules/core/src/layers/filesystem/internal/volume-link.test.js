@@ -165,6 +165,25 @@ test('a revision change cannot reuse a chunk another process is still writing', 
     assert.ok(old.done(true));
 });
 
+test('room for a write from afar is made again while others are first to it, not for ever', ()=>{
+    for (const { lost, made, answer } of [{ lost: 3, made: Infinity, answer: true },
+        { lost: 3, made: 2, answer: false }, { lost: Infinity, made: Infinity, answer: false }])
+    {
+        let asked = 0;
+        let runs = 0;
+        const drive = remoteVolume((method, [, operation, args] = [])=>{
+            if (method === 'drives')
+            {
+                return [{ letter: 'C' }];
+            }
+            assert.deepEqual([operation, args], ['makeRoom', [false]], 'held where it was made');
+            return ++asked > lost;
+        }).drives.get('C');
+        assert.equal(drive.makeRoom(()=>++runs <= made), answer);
+        assert.ok(runs <= 16, `${runs} times`);
+    }
+});
+
 test('a long read from afar is answered in records a link gathers with no room asked, and a'
     + ' write there is no room to carry is a full disk', async()=>{
     const data = Uint8Array.from({ length: (1 << 20) + 700 }, (_, at)=>at % 251);
