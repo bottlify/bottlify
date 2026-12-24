@@ -364,10 +364,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * the instance of its module -- or, for a store hit whose module this run
  * has not instantiated, null, with the bytes to compile and what they are
  * known by (`instanceFor`). With `relink`, `one` is a running region a
- * relink moves to the instance, and where the store keeps the module.
+ * relink moves to the instance, and where the store keeps the module; `keep`, where one made
+ * anew goes to the store as it is published.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
- *     relink?: { store: any, key: string | undefined, options?: string } }} Waiting
+ *     relink?: { store: any, key: string | undefined, options?: string },
+ *     keep?: { store: any, key: string | undefined, options?: string } }} Waiting
  */
 
 /**

@@ -405,3 +405,29 @@ test('a silent loan names the current job and a late answer cannot read its work
         run.give(at);
     }
 });
+
+test('what holds the engine\'s thread past its share is told, by what it was and for how long',
+    async t=>{
+        const m = machine({ worker: true, translators: 1, timings: true });
+        try
+        {
+            await untilTranslatorsLoaded(m, 1);
+            // Every look at the clock finds a millisecond gone.
+            let passed = 0;
+            const { now } = performance;
+            t.mock.method(performance, 'now', ()=>now.call(performance) + ++passed);
+            m.write(0x2000, piece(0, 100, 3).code);
+            m.runtime.noteHot(0x2000, 0, 64);
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+            const { held, heldOver } = /** @type {any} */ (m.runtime.diagnostics());
+            assert.ok(held['a batch\'s answer'].times === 1, JSON.stringify(held));
+            for (const { times, longestMs } of Object.values(held))
+            {
+                assert.ok(times >= 1 && longestMs >= heldOver);
+            }
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });

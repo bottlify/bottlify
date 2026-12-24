@@ -546,22 +546,14 @@ export function createPublish(state, onPublished){
                 continue;
             }
             foldTranslation(result.region);
-            if (store !== null)
-            {
-                metas[i].moduleKey = key;
-                const storeAt = clock();
-                trace('put', metas[i]);
-                store.put(storeKey(metas[i]), packRegion({ ...result.region,
-                    module: new Uint8Array(0), moduleKey: key, options: batch.options,
-                    shape: shapeOf(metas[i]) }, cacheVersion),
-                key === undefined ? undefined : { needs: key }).catch(()=>{});
-                counts.storeMs += clock() - storeAt;
-            }
+            const keep = store === null ? undefined : { store, key, options: batch.options };
             if (waiting !== null)
             {
-                waiting.push({ one: metas[i], built: result.region, instance });
+                waiting.push({ one: metas[i], built: result.region, instance, keep });
+                continue;
             }
-            else if (instance !== null)
+            keepBuilt(metas[i], result.region, keep);
+            if (instance !== null)
             {
                 published += place(metas[i], result.region, instance);
             }
@@ -575,6 +567,28 @@ export function createPublish(state, onPublished){
             uncoverKeys(covers);
         }
         return published + here;
+    };
+
+    /**
+     * A region made here or on a worker goes to the store: with its publication, as a batch of
+     * two hundred written in one go held the engine's thread for ten milliseconds.
+     *
+     * @param {any} one @param {any} region  its translation in the module
+     * @param {Waiting['keep']} keep  where, none without a store
+     */
+    const keepBuilt = (one, region, keep)=>{
+        if (keep === undefined)
+        {
+            return;
+        }
+        const { store, key, options } = keep;
+        one.moduleKey = key;
+        const storeAt = clock();
+        trace('put', one);
+        store.put(storeKey(one), packRegion({ ...region, module: new Uint8Array(0),
+            moduleKey: key, options, shape: shapeOf(one) }, cacheVersion),
+        key === undefined ? undefined : { needs: key }).catch(()=>{});
+        counts.storeMs += clock() - storeAt;
     };
 
     /**
@@ -867,10 +881,15 @@ export function createPublish(state, onPublished){
         while (toPublish[0]?.ready === true)
         {
             const batch = toPublish[0];
-            // The machine gone, nothing is published.
-            const end = rt.workerClosed ? batch.next : batch.waiting.length;
-            for (; batch.next < end; batch.next++)
+            for (; batch.next < batch.waiting.length; batch.next++)
             {
+                if (rt.workerClosed)
+                {
+                    // The machine gone, nothing is published; what was made is kept.
+                    const { one, built, keep } = batch.waiting[batch.next];
+                    keepBuilt(one, built, keep);
+                    continue;
+                }
                 if (any && performance.now() >= until)
                 {
                     counts.publishedInPart++;
@@ -879,7 +898,8 @@ export function createPublish(state, onPublished){
                 }
                 any = true;
                 const entry = batch.waiting[batch.next];
-                const { one, built, relink } = entry;
+                const { one, built, relink, keep } = entry;
+                keepBuilt(one, built, keep);
                 const instance = entry.instance
                     ?? instanceFor(batch, entry.source, built.linked === true);
                 if (instance !== null)

@@ -33,6 +33,10 @@ const PUBLISH_AHEAD = 2;
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Forming} Forming */
 
+/** What a turn of translation on the engine's thread is made of, by the counts that time it. */
+const PHASES = /** @type {const} */ (['formingMs', 'lookupMs', 'emitMs', 'encodeMs', 'storeMs',
+    'instantiateMs', 'publishMs']);
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -54,7 +58,7 @@ export function createForming(state){
         regionOfRecord,
         relinkStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
         translatable, translatorComes, translatorLoading, translatorReady, translators, unqueue,
-        waitedFor, workerUrl } = rt;
+        noteHeld, waitedFor, workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
      * block profile tells apart from code that ran (`regionBytes` in the diagnostics). */
     const calleesBatched = new Set();
@@ -213,6 +217,7 @@ export function createForming(state){
             return translateStep();
         }
         const startedAt = performance.now();
+        const before = settings.timings === true ? PHASES.map(phase=>counts[phase]) : null;
         try
         {
             return translateStep();
@@ -222,6 +227,11 @@ export function createForming(state){
             creditNow();
             credit -= performance.now() - startedAt;
             armResume();
+            if (before !== null)
+            {
+                const took = PHASES.map((phase, k)=>counts[phase] - before[k]);
+                noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+            }
         }
     };
 

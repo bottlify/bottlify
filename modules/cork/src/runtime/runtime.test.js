@@ -432,6 +432,7 @@ test('the translator reads the clock for its own account only when asked (timing
                 assert.equal(d[key], 0, key);
             }
             assert.deepEqual(d.stalls, []);
+            assert.equal(d.held, undefined);
         }
     }
 });
