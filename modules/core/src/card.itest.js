@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { callProgram } from '../../../tools/fixtures/call-program.mjs';
 import { d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
 
