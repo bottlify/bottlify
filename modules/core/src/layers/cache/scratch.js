@@ -75,7 +75,7 @@ export class Use {
  * Memory of `length` bytes held under `key`, or null (or the cache's `NoRoom`
  * thrown, where it was `urgent`) where there is none to hold: a `CacheSpace`'s `hold`.
  *
- * @typedef {(key: string, length: number, options?: { urgent?: boolean })
+ * @typedef {(key: string, length: number, options?: { urgent?: boolean, zero?: boolean })
  *     => { bytes: Uint8Array, release: () => void } | null} Hold
  */
 
@@ -85,6 +85,8 @@ export class Use {
  * waited for, pages the guest's frames hold asked of their spaces).
  */
 const URGENT = Object.freeze({ urgent: true });
+/** The same, every byte zero: the cache clears only pages somebody had, and writes no other. */
+const URGENT_ZERO = Object.freeze({ urgent: true, zero: true });
 
 /**
  * @typedef {Object} Scratch
@@ -136,9 +138,10 @@ const SPARE_ROOM = 256 << 10;
 const SPARE_MS = 2000;
 
 /**
- * A room of the cache, one record as long as it is held: under a hold, then spare since `since`.
+ * A room of the cache, one record as long as it is held: under a hold, then spare since `since`;
+ * `zero` while nobody has written it since the cache gave it so.
  * @typedef {{ name: string, key: string, size: number, got: NonNullable<ReturnType<Hold>>,
- *     since: number }} Room
+ *     since: number, zero: boolean }} Room
  */
 
 /**
@@ -153,9 +156,9 @@ class HeldRoom {
         this.rooms = rooms;
         this.room = room;
         const { got } = room;
-        // A block of the cache holds what its last holder left in it; shared memory, so
+        // A spare room holds what its last hold left in it; shared memory, so
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
-        whole || zero(got.bytes, 0, length);
+        whole || room.zero || zero(got.bytes, 0, length);
         this.bytes = got.bytes.subarray(0, length);
         // Its own: holders hand it on alone, as a brush's or a frame's `free`.
         this.release = ()=>rooms.letGo(this);
@@ -185,10 +188,11 @@ class HeldRoom {
             return null;
         }
         const before = this.room;
-        this.room = this.rooms.roomOf(before.name, next);
+        const room = this.rooms.roomOf(before.name, next, whole);
+        this.room = room;
         this.rooms.leave(before);
-        const { bytes } = this.room.got;
-        whole || zero(bytes, 0, next);
+        const { bytes } = room.got;
+        whole || room.zero || zero(bytes, 0, next);
         this.bytes = bytes;
         return bytes;
     }
@@ -201,7 +205,7 @@ class HeldRoom {
  * @typedef {{ holding: Set<{ release: () => void }>,
  *     owned: FinalizationRegistry<{ release: () => void }>,
  *     letGo: (held: HeldRoom) => void, leave: (room: Room) => void,
- *     roomOf: (name: string, length: number) => Room }} HeldRooms
+ *     roomOf: (name: string, length: number, whole?: boolean) => Room }} HeldRooms
  */
 
 /**
@@ -305,7 +309,7 @@ export function createScratches(hold){
             counted(room.name, room.size, -1);
             keep(room);
         },
-        roomOf(name, length){
+        roomOf(name, length, whole = false){
             const size = roomFor(length);
             spare.asked[name] = (spare.asked[name] ?? 0) + 1;
             const kept = spareFor(name, size);
@@ -315,7 +319,8 @@ export function createScratches(hold){
                 return kept;
             }
             const key = freeKeys.get(name)?.pop() ?? `${name}/${++keys}`;
-            return { name, key, size, got: take(name, key, size), since: 0 };
+            return { name, key, size, got: take(name, key, size, whole ? URGENT : URGENT_ZERO),
+                since: 0, zero: !whole };
         },
     };
     /** Names of the cache's made for holds. */
@@ -365,6 +370,7 @@ export function createScratches(hold){
             return;
         }
         one.since = performance.now();
+        one.zero = false;
         spares.push(one);
         spare.rooms++;
         spare.bytes += one.size;
@@ -390,8 +396,8 @@ export function createScratches(hold){
         }
         return best < 0 ? null : unspare(best);
     };
-    /** @param {string} name @param {string} key @param {number} size */
-    const take = (name, key, size)=>{
+    /** @param {string} name @param {string} key @param {number} size @param {typeof URGENT} how */
+    const take = (name, key, size, how)=>{
         spare.taken[name] = (spare.taken[name] ?? 0) + 1;
         /** @type {ReturnType<Hold>} */
         let got = null;
@@ -402,7 +408,7 @@ export function createScratches(hold){
         {
             try
             {
-                got = hold?.(key, size, URGENT) ?? null;
+                got = hold?.(key, size, how) ?? null;
             }
             catch (e){
                 // The cache's own refusal, which says why (Cellar's `NoRoom`).
@@ -459,7 +465,7 @@ export function createScratches(hold){
                         const size = roomFor(length);
                         release();
                         counts.grows++;
-                        const got = take(name, `${name}/${number}/${++grows}`, size);
+                        const got = take(name, `${name}/${number}/${++grows}`, size, URGENT);
                         room = got.bytes;
                         view = room;
                         letGo = got.release;
@@ -491,7 +497,7 @@ export function createScratches(hold){
          */
         hold(name, length, whole = false){
             counts.holds++;
-            const held = new HeldRoom(rooms, rooms.roomOf(name, length), length, whole);
+            const held = new HeldRoom(rooms, rooms.roomOf(name, length, whole), length, whole);
             holding.add(held);
             return held;
         },

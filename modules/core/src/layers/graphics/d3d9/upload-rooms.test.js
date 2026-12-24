@@ -26,7 +26,8 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { createScratches } from '../../cache/scratch.js';
-import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms, dirtyHold, testCache, testScratch }
+    from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -154,9 +155,7 @@ async function run(seed, rooms){
         : null;
     const scratches = rooms === 'held'
         ? createScratches(/** @type {any} */ (cache).space('scratch').hold)
-        : rooms === 'dirty' ? createScratches((_key, length)=>({
-            bytes: new Uint8Array(length + 4096).fill(0xcd).subarray(4096), release: ()=>{} }))
-            : null;
+        : rooms === 'dirty' ? createScratches(dirtyHold) : null;
     const { gpu, ram, device } = deviceWith(scratches?.scratch ?? (()=>FRESH), rooms === 'dirty');
     /** @type {{ pBits?: number, Pitch?: number }} */
     const locked = {};

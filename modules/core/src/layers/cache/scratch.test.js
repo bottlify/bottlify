@@ -300,6 +300,26 @@ test('a hold takes again the cache\'s name of a hold of its name let go', ()=>{
     assert.equal(scratches.figures().holds, 10, 'every hold counted');
 });
 
+// A page written is memory the tab pays for, used or not: a room's pages nobody had are zero, and
+// the cache alone knows which those are.
+test('a hold wanted zero is asked of the cache so and not written over, and one used before is'
+    + ' cleared here', ()=>{
+    /** @type {(boolean | undefined)[]} */
+    const zero = [];
+    const scratches = createScratches((key, size, options)=>{
+        zero.push(options?.zero);
+        return { bytes: new Uint8Array(size).fill(0x5a), release: ()=>{} };
+    });
+    const first = scratches.hold('buffer', 4096);
+    assert.ok(first.bytes.every(byte=>byte === 0x5a), 'as the cache gave it');
+    assert.ok(first.refit?.(200_000)?.every(byte=>byte === 0x5a), 'a room refitted too');
+    first.release();
+    assert.ok(scratches.hold('buffer', 200_000).bytes.every(byte=>byte === 0), 'a spare one');
+    scratches.hold('written whole', 4096, true);
+    scratches.scratch('kept').bytes(4096);
+    assert.deepEqual(zero, [true, true, undefined, undefined]);
+});
+
 test('a store changing length within its room needs no new view', async()=>{
     const scratches = createScratches((key, size)=>({ bytes: new Uint8Array(size),
         release: ()=>{} }));

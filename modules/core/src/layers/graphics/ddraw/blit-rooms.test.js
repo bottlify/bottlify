@@ -26,7 +26,7 @@ import {
 } from './constants.js';
 import { blitRooms, blt, bltFast } from './blit.js';
 import { createScratches, roomFor } from '../../cache/scratch.js';
-import { testCache } from '../../cache/testing.fixture.js';
+import { dirtyHold, testCache } from '../../cache/testing.fixture.js';
 
 const MEMORY = 1 << 18;
 
@@ -133,8 +133,7 @@ function program(next){
  * Rooms whose every grow is memory an earlier holder wrote all over, a page
  * into a larger buffer, as a block of the cache lies in its segment.
  */
-const dirtyRooms = ()=>blitRooms(createScratches((_key, length)=>({
-    bytes: new Uint8Array(length + 4096).fill(0xcd).subarray(4096), release: ()=>{} })).scratch);
+const dirtyRooms = ()=>blitRooms(createScratches(dirtyHold).scratch);
 
 test('gate: a blit answers and writes the same in rooms of the run\'s cache, in rooms '
     + 'left dirty and in fresh ones', async()=>{
