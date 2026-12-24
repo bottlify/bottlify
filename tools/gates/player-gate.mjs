@@ -37,14 +37,39 @@ const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
 /** The way compared with, and the player's. */
 const WAYS = /** @type {const} */ (['pixels', 'canvas']);
 
-/** The engine's worker, which plays one program after another. */
-const ENGINE = 'program.engine.worker.js';
+/** The engine's worker, which plays one program after another: with the program's process in it,
+ * or with each process in a worker of its own. */
+const ENGINES = ['program.engine.worker.js', 'engine.worker.js'];
 
 /** What a program's pictures are of, by `picturesOf`. */
 const MOMENTS = ['', ' in the next program'];
 
 /** @param {number} ms */
 const pause = ms=>new Promise(done=>setTimeout(done, ms));
+
+/** Run in a worker before its first line: what it asks of the browser's GPU is counted. */
+const COUNTS = `(()=>{
+    const gpu = navigator.gpu;
+    const askAdapter = gpu?.requestAdapter;
+    if (!askAdapter)
+    {
+        return;
+    }
+    const asked = globalThis.__gpuAsked = { adapters: 0, devices: 0 };
+    gpu.requestAdapter = async function(...args){
+        asked.adapters++;
+        const adapter = await askAdapter.apply(gpu, args);
+        const askDevice = adapter?.requestDevice;
+        if (adapter)
+        {
+            adapter.requestDevice = function(...how){
+                asked.devices++;
+                return askDevice.apply(adapter, how);
+            };
+        }
+        return adapter;
+    };
+})()`;
 
 const STATUS = 'document.getElementById(\'status\')?.textContent ?? \'\'';
 
@@ -91,16 +116,34 @@ async function picturesOf(cdp, url, ends, seconds, kept){
     });
     await cdp.send('Inspector.enable', {}, sessionId);
     // The page's workers, and theirs: each on a session of its own.
-    const auto = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+    const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
     /** The workers' sessions, by their files' names. @type {Record<string, string>} */
     const workers = {};
     const offWorkers = cdp.on('Target.attachedToTarget', ({ sessionId: worker, targetInfo })=>{
+        const file = targetInfo.url.split('/').at(-1);
+        // Each in turn, and the worker's first line after them all.
+        Promise.all([
+            cdp.send('Target.setAutoAttach', auto, worker),
+            ...targetInfo.type === 'worker' ? [cdp.send('Runtime.evaluate',
+                { expression: COUNTS }, worker)] : [],
+            cdp.send('Runtime.runIfWaitingForDebugger', {}, worker),
+        ]).catch(()=>{});
         if (targetInfo.type === 'worker')
         {
-            workers[targetInfo.url.split('/').at(-1)] = worker;
-            cdp.send('Target.setAutoAttach', auto, worker).catch(()=>{});
+            workers[file] = worker;
         }
     });
+    const engine = ()=>ENGINES.find(file=>workers[file]) ?? ENGINES[0];
+    /** What that worker asked of the browser's GPU. @param {string} file */
+    const askedOf = async file=>{
+        const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true,
+            expression: 'globalThis.__gpuAsked' }, workers[file]);
+        if (typeof result.value?.devices !== 'number')
+        {
+            throw new Error(`what ${file} asked of the GPU was not counted`);
+        }
+        return result.value;
+    };
     await cdp.send('Target.setAutoAttach', auto, sessionId);
     /** The memories of runs a worker still reaches, garbage collected before. @param {string} file */
     const memories = async file=>{
@@ -204,7 +247,7 @@ async function picturesOf(cdp, url, ends, seconds, kept){
             pictures.push(await play());
             // It says it exited before its app is disposed of, and the worker out of the run.
             const runs = ends ? 0 : 1;
-            for (const file of [ENGINE, ...kept ? ['graphics.worker.js'] : []])
+            for (const file of [engine(), ...kept ? ['graphics.worker.js'] : []])
             {
                 let held = -1;
                 await until(`${file} with the memory of ${runs} runs`, async()=>{
@@ -219,7 +262,8 @@ async function picturesOf(cdp, url, ends, seconds, kept){
         const { count, notRecorded } = ends
             ? { count: 'its frames', notRecorded: kept || undefined }
             : await ask('window.bottlify.presented()');
-        return { pictures, count, inWorker: notRecorded !== undefined };
+        return { pictures, count, inWorker: notRecorded !== undefined,
+            engineAsked: await askedOf(engine()) };
     }
     finally
     {
@@ -362,21 +406,32 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
         const { cdp, sessionId } = shows;
         for (const name of names)
         {
-            const { samples, ends = false } = STILL[name];
+            const { samples, ends = false, ownDevice = false, concurrency = 1 }
+                = STILL[name];
             try
             {
                 /** @type {Awaited<ReturnType<typeof picturesOf>>[]} */
                 const shown = [];
                 for (const way of WAYS)
                 {
-                    shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`,
-                        ends, seconds, way === 'canvas').catch(e=>{
+                    shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
+                        + `&concurrency=${concurrency}`,
+                    ends, seconds, way === 'canvas').catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
                 }
                 const faults = shown.flatMap(({ inWorker }, i)=>(
                     inWorker === (WAYS[i] === 'canvas') ? []
                         : [`${WAYS[i]}: the canvas was ${inWorker ? '' : 'not '}in the worker`]));
+                // The worker's draws and shows: the engine has one only for a program that draws
+                // on its thread, and where the frames come back to it.
+                for (const [i, { engineAsked: { adapters, devices } }] of shown.entries())
+                {
+                    const wanted = WAYS[i] === 'canvas' && !ownDevice ? 0 : ends ? 2 : 1;
+                    faults.push(...adapters === wanted && devices === wanted ? []
+                        : [`${WAYS[i]}: the engine asked for ${adapters} adapters and ${devices}`
+                            + ` devices, not ${wanted}`]);
+                }
                 for (const [at, when] of MOMENTS.slice(0, ends ? 2 : 1).entries())
                 {
                     const { sizes, differing, first, wrong } = await compare(cdp, sessionId,

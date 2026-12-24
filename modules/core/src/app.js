@@ -3940,11 +3940,13 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            // `shows`: the worker has the canvas; else its context, where the starter kept it.
-            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
-            options = { ...options, device: { ...local, screen, ...drawing?.worker
+            // `shows`: the worker has the canvas; else its context, and a device, where the
+            // starter kept or made them.
+            const { screen = local.screen, device = local.device, queue = local.queue,
+                shows = false } = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, device, queue, ...drawing?.worker
                 ? { worker: drawing.worker, link: drawing.link, shows } : {} },
-            gpu: drawing?.worker ? drawing.adapter : options.gpu };
+            gpu: drawing?.adapter ?? options.gpu };
         }
         catch (e){
             if (!runGiven)
@@ -4193,7 +4195,8 @@ async function startApp(options, onFailure){
             options.processId ?? FIRST_PROCESS_ID,
             system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
             ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
-            detail=>events.emit('loss', { api: 'graphics', detail }), options.device.device)
+            detail=>events.emit('loss', { api: 'graphics', detail }),
+            ()=>options.device.device ?? options.device.own?.())
         : null;
     /** @type {any} */
     const presenter = options.graphics?.presenter ?? (options.device && !displayed
@@ -4550,7 +4553,8 @@ async function startApp(options, onFailure){
     // What every process's devices present comes back from the run's
     // graphics worker to the machine that opened it; where no process stands
     // on this thread, the system takes those frames to the run's presenter.
-    const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
+    const shownHere = rootAcross && presenter && options.device?.worker
+        && (options.device.shows || options.device.device)
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
             device: options.device.device,
             ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>

@@ -96,7 +96,8 @@ export async function surfacesThere(run, there, source){
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} windows
  * @param {() => number} count  the frames shown so far
  * @param {import('../../cache/scratch.js').Hold | null} hold @param {(detail: string) => void} lost
- * @param {any} [device]  this thread's @param {(width: number, height: number) => any} [canvas]
+ * @param {() => any} [device]  this thread's, once it has one
+ * @param {(width: number, height: number) => any} [canvas]
  */
 export async function displayThere(run, worker, there, source, windows, count, hold, lost, device,
     canvas = (width, height)=>new OffscreenCanvas(width, height))
@@ -175,8 +176,8 @@ export async function displayThere(run, worker, there, source, windows, count, h
                 {
                     return;
                 }
-                const picture = { type: 'picture', bitmap: toBitmap(device, surface), frameIndex,
-                    format: surface.format, source: from, at: sharedNow() };
+                const picture = { type: 'picture', bitmap: toBitmap(device?.(), surface),
+                    frameIndex, format: surface.format, source: from, at: sharedNow() };
                 if (underWay < BITMAPS_UNDER_WAY)
                 {
                     sendBitmap(picture);
