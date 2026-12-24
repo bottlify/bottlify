@@ -134,15 +134,26 @@ export function createStackPool({ memory, base, size, limit }){
             }
             issued++;
             const slot = { base: from, size: bytes, name: `stack-${issued}`, owner: null };
-            memory.register({
-                name: slot.name,
-                base: slot.base,
-                size: slot.size,
-                kind: memory.RegionKind.STACK,
-                access: memory.Access.READ_WRITE,
-            });
-            held.push(slot);
+            // Charged by now, whether or not its frames can be had.
             reached = Math.max(reached, slot.base + slot.size);
+            try
+            {
+                memory.register({
+                    name: slot.name,
+                    base: slot.base,
+                    size: slot.size,
+                    kind: memory.RegionKind.STACK,
+                    access: memory.Access.READ_WRITE,
+                });
+            }
+            catch (e){
+                if (/** @type {any} */ (e)?.code !== 'MACHINE_MEMORY')
+                {
+                    throw e;
+                }
+                return null;
+            }
+            held.push(slot);
             return slot;
         },
 

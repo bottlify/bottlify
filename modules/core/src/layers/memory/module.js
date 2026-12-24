@@ -780,7 +780,7 @@ export function createMemoryModule(){
                     return 0;
                 },
                 readF32sInto: (/** @type {number} */ address, /** @type {number} */ count,
-                    /** @type {number[] | Float32Array} */ into)=>
+                    /** @type {number[]} */ into)=>
                 {
                     if (live())
                     {
@@ -881,6 +881,8 @@ export function createMemoryModule(){
                  */
                 makeRuns: (length, count)=>live()
                     && /** @type {any} */ (cpu).makeRuns(length, count),
+                /** The bytes that may still be committed (the cpu layer's `commitRoom`), or null. */
+                commitRoom: ()=>(live() ? /** @type {any} */ (cpu).commitRoom() : null),
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]

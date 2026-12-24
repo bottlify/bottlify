@@ -1028,8 +1028,8 @@ export function createWin32Module(){
                         signalled: false, name: `process ${processId}` }) };
                 processDirectory.set(processId, self);
                 endTasks.push(()=>{
-                    self.completed = true;
                     self.exitCode = (exitCode ?? 0) >>> 0;
+                    self.completed = true;
                     kernel.setEvent(self.exited);
                 });
             }
@@ -4065,7 +4065,7 @@ export function createWin32Module(){
                     ...createHeapFunctions({
                         guest,
                         pointerSize,
-                        arena, physicalMemory, pageFile, allocator,
+                        arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
                         viewAt, back: arenaBack, unback: arenaUnback,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>

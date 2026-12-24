@@ -69,7 +69,8 @@
   image. Any process of the
   run opens another by its id (`OpenProcess`) wherever each of them runs: a wait on that handle
   ends with the other's exit and `GetExitCodeProcess` reads its code; nothing else of it is asked
-  across a link. A call made in a
+  across a link. A snapshot (`CreateToolhelp32Snapshot`) lists every process of the run, each with
+  its parent, and of another one its first thread alone. A call made in a
   child in a worker of its own takes about 1.4 ms when the child is busy or suspended and about
   15 ms when every thread of the child waits, measured in Node.
 - A mutex, event, semaphore or waitable timer opened by name carries the rights it was granted: no
