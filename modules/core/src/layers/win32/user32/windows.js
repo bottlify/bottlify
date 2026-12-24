@@ -7289,10 +7289,10 @@ export function createWindowFunctions(host){
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
-        return translated(host, {
-            hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
-            ...wide ? { unicode: true } : {},
-        }, false, ansi=>defWindowProc(record, ansi, thread));
+        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
+        // An ANSI one is in the page already: no routine made for each, where a game has thousands.
+        return wide ? translated(host, { ...taken, unicode: true }, false,
+            ansi=>defWindowProc(record, ansi, thread)) : defWindowProc(record, taken, thread);
     };
 
     const mdi = createMdi({
