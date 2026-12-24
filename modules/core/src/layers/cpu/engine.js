@@ -205,6 +205,10 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
  *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
  *     then the batch is taken whole. Default 16384.
+ * @property {number} [sharedWholeBytes]  The largest stored module taken whole for a few of its
+ *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
+ * @property {number} [sharedModulePart]  The part of such a module an executor is charged where
+ *     another pays for it: one in so many. Default 3.
  * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
  *     hot count, which makes a count a rate (0: counts only grow). Default 134217728.
  * @property {number} [maxRegionBlocks]  Default 128.
@@ -914,6 +918,7 @@ export function engineContractProblem(engineModule, url){
  * @property {() => Promise<number>} translatePending
  *     Regions published; resolves when the batch is instantiated.
  * @property {() => void} [releaseModules] Release this runtime's shared code at disposal.
+ * @property {(index: number) => void} [executorGone] Another executor's worker ended.
  * @property {() => Promise<void>} flush  Writes the store's own bookkeeping (a directory
  *     store's index) before a run ends.
  * @property {(records: [string, Uint8Array][], nameOf: (key: string) => string)

@@ -346,10 +346,16 @@ export function createModules(state){
                 const key = source && instanceKeys.get(instance);
                 const sharedKey = source && key !== undefined && sharedModules?.retain(key, source)
                     ? key : undefined;
-                const charged = sharedKey === undefined ? chargeFor(bytes) : 0;
+                const runs = instanceKeys.get(instance);
+                // One compiled code for every executor that runs the module whole: one pays.
+                const whole = runs !== undefined ? rt.codeShared?.holdModule(runs) ?? null : null;
+                const charged = sharedKey !== undefined ? 0
+                    : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
                 const functions = regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, charged, sharedKey,
+                    wholeKey: whole === null ? undefined : runs,
+                    part: whole === 'paid' && sharedKey === undefined,
                     taken: taken.has(instance),
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
@@ -388,7 +394,20 @@ export function createModules(state){
         }
     };
     /** An engine ending can still have live regions on its table. */
+    /** A module this executor runs whole no more, for the others to know. @param {Held} held */
+    const leaveWhole = held=>{
+        if (held.wholeKey !== undefined)
+        {
+            rt.codeShared?.dropModule(held.wholeKey);
+            held.wholeKey = undefined;
+            held.part = false;
+        }
+    };
     const releaseModules = ()=>{
+        for (const held of heldModules.values())
+        {
+            leaveWhole(held);
+        }
         if (sources)
         {
             for (const held of heldModules.values())
@@ -419,6 +438,7 @@ export function createModules(state){
             }
             takenBytes -= held.taken ? held.bytes : 0;
             unpin(held);
+            leaveWhole(held);
             if (held.charged > 0)
             {
                 settings.charge?.give(held.charged);
@@ -472,6 +492,39 @@ export function createModules(state){
         charge.overdraw(bytes);
         counts.overdrawnBytes += bytes;
         return bytes;
+    };
+    /** What a module another executor pays for costs this one. @param {number} bytes */
+    const partOf = bytes=>Math.ceil(bytes / settings.sharedModulePart);
+    let chargesAt = 0;
+    /**
+     * The whole charge of a module taken up where the executor that paid for its code let it
+     * go: at most a second later, and one of those that run it still.
+     */
+    const takeUpCharges = ()=>{
+        const now = rt.nowMs();
+        if (rt.codeShared === null || now - chargesAt < 1000)
+        {
+            return;
+        }
+        chargesAt = now;
+        for (const held of [...heldModules.values()])
+        {
+            if (held.part === true && heldModules.has(held.instance)
+                && rt.codeShared.payForModule(/** @type {string} */ (held.wholeKey)))
+            {
+                held.part = false;
+                const rest = chargeFor(held.bytes - held.charged);
+                if (heldModules.has(held.instance))
+                {
+                    held.charged += rest;
+                }
+                else
+                {
+                    // Room for it was made of the module itself.
+                    settings.charge?.give(rest);
+                }
+            }
+        }
     };
     /**
      * Lets modules go until `bytes` more fit under `cacheBytes`: those gone
@@ -529,6 +582,7 @@ export function createModules(state){
      * of `coldMs` past that age; only between slices.
      */
     const evictCold = ()=>{
+        takeUpCharges();
         const after = settings.coldMs;
         const now = workMs();
         if (!(after > 0) || now - sweptAt < after / 4)
