@@ -168,8 +168,12 @@ async function run(seed, bits, home, cork){
         new Uint8Array(BigUint64Array.from(column, BigInt).buffer)));
     for (const [from, to] of data)
     {
-        h.writePhysical(from, Uint8Array.from({ length: to - from },
-            (_, i)=>i * 7 + (i >> 8) + (from >= ABOVE ? 101 : 0)));
+        // Under a stack 4 GiB on, the program's own address: garbage there would send a return
+        // that read it to the interpreter, which makes it right.
+        h.writePhysical(from, stack !== 0 && from === STACK[0]
+            ? new Uint8Array(new BigUint64Array((to - from) / 8).fill(BigInt(CODE)).buffer)
+            : Uint8Array.from({ length: to - from },
+                (_, i)=>i * 7 + (i >> 8) + (from >= ABOVE ? 101 : 0)));
     }
     /** @type {{ eip: number, address: number, errorCode: number } | null} */
     let fault = null;
