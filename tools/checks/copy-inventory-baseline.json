@@ -2178,6 +2178,9 @@
   "src/system/deadlines.js": {
    "block into block (.set)": 1
   },
+  "src/system/guest-block.js": {
+   "guest -> unverified destination": 1
+  },
   "src/system/guest-code.js": {
    "block copied (new TypedArray)": 1,
    "host -> guest (writeMemory)": 1
