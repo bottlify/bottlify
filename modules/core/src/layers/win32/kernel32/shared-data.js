@@ -23,6 +23,7 @@
  */
 
 import { countForward, SYSTEM_MS, UPTIME_MS } from '../../../system/guest-time.js';
+import { storeBetween } from '../../../system/plain-words.js';
 import { PROCESSOR_FEATURES } from './processor.js';
 
 export const SHARED_USER_DATA = 0x7ffe0000;
@@ -155,6 +156,8 @@ export function createSharedUserData(options){
     // The guest and system milliseconds are the page's last publication.
     // Split them here so a FILETIME's millisecond count never has to pass as an argument.
     const written = new Float64Array([NaN, NaN]);
+    /** The low word of the time being written. */
+    const low = new Int32Array(1);
 
     /**
      * A KSYSTEM_TIME the way the kernel writes one: the second high word,
@@ -173,7 +176,15 @@ export function createSharedUserData(options){
         const sum = upper % TWO_16 * TWO_16 + lower;
         const high = Math.floor(upper / TWO_16) + Math.floor(sum / TWO_32);
         put(at + 8, high);
-        put(at, sum | 0);
+        low[0] = sum;
+        if (words)
+        {
+            storeBetween(words, at + 8 >> 2, at >> 2, low, 1);
+        }
+        else
+        {
+            put(at, low[0]);
+        }
         put(at + 4, high);
     };
     /**

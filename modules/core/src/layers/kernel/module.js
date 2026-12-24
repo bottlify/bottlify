@@ -252,6 +252,7 @@ export function createKernelModule(){
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
+             *          readyWords: Int32Array | null,
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
              *          unwake: (() => void) | null }}
@@ -272,6 +273,7 @@ export function createKernelModule(){
                 hostAnswering: undefined,
                 // The guest word the scheduler keeps its ready count in (`mirrorReady`).
                 readyWord: 0,
+                readyWords: null,
                 // The words of the process's events, mutexes and semaphores (`sync-words.js`).
                 words: null,
                 handleWords: null,
@@ -408,7 +410,14 @@ export function createKernelModule(){
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
                     {
-                        memory.writeU32(state.readyWord, count);
+                        if (state.readyWords)
+                        {
+                            Atomics.store(state.readyWords, 0, count);
+                        }
+                        else
+                        {
+                            memory.writeU32(state.readyWord, count);
+                        }
                     }
                 },
                 ids: config?.ids,
@@ -1435,6 +1444,8 @@ export function createKernelModule(){
                     {
                         state.readyWord = address >>> 0;
                         memory.writeU32(state.readyWord, state.scheduler.readyCount());
+                        // Told at most turns: through the RAM itself where it has the words.
+                        state.readyWords = memory.wordsOver?.(state.readyWord, 4) ?? null;
                     }
                 },
 
