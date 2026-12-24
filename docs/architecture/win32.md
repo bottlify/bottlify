@@ -268,6 +268,10 @@ sequenceDiagram
   Pause freezes stream time, so resuming advances the start by the pause duration.
   IMediaFilter::Run can supply its own nonzero origin instead.
   A graph without a clock passes zero.
+  For graphs assembled by the program, IMediaSeeking asks the filters for
+  duration and stop position separately. Each is the latest time reported
+  by any stream. If none can answer, the graph returns E_NOTIMPL.
+  IMediaPosition expresses the same limits in seconds.
   An audio renderer calls the sample on the thread that entered Receive
   or ReceiveMultiple, even after waiting for Run or an earlier sample.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects

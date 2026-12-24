@@ -44,7 +44,7 @@ import {
     CLSID_ASYNC_READER, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
     IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS,
-    FILTER_INFO, IID_IREFERENCE_CLOCK, MAX_NAME, PIN_INFO, VTABLE,
+    FILTER_INFO, IID_IMEDIA_SEEKING, IID_IREFERENCE_CLOCK, MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -54,6 +54,8 @@ const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 /** IMediaFilter::GetState, IUnknown's three and IPersist's one before it. */
 const FILTER_GET_STATE = 7;
 const E_OUTOFMEMORY = 0x8007000e;
+const E_NOTIMPL = 0x80004001;
+const E_NOINTERFACE = 0x80004002;
 const VFW_S_DUPLICATE_NAME = 0x0004022d;
 const VFW_E_DUPLICATE_NAME = 0x8004022d;
 const E_POINTER = 0x80004003;
@@ -201,6 +203,12 @@ export function createStreaming(host){
     /** @param {number} result */
     const failed = result=>(result | 0) < 0;
 
+    /** @param {any} thread @param {number} self @param {number} iid */
+    const queryInto = (thread, self, iid)=>{
+        guest.setPtr(iid + 16, 0);
+        return call(thread, self, VTABLE.QueryInterface, [iid, iid + 16]);
+    };
+
     /** @param {any} thread @param {number} self @param {string} iid @returns {Promise<number>} */
     const queryInterface = async(thread, self, iid)=>{
         const scratch = host.allocate(16 + guest.pointerSize);
@@ -211,13 +219,91 @@ export function createStreaming(host){
         try
         {
             guest.setGuid(scratch, iid);
-            guest.setPtr(scratch + 16, 0);
-            const result = await call(thread, self, VTABLE.QueryInterface, [scratch, scratch + 16]);
+            const result = await queryInto(thread, self, scratch);
             return failed(result) ? 0 : guest.ptr(scratch + 16);
         }
         finally
         {
             host.free(scratch);
+        }
+    };
+
+    /**
+     * Renderers ask upstream through their pins. The last stream sets the graph's limit.
+     * @param {number[]} filters @param {number} slot @param {number} out @param {boolean} seconds
+     */
+    const seekLimit = async(filters, slot, out, seconds)=>{
+        if (!filters.length)
+        {
+            guest.set64(out, 0n);
+            return E_NOTIMPL;
+        }
+        const thread = host.currentThread();
+        const iid = host.allocate(16 + guest.pointerSize);
+        if (!iid)
+        {
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            guest.setGuid(iid, IID_IMEDIA_SEEKING);
+            let latest = null;
+            for (let i = filters.length - 1; i >= 0; --i)
+            {
+                const hr = await queryInto(thread, filters[i], iid);
+                if (hr === E_NOINTERFACE || hr === E_NOTIMPL)
+                {
+                    continue;
+                }
+                if (failed(hr))
+                {
+                    return hr;
+                }
+                const seeking = guest.ptr(iid + 16);
+                if (!seeking)
+                {
+                    return E_UNEXPECTED;
+                }
+                try
+                {
+                    const result = await call(thread, seeking, slot, [out]);
+                    if (result === E_NOTIMPL)
+                    {
+                        continue;
+                    }
+                    if (failed(result))
+                    {
+                        return result;
+                    }
+                    const time = guest.i64(out);
+                    if (latest === null || time > latest)
+                    {
+                        latest = time;
+                    }
+                }
+                finally
+                {
+                    await call(thread, seeking, VTABLE.Release);
+                }
+            }
+            if (latest === null)
+            {
+                guest.set64(out, 0n);
+                return E_NOTIMPL;
+            }
+            if (seconds)
+            {
+                guest.setF64(out, Number(latest) / TICKS_PER_SECOND);
+            }
+            else
+            {
+                guest.set64(out, latest);
+            }
+            return S_OK;
+        }
+        finally
+        {
+            host.free(iid);
         }
     };
 
@@ -1406,5 +1492,5 @@ export function createStreaming(host){
 
     return { createSource, connect, feed, restart, close, each, states, join, findByName,
         leave, remove, teardown, connectedClock, referenceTime, setClock, call, later,
-        connectGraph };
+        connectGraph, seekLimit };
 }

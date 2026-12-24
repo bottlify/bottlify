@@ -17,12 +17,14 @@ import {
     CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK,
     CLSID_MEMORY_ALLOCATOR, IID_IMEM_ALLOCATOR, IID_IOBJECT_WITH_SITE,
     FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
-    IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN, PIN_INFO,
+    IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IMEM_INPUT_PIN,
+    IID_IPIN, PIN_INFO,
 } from './interfaces.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
+const E_NOTIMPL = 0x80004001;
 const E_ABORT = 0x80004004;
 const E_NOINTERFACE = 0x80004002;
 const VFW_E_NOT_FOUND = 0x80040216;
@@ -1290,21 +1292,21 @@ testAtWidths('the mapper reads the offered type in place and releases rejected f
         assert.ok(freed.has(type) && freed.has(format));
     });
 
-/** @param {4 | 8} width */
-function graphWithSite(width){
+/** @param {4 | 8} width @param {string} iid */
+function graphAt(width, iid){
     const m = machine(width);
     const { guest, stream } = m.host;
     const registry = createComRegistry();
     registerQuartzClasses(registry, /** @type {any} */ (m.host));
     const object = registry.create(CLSID_FILTER_GRAPH);
     assert.ok(object);
-    const graph = stream.publish(object, IID_IOBJECT_WITH_SITE);
+    const graph = stream.publish(object, iid);
     return { m, guest, stream, graph, object };
 }
 
 testAtWidths('GetSite reports an absent site and queries the installed one',
     async width=>{
-        const { m, guest, stream, graph, object } = graphWithSite(width);
+        const { m, guest, stream, graph, object } = graphAt(width, IID_IOBJECT_WITH_SITE);
         const iid = m.allocate(16);
         const out = m.allocate(width);
         guest.setGuid(iid, IID_IMEDIA_FILTER);
@@ -1334,7 +1336,7 @@ testAtWidths('GetSite reports an absent site and queries the installed one',
 
 testAtWidths('the graph replaces a site on the caller and drops its reference during Release',
     async width=>{
-        const { m, stream, graph, object } = graphWithSite(width);
+        const { m, stream, graph, object } = graphAt(width, IID_IOBJECT_WITH_SITE);
         const { thread } = m.host;
         let current = thread;
         stream.currentThread = ()=>current;
@@ -1359,4 +1361,78 @@ testAtWidths('the graph replaces a site on the caller and drops its reference du
         assert.deepEqual(callers, ['main', 'main', 'main', 'main']);
         assert.equal(refs, 0);
         assert.equal(m.host.queue.length, 0);
+    });
+
+testAtWidths('a graph without a seeking filter has no duration or stop position', async width=>{
+    const { m, guest, graph, object } = graphAt(width, IID_IMEDIA_SEEKING);
+    const out = m.allocate(16);
+    for (const name of ['GetDuration', 'GetStopPosition'])
+    {
+        assert.equal(await m.invoke(graph, name, [0]) >>> 0, 0x80004003);
+        guest.set64(out, -1n);
+        assert.equal(await m.invoke(graph, name, [out]) >>> 0, E_NOTIMPL);
+        assert.equal(guest.i64(out), 0n);
+    }
+    assert.equal(await m.invoke(graph, 'GetPositions', [0, 0]), S_OK);
+    guest.set64(out, -1n);
+    assert.equal(await m.invoke(graph, 'GetPositions', [out, 0]), S_OK);
+    assert.equal(guest.i64(out), 0n);
+    assert.equal(await m.invoke(graph, 'GetPositions', [0, out]) >>> 0, E_NOTIMPL);
+    await releaseAll(object);
+});
+
+testAtWidths('the graph takes duration and stop independently across seeking filters',
+    async width=>{
+        const { m, guest, stream, graph, object } = graphAt(width, IID_IMEDIA_SEEKING);
+        const builder = stream.publish(object, IID_IGRAPH_BUILDER);
+        const out = m.allocate(16);
+        let refs = 0;
+        const add = ()=>++refs;
+        const drop = ()=>--refs;
+        const ignored = ()=>E_NOTIMPL;
+        /** @param {bigint} length @param {bigint} stop */
+        const member = async(length, stop)=>{
+            const state = { result: S_OK };
+            const seeking = m.guestObject([ignored, add, drop,
+                ignored, ignored, ignored, ignored, ignored, ignored, ignored,
+                ([, at])=>(guest.set64(at, length), state.result),
+                ([, at])=>(guest.set64(at, stop), state.result)]);
+            const filter = m.guestObject([([, iid, at])=>{
+                if (guest.guid(iid) !== IID_IMEDIA_SEEKING)
+                {
+                    return E_NOINTERFACE;
+                }
+                add();
+                guest.setPtr(at, seeking);
+                return S_OK;
+            }, add, drop, ignored, ignored, ignored, ignored, ignored, ignored, ignored,
+            ignored, ignored, ignored, ()=>S_OK]);
+            assert.equal(await m.invoke(builder, 'AddFilter', [filter, 0]), S_OK);
+            return state;
+        };
+        const first = await member(0x20000000000001n, 123n);
+        const second = await member(0x20000000000000n, 456n);
+        first.result = S_FALSE;
+        assert.equal(await m.invoke(graph, 'GetDuration', [out]), S_OK);
+        assert.equal(guest.i64(out), 0x20000000000001n);
+        assert.equal(await m.invoke(graph, 'GetStopPosition', [out]), S_OK);
+        assert.equal(guest.i64(out), 456n);
+        assert.equal(await m.invoke(graph, 'GetPositions', [out, out + 8]), S_OK);
+        assert.equal(guest.i64(out), 0n);
+        assert.equal(guest.i64(out + 8), 456n);
+        second.result = E_NOTIMPL;
+        assert.equal(await m.invoke(graph, 'GetStopPosition', [out]), S_OK);
+        assert.equal(guest.i64(out), 123n);
+        const position = stream.publish(object, IID_IMEDIA_POSITION);
+        assert.equal(await m.invoke(position, 'get_StopTime', [out]), S_OK);
+        assert.equal(m.view.getFloat64(out, true), 123 / 10_000_000);
+        second.result = 0x80004005;
+        assert.equal(await m.invoke(graph, 'GetDuration', [out]) >>> 0, second.result);
+        first.result = E_NOTIMPL;
+        second.result = E_NOTIMPL;
+        assert.equal(await m.invoke(graph, 'GetDuration', [out]) >>> 0, E_NOTIMPL);
+        stream.allocate = ()=>0;
+        assert.equal(await m.invoke(graph, 'GetDuration', [out]) >>> 0, 0x8007000e);
+        await releaseAll(object);
+        assert.equal(refs, 0);
     });

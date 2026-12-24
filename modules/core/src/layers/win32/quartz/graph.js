@@ -1714,10 +1714,28 @@ function createQuartz(host, base){
         IsUsingDefaultDestination: graph=>isDefault(graph, 'destination'),
     };
 
+    /**
+     * The built-in player knows its length. A graph assembled by the program asks its filters.
+     * @param {FilterGraphState} graph @param {number} slot @param {number} out
+     * @param {boolean} [seconds]
+     */
+    const seekLimit = (graph, slot, out, seconds = false)=>{
+        if (!out)
+        {
+            return E_POINTER;
+        }
+        if (streaming && !graph.loaded)
+        {
+            return streaming.seekLimit(graph.filters, slot, out, seconds);
+        }
+        const length = duration(graph);
+        return seconds ? answerDouble(out, length) : answerTime(out, reference(length));
+    };
+
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaPosition = {
         /** HRESULT get_Duration(REFTIME *plength) */
-        get_Duration: (graph, [out])=>answerDouble(out, duration(graph)),
+        get_Duration: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetDuration, out, true),
 
         /**
          * HRESULT get_CurrentPosition(REFTIME *pllTime)
@@ -1729,7 +1747,7 @@ function createQuartz(host, base){
         get_CurrentPosition: (graph, [out])=>answerDouble(out, position(graph)),
 
         /** HRESULT get_StopTime(REFTIME *pllTime) */
-        get_StopTime: (graph, [out])=>answerDouble(out, duration(graph)),
+        get_StopTime: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetStopPosition, out, true),
 
         /** HRESULT get_PrerollTime(REFTIME *pllTime) */
         get_PrerollTime: (graph, [out])=>answerDouble(out, 0),
@@ -1851,10 +1869,10 @@ function createQuartz(host, base){
         GetCapabilities: (graph, [out])=>answerLong(out, 0),
 
         /** HRESULT GetDuration(LONGLONG *pDuration) */
-        GetDuration: (graph, [out])=>answerTime(out, reference(duration(graph))),
+        GetDuration: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetDuration, out),
 
         /** HRESULT GetStopPosition(LONGLONG *pStop) */
-        GetStopPosition: (graph, [out])=>answerTime(out, reference(duration(graph))),
+        GetStopPosition: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetStopPosition, out),
 
         /** HRESULT GetCurrentPosition(LONGLONG *pCurrent) */
         GetCurrentPosition: (graph, [out])=>answerTime(out, reference(position(graph))),
@@ -1863,8 +1881,13 @@ function createQuartz(host, base){
         GetPreroll: (graph, [out])=>answerTime(out, 0),
 
         /** HRESULT GetPositions(LONGLONG *pCurrent, LONGLONG *pStop) */
-        GetPositions: (graph, [current, stop])=>writeEach(answerTime,
-            [[current, reference(position(graph))], [stop, reference(duration(graph))]]),
+        GetPositions: (graph, [current, stop])=>{
+            if (current)
+            {
+                answerTime(current, reference(position(graph)));
+            }
+            return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
+        },
 
         /**
          * HRESULT SetPositions(LONGLONG *pCurrent, DWORD dwCurrentFlags,
