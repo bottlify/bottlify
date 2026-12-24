@@ -13,7 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -55,6 +55,29 @@ test('a copy out of the program\'s bytes and bytes poured in count by their func
                 count: 1, bytes: 3 },
             { kind: 'out: slice', site: 'core/sample.js copyOut', count: 1, bytes: 16 },
         ]);
+    }
+    finally
+    {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('a test is run where it can translate on its main thread, as core\'s own scripts run it', ()=>{
+    // Every test that did was failed by the guard and counted nothing.
+    const root = mkdtempSync(join(tmpdir(), 'copy-guard-test-'));
+    try
+    {
+        const workspace = new URL('../../modules/cork/src/emit/workspace.js', import.meta.url).href;
+        const file = join(root, 'translates.test.js');
+        writeFileSync(file, `import { test } from 'node:test';
+            import assert from 'node:assert/strict';
+            import { workspacePlaced } from '${workspace}';
+            test('placed', ()=>assert.ok(workspacePlaced()));`);
+        const report = join(root, 'report.txt');
+        const run = spawnSync(process.execPath, [fileURLToPath(new URL('./copy-guard.mjs',
+            import.meta.url)), '--out', report, file], { encoding: 'utf8' });
+        assert.equal(run.status, 0, run.stderr);
+        assert.match(readFileSync(report, 'utf8'), /^copy guard: 1 test files, 1 tests, 0 failed/);
     }
     finally
     {

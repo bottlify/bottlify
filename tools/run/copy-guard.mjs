@@ -32,6 +32,11 @@ import { runTests } from '../lib/test-run.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const GUARD = pathToFileURL(join(ROOT, 'tools/lib/copy-guard.mjs')).href;
+/** Where a region emitted on a test's main thread is built, as core's own scripts place it. */
+const WORKSPACE = pathToFileURL(join(ROOT,
+    'modules/cork/src/testing/workspace.preload.js')).href;
+/** A whole test file's time: under the guard one takes twice its own, some a minute. */
+const FILE_LIMIT_MS = 300_000;
 const DEFAULT = ['modules/core/src/**/*.itest.js'];
 /** Files a part runs, one runner each. */
 const PART = 40;
@@ -84,7 +89,8 @@ function main(){
             const last = first + part.length;
             const stage = `copy guard, files ${first + 1}-${last} of ${chosen.length}`;
             const done = runTests({ files: part, cwd: ROOT, statusFile: status, stage,
-                nodeArgs: ['--import', GUARD], env: { BOTTLIFY_COPY_GUARD_OUT: out } });
+                limitMs: FILE_LIMIT_MS, nodeArgs: ['--import', WORKSPACE, '--import', GUARD],
+                env: { BOTTLIFY_COPY_GUARD_OUT: out } });
             failures.push(...done.failures);
             tests += done.pass + done.fail;
         }
