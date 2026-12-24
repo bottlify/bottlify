@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { NEEDED, cellarStanding } from './cellar-commit.mjs';
+import { NEEDED, cellarStanding, refuseWrongCellar } from './cellar-commit.mjs';
 
 /**
  * A Cellar of three commits and a tree that needs the second, in a folder of their own.
@@ -103,4 +103,16 @@ test('no Cellar is wrong; no git, or a linked folder that is no repository, is n
     const { state, line } = cellarStanding({ root });
     assert.equal(state, 'not measured');
     assert.match(line, /no git tree of its own/);
+});
+
+test('a build over another Cellar is refused by its line, and one that cannot tell says so', ()=>{
+    const line = 'Cellar: aaaaaaa is linked, bbbbbbb is needed';
+    assert.throws(()=>refuseWrongCellar({ state: 'wrong', line }, ()=>{}),
+        /not built: Cellar: aaaaaaa is linked, bbbbbbb is needed/);
+    /** @type {string[]} */
+    const said = [];
+    refuseWrongCellar({ state: 'right', line }, text=>said.push(text));
+    assert.equal(said.length, 0);
+    refuseWrongCellar({ state: 'not measured', line }, text=>said.push(text));
+    assert.match(said.join(), /^!!! .*aaaaaaa is linked/);
 });

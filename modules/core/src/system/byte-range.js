@@ -7,6 +7,9 @@
 import { NoRoom, RoomRefused, bufferReaching } from '@bottlify/cellar';
 import { writeRange } from './port.js';
 
+/** How often room that others were first to is made again for one write. */
+export const ROOM_TRIES = 16;
+
 /** @param {unknown} error */
 export function roomDenied(error){
     return error instanceof NoRoom || error instanceof RoomRefused;

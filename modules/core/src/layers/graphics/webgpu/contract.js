@@ -103,6 +103,7 @@
  * @typedef {Object} PresentedFrame
  * @property {Surface} surface
  * @property {number} frameIndex
+ * @property {number} at  when it was cut (`markPresent`), 0 where nobody said
  */
 
 /**

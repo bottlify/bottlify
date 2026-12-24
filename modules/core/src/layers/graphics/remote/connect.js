@@ -40,16 +40,15 @@ import { framePresenter } from './pictures.js';
 const BATCH_GAP_MS = 1;
 
 /**
- * The roots whose worker side keeps something in the run's cache, each under
- * names of its own, by the kind of names: the texels it holds past a call
- * (`internal/texel-store.js`), or a Direct3D 10 device's resource bytes, held
- * for each resource's life (`d3d10/render.js`). Every one of them holds its
- * scratches there too.
+ * What each root's worker side keeps in the run's cache, under names of its own, by the kind of
+ * names: the texels it holds past a call (`internal/texel-store.js`), or a Direct3D 10 device's
+ * resource bytes, held for each resource's life (`d3d10/render.js`). Every one of them holds
+ * its scratches there too, a draw's uniforms among them.
  *
  * @type {Readonly<Record<string, string>>}
  */
-const OWNS_NAMES = Object.freeze({ opengl: 'texels', d3d8: 'texels', d3d9: 'texels',
-    d3d10: 'resources' });
+export const OWNS_NAMES = Object.freeze({ opengl: 'texels', d3d7: 'texels', d3d8: 'texels',
+    d3d9: 'texels', d3d10: 'resources' });
 
 /**
  * What of a root's services crosses to its twin: the plain values -- the
@@ -82,7 +81,7 @@ function plainOf(services){
 /**
  * @typedef {Object} GraphicsWorkerEnd
  * @property {(api: 'd3d7' | 'd3d8' | 'd3d9' | 'd3d10' | 'opengl', factory: (services: any) => any,
- *     services: any, cache?: { join: import('../../cache/module.js').Join,
+ *     services: any, cache: { join: import('../../cache/module.js').Join,
  *     serve: import('../../cache/module.js').Serve } | null) => any} root
  *     a root the program is given, whose twin the worker plays; `cache`, the run's,
  *     which the worker side keeps what no draw needs in
@@ -150,7 +149,8 @@ export const lentOf = senders=>{
     const sum = { lentBytes: 0 };
     for (const sender of senders)
     {
-        const { waitedFor = null, ...counts } = sender.lender?.diagnostics() ?? {};
+        const { waitedFor = null, longWaits = null, ...counts }
+            = sender.lender?.diagnostics() ?? {};
         for (const [key, value] of Object.entries(counts))
         {
             sum[key] = (sum[key] ?? 0) + value;
@@ -159,6 +159,12 @@ export const lentOf = senders=>{
         {
             sum.waitedFor = { read: withWaits(sum.waitedFor?.read, waitedFor.read),
                 room: withWaits(sum.waitedFor?.room, waitedFor.room) };
+        }
+        if (typeof longWaits === 'object' && longWaits !== null)
+        {
+            sum.longWaits ??= { overMs: longWaits.overMs, long: 0, longest: [] };
+            sum.longWaits.long += longWaits.long;
+            sum.longWaits.longest.push(...longWaits.longest);
         }
         for (const bytes of Object.values(sender.lentBy()))
         {
@@ -238,11 +244,13 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
 
 /**
  * This thread's side of the run's link to its graphics worker, and what it answers there,
- * filled by the connections on this thread (`join`).
+ * filled by the connections on this thread (`join`). `said`: where what is lost on it goes, the
+ * console until the run has a journal; `over` once the run ends, whose link's end is no loss.
  *
  * @typedef {{ link: import('@bottlify/cellar').Link,
  *     listen?: (listener: Connection) => () => void,
- *     handlers: Record<string, Record<string, (...args: any[]) => unknown>> }} WorkerLink
+ *     handlers: Record<string, Record<string, (...args: any[]) => unknown>>,
+ *     said?: (detail: string) => void, over?: boolean }} WorkerLink
  */
 
 /**
@@ -257,13 +265,23 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
 export async function attachGraphicsWorker(run, worker, said = console.error, timeoutMs = 10000){
     /** @type {WorkerLink['handlers']} */
     const handlers = {};
-    const side = linkSide({ handlers, lost: said });
+    const attached = /** @type {WorkerLink} */ ({ handlers, said });
+    /** @param {string} detail */
+    const lost = detail=>attached.said?.(detail);
+    const side = linkSide({ handlers, lost });
     const link = side.open((await run.attach(worker, { link: WORKER_LINK_SHAPE, timeoutMs,
         handlers: side.handlers, calls: { onTellFailure: (/** @type {unknown} */ e,
-            /** @type {string} */ target, /** @type {string} */ method)=>said(toldFailure(e,
+            /** @type {string} */ target, /** @type {string} */ method)=>lost(toldFailure(e,
             target, method)) } })).link);
-    link.serve().catch(e=>said(`the graphics worker's link stopped: ${errorText(e)}`));
-    return { link, handlers };
+    attached.link = link;
+    link.serve().then(()=>{
+        if (!attached.over)
+        {
+            lost('the graphics worker\'s link ended while the run goes on: nothing it draws or'
+                + ' shows is seen from here on');
+        }
+    }, e=>lost(`the graphics worker's link stopped: ${errorText(e)}`));
+    return attached;
 }
 
 /**
@@ -368,10 +386,11 @@ export const toldFrames = (run, frame)=>{
     const counted = { frameIndex: 0, source: undefined };
     /** @type {{ pixels: Uint8Array, bytesPerRow: number, width: number, height: number,
      *     frameIndex: number, format: string, dropped: number, source: number | undefined,
-     *     serial: number, sentAt: number, waitedMs: number, back: typeof back }} */
+     *     serial: number, sentAt: number, waitedMs: number, at: number,
+     *     back: typeof back }} */
     const readBack = { pixels: new Uint8Array(0), bytesPerRow: 0, width: 0, height: 0,
         frameIndex: 0, format: '', dropped: 0, source: undefined, serial: 0, sentAt: 0,
-        waitedMs: 0, back };
+        waitedMs: 0, at: 0, back };
     return {
         /** @param {string} name */
         format: name=>{
@@ -383,9 +402,10 @@ export const toldFrames = (run, frame)=>{
          * @param {number} dropped @param {number} serial @param {number} sentAt
          * @param {number} waitedMs @param {number} backCount @param {number} backMs
          * @param {number} backMaxMs @param {number} backEarly
+         * @param {number} presentedAt  by the program, on the clock the threads share
          */
         frame: (frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
-            waitedMs, backCount, backMs, backMaxMs, backEarly)=>
+            waitedMs, backCount, backMs, backMaxMs, backEarly, presentedAt)=>
         {
             if (at < 0)
             {
@@ -411,6 +431,7 @@ export const toldFrames = (run, frame)=>{
             readBack.serial = serial;
             readBack.sentAt = sentAt;
             readBack.waitedMs = waitedMs;
+            readBack.at = presentedAt;
             back.count = backCount;
             back.ms = backMs;
             back.maxMs = backMaxMs;
@@ -742,19 +763,21 @@ export function connectGraphicsWorker(options){
         /**
          * @param {string} api @param {any} factory @param {any} services
          * @param {{ join: import('../../cache/module.js').Join,
-         *     serve: import('../../cache/module.js').Serve } | null} [cache]  the run's cache,
+         *     serve: import('../../cache/module.js').Serve } | null} cache  the run's cache,
          *     which the worker side of a root keeps its texels (OpenGL's idle levels,
-         *     Direct3D 8 and 9's uploads waiting for their frame), its resources' bytes
-         *     (Direct3D 10) and its scratches in, names of its own (`OWNS_NAMES`)
+         *     Direct3D 7 to 9's uploads waiting for their frame), its resources' bytes
+         *     (Direct3D 10) and its scratches in, names of its own (`OWNS_NAMES`); null where
+         *     there is none, said and never left out: with none a root holds no room, and
+         *     loses every frame that draws
          */
-        root(api, factory, services, cache = null){
+        root(api, factory, services, cache){
             // Numbered across every connection on this thread's worker, as
             // its messages name the root.
             const id = ++rootsMade;
             roots++;
             // Joined to the run's cache, its one memory handed on by message. The
             // root is the owner of its names, let go of when it goes.
-            const served = api in OWNS_NAMES ? cache?.serve(OWNS_NAMES[api]) ?? null : null;
+            const served = cache?.serve(OWNS_NAMES[api]) ?? null;
             const joined = served === null ? null : cache?.join() ?? null;
             const memory = sharedMemory?.() ?? null;
             const table = framesAt?.() ?? -1;
@@ -773,7 +796,7 @@ export function connectGraphicsWorker(options){
                 memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
                 lending: lending && { at: lending.at, slots: lending.slots,
-                    stash: lending.stash, ...tableShape },
+                    stash: lending.stash, watch: lending.watch, ...tableShape },
                 cache: joined && served ? cachePlace(joined, served) : null }]);
             const sender = createSender({
                 rings,

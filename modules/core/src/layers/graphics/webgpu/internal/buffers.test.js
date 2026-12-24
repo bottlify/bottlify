@@ -49,6 +49,24 @@ test('an outward alignment never trims the written bytes off either end', ()=>{
         'an already-aligned range is left alone');
 });
 
+test('bytes put into a lock are what a view of it written gives, few or many', ()=>{
+    const source = Uint8Array.from({ length: 2048 }, (_, at)=>(at * 7 + (at >> 8)) & 0xff);
+    for (const length of [1, 4, 255, 256, 257, 1024])
+    {
+        const [put, viewed] = [carrying(4096), carrying(4096)].map(({ dynamic })=>dynamic);
+        fill(put, 0, 4096, LockFlags.DISCARD);
+        fill(viewed, 0, 4096, LockFlags.DISCARD);
+        const [one, other] = [put, viewed].map(dynamic=>dynamic.lock(260, length, LockFlags.NONE));
+        one.put(source, 13, 13 + length);
+        other.data.set(source.subarray(13, 13 + length));
+        put.unlock(one);
+        viewed.unlock(other);
+        const [written, expected] = [put, viewed].map(dynamic=>
+            [...dynamic.lock(0, 4096, LockFlags.NOOVERWRITE).data]);
+        assert.deepEqual(written, expected, `${length} bytes`);
+    }
+});
+
 test('DISCARD sends only the dirty range, from that range own offset', ()=>{
     // The rest of the contents is carried on the GPU, not sent.
     const { gpu, dynamic } = carrying(4096);
@@ -809,3 +827,70 @@ test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range
         assert.equal(read.data[63], 0, 'nothing before the second');
         dynamic.unlock(read);
     });
+
+test('bytes taken in from memory leave the buffer as bytes rewritten do: over random writes, reads'
+    + ' of draws, submits and frames', ()=>{
+    let taken = 0;
+    let compared = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed;
+        const next = (/** @type {number} */ below)=>{
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            return (state >>> 8) % below;
+        };
+        const memory = new Uint8Array(1024);
+        const guest = portOver(memory);
+        /** A buffer that takes in where it can, and one rewritten alone. */
+        const sides = [true, false].map(takes=>{
+            const gpu = createFakeDevice();
+            const frames = { presents: 0, submits: 0, aside: 0 };
+            const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
+            return { takes, gpu, frames, copied, dynamic: createDynamicBuffer({
+                room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 512,
+                usage: 0, label: 'vertices', frames, copied }) };
+        });
+        for (let step = 0; step < 60; step++)
+        {
+            const what = next(8);
+            const offset = next(120) * 4;
+            const length = Math.min(512 - offset, 4 + next(30) * 4);
+            const address = next(120) * 4;
+            memory.fill(next(3), address, address + length);
+            for (const { takes, gpu, frames, dynamic } of sides)
+            {
+                if (what < 4)
+                {
+                    const by = takes && dynamic.takeIn(offset, length, guest, address);
+                    if (!by)
+                    {
+                        dynamic.rewrite(offset, memory.slice(address, address + length));
+                    }
+                    taken += by ? 1 : 0;
+                    compared += takes && !by ? 1 : 0;
+                }
+                else if (what < 6)
+                {
+                    dynamic.markRead(offset, offset + length);
+                }
+                else if (what === 6)
+                {
+                    dynamic.flush();
+                    frames.submits = frames.presents + 1;
+                }
+                else
+                {
+                    dynamic.endFrame();
+                    frames.presents++;
+                }
+                assert.deepEqual(gpu.errors, []);
+            }
+            const [one, other] = sides.map(({ gpu, dynamic, copied })=>({
+                bytes: [...dynamic.bytes(0, 512)], renames: dynamic.renames, copied: { ...copied },
+                sent: gpu.of('writeBuffer').map((/** @type {any} */ call)=>[
+                    call.bufferOffset, [...call.bytes]]) }));
+            assert.deepEqual(one, other, `seed ${seed}, step ${step}`);
+        }
+    }
+    assert.ok(taken > 100 && compared > 100, `${taken} taken in, ${compared} compared`);
+});

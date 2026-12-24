@@ -369,3 +369,17 @@ test('a run of dwords is stored in one write up to 256 bytes and a page, whateve
     port.set32s(4086, long.subarray(0, 6));
     assert.deepEqual(writes.slice(4), [[4086, 8], [4094, 4], [4098, 12]], 'cut where a page ends');
 });
+
+test('a range checked through an observed port is told as read once, and nothing copied', ()=>{
+    /** @type {any[]} */
+    const told = [];
+    const port = { ...windowsOnly(new Uint8Array(64)),
+        assertRange: (/** @type {number} */ address, /** @type {number} */ length,
+            /** @type {string} */ mode)=>void told.push(['checked', address, length, mode]) };
+    const seen = createPort(observed(port, {
+        read: (address, length)=>told.push(['read', address, length]) }));
+    verifyGuestRange(seen, 8, 16);
+    verifyGuestRange(seen, 8, 16, 'write');
+    assert.deepEqual(told, [['read', 8, 16], ['checked', 8, 16, 'read'],
+        ['checked', 8, 16, 'write']]);
+});

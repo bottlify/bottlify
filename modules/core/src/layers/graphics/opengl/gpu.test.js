@@ -11,7 +11,7 @@ import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
-import { createGpuRenderer, describeSnapshot } from './gpu.js';
+import { STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -4565,4 +4565,132 @@ test('the device lost while pipelines compile ends the wait', { timeout: 10000 }
     await r.renderer.settled();
     assert.ok(r.divergences.some(text=>text.includes('the device was lost')));
     assert.equal(r.renderer.diagnostics().waiting.recordings, 0);
+});
+
+test('an index list over a buffer unwritten for long is not scanned, a write into it is still '
+    + 'behind the draws before, and from then on it is scanned again', async()=>{
+    const r = rig();
+    const { context } = r;
+    triangle(r, 0x1000);
+    triangle(r, 0x1000 + 3 * STRIDE);
+    context.glGenBuffersARB(1);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, 6 * STRIDE, 0x1000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+    r.words(0x2000, [0, 1, 2]);
+    r.floats(0x3000, [9]);
+    const draw = ()=>context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    const write = ()=>context.glBufferSubDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 4, 0x3000);
+    const figures = ()=>{
+        const { renames, rangesWhole } = r.renderer.diagnostics();
+        return { renames, rangesWhole };
+    };
+    const frames = async(/** @type {number} */ count)=>{
+        for (let frame = 0; frame < count; frame++)
+        {
+            draw();
+            await r.swap();
+        }
+    };
+    await frames(STILL_FRAMES);
+    assert.deepEqual(figures(), { renames: 0, rangesWhole: 0 }, 'written not long ago');
+    await frames(1);
+    assert.deepEqual(figures(), { renames: 0, rangesWhole: 1 });
+    // Into vertices no draw read, but none was looked for: the draw keeps the bytes it had.
+    r.gpu.calls.length = 0;
+    draw();
+    write();
+    draw();
+    await r.swap();
+    assert.deepEqual(figures(), { renames: 1, rangesWhole: 2 });
+    const bound = r.gpu.of('setVertexBuffer').slice(0, 2).map((/** @type {any} */ { buffer })=>
+        new Float32Array(buffer.bytes.slice(3 * STRIDE, 3 * STRIDE + 4).buffer)[0]);
+    assert.notEqual(bound[0], 9, 'the draw before the write');
+    assert.equal(bound[1], 9, 'the draw behind it');
+    // Caught once, it is asked exactly from here on, however long it stands.
+    await frames(2 * STILL_FRAMES);
+    draw();
+    write();
+    draw();
+    await r.swap();
+    assert.deepEqual(figures(), { renames: 1, rangesWhole: 2 });
+});
+
+test('buffers written now and then over hundreds of frames: every draw has the vertices its '
+    + 'buffer held at the call', async()=>{
+    let whole = 0;
+    let renames = 0;
+    for (let seed = 1; seed <= 6; seed++)
+    {
+        let state = seed * 7919;
+        const next = (/** @type {number} */ below)=>{
+            state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+            return (state >>> 9) % below;
+        };
+        const r = rig();
+        const { context } = r;
+        const VERTICES = 24;
+        const held = [1, 2, 3].map(name=>new Float32Array(VERTICES * 3).fill(name));
+        context.glGenBuffersARB(3);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        held.forEach((values, k)=>{
+            r.floats(0x4000, [...values]);
+            context.glBindBufferARB(GL.ARRAY_BUFFER, k + 1);
+            context.glBufferDataARB(GL.ARRAY_BUFFER, VERTICES * 12, 0x4000, GL.STATIC_DRAW);
+        });
+        for (let frame = 0; frame < 5 * STILL_FRAMES; frame++)
+        {
+            /** @type {number[][]} */
+            const expected = [];
+            r.gpu.calls.length = 0;
+            for (let step = 0; step < 5; step++)
+            {
+                const k = next(3);
+                context.glBindBufferARB(GL.ARRAY_BUFFER, k + 1);
+                context.glVertexPointer(3, GL.FLOAT, 12, 0);
+                // The first is never let stand, the others now and then written.
+                if (next(k === 0 ? 4 : 400) === 0)
+                {
+                    const at = next(VERTICES);
+                    held[k][at * 3] = frame + step / 8;
+                    r.floats(0x3000, [held[k][at * 3]]);
+                    context.glBufferSubDataARB(GL.ARRAY_BUFFER, at * 12, 4, 0x3000);
+                }
+                const indices = [0, 1, 2].map(()=>next(VERTICES));
+                r.words(0x2000 + step * 16, indices);
+                context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000 + step * 16);
+                // Merged draws are told apart by their vertices, not by their number.
+                expected.push(...indices.map(index=>
+                    [...held[k].subarray(index * 3, index * 3 + 3)]));
+            }
+            await r.swap();
+            /** @type {number[][]} */
+            const drawn = [];
+            /** @type {any} */
+            let vertex = null;
+            /** @type {any} */
+            let index = null;
+            for (const call of r.gpu.calls)
+            {
+                vertex = call.op === 'setVertexBuffer' ? call : vertex;
+                index = call.op === 'setIndexBuffer' ? call : index;
+                if (call.op === 'drawIndexed')
+                {
+                    const [count, , first = 0, base = 0] = call.args;
+                    const from = index.offset + first * 4;
+                    const list = new Uint32Array(index.buffer.bytes.slice(from,
+                        from + count * 4).buffer);
+                    const at = vertex.offset;
+                    drawn.push(...[...list].map(one=>[...new Float32Array(vertex.buffer.bytes.slice(
+                        at + (one + base) * 12, at + (one + base) * 12 + 12).buffer)]));
+                }
+            }
+            assert.deepEqual(drawn, expected, `seed ${seed}, frame ${frame}`);
+        }
+        const stats = r.renderer.diagnostics();
+        whole += stats.rangesWhole;
+        renames += stats.renames;
+    }
+    assert.ok(whole > 1000 && renames > 50, `${whole} read whole, ${renames} renamed`);
 });

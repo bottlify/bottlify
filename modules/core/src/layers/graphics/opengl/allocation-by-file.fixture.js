@@ -39,9 +39,15 @@ for (let k = 0; k < 50; k++)
 }
 
 /**
+ * How many windows are measured unless told otherwise, up to the first with nothing made: on a
+ * loaded machine code is compiled late, and makes in the first what it never makes again.
+ */
+const WINDOWS = 12;
+
+/**
  * The bytes made in the functions of the files whose URL holds one of `files`, the least of
- * `windows` measures. Throws where the control's garbage was not booked on its own file, or
- * where `work` calls nothing of one of `files`.
+ * `windows` measures (`WINDOWS`). Throws where the control's garbage was not booked on its own
+ * file, or where `work` calls nothing of one of `files`.
  *
  * @param {string | readonly string[]} files  such as `opengl/matrix.js`, or
  *     `/opengl/` for a folder
@@ -53,7 +59,9 @@ for (let k = 0; k < 50; k++)
  * @returns {Promise<number>}
  */
 export async function bytesMadeIn(files, work, options = {}){
-    const { idle = [], named = null, ...profiled } = options;
+    const { idle = [], named = null, windows = WINDOWS,
+        ...others } = options;
+    const profiled = { ...others, windows };
     const wanted = [files].flat();
     let least = Infinity;
     await profiledWindows(async()=>{

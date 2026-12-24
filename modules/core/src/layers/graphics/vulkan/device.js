@@ -96,6 +96,7 @@ const RENDER_ATTACHMENT = 0x10;
  * @property {number[]} images   handles
  * @property {number} next
  * @property {boolean} retired
+ * @property {boolean} [destroyed]
  */
 
 /**
@@ -1149,6 +1150,7 @@ export function createDeviceCommands(context){
             {
                 swapchain.images.forEach(each=>handles.release(each));
                 handles.release(handle);
+                swapchain.destroyed = true;
             }
             return 0;
         },
@@ -1258,7 +1260,7 @@ export function createDeviceCommands(context){
                         const into = objectOf(swapchain.surface, 'surface', 'vkQueuePresentKHR');
                         if (into)
                         {
-                            context.shownIn?.(into.hwnd, false);
+                            context.shownIn?.(into.hwnd, false, swapchain);
                         }
                     }
                 }

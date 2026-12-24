@@ -415,6 +415,48 @@ test('a piece one write fills whole is put in the cache from where its bytes lie
         pageFile.diagnostics().workingPieces], [3, 2, 2], 'every piece in one place');
 });
 
+test('room made for a refused write is held for it: others take what is free meanwhile', t=>{
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    // Room as the run has it: none free, what the programs' frames give asked for as urgent.
+    let free = 0;
+    let frames = 3;
+    let held = 0;
+    const space = /** @type {any} */ ({ put: ()=>false, drop(){}, with: ()=>undefined,
+        hold: (/** @type {string} */ _name, /** @type {number} */ length, /** @type {any} */ how)=>{
+            if (free === 0 && how?.urgent && frames > 0)
+            {
+                frames--;
+                free++;
+            }
+            if (free === 0)
+            {
+                return null;
+            }
+            free--;
+            held++;
+            return { bytes: new Uint8Array(length), release: ()=>{
+                held--;
+                free++;
+            } };
+        } });
+    const store = createPageFileStore(createPageFile(space, { workingBytes: 8 * PIECE_SIZE }));
+    store.write('a.bin', 0, new Uint8Array(0));
+    const bytes = new Uint8Array(4096).fill(7);
+    assert.throws(()=>store.write('a.bin', 0, bytes), { code: 'DISK_FULL' });
+    assert.equal(store.makeRoom?.(), true);
+    free = 0; // Another had all that was free by the time the write comes again.
+    store.write('a.bin', 0, bytes);
+    assert.deepEqual(store.read('a.bin', 0, 4096), bytes);
+    assert.equal(held, 1, 'the piece written, and nothing kept beside it');
+    // The writer ended before its write: the room is not kept from others for good.
+    [free, frames] = [0, 1];
+    assert.throws(()=>store.write('a.bin', PIECE_SIZE, bytes), { code: 'DISK_FULL' });
+    assert.equal(store.makeRoom?.(), true);
+    assert.equal(held, 2);
+    t.mock.timers.tick(1000);
+    assert.equal(held, 1, 'given back');
+});
+
 test('once the cache has no room to hold a piece, a write is a full disk: refused whole, said '
     + 'once, the file as it was; room let go of, writes go on', async()=>{
     // No disk: the cache's memory is all it has, as a run with no folder. Room

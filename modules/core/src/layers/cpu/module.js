@@ -6,7 +6,7 @@
 
 import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { packStretch, stretchRecorder } from './internal/stretch.js';
-import { DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE,
+import { DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, defaultMemorySize,
     DEFAULT_THUNK_CAPACITY, MAX_EXECUTORS, processorsFor } from './machine.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
@@ -741,7 +741,7 @@ export function createCpuModule(){
                 // are megabytes each, and the memory itself, since a title loads
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
-                memorySize: config?.memorySize ?? DEFAULT_MEMORY_SIZE,
+                memorySize: config?.memorySize ?? defaultMemorySize(),
                 // What the guest may be given of it in all: the program's RAM
                 // (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,
@@ -1225,6 +1225,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
@@ -1688,6 +1689,8 @@ export function createCpuModule(){
                     ? state.host.outsideFrames(work) : work()),
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
+                /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */
+                commitRoom: ()=>state.host?.commitRoom?.() ?? null,
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
@@ -2187,6 +2190,22 @@ export function createCpuModule(){
                         state.host.useGuestClock(readMs, state.creditGuest);
                     }
                     whenMoved?.(times=>state.host?.publishGuestClock?.(times));
+                },
+
+                /**
+                 * The guest's clock as the time-stamp counter has it, in milliseconds: never
+                 * behind a count the program was told, as the clock last credited may be. For
+                 * what the program reads both by a call and by `rdtsc`.
+                 *
+                 * @param {Float64Array} into @param {number} at  where it is put
+                 */
+                readTimeStamp(into, at){
+                    if (state.host?.readTimeStamp)
+                    {
+                        state.host.readTimeStamp(into, at);
+                        return;
+                    }
+                    into[at] = state.guestClock?.() ?? 0;
                 },
 
                 /**
