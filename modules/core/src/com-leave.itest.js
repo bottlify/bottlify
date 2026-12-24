@@ -18,7 +18,7 @@ import { createApp } from './app.js';
 /** The ways to go, by the letter comleave.c knows each by. */
 const WAYS = Object.freeze({ r: 'released it', u: 'left COM', x: 'exited',
     t: 'ended itself with TerminateProcess', k: 'was ended by its parent',
-    c: 'exited with a call of its own in the server' });
+    f: 'faulted, nothing handling it', c: 'exited with a call of its own in the server' });
 const PROGRAM = 'C:\\App\\comleave.exe';
 
 // Alone on a thread, with room for one worker beside the first, and with room for all.

@@ -1265,31 +1265,55 @@ export function processesBeside(deps){
      * @returns {Promise<number>} the last program's exit code
      */
     const runProcesses = async(runOptions, line = mainLine, nested = false)=>{
-        const code = await line.current.run(runOptions);
-        // Run out: nothing it holds wakes another process now.
-        standing.delete(line.current);
-        if (line.main && !nested)
-        {
-            // Its servers end with it: its references go back, and what they
-            // write before they stop is its to keep.
-            const ending = line.current;
-            await classTable.ended(names.get(ending));
+        /**
+         * The process over: its references go back, and its servers end with it; what they
+         * write before they stop is its to keep. A launcher that started its game and went
+         * is not the end of the run: the game is.
+         *
+         * @returns {Promise<boolean>}  whether a process it started went on after it
+         */
+        const over = async()=>{
+            // Run out: nothing it holds wakes another process now.
+            standing.delete(line.current);
+            if (!line.main || nested)
+            {
+                return false;
+            }
+            await classTable.ended(names.get(line.current));
             endServices();
             while (servers.size > 0)
             {
                 await Promise.allSettled([...servers]);
             }
-            // A launcher that started its game and went is not the end of the
-            // run: the game is, and its code is the run's.
-            if (besides.size > 0)
+            const left = besides.size > 0;
+            while (besides.size > 0)
             {
-                while (besides.size > 0)
-                {
-                    await Promise.allSettled([...besides]);
-                }
-                noticeExit(lastBesideCode);
-                return lastBesideCode;
+                await Promise.allSettled([...besides]);
             }
+            return left;
+        };
+        /** @type {number} */
+        let code;
+        try
+        {
+            code = await line.current.run(runOptions);
+        }
+        catch (e){
+            // A program that ended by its own fault is as gone as one that exited; one the
+            // run stopped, or that ran out its time, goes with the run.
+            if (/** @type {any} */ (e)?.reason === 'guest-fault')
+            {
+                await over();
+            }
+            throw e;
+        }
+        if (await over())
+        {
+            // Its code is the run's.
+            code = lastBesideCode;
+        }
+        if (line.main && !nested)
+        {
             noticeExit(code);
         }
         return code;
