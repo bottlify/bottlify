@@ -135,3 +135,54 @@ test('a message cloned is counted by its sender, what it hands over is not', asy
     assert.ok(posted[1].bytes >= 3000 && posted[1].bytes < 3200, `${posted[1].bytes}`);
     assert.equal(runInContext('sent.length', realm), 2, 'and went on as it was');
 });
+
+test('a copy within shared memory is counted, a window without what came before it, by the frame',
+    async()=>{
+        const realm = createContext({ performance, setInterval, clearInterval });
+        runInContext(`globalThis.TextEncoder = class TextEncoder {
+            encode() { return new Uint8Array(0); } };`, realm);
+        const probe = await watchCopies(/** @type {any} */ ({ on(){},
+            send: async(/** @type {string} */ method, /** @type {any} */ params)=>(
+                method === 'Runtime.evaluate' ? { result: {
+                    value: runInContext(params.expression, realm) } } : {}) }), 'page');
+        runInContext(`const run = new Uint8Array(new SharedArrayBuffer(65536));
+            const own = new Uint8Array(4096);
+            function loads(){ run.set(own); }
+            function moves(){ run.set(run.subarray(0, 2048), 8192); }
+            function shifts(){ new Uint32Array(run.buffer).copyWithin(1, 0, 256); }
+            function apart(){ own.set(new Uint8Array(100)); own.copyWithin(0, 8); }
+            loads();`, realm, 'copier.js');
+        await probe.restart();
+        runInContext('moves(); moves(); shifts(); apart();', realm);
+        const copies = await probe.collect();
+        const sites = copies[0].sites.map(({ kind, count, bytes })=>({ kind, count, bytes }));
+        assert.deepEqual(sites, [{ kind: 'set-within', count: 2, bytes: 4096 },
+            { kind: 'within', count: 1, bytes: 1024 }]);
+        assert.match(copyLines(copies, 25, 4).join('\n'), /1\.0 KiB a frame +2 x +set-within +moves/);
+        assert.equal(runInContext('run[8192] === run[0]', realm), true, 'and copied');
+    });
+
+test('a copy that finds its own bytes there is counted as one that changed nothing', async()=>{
+    const realm = createContext({ performance, setInterval, clearInterval });
+    runInContext(`globalThis.TextEncoder = class TextEncoder {
+        encode() { return new Uint8Array(0); } };`, realm);
+    const probe = await watchCopies(/** @type {any} */ ({ on(){},
+        send: async(/** @type {string} */ method, /** @type {any} */ params)=>(
+            method === 'Runtime.evaluate' ? { result: {
+                value: runInContext(params.expression, realm) } } : {}) }), 'page', { same: true });
+    runInContext(`const run = new Uint8Array(new SharedArrayBuffer(4096));
+        const own = new Uint8Array(100).fill(7);
+        for (let turn = 0; turn < 3; turn++) run.set(own, 1000);
+        for (let turn = 0; turn < 3; turn++) run.copyWithin(2000, 1000, 1100);
+        const words = new Uint16Array(run.buffer, 3000, 8);
+        const bytes = new Uint8Array(new SharedArrayBuffer(8)).fill(1);
+        for (let turn = 0; turn < 3; turn++) words.set(bytes);`, realm, 'copier.js');
+    const copies = await probe.collect();
+    assert.deepEqual(copies[0].sites.map(({ kind, count, same, sameBytes })=>
+        ({ kind, count, same, sameBytes })), [
+        { kind: 'set-in', count: 3, same: 2, sameBytes: 200 },
+        { kind: 'within', count: 3, same: 2, sameBytes: 200 },
+        { kind: 'set-within', count: 3, same: 0, sameBytes: 0 }], 'a type changed is not compared');
+    assert.match(copyLines(copies, 25, 0, true)[1], /2 changed nothing, 200 bytes/);
+    assert.equal(runInContext('run[2099]', realm), 7);
+});
