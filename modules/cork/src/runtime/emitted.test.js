@@ -312,6 +312,8 @@ const EMITTED = {
     // fsin, fcos, fsincos, fptan, fpatan and f2xm1 answer a NaN themselves; 266 was that alone.
     266: 'dcbcef466f614463',
     267: 'a669976ef6b0f677',
+    // A signalling NaN and what is invalid raise IE in every x87 function.
+    268: 'bf105dc32355ee89',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
