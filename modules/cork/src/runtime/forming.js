@@ -466,6 +466,7 @@ export function createForming(state){
             dropKey(key);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
+            const candidate = key;
             const owner = storedOwner(eip, key % 16, true);
             if (owner >= 0)
             {
@@ -484,9 +485,10 @@ export function createForming(state){
             // interpreter met before its caller's region came back -- would
             // be formed again as a region of its own.
             if (coveredIn(covered, eip, entryTop) || coveredIn(coveredOut, eip, entryTop)
-                || closedIn.has(eip) || entries.entryOf(eip, entryTop) >= 0)
+                || closedIn.has(eip) || owner < 0 && entries.entryOf(eip, entryTop) >= 0)
             {
                 inFlight.delete(key);
+                owner >= 0 && rt.notSent(candidate);
                 continue;
             }
             // One the store holds is formed as its record says (`recordBefore`).
