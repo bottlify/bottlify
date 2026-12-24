@@ -70,9 +70,10 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK, GL_PROOFS } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK, GL_DOUBT, GL_PROOFS } from '../seam/block.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
+import { READS_STORES } from './context-arrays.js';
 import { labelAt } from '../internal/guest-text.js';
 import { toBase64 } from '../../../system/base64.js';
 import { sourceAt } from '../internal/guest-span.js';
@@ -81,6 +82,8 @@ import { utf8 } from '../../../system/text.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
+/** What `storesAsked` answers with no context. @type {number[]} */
+const NO_STORES = [];
 /** The most of a shader's source string read to its terminator. */
 const SOURCE_LIMIT = 4 * 1024 * 1024;
 /** How many calls into the host one timed call stands for (`ringMs`, `callMs`). */
@@ -795,8 +798,10 @@ export function createOpengl(services){
         return handle;
     };
 
+    /** The context a call is made in after a wait, whichever thread runs then. */
+    let acting = /** @type {any} */ (null);
     /** @returns {any | null} the calling thread's context */
-    const current = ()=>wgl.wglGetCurrentContext();
+    const current = ()=>acting ?? wgl.wglGetCurrentContext();
 
     /**
      * Each context's command ring (`commands.js`): a block whose address the
@@ -847,7 +852,9 @@ export function createOpengl(services){
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
-        const entry = { span, block, reader, since: 0, proved: false, unsure: false };
+        const entry = { span, block, reader, since: 0, epoch: 1, proved: false,
+            unsure: false };
+        guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
         return entry;
     };
@@ -868,10 +875,22 @@ export function createOpengl(services){
         const context = current();
         if (context)
         {
+            const own = rings.get(context);
+            const before = own ? context.errorFlag : 0;
+            const calls = ringCalls;
             drainFor(context);
+            if (own)
+            {
+                doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
+            }
         }
     };
-    /** `drain` for a context current on any thread. @param {any} context */
+    /**
+     * `drain` for a context current on any thread. What the routines doubt is not settled: the
+     * thread may stand inside one, its doubt raised and its call not written yet.
+     *
+     * @param {any} context
+     */
     const drainFor = context=>{
         // One context current is every call's case: walking the map makes an iterator a call.
         if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
@@ -884,14 +903,7 @@ export function createOpengl(services){
                 }
             }
         }
-        const own = rings.get(context);
-        const before = own ? context.errorFlag : 0;
-        const calls = ringCalls;
-        readRing(own);
-        if (own && context === current())
-        {
-            doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
-        }
+        readRing(rings.get(context));
     };
     /**
      * Empties what the routines proved for the calling thread's context and those that share
@@ -2706,6 +2718,54 @@ export function createOpengl(services){
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
     /**
+     * Makes a call that reads the bytes of buffer objects once this side has them: at once, or
+     * when the side that draws has answered (`storesAsked`).
+     *
+     * @param {(args: number[]) => number | Promise<number>} make @param {string} name
+     * @param {number[]} args
+     * @returns {number | Promise<number>}
+     */
+    const afterStores = (make, name, args)=>{
+        drain();
+        const context = current();
+        const asked = context?.storesAsked(name, args[0],
+            // Another call's may be an address, a number made anew where it is handed on.
+            name.endsWith('Range') ? args[3] : 0) ?? NO_STORES;
+        return asked.length === 0 ? make(args)
+            : onceStored(make, name, args, context, [...asked]);
+    };
+    /**
+     * Apart from `afterStores`, which would make a scope for the wait at every call.
+     *
+     * @param {(args: number[]) => number | Promise<number>} make @param {string} name
+     * @param {number[]} args @param {any} context @param {number[]} asked  buffer objects
+     * @returns {number | Promise<number>}
+     */
+    const onceStored = (make, name, args, context, asked)=>{
+        storesFor[name] = (storesFor[name] ?? 0) + asked.length;
+        const versions = asked.map(buffer=>context.storeVersion(buffer));
+        const coming = asked.map(buffer=>context.bufferStore(buffer));
+        const answered = (/** @type {(Uint8Array | null)[]} */ stores)=>{
+            stores.forEach((bytes, k)=>context.takeStore(asked[k], bytes, versions[k]));
+            const before = acting;
+            acting = context;
+            try
+            {
+                // Written through another context meanwhile: asked for again.
+                return asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k])
+                    ? afterStores(make, name, args) : make(args);
+            }
+            finally
+            {
+                acting = before;
+            }
+        };
+        return coming.some(bytes=>bytes instanceof Promise)
+            ? Promise.all(coming).then(answered) : answered(coming);
+    };
+    /** The buffer objects whose bytes were asked of the side that draws, by the call. */
+    const storesFor = /** @type {Record<string, number>} */ ({});
+    /**
      * Counts a question once it is answered. Apart from the handler, which would make a scope
      * for the closure at every question.
      *
@@ -2761,9 +2821,11 @@ export function createOpengl(services){
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
         };
-        const made = atOnce[name] = !asks ? taken : args=>{
+        const stored = services.remote && READS_STORES.test(name)
+            ? (/** @type {number[]} */ args)=>afterStores(taken, name, args) : taken;
+        const made = atOnce[name] = !asks ? stored : args=>{
             const began = performance.now();
-            const answered = taken(args);
+            const answered = stored(args);
             if (answered instanceof Promise)
             {
                 askedLater(answered, name, args[0], began);
@@ -2907,6 +2969,7 @@ export function createOpengl(services){
             commandCalls: ringCalls,
             ringIndices: { ...ringIndices },
             doubts: doubts.report(),
+            storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.
             ringMs: Math.round(timed.ringMs),

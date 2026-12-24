@@ -768,8 +768,7 @@ const BI_BITFIELDS = 3;
  *           the played device answers.
  * @property {(surface: Surface) => boolean} asked  whether the last `readBack` had to ask
  * @property {(surface: Surface) => void} lost  what was asked for did not come
- * @property {(surface: Surface) => void} written
- *           The guest bytes are newer than the GPU's now.
+ * @property {(surface: Surface) => void} written  the guest bytes are newer than the GPU's now
  */
 
 /**

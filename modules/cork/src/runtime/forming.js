@@ -344,8 +344,9 @@ export function createForming(state){
             ? null : (settings.store ?? null);
         // The steps that take over running regions go out alone: only with no
         // batch out, and nothing goes beside them until they are back. What they
-        // take over runs meanwhile, so they wait for a translator that may come.
-        const quiet = !batchesOut() && toPublish.length === 0;
+        // take over runs meanwhile, so they wait for a translator that may come, and for a
+        // region that waits itself, which may be to take its place.
+        const quiet = !batchesOut() && toPublish.length === 0 && rt.uncompiled.size === 0;
         if (quiet && freeTranslator() === null && translatorComes())
         {
             if (!hasHot() && rt.takeRelinked(keeps))

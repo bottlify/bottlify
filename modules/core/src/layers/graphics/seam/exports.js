@@ -1026,6 +1026,8 @@ export function createGraphicsLibraries(
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,
+                // Buffer objects' bytes this side asked the worker for, by the call.
+                openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the
                 // ring before each cost and what the calls themselves did.
                 openglRingMs: gl ? gl.ringMs : 0,

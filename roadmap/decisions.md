@@ -2335,6 +2335,21 @@ other cost to the translation too. Measured by part, a byte of wasm held costs 5
 
 Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
 were about 660 MB, 4.1 a byte at most.
+*2026-12-24:* measured in two programs as they play, Doom 3 (32-bit, one executor, Linux) and
+Crysis (one executor and two, on another machine), one run each reading, a byte costs 4:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| compiled code | 1.7-2.0 | executable pages past V8's code space: Doom 3 2.0 (150 MB for 75, Chromium 158), Crysis 1.69 (509 for 301) and 1.99 (828 for 417) |
+| V8's copy of the bytes | 1.05 | Doom 3, malloc by site, sampled (Electron 45.8.1) |
+| branch hints 0.14, records of compiled code 0.11, the rest of wasm's malloc 0.09 | 0.34 | the same |
+| the translator's records on the JavaScript heap | 0.1 | Doom 3, a snapshot of the engine's worker collected: some 9 of its 64 MB, for 90 MB held |
+
+Together 3.2 to 3.5, rounded up: too low a figure lets a phone's tab run over. The wasm held in
+Crysis is its account's charge divided by the 5 it was weighed with. There all of malloc is 1.8 to
+1.9 a byte, a bound and not a part: of 551 MB collected on one executor the 1.39 above explains
+418. The collected heaps, 214 and 269 MB, are likewise a bound, the engine's own code and objects
+among them. Safari's engine is not measured.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -3075,8 +3090,9 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
-yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+**A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
+waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
+system copy and one on the GPU, and a default one's on the GPU, whose memory a lock lends out.
 Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
 cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
 from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
@@ -3086,7 +3102,9 @@ bits) among its indices is rewritten too, and looking for one at every strip wou
 indices: they are looked through when the program next locks any of them to write, and if one is there
 the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
 indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
+system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
@@ -3329,3 +3347,27 @@ TF, so a program that never sets it pays a load and a test a `popf`. A function 
 port write, where Windows has a body a program could step through: the step comes after the
 function's return, and a program that counts the instructions inside a system function counts
 fewer. *2026-12-24.*
+
+**A326. A run that names no cores has two at most, whatever the host has.** It had the host's
+processors less two, up to eight. On eight processors (Xeon at 2.2 GHz, NVIDIA L4, Chrome 159, dev
+3443f70e3), six against two: Call of Duty 4's demo in the player, two runs each, 17.0 and 17.0
+frames a second against 20.8 and 21.3 over 10 to 85 s of the level, level after it, the tab in its
+second minute 1937 and 1978 MB against 1553 and 1552; Crysis' CPU benchmark, 5.15 frames a second
+against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its second, the tab 4372 MB
+against 3543 and 3396. The program is told of two processors. One with three threads at work and
+more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
+thread waits is the general answer. *2026-12-24.*
+
+**A327. DXT textures stay compressed on the GPU unless the configuration says otherwise.** They were
+decoded by default, on a note that on some hardware such uploads had jammed the GPU process; no
+hardware, browser or case was ever recorded. On an NVIDIA L4 (driver 620.73.04, Chrome 159, dev
+3dfca3975), decoded against compressed, the card's memory: Doom 3's demo 882 against 474 MB, Call of
+Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better, the tab the same,
+the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
+Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
+
+**A328. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*

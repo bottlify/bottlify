@@ -64,6 +64,20 @@ export function createPresentWindows({ api, windowShown, divergence, shownIn }){
 /** @param {Maker | undefined} maker  undefined for one collected */
 const isGone = maker=>!maker || maker.destroyed === true || maker.counter?.destroyed === true;
 
+/** Each maker's one reference: `deref` at every present would keep the maker for the turn, which
+ * V8 notes in a table made anew. @type {WeakMap<Maker, WeakRef<Maker>>} */
+const refs = new WeakMap();
+/** @param {Maker} maker */
+const refOf = maker=>{
+    let ref = refs.get(maker);
+    if (!ref)
+    {
+        ref = new WeakRef(maker);
+        refs.set(maker, ref);
+    }
+    return ref;
+};
+
 /**
  * The window the last GPU picture was shown in, one record for every drawing API: what the screen
  * shows there is that picture and not what GDI has of the window. Its maker is held weakly.
@@ -80,15 +94,7 @@ export function createPresentedWindow(tell){
         shownIn(hwnd, full, maker){
             window = hwnd >>> 0;
             fullscreen = full;
-            // Compared before one is made: this is every present.
-            if (!maker)
-            {
-                by = null;
-            }
-            else if (by?.deref() !== maker)
-            {
-                by = new WeakRef(maker);
-            }
+            by = maker ? refOf(maker) : null;
             tell?.(window, full, maker);
         },
         /** The window shows what GDI has of it again. */

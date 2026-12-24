@@ -16,6 +16,9 @@
 
 #ifdef _WIN64
 #include "far-memory.h"
+#else
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, unsigned int size,
+    unsigned long type, unsigned long protect);
 #endif
 
 typedef unsigned long DWORD;
@@ -96,6 +99,8 @@ IMPORT HRESULT API DirectDrawCreateEx(void *guid, void **out, const void *id, vo
 #define HEIGHT 480
 #define SIDE 64
 #define BACKGROUND 0x00204060
+#define PAGE 0x1000
+#define INVALIDARG ((HRESULT)0x80070057)
 /* A pixel of the picture blitted: each its own. */
 #define PIXEL(x, y) (0x00800000 | (DWORD)(x) << 8 | (DWORD)(y))
 
@@ -204,6 +209,25 @@ int mainCRTStartup(void)
     desc.format.b = 0xff;
     check("a surface is made over the program's own memory",
         METHOD(ddraw, CREATE_SURFACE, CREATE)(ddraw, &desc, &picture, 0) == 0 && picture);
+
+    /* A pointer for the surface that cannot be written: E_INVALIDARG, and nothing touched. */
+    CREATE create = METHOD(ddraw, CREATE_SURFACE, CREATE);
+    check("a surface handed to no memory is refused",
+        create(ddraw, &desc, (void **)0xdeadbeef, 0) == INVALIDARG);
+    check("and to a page only read",
+        create(ddraw, &desc, VirtualAlloc(0, PAGE, 0x3000 /* COMMIT | RESERVE */,
+            2 /* PAGE_READONLY */), 0) == INVALIDARG);
+    char *two = VirtualAlloc(0, 2 * PAGE, 0x2000 /* MEM_RESERVE */, 4 /* PAGE_READWRITE */);
+    VirtualAlloc(two, PAGE, 0x1000 /* MEM_COMMIT */, 4);
+    check("and to the last bytes before a page not committed",
+        create(ddraw, &desc, (void **)(two + PAGE - sizeof(void *) / 2), 0) == INVALIDARG);
+    void **last = (void **)(two + PAGE) - 1;
+    check("but not to a whole pointer there", create(ddraw, &desc, last, 0) == 0 && *last);
+#ifdef _WIN64
+    void **far = far_memory(PAGE);
+    check("nor past 4 GiB", (unsigned long long)far >> 32 && create(ddraw, &desc, far, 0) == 0
+        && *far);
+#endif
 
     DDBLTFX effects;
     clear(&effects, sizeof effects);

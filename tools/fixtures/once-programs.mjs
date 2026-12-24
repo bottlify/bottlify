@@ -132,6 +132,28 @@ const drawers = (width, height)=>{
                 return releases(['device', 'direct3d', 'back', 'clipper', 'primary', 'ddraw'], p);
             },
         },
+        // Cleared through a view of its chain's back buffer, by the methods' places in the
+        // tables: GetBuffer and Present the chain's, the others the device's and its context's.
+        d3d11: {
+            imports: { 'D3D11.dll': ['D3D11CreateDeviceAndSwapChain'] },
+            variables: ['chain', 'device', 'context', 'back', 'view'],
+            data: {
+                swap: dwords([width, height, 60, 1, 87, 0, 0, 1, 0, 0x20, 1, 0, 1, 0, 0]),
+                textureId: guid('{6F15AAF2-D208-4E89-9AB4-489535D34F9C}'),
+                colour: [16, 8, 0].flatMap(shift=>
+                    le(float((PICTURE >>> shift & 0xff) / 255), 4)).concat(le(ONE, 4)),
+            },
+            main: p=>{
+                p.store(p.at('swap') + 44, /** @type {any} */ ({ of: 'window' }));
+                p.call('D3D11CreateDeviceAndSwapChain', 0, 1, 0, 0, 0, 0, 7, p.at('swap'),
+                    p.at('chain'), p.at('device'), 0, p.at('context'));
+                p.method('chain', 9, 0, p.at('textureId'), p.at('back'));
+                p.method('device', 9, { of: 'back' }, 0, p.at('view'));
+                p.method('context', 50, { of: 'view' }, p.at('colour'));
+                p.method('chain', 8, 0, 0);
+                return releases(['view', 'back', 'context', 'chain', 'device'], p);
+            },
+        },
         gl: {
             imports: {
                 'GDI32.dll': ['ChoosePixelFormat', 'SetPixelFormat', 'SwapBuffers'],

@@ -32,7 +32,7 @@ import { sharedModulesOf } from '@bottlify/cork';
 import { machine, piece, translateUntil } from '../../../../../cork/src/testing/seeded-pieces.js';
 import { placeTestWorkspace } from '../../../../../cork/src/testing/workspace.fixture.js';
 import { testAccount } from '../testing.fixture.js';
-import { runSharedCharge } from './shared-charge.js';
+import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
 
 /** @param {any} value */
@@ -526,16 +526,17 @@ test('the run\'s kept modules hold the tab\'s account, never the guest\'s room; 
         const kept = withHeldModules(store, 64 << 20, { holderOf: sharedModulesOf, charge });
         const module = ()=>new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0,
             0, 0]));
-        // Each 3 MiB of wasm weighs 15 MiB of the tab: four fill most of it.
+        // Each weighs 15 MiB of the tab: four fill most of it.
+        const bytes = (15 << 20) / TRANSLATION_WEIGHT;
         for (const key of ['a', 'b', 'c', 'd'])
         {
-            kept.hold?.(key, module(), 3 << 20);
+            kept.hold?.(key, module(), bytes);
         }
         const tab = ()=>openAccount(account.tab).figures();
         assert.ok(tab().kinds.translation.bytes >= 56 << 20, 'the tab held by them');
         const guest = openAccount(account.machine, { room: run.room });
         assert.equal(guest.take(48 << 20, 'guest'), true, 'the guest given the machine whole');
-        kept.hold?.('e', module(), 3 << 20);
+        kept.hold?.('e', module(), bytes);
         const holder = sharedModulesOf(kept, 64 << 20, charge);
         assert.equal(holder?.get('a'), undefined, 'the oldest let go for the newest');
         assert.ok(holder?.get('e'), 'the newest kept');

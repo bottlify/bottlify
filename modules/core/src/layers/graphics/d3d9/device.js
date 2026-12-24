@@ -762,13 +762,15 @@ export function createDirect3D9(options = {}){
                 return D3DERR_NOTAVAILABLE;
             }
             // A driver's own format is one kind of resource, on a card that has it: INTZ a
-            // depth texture, which no sampler filters, NULL a target.
+            // depth texture, which no sampler filters, NULL a target, a texture's or its own
+            // (Wine's d3d9 test_surface_format_null).
             if (info.driver)
             {
-                const kind = info.depth ? D3DRTYPE.TEXTURE : D3DRTYPE.SURFACE;
+                const kind = resourceType === D3DRTYPE.TEXTURE
+                    || (!info.depth && resourceType === D3DRTYPE.SURFACE);
                 const as = info.depth ? D3DUSAGE.DEPTHSTENCIL : D3DUSAGE.RENDERTARGET;
-                return resolved.driverFormats.includes(info.driver) && resourceType === kind
-                    && usage === as ? D3D_OK : D3DERR_NOTAVAILABLE;
+                return resolved.driverFormats.includes(info.driver) && kind && usage === as
+                    ? D3D_OK : D3DERR_NOTAVAILABLE;
             }
             // D3DUSAGE_QUERY_SRGBREAD and _SRGBWRITE: the eight-bit and DXT
             // formats, whose GPU surface has an sRGB twin a stage reads
@@ -2502,12 +2504,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *        memory of the device's own.
      */
     const makeTexture = spec=>{
+        // One of the NULL format is only drawn into: it has no pixels, and its levels, which
+        // nobody can lock, no memory.
+        const none = spec.format === D3DFMT.NULL;
+        const kept = storageFor(spec.usage, spec.pool);
         const texture = createTexture({
             ...spec,
-            count: ()=>textureCount(spec.pool, spec.usage,
+            count: ()=>textureCount(spec.pool, spec.usage, none ? 0 :
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
-            allocate: spec.allocate ?? storageFor(spec.usage, spec.pool),
+            allocate: spec.allocate ?? (none ? ()=>kept(4) : kept),
             free: spec.free ?? free,
             // This version refuses a lock rectangle that is not one.
             rejectsMalformedRects: true,
@@ -4609,10 +4615,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateRenderTarget(width, height, format, lockable, out, usage = 0){
             const info = FORMAT_INFO[format];
-            // A target of the NULL format holds nothing: neither memory nor pixels to lock.
+            // A target of the NULL format holds no pixels; one made to be locked has memory all
+            // the same, which a lock hands out and nothing else reads.
             const none = info?.driver === 'NULL';
             if (!info || info.depth || info.signed || isCompressed(format)
-                || (none && (lockable || !caps.driverFormats.includes('NULL')))
+                || (none && !caps.driverFormats.includes('NULL'))
                 || !(width > 0) || !(height > 0))
             {
                 return D3DERR_INVALIDCALL;
@@ -4626,12 +4633,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 usage: D3DUSAGE.RENDERTARGET | usage,
                 lockable,
                 base: storageFor(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT, lockable)(
-                    none ? 4 : surfaceBytes(format, width, height)),
+                    none && !lockable ? 4 : surfaceBytes(format, width, height)),
                 count: explicitCount(D3DPOOL.DEFAULT, ()=>retireSurface(surface),
                     none ? 0 : surfaceBytes(format, width, height)),
                 rejectsMalformedRects: true,
                 divergence: services.divergence ?? null,
-                pixels: targetPixels(),
+                pixels: none ? undefined : targetPixels(),
             });
             out.surface = surface;
             return D3D_OK;
@@ -5854,9 +5861,10 @@ function checkTextureArguments(usage, format, pool, caps, cube){
     {
         return usage === 0 && videoPoolAllowed(pool, false) ? D3D_OK : D3DERR_INVALIDCALL;
     }
-    // INTZ is a depth texture alone, on a card whose driver has it.
+    // INTZ is a depth texture alone and NULL a target's, on a card whose driver has them.
     if (info.driver && (cube || !caps.driverFormats.includes(info.driver)
-        || (usage & D3DUSAGE.DEPTHSTENCIL) === 0))
+        || (usage & (info.depth ? D3DUSAGE.DEPTHSTENCIL : D3DUSAGE.RENDERTARGET)) === 0
+        || (usage & D3DUSAGE.AUTOGENMIPMAP) !== 0))
     {
         return D3DERR_INVALIDCALL;
     }
