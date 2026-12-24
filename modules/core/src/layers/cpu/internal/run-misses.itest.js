@@ -14,7 +14,8 @@
  * Another half of the seeds has every frame at its home to the end, where a read tests no
  * page's flags and an address is all that says the run does not have it. At 64 bits their far
  * pointers lie 4 GiB past the near ones, so either half of one finds memory. Their stacks lie
- * in the run, past the memory it is made of, or 4 GiB on, and some change stacks every turn.
+ * in the run, past the memory it is made of, or 4 GiB on: from the start, by turns, or from the
+ * loop's middle on, when it has long been translated.
  */
 
 import { test } from 'node:test';
@@ -90,11 +91,16 @@ function programOf(seed, bits, home){
     const load = [...wide, 0x8b, 0x74, 0xcd, 0x00, ...wide, 0x8b, 0xbc, 0xcd, ...le(SECOND),
         // mov r8, [rbp+rcx*8+2*SECOND]
         ...far ? [0x4c, 0x8b, 0x84, 0xcd, ...le(2 * SECOND)] : []];
-    const raised = home ? RAISED[bits][seed % RAISED[bits].length] : 0;
-    // xchg [OTHER], esp: on the run's stack one turn, on the raised one the next.
-    const swaps = raised !== 0 && (seed >> 2) % 2 === 0;
-    const body = [...swaps ? bits === 64 ? [0x48, 0x87, 0x24, 0x25, ...le(OTHER)]
-        : [0x87, 0x25, ...le(OTHER)] : [], ...load, ...some(3 + pick(4))];
+    // Apart from which pointers it has (`kinds`): a loop with far ones reads the table early on.
+    const raised = home ? RAISED[bits][(seed >> 2) % RAISED[bits].length] : 0;
+    const when = raised === 0 ? 'start'
+        : /** @type {const} */ (['start', 'turns', 'late'])[seed % 3];
+    const body = [...{ start: [],
+        // xchg [OTHER], esp: on the run's stack one turn, on the raised one the next.
+        turns: bits === 64 ? [0x48, 0x87, 0x24, 0x25, ...le(OTHER)] : [0x87, 0x25, ...le(OTHER)],
+        // mov esp, [ebp+ecx*8+3*SECOND], with no branch about it
+        late: [...wide, 0x8b, 0xa4, 0xcd, ...le(3 * SECOND)] }[when],
+    ...load, ...some(3 + pick(4))];
     body.push(0xe8, ...le(ROUTINE - (CODE + body.length + 5)), ...some(2 + pick(3)));
     // test cl, EVERY - 1; jnz past; push eax; push ebx; out dx, al; pop eax; pop ebx
     body.push(0xf6, 0xc1, EVERY - 1, 0x75, 0x05, 0x50, 0x53, 0xee, 0x58, 0x5b);
@@ -116,8 +122,15 @@ function programOf(seed, bits, home){
     const table = Array.from({ length: 2 }, ()=>Array.from({ length: TURNS + 1 }, pointer));
     if (far)
     {
-        // An index that takes a near pointer 4 GiB on.
-        table.push(table[0].map(base=>(base < ABOVE && pick(3) === 0 ? ABOVE / 8 : 0)));
+        // An index that takes a near pointer 4 GiB on, but in a program with none far.
+        table.push(table[0].map(base=>(base < ABOVE && kinds.length > 1 && pick(3) === 0
+            ? ABOVE / 8 : 0)));
+    }
+    if (when === 'late')
+    {
+        // Counted down: ecx is TURNS at the first.
+        table[3] = Array.from({ length: TURNS + 1 }, (_, left)=>
+            (left < TURNS / 2 ? START + raised : START));
     }
     /** @type {((h: any) => void)[]} */
     const deeds = [
@@ -141,7 +154,7 @@ function programOf(seed, bits, home){
     ];
     const plan = Array.from({ length: TURNS / EVERY + 1 },
         (_, k)=>(home ? 0 : k === 3 + seed % 5 ? 3 : k === 15 && seed % 3 === 0 ? 4 : pick(3)));
-    return { body, routine, table, raised, act: (/** @type {any} */ h,
+    return { body, routine, table, raised, late: when === 'late', act: (/** @type {any} */ h,
         /** @type {number} */ k)=>deeds[plan[k]](h) };
 }
 
@@ -149,7 +162,7 @@ function programOf(seed, bits, home){
  * @param {number} seed @param {32 | 64} bits @param {boolean} home @param {object} cork
  */
 async function run(seed, bits, home, cork){
-    const { body, routine, table, raised, act } = programOf(seed, bits, home);
+    const { body, routine, table, raised, late, act } = programOf(seed, bits, home);
     const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
         memorySize: 2 ** 30, ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
@@ -201,8 +214,8 @@ async function run(seed, bits, home, cork){
     if (raised !== 0)
     {
         h.writePhysical(OTHER, new Uint8Array(BigUint64Array.of(BigInt(START)).buffer));
-        bits === 64 ? h.writeReg64('rsp', BigInt(START + raised))
-            : h.writeReg32('esp', START + raised);
+        const esp = START + (late ? 0 : raised);
+        bits === 64 ? h.writeReg64('rsp', BigInt(esp)) : h.writeReg32('esp', esp);
     }
     for (let slices = 0; slices < 4000 && !h.halted(); slices++)
     {
