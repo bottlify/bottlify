@@ -42,6 +42,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { openTsc } from './tsc.js';
+import { hotFolds } from './hot-folds.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
@@ -4668,6 +4669,8 @@ export function createCorkHost(config){
                 // How its frames lie to their homes there, and when and why its code left it.
                 ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
                 translationMemory: translationMemory(),
+                ...import.meta.BOTTLIFY_DIAGNOSTICS !== false && corkConfig?.madeLog
+                    ? { hotFolds: hotFolds(hotCounts, hotThreshold) } : {},
             };
         },
 

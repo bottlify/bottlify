@@ -330,6 +330,21 @@ test('a slice that interprets ends once it has taken its time, and the next goes
         assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
     });
 
+test('a run under observation says how full its hot counts are, no other does', ()=>{
+    for (const wasmInterpreterAfter of [0, 1e9])
+    {
+        const h = host({ cork: { madeLog: true, wasmInterpreterAfter } });
+        // mov ecx, 5; dec ecx; jnz back to it; hlt
+        load(h, 0x11000, [0xb9, 5, 0, 0, 0, 0x49, 0x75, 0xfd, 0xf4]);
+        h.runSlice(100);
+        assert.ok(h.halted());
+        const { folds } = h.corkDiagnostics().hotFolds;
+        assert.ok(folds[0].used > 0, `${wasmInterpreterAfter ? 'the script' : 'the wasm'}'s`);
+        assert.equal(folds[0].slots, 1 << 22);
+    }
+    assert.equal(host().corkDiagnostics().hotFolds, undefined);
+});
+
 test('an instruction no tier carries is an invalid-opcode fault, and the slice counts what ran',
     ()=>{
         // A fault the program's own handlers can take, as a processor raises

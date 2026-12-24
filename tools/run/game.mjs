@@ -74,7 +74,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeHeldTwice, describeLinks, describeMade, describeModuleLives,
+    describeHeldTwice, describeHotFolds, describeLinks, describeMade, describeModuleLives,
     describePageFile, describeProcesses,
     describeRelinkTook, describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeShare,
@@ -1048,6 +1048,8 @@ function describeCork(cork, say){
     if (cork.madeLog)
     {
         describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
+        (cork.hotFolds ? describeHotFolds(cork.hotFolds) : ['not measured'])
+            .forEach(line=>say(`    hot counts, ${line}`));
     }
     if (cork.entered)
     {

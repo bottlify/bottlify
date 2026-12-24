@@ -11,7 +11,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeRelinked,
     describeShare,
     describeLinks,
-    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeHotFolds,
     describeMade, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces,
@@ -457,4 +457,13 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
         { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
         + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+});
+
+test('the hot counts are told by how full they are and what fewer would fold', ()=>{
+    assert.deepEqual(describeHotFolds({ frames: 64, framesUsed: 20, folds: [
+        { slots: 1 << 22, used: 41943, shared: 0, early: 0 },
+        { slots: 1 << 20, used: 40000, shared: 3000, early: 7 }] }),
+    ['20 of 64 frames of 64 KiB written',
+        '4096 Ki slots: 41943 used (1.0 %), 0 starts share one, 0 hot only together',
+        '1024 Ki slots: 40000 used (3.8 %), 3000 starts share one, 7 hot only together']);
 });
