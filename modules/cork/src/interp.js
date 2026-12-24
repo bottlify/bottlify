@@ -95,7 +95,9 @@ export function forgetRuns(state){
 
 /** @param {import('./decode/decoder.js').Instruction} instruction */
 const endsRun = ({ op, faults })=>faults === 'halt' || faults === 'trap' || faults === 'invalid'
-    || op === 'jmp' || op === 'call' || op === 'ret';
+    || op === 'jmp' || op === 'call' || op === 'ret'
+    // The host looks at TF before the next one.
+    || op === 'popf' || op === 'iret';
 
 /**
  * Decodes the instruction at the run's end onto it, with its bytes. The first
@@ -1168,6 +1170,8 @@ class BlockState {
         this.retired = 0;
         /** @type {number[]} */
         this.trapped = [];
+        this.stepping = false;
+        this.shadow = false;
         this.rdtsc = rdtsc;
         this.ports = ports;
         // The instruction's own address, kept by `interpret` for a fault's EIP.
