@@ -184,10 +184,7 @@ export function createFirstAsked(state){
             {
                 counts.firstsGone++;
                 eachKey(first, key=>claims?.release(key));
-                if (stored)
-                {
-                    rt.runtimeApi?.noteHot(entry, entryTop, 256);
-                }
+                rt.askAgain({ region: { entry }, entryTop });
                 return;
             }
             if (meta === undefined)

@@ -3234,6 +3234,16 @@ whatever plays by then. A sound still going when the context starts is heard fro
 and those who wait for it wait to its end. The half second is chosen, not measured; a sound
 shorter than that lasts it (`createCursor`, `winmm/player.js`). *2026-12-24.*
 
+**A319. The firewall's manager keeps what it is told and keeps nothing out, and the Games Explorer
+lists games nobody sees.** A bottle has no firewall, no Games folder and no parental controls.
+`HNetCfg.FwMgr` (from XP on) reads as off, answers that every port is allowed, and keeps the
+programs and ports a setup lets through in the registry, where XP's own firewall keeps them, for
+every Windows; a program added again takes the place of its entry, where the page has E_UNEXPECTED
+for an object already in the collection. `IGameExplorer` (from Windows Vista) lists a game under
+`GameUX\Games` without reading its definition file and lets everybody play. Each says once that
+nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
+statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
+
 **A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
 `lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
 handler Windows runs them in: a vectored handler hears of the access violation first, the program's

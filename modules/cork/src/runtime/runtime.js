@@ -135,9 +135,8 @@ export function createCorkRuntime(env){
         } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
-        frameMissed, watchable
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped,
-        env.onRegionsDropped));
+        frameMissed, watchable, untestedFrom
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
@@ -145,7 +144,7 @@ export function createCorkRuntime(env){
         closeTranslators
     } = join(rt, createTranslators(rt));
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
-    join(rt, createPublish(rt));
+    join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
     for (let n = 0; n < settings.translators; n++)
     {
@@ -585,8 +584,7 @@ export function createCorkRuntime(env){
         },
         seedRecords,
         attachTranslator,
-        /** The milliseconds emitted on this thread, ever: work no worker took. */
-        translatedHere: ()=>rt.emittedHereMs,
+        translatedHere: rt.translatorDemand,
         detachTranslator,
         /** The runtime's end: nothing of it runs after, and what it shared is given back. */
         releaseModules(){
@@ -653,6 +651,7 @@ export function createCorkRuntime(env){
          * @param {number} page
          */
         storesTested: watchable,
+        untestedFrom,
         checkStackStores: stackCodeSeen,
         noteStack,
         interpretedAt,

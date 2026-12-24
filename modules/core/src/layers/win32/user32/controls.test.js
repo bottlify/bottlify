@@ -316,8 +316,6 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
     /** @type {{ wndProc: number, hwnd: number, message: number, wParam: number,
      *     lParam: number }[]} */
     const dispatched = [];
-    /** @type {Set<number>} */
-    const keysDown = new Set();
     let presents = 0;
     let heapNext = HEAP;
     /** The process heap's blocks as the fake gives them, by address: their sizes. */
@@ -398,7 +396,6 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
             screen.invalidate();
             presents++;
         },
-        keyState: key=>(keysDown.has(key) ? 0x8000 : 0),
         allocate,
         release: (/** @type {number} */ at)=>{
             blockSizes.delete(at);
@@ -488,7 +485,7 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
     };
 
     return {
-        memory, queue, desktop, gdi, fns: table, dispatched, keysDown, pump, mouse, key, click,
+        memory, queue, desktop, gdi, fns: table, dispatched, pump, mouse, key, click,
         commands, centre, faces, presents: ()=>presents, clock, allocate, insetCreated,
     };
 }
@@ -792,7 +789,7 @@ test('Tab moves the focus between the tab stops, and Shift+Tab back', async()=>{
     await context.pump(dialog);
     assert.equal(context.fns.GetFocus.handler([]), check);
 
-    context.keysDown.add(VK_SHIFT);
+    context.key(WM_KEYDOWN, VK_SHIFT);
     context.key(WM_KEYDOWN, VK_TAB);
     await context.pump(dialog);
     assert.equal(context.fns.GetFocus.handler([]), next);
@@ -942,10 +939,10 @@ test('an edit takes typing at its caret, selects, and tells its parent EN_CHANGE
     // The caret moves, Shift extends the selection, and typing replaces it.
     context.key(WM_KEYDOWN, VK_LEFT);
     await context.pump(dialog);
-    context.keysDown.add(VK_SHIFT);
+    context.key(WM_KEYDOWN, VK_SHIFT);
     context.key(WM_KEYDOWN, VK_LEFT);
     await context.pump(dialog);
-    context.keysDown.delete(VK_SHIFT);
+    context.key(WM_KEYUP, VK_SHIFT);
     const selection = context.fns.SendMessageA.handler([edit, EM_GETSEL, 0, 0]);
     assert.deepEqual([selection & 0xffff, selection >>> 16], [0, 1]);
     context.key(WM_CHAR, 'X'.charCodeAt(0));
@@ -1406,10 +1403,10 @@ test('an edit places its caret and selection where the drawn text ends', async()
     assert.equal(context.fns.SendMessageA.handler([edit, EM_GETSEL, 0, 0]) & 0xffff, 1);
 
     // Shift+End selects to the end, and the highlight ends with the text.
-    context.keysDown.add(VK_SHIFT);
+    context.key(WM_KEYDOWN, VK_SHIFT);
     context.key(WM_KEYDOWN, 0x23);
     await context.pump(dialog);
-    context.keysDown.delete(VK_SHIFT);
+    context.key(WM_KEYUP, VK_SHIFT);
     const highlight = 0x00000080;
     assert.equal(context.desktop.read(left + 1 + width - 1, y), highlight);
     assert.equal(context.desktop.read(left + 1 + width, y) & 0xffffff, ink,

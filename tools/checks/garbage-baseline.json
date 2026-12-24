@@ -52,6 +52,34 @@
     "numbers": 59.4
    }
   },
+  "files": {
+   "engine": {
+    "sites": {
+     "account modules/core/src/layers/kernel/internal/threads.js": 0.04,
+     "change modules/core/src/layers/filesystem/internal/page-file.js": 31.5,
+     "changed modules/core/src/layers/filesystem/internal/tree.js": 31.4,
+     "changed modules/core/src/layers/filesystem/module.js": 157,
+     "foldName modules/core/src/system/text.js": 68.8,
+     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 81.2,
+     "formatPath modules/core/src/layers/filesystem/internal/paths.js": 61.9,
+     "guestPut modules/core/src/layers/win32/kernel32/vfs.js": 241,
+     "handler modules/core/src/layers/win32/kernel32/files.js": 361,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0381,
+     "namesOf modules/core/src/layers/filesystem/internal/tree.js": 86.7,
+     "putAt modules/core/src/system/put.js": 198,
+     "read modules/core/src/layers/filesystem/internal/page-file.js": 80.4,
+     "readInto modules/core/src/layers/win32/kernel32/files.js": 86.7,
+     "run modules/core/src/process/controller.js": 0.0412,
+     "splitComponents modules/core/src/layers/filesystem/module.js": 345,
+     "stat modules/core/src/layers/filesystem/internal/page-file.js": 30.8,
+     "storeFrom modules/core/src/layers/win32/kernel32/files.js": 198,
+     "unpin modules/core/src/layers/filesystem/internal/page-file.js": 93.9,
+     "write modules/core/src/layers/filesystem/internal/tree.js": 119,
+     "writeNow modules/core/src/layers/filesystem/internal/page-file.js": 283
+    },
+    "numbers": 16.4
+   }
+  },
   "sound": {
    "engine": {
     "sites": {

@@ -316,7 +316,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  *     { base: number, size: number, access?: string } | null | undefined} [regionAt]
  *        The memory layer's region at an address: what IsBadWritePtr asks a
  *        region's declared access of.
- * @property {(address: number) => { state: number, protect: number }} [pageState]
+ * @property {import('./process-memory.js').PageState} [pageState]
  *        VirtualQuery's state and protection of the page at an address
  *        (heap.js `PAGE_STATE`): an image's read-only section, a page
  *        VirtualProtect took write access from.

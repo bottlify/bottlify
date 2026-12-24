@@ -47,7 +47,7 @@ import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
-import { reportedVersion, windowsVersion } from './kernel32/versions.js';
+import { reportedVersion, windowsNumber, windowsVersion } from './kernel32/versions.js';
 import { createSystemFunctions, imageBits } from './kernel32/system.js';
 import { wow64View } from './kernel32/wow64-files.js';
 import { wow64Hive } from './advapi32/wow64-registry.js';
@@ -112,6 +112,7 @@ import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { createWinmmFunctions, WINMM_ORDINALS } from './winmm/functions.js';
 import { createWaveNotifier } from './winmm/notify.js';
 import { createNoticeThread } from './winmm/thread.js';
+import { createCallLater } from './common/call-later.js';
 import { createTimerService } from './winmm/timers.js';
 import { COMCTL32_ORDINALS, commonControlsFaces } from './comctl32/functions.js';
 import { createCommonControls } from './comctl32/controls.js';
@@ -510,8 +511,8 @@ export function createWin32Module(){
             const memory = host.requireApi('memory');
             // VirtualQuery's page protections are available once kernel32 is built.
             /** @type {import('./kernel32/process-memory.js').PageState} */
-            const pageState = (address, until)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
-                PAGE_STATE](address, until);
+            const pageState = (address, until, into)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                PAGE_STATE](address, until, into);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -846,7 +847,8 @@ export function createWin32Module(){
             // Told apart from the classes of the libraries a making makes on its way.
             /** @type {Set<string>} */
             const servedInside = new Set();
-            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE,
+                windows: windowsNumber(windows),
                 brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
                     const before = new Set(com.registered());
@@ -1002,7 +1004,7 @@ export function createWin32Module(){
              *         => number | Promise<number>,
              *     releaseRawInput?: (usage: number) => void,
              *     modalLoop: import('./user32/windows.js').WindowService['modalLoop'],
-             *     painting: () => boolean, refreshContext?: (hdc: number) => void,
+             *     drawn: (dc: any) => void, refreshContext?: (hdc: number) => void,
              *     surfaceOf?: (hwnd: number) => { hwnd: number, rect: any } | null,
              *     modalPump?: (thread: unknown) => number | Promise<number>,
              *     surfaces?: () => { hwnd: number, rect: any, shown: boolean,
@@ -1010,7 +1012,7 @@ export function createWin32Module(){
             let windowService = {
                 list: ()=>[], clientRect: ()=>null, place: ()=>false, cover: ()=>{}, active: ()=>0,
                 deactivated: ()=>false, deactivations: ()=>0, rawInput: ()=>{},
-                modalLoop: ()=>0, painting: ()=>false,
+                modalLoop: ()=>0, drawn: dc=>config?.graphics?.presentDesktop?.(dc),
             };
 
             /** @type {(handle: number, text: string) => void} */
@@ -1378,8 +1380,6 @@ export function createWin32Module(){
                 keyState: config?.keyState,
                 currentThread: ()=>kernel.currentThread(),
             });
-            /** The desktop's own timer, made the first time it has to wait. @type {any} */
-            let desktopClock = null;
             /**
              * Where a thread's start routine returns to.
              *
@@ -2242,12 +2242,7 @@ export function createWin32Module(){
                 // desktop, except in the middle of a paint pass, which shows it
                 // once it is over (user32's present below).
                 graphics: config?.graphics && Object.assign(Object.create(config.graphics), {
-                    presentDesktop: (/** @type {any} */ dc)=>{
-                        if (!windowService.painting())
-                        {
-                            config.graphics?.presentDesktop?.(dc);
-                        }
-                    },
+                    presentDesktop: (/** @type {any} */ dc)=>windowService.drawn(dc),
                 }),
                 // A font enumeration's callback is the program's own code.
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -3343,6 +3338,21 @@ export function createWin32Module(){
             lazyLibraries.serve('vbscript.dll', ({ registerVBScriptClass })=>
                 registerVBScriptClass(scriptHost));
 
+            /** A file's whole path, its environment variables expanded; null for none. */
+            const imageAt = (/** @type {string} */ path)=>{
+                const whole = filesystem.resolve(/** @type {any} */ (libraries['KERNEL32.dll'])
+                    ?.[EXPAND_ENVIRONMENT]?.(path) ?? path).path;
+                const entry = volume.stat(whole);
+                return entry && !entry.isDirectory ? whole : null;
+            };
+            // What a setup tells Windows of the game it installed: the firewall's
+            // manager and the Games Explorer.
+            lazyLibraries.serve('hnetcfg.dll', ({ registerFirewallClasses })=>
+                registerFirewallClasses({ ...scriptHost, hive, imageAt }));
+            lazyLibraries.serve('gameux.dll', ({ registerGameExplorerClass })=>
+                registerGameExplorerClass({ registry: com, guest, hive, imageAt,
+                    divergence: config?.divergence }));
+
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A
             // program a self-extractor starts through ShellExecute has to be the one
@@ -4343,6 +4353,8 @@ export function createWin32Module(){
                             section: (node, kind)=>volume.section(node, kind),
                             /** @param {any} node */
                             placeOf: node=>volume.placeOf(node),
+                            /** @param {any} node */
+                            placeNow: node=>volume.placeNow(node),
                             whenHere: action=>volume.whenHere(action),
                         },
                         currentThread: ()=>kernel.currentThread(),
@@ -6027,11 +6039,7 @@ export function createWin32Module(){
                     desktopPicture: config?.desktop?.picture ?? null,
                     // The desktop's clock: what a window left is painted on the
                     // guest's clock, whatever the program's threads are doing.
-                    later: (/** @type {number} */ delay, /** @type {() => void} */ fire)=>{
-                        desktopClock ??= kernel.createTimer({ name: 'desktop' });
-                        return desktopClock !== null && kernel.armTimer(desktopClock,
-                            kernel.timeNow() + delay, 0, ()=>fire()) === true;
-                    },
+                    later: createCallLater(/** @type {any} */ (kernel), 'desktop'),
                     dispatching,
                     // Every structure user32 reads or writes is laid out at
                     // the process's width (`user32/structs.js`).
@@ -6172,11 +6180,9 @@ export function createWin32Module(){
                     keyState: config?.keyState,
                     // The same state in the other two forms a program reads it:
                     // the async low bit, which the read itself clears, and the
-                    // whole 256-byte table GetKeyboardState fills and
-                    // SetKeyboardState writes back.
+                    // whole 256-byte table GetKeyboardState fills.
                     asyncKeyState: config?.asyncKeyState,
                     keyboardState: config?.keyboardState,
-                    setKeyboardState: config?.setKeyboardState,
                     // The cursor space a program declares with ClipCursor, handed
                     // down the same way and for the same reason: the input layer
                     // that scales pointer motion into it sits above this one.
@@ -6224,7 +6230,7 @@ export function createWin32Module(){
                     // graphics layer is above this one and is reached the way the
                     // drawing engine is: through what the assembling caller hands
                     // down, and only when it did.
-                    present: ()=>config?.graphics?.presentDesktop?.(),
+                    present: dc=>config?.graphics?.presentDesktop?.(dc),
                     // The window procedure of a system class lives on this side,
                     // and a program that subclasses one still needs an address it
                     // can call through: a stub the bridge traps back to the handler.

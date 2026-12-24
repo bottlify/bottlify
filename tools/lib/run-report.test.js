@@ -10,7 +10,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeShare,
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeDrops, describeStart, describeCodeMarks,
+    describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -347,4 +347,21 @@ test('a full disk is answered with the option that gives room, by its code alone
     assert.equal(describeNoRoom(/** @type {any} */ ({ detail: 'no room to hold 1 bytes' }),
         { memory: 0, machine: 0 }), null);
     assert.equal(describeNoRoom(undefined, { memory: 0, machine: 0 }), null);
+});
+
+test('the page file is said with its holds, their peak and its refusals, or as not measured', ()=>{
+    const pageFile = { workingBytes: 2 ** 20, workingPieces: 1, workingPeak: 8 * 2 ** 20,
+        workingLimit: 8 * 2 ** 20, holds: 40, keptBytes: 39 * 2 ** 20, keptPieces: 39, put: 41,
+        putBytes: 41 * 2 ** 20, loaded: 2, copied: 1, diskFull: 0, outstanding: 0 };
+    const said = (/** @type {any} */ metrics)=>describePageFile([{ name: 'filesystem', metrics }]);
+    assert.equal(said({ pageFile }), 'page file: 1.0 MiB held for 1 pieces being written (at most'
+        + ' 8.0 MiB, put past 8.0 MiB), 40 holds taken; 39.0 MiB in 39 pieces in the cache, 41 put'
+        + ' (41.0 MiB), 2 brought into memory to be written, 1 copied as another held them;'
+        + ' 0 writes refused, 0 contents handed out');
+    assert.match(said({ pageFile: { ...pageFile, full: 'no room', diskFull: 3 } }),
+        /3 writes refused, 0 contents handed out; full: no room$/);
+    assert.match(said({ pageFile: { ...pageFile, workingPeak: undefined } }),
+        /at most not measured/);
+    assert.match(said({}), /none/);
+    assert.equal(describePageFile(undefined), 'page file: not measured');
 });
