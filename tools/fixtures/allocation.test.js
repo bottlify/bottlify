@@ -62,6 +62,24 @@ test('a few calls are read to their own bytes, however full the heap was before 
     }
 });
 
+test('a path compiled late reads as it runs once compiled, one that goes on making is told',
+    async()=>{
+        /** @type {{ at: number }[]} */
+        const kept = [];
+        let left = 6000;
+        const late = await heapPerCall(()=>{
+            if (left > 0)
+            {
+                left--;
+                kept[0] = { at: left };
+            }
+        }, { calls: 1000 });
+        assert.equal(left, 0);
+        assert.ok(late < 8, `${late} a call`);
+        const always = await heapPerCall(()=>{ kept[0] = { at: 1 }; }, { calls: 1000 });
+        assert.ok(always >= 24, `${always} a call`);
+    });
+
 test('a body that collects within its calls counts what it made all the same', async()=>{
     let last = null;
     // Some 8 MB of arrays a reading: the nursery is collected many times within it.

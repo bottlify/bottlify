@@ -4,8 +4,9 @@
  * See LICENSE for details
  */
 
-/** Part 2 of the sequence corpus; see `testing/sequences-judge.js`. */
+/** Two parts of the sequence corpus; see `testing/sequences-judge.js`. */
 
 import { testSequences } from '../testing/sequences-judge.js';
 
-testSequences(1, 4);
+testSequences(1, 8);
+testSequences(5, 8);

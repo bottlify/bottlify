@@ -109,13 +109,13 @@ export const POPUP_CLASS = '#32768';
 
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
- * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen.
+ * next message as GetMessage takes it; `bar`, a window's bar; `lineHeight`, the system font's.
  *
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
+ *     translate: Function, lineHeight: () => number, repaintBar: (of: any) => any }} TrackingHost
  */
 
 /** @param {TrackingHost} given */
@@ -131,11 +131,12 @@ export function createMenuTracking(given){
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed; `place`, where a popup of the size goes. Answers the command, or 0, and
+     * bar pressed; `typed`, the letter a key opens the bar with, or none for the bar alone;
+     * `place`, where a popup of the size goes. Answers the command, or 0, and
      * whether there was anything to choose from.
      *
      * @param {any} owner  The window told of it. @param {any} menu
-     * @param {{ bar?: boolean, start?: number, flags?: number, place?: Place }} how
+     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number, place?: Place }} how
      * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
     const follow = async(owner, menu, how, thread)=>{
@@ -228,7 +229,7 @@ export function createMenuTracking(given){
                 if (((item.type ?? 0) & 0x0100) !== 0)
                 {
                     sizes.set(item, await measureItem(controls, owner.hwnd, { id: 0 },
-                        { type: ODT_MENU, item: item.id, width: 0, height: 18,
+                        { type: ODT_MENU, item: item.id, width: 0, height: given.lineHeight(),
                             data: item.data ?? 0 }, thread));
                 }
                 else if ((item.bitmap ?? 0) !== 0)
@@ -507,8 +508,9 @@ export function createMenuTracking(given){
                 if (placed)
                 {
                     levels.push({ menu, hwnd: 0, bar: true, ...placed, selected: -1 });
-                    await select(0, start, true);
-                    await enter(0, start);
+                    await select(0, start, how.typed === undefined);
+                    await (how.typed === undefined ? enter(0, start)
+                        : how.typed === '' ? 0 : letter(how.typed));
                 }
             }
             else
@@ -597,6 +599,16 @@ export function createMenuTracking(given){
         return { id, empty };
     };
 
+    /** Whether there is nobody to choose, which is said. @param {string} api */
+    const nobody = api=>{
+        if (host.unattended)
+        {
+            host.divergence?.(api,
+                'nobody to choose from a menu, the run is unattended: dismissed');
+        }
+        return host.unattended === true;
+    };
+
     return {
         /**
          * The class's window procedure.
@@ -664,6 +676,24 @@ export function createMenuTracking(given){
         },
 
         /**
+         * SC_KEYMENU: a window's bar followed from the keyboard, its first item chosen and
+         * closed, or the one of the letter typed open.
+         *
+         * @param {any} record @param {string} typed  The letter, or none.
+         * @param {unknown} thread @returns {number | Promise<number>}
+         */
+        keys(record, typed, thread){
+            const menu = menuOf(record.menu);
+            if (!menu || active || !given.bar(record) || nobody('SC_KEYMENU'))
+            {
+                return 0;
+            }
+            const start = menu.items.findIndex((/** @type {any} */ item)=>!isSeparator(item));
+            return start < 0 ? 0
+                : follow(record, menu, { bar: true, start, typed }, thread).then(()=>0);
+        },
+
+        /**
          * TrackPopupMenu: the command with TPM_RETURNCMD, else whether it was shown.
          *
          * @param {number} handle @param {number} flags @param {number} x @param {number} y
@@ -679,10 +709,8 @@ export function createMenuTracking(given){
                     : !owner ? ERROR_INVALID_WINDOW_HANDLE : ERROR_POPUP_ALREADY_ACTIVE);
                 return 0;
             }
-            if (host.unattended)
+            if (nobody('TrackPopupMenu'))
             {
-                host.divergence?.('TrackPopupMenu',
-                    'nobody to choose from a menu, the run is unattended: dismissed');
                 return 0;
             }
             host.setLastError?.(0);

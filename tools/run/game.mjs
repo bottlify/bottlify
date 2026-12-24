@@ -74,7 +74,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeStoresOnCode, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -2193,6 +2193,12 @@ function describe(result, context, calls, symbols){
         }
     }
     const dumps = result.memoryDumps ?? [];
+    const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
+    if (spoiled)
+    {
+        say('');
+        say(spoiled);
+    }
     for (const { at, dump } of dumps)
     {
         say('');
@@ -3298,6 +3304,7 @@ the run as it stands: ${path}`;
             entry: manifest.entry,
             executableBytes: executable.length,
             watchWrites: watching,
+            instruments: options,
             mode: `${options.mode}, ${options.executors || 1} executor(s), cork`
                 + ` ${JSON.stringify(options.corkConfig ?? {})}`,
         }, options.calls, symbols);

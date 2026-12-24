@@ -185,6 +185,7 @@ export function pixelToColor(pixel){
  * @property {string} [format]     RGB_555 (default) or RGB_565, for 16 bits.
  * @property {number[]} [masks]    Red, green and blue masks, for 16 or 32 bits,
  *                                 in place of the depth's own layout.
+ * @property {boolean} [alpha]     Default true: false for a DIB of three named channels.
  * @property {boolean} [mono]      A monochrome device bitmap, not a DIB: see the contract.
  */
 
@@ -230,7 +231,7 @@ export function nearestEntry(entries, pixel){
  * contract's half; the depth is for whoever presents or re-reads the bytes.
  *
  * @typedef {import("./contract.js").Surface & {
- *     bitCount: number, palette: number[] | null, format: string, mono: boolean,
+ *     bitCount: number, palette: number[] | null, format: string, mono: boolean, alpha: boolean,
  *     nearest: (pixel: number) => number }} DepthSurface
  */
 
@@ -329,6 +330,7 @@ export function createSurface(options){
         palette,
         format,
         mono: options.mono === true,
+        alpha: options.alpha !== false,
         // Its pixels as words, a row `pitch / 4` apart from the first stored
         // one, where each word is the pixel itself: 32 bits deep, aligned and
         // with no channel masks to pack. Null otherwise. What lets a plain copy
@@ -559,6 +561,7 @@ export function surfaceForDibSection(attributes, memory, base = 0){
         palette: attributes.palette,
         format: formatOf(attributes),
         masks: masksOf(attributes) ?? undefined,
+        alpha: attributes.compression !== BI_BITFIELDS,
     });
 }
 
