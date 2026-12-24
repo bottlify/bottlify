@@ -11,7 +11,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
+import { paired } from '../common/text.js';
 import { createMci, DEVICE_TYPES, MCI_ALL_DEVICE_ID, MCI_DEVTYPE_FIRST, then } from './mci.js';
 import { MCIERR, mciWords } from './mci-words.js';
 
@@ -176,38 +176,38 @@ const COMMAND = 1024;
 const FILE_NAME = 260;
 const DEVICE_NAME = 128;
 
+/** @typedef {import('../common/text.js').Text} Text */
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
+
 /**
  * @typedef {Object} MciCallsHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {Parameters<typeof createMci>[0]['drivers']} drivers
  * @property {Parameters<typeof createMci>[0]['post']} [post]
- * @property {(address: number, room: number, text: string, wide: boolean) => void} writeText
- *           A string into a caller's buffer of that many characters, cut to fit.
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
 /** @param {MciCallsHost} host */
-export function createMciCalls({ guest, drivers, post, writeText, divergence }){
+export function createMciCalls({ guest, drivers, post, divergence }){
     const mci = createMci({ drivers, ...post ? { post } : {} });
     const width = guest.pointerSize;
-
-    /** @param {number} address @param {boolean} wide @param {number} limit  characters */
-    const textAt = (address, wide, limit)=>(address === 0 ? ''
-        : guest.text(address, wide, wide ? limit * 2 : limit));
 
     /**
      * An answer's text into the caller's buffer; an error empties it. Of an answer
      * that must fit, one that does not leaves the buffer alone.
      *
      * @param {import('./mci.js').Answer} answer
-     * @param {number} buffer @param {number} room @param {boolean} wide
+     * @param {number} buffer @param {number} room @param {Text} text
      */
-    const reply = ({ error, text = '', mustFit = false }, buffer, room, wide)=>{
-        if (error === 0 && mustFit && (buffer === 0 || room <= text.length))
+    const reply = ({ error, text: said = '', mustFit = false }, buffer, room, text)=>{
+        if (error === 0 && mustFit && (buffer === 0 || room <= said.length))
         {
             return MCIERR.PARAM_OVERFLOW;
         }
-        writeText(buffer, room, error === 0 ? text : '', wide);
+        if (buffer !== 0)
+        {
+            text.write(buffer, error === 0 ? said : '', room);
+        }
         return error;
     };
 
@@ -216,29 +216,25 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
      * `play ... wait` lasts the sound or the film - keeps the calling thread
      * waiting for it, as on Windows.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const sendString = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: ([command, buffer, room, callback])=>then(
-            mci.send(mciWords(textAt(command, wide, COMMAND)), callback),
-            answer=>reply(answer, buffer, room >>> 0, wide)),
-    });
+    const sendString = ([command, buffer, room, callback], text)=>then(
+        mci.send(mciWords(text.optional(command, COMMAND) ?? ''), callback),
+        answer=>reply(answer, buffer, room >>> 0, text));
 
     /**
      * MCI_OPEN: the type by name or id, the element, the alias.
      *
-     * @param {number} at @param {number} flags @param {boolean} wide @param {string[]} tail
+     * @param {number} at @param {number} flags @param {Text} text @param {string[]} tail
      */
-    const open = (at, flags, wide, tail)=>{
+    const open = (at, flags, text, tail)=>{
         const block = openBlock.at(width);
         const typeAt = guest.ptr(at + block.lpstrDeviceType);
         const type = (flags & MCI_OPEN_TYPE) === 0 ? null : (flags & MCI_OPEN_TYPE_ID) === 0
-            ? textAt(typeAt, wide, DEVICE_NAME)
+            ? text.optional(typeAt, DEVICE_NAME) ?? ''
             : DEVICE_TYPES[typeAt % 0x10000 - MCI_DEVTYPE_FIRST] ?? '';
         const element = (flags & MCI_OPEN_ELEMENT) === 0 ? null
-            : textAt(guest.ptr(at + block.lpstrElementName), wide, FILE_NAME) || 'new';
+            : text.optional(guest.ptr(at + block.lpstrElementName), FILE_NAME) || 'new';
         const name = element ?? type;
         if (name === null || type === '')
         {
@@ -246,12 +242,12 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
         }
         return then(mci.send(['open', name, ...type !== null && element !== null ? ['type', type]
             : [], ...(flags & MCI_OPEN_ALIAS) === 0 ? []
-            : ['alias', textAt(guest.ptr(at + block.lpstrAlias), wide, DEVICE_NAME)],
+            : ['alias', text.optional(guest.ptr(at + block.lpstrAlias), DEVICE_NAME) ?? ''],
         ...(flags & MCI_OPEN_SHAREABLE) === 0 ? [] : ['shareable'], ...tail],
-        guest.u32(at)), ({ error, text })=>{
+        guest.u32(at)), ({ error, text: id })=>{
             if (error === 0)
             {
-                guest.set32(at + block.wDeviceID, Number(text));
+                guest.set32(at + block.wDeviceID, Number(id));
             }
             return error;
         });
@@ -262,9 +258,9 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
      * characters there.
      *
      * @param {string} device  the name of the one asked of, `all` or an alias
-     * @param {number} at @param {number} flags @param {boolean} wide @param {string[]} tail
+     * @param {number} at @param {number} flags @param {Text} text @param {string[]} tail
      */
-    const sysinfo = (device, at, flags, wide, tail)=>{
+    const sysinfo = (device, at, flags, text, tail)=>{
         const block = sysinfoBlock.at(width);
         const quantity = (flags & MCI_SYSINFO_QUANTITY) !== 0;
         const item = quantity ? ['quantity'] : (flags & MCI_SYSINFO_NAME) !== 0
@@ -278,7 +274,7 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
             ...(flags & MCI_SYSINFO_OPEN) !== 0 ? ['open'] : [], ...tail], guest.u32(at)), answer=>{
             if (!quantity || answer.error !== 0)
             {
-                return reply(answer, answer.error === 0 ? buffer : 0, room, wide);
+                return reply(answer, answer.error === 0 ? buffer : 0, room, text);
             }
             if (buffer === 0 || room < 4)
             {
@@ -310,8 +306,8 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
         {
             if ((flags & flag) !== 0)
             {
-                const wide = field === 'nSamplesPerSec' || field === 'nAvgBytesPerSec';
-                words.push(keyword, String((wide ? guest.u32 : guest.u16)(at + block[field])));
+                const dword = field === 'nSamplesPerSec' || field === 'nAvgBytesPerSec';
+                words.push(keyword, String((dword ? guest.u32 : guest.u16)(at + block[field])));
             }
         }
         return words;
@@ -353,131 +349,114 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
     };
 
     /**
-     * mciSendCommand in either width: `dwRetSize` counts characters.
+     * mciSendCommand: `dwRetSize` counts characters.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const sendCommand = wide=>({
-        /** @param {number[]} args */
-        handler: ([id, message, flags, at])=>{
-            const what = message >>> 0;
-            const tail = [...(flags & MCI_NOTIFY) !== 0 ? ['notify'] : [],
-                ...(flags & MCI_WAIT) !== 0 ? ['wait'] : []];
-            const all = id >>> 0 === MCI_ALL_DEVICE_ID;
-            const device = all ? 'all' : mci.device(id >>> 0)?.alias;
-            if (device === undefined && what !== MCI_OPEN && what !== MCI_SYSINFO)
-            {
-                return MCIERR.INVALID_DEVICE_ID;
+    const sendCommand = ([id, message, flags, at], text)=>{
+        const what = message >>> 0;
+        const tail = [...(flags & MCI_NOTIFY) !== 0 ? ['notify'] : [],
+            ...(flags & MCI_WAIT) !== 0 ? ['wait'] : []];
+        const all = id >>> 0 === MCI_ALL_DEVICE_ID;
+        const device = all ? 'all' : mci.device(id >>> 0)?.alias;
+        if (device === undefined && what !== MCI_OPEN && what !== MCI_SYSINFO)
+        {
+            return MCIERR.INVALID_DEVICE_ID;
+        }
+        // Only a verb with nothing to say but whom to notify goes without its block.
+        const bare = PLAIN_VERBS.has(what) || ((what === MCI_PLAY || what === MCI_SEEK)
+            && (flags & (MCI_FROM | MCI_TO)) === 0);
+        if (at === 0 && !bare)
+        {
+            return MCIERR.NULL_PARAMETER_BLOCK;
+        }
+        const callback = at === 0 ? 0 : guest.u32(at);
+        const name = device ?? '';
+        /** @param {string[]} words */
+        const send = words=>mci.send([words[0], name, ...words.slice(1), ...tail], callback);
+        switch (what)
+        {
+            case MCI_OPEN:
+                return open(at, flags, text, tail);
+            case MCI_SYSINFO:
+                return sysinfo(name, at, flags, text, tail);
+            case MCI_STATUS:
+            case MCI_GETDEVCAPS: {
+                const status = what === MCI_STATUS;
+                const block = (status ? statusBlock : capsBlock).at(width);
+                const item = guest.u32(at + block.dwItem);
+                const items = status ? STATUS_ITEMS : CAPABILITY_ITEMS;
+                const words = items[item >>> 14]?.[(item & 0x3fff) - 1];
+                return words === undefined ? MCIERR.UNSUPPORTED_FUNCTION : then(
+                    send([status ? 'status' : 'capability', ...words.split(' ')]),
+                    ({ error, text: said = '' })=>{
+                        const value = NUMBERS.get(said) ?? (Number.parseInt(said, 10) || 0);
+                        if (error === 0 && status)
+                        {
+                            guest.setPtr(at + block.dwReturn, value);
+                        }
+                        else if (error === 0)
+                        {
+                            guest.set32(at + block.dwReturn, value);
+                        }
+                        return error;
+                    });
             }
-            // Only a verb with nothing to say but whom to notify goes without its block.
-            const bare = PLAIN_VERBS.has(what) || ((what === MCI_PLAY || what === MCI_SEEK)
-                && (flags & (MCI_FROM | MCI_TO)) === 0);
-            if (at === 0 && !bare)
-            {
-                return MCIERR.NULL_PARAMETER_BLOCK;
+            case MCI_INFO: {
+                const block = infoBlock.at(width);
+                const item = (flags & MCI_INFO_PRODUCT) !== 0 ? 'product'
+                    : (flags & MCI_INFO_FILE) !== 0 ? 'file' : '';
+                return item === '' ? MCIERR.UNRECOGNIZED_KEYWORD : then(send(['info', item]),
+                    answer=>reply(answer, answer.error === 0
+                        ? guest.ptr(at + block.lpstrReturn) : 0,
+                    guest.u32(at + block.dwRetSize), text));
             }
-            const callback = at === 0 ? 0 : guest.u32(at);
-            const name = device ?? '';
-            /** @param {string[]} words */
-            const send = words=>mci.send([words[0], name, ...words.slice(1), ...tail], callback);
-            switch (what)
-            {
-                case MCI_OPEN:
-                    return open(at, flags, wide, tail);
-                case MCI_SYSINFO:
-                    return sysinfo(name, at, flags, wide, tail);
-                case MCI_STATUS:
-                case MCI_GETDEVCAPS: {
-                    const status = what === MCI_STATUS;
-                    const block = (status ? statusBlock : capsBlock).at(width);
-                    const item = guest.u32(at + block.dwItem);
-                    const items = status ? STATUS_ITEMS : CAPABILITY_ITEMS;
-                    const words = items[item >>> 14]?.[(item & 0x3fff) - 1];
-                    return words === undefined ? MCIERR.UNSUPPORTED_FUNCTION : then(
-                        send([status ? 'status' : 'capability', ...words.split(' ')]),
-                        ({ error, text = '' })=>{
-                            const value = NUMBERS.get(text) ?? (Number.parseInt(text, 10) || 0);
-                            if (error === 0 && status)
-                            {
-                                guest.setPtr(at + block.dwReturn, value);
-                            }
-                            else if (error === 0)
-                            {
-                                guest.set32(at + block.dwReturn, value);
-                            }
-                            return error;
-                        });
+            default: {
+                const words = wordsOf(what, at, flags);
+                if (words === null)
+                {
+                    divergence?.('mciSendCommand', `message 0x${what.toString(16)} is refused`);
+                    return MCIERR.UNSUPPORTED_FUNCTION;
                 }
-                case MCI_INFO: {
-                    const block = infoBlock.at(width);
-                    const item = (flags & MCI_INFO_PRODUCT) !== 0 ? 'product'
-                        : (flags & MCI_INFO_FILE) !== 0 ? 'file' : '';
-                    return item === '' ? MCIERR.UNRECOGNIZED_KEYWORD : then(send(['info', item]),
-                        answer=>reply(answer, answer.error === 0
-                            ? guest.ptr(at + block.lpstrReturn) : 0,
-                        guest.u32(at + block.dwRetSize), wide));
-                }
-                default: {
-                    const words = wordsOf(what, at, flags);
-                    if (words === null)
-                    {
-                        divergence?.('mciSendCommand', `message 0x${what.toString(16)} is refused`);
-                        return MCIERR.UNSUPPORTED_FUNCTION;
-                    }
-                    return then(send(words), ({ error })=>error);
-                }
+                return then(send(words), ({ error })=>error);
             }
-        },
-    });
-
-    /** @param {string} sig @param {boolean} wide */
-    const deviceId = (sig, wide)=>({
-        sig,
-        /** @param {number[]} args */
-        handler: ([name])=>mci.deviceId(textAt(name, wide, DEVICE_NAME)),
-    });
-
-    /** An element id belongs to a device that opened it by one, and none does. @param {string} sig */
-    const elementId = sig=>({ sig, handler: ()=>0 });
-
-    /**
-     * TRUE with the text of an MCI error, cut to the buffer; FALSE, and the
-     * buffer left alone, for a code MCI has no text for.
-     *
-     * @param {boolean} wide
-     */
-    const errorString = wide=>({
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([error, buffer, room])=>{
-            const text = MCI_ERROR_TEXT.get(error >>> 0);
-            if (text === undefined || !buffer)
-            {
-                return 0;
-            }
-            writeText(buffer, room, text, wide);
-            return 1;
-        },
-    });
-
-    return {
-        mciSendCommandA: signed('MCIERROR mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, '
-            + 'DWORD_PTR fdwCommand, DWORD_PTR dwParam)', sendCommand(false)),
-        mciSendCommandW: signed('MCIERROR mciSendCommandW(MCIDEVICEID IDDevice, UINT uMsg, '
-            + 'DWORD_PTR fdwCommand, DWORD_PTR dwParam)', sendCommand(true)),
-        mciSendStringA: signed('MCIERROR mciSendStringA(LPCSTR lpszCommand, '
-            + 'LPSTR lpszReturnString, UINT cchReturn, HWND hwndCallback)', sendString(false)),
-        mciSendStringW: signed('MCIERROR mciSendStringW(LPCWSTR lpszCommand, '
-            + 'LPWSTR lpszReturnString, UINT cchReturn, HWND hwndCallback)', sendString(true)),
-        mciGetDeviceIDA: deviceId('MCIDEVICEID mciGetDeviceIDA(LPCSTR pszDevice)', false),
-        mciGetDeviceIDW: deviceId('MCIDEVICEID mciGetDeviceIDW(LPCWSTR pszDevice)', true),
-        mciGetDeviceIDFromElementIDA: elementId(
-            'MCIDEVICEID mciGetDeviceIDFromElementIDA(DWORD dwElementID, LPCSTR lpstrType)'),
-        mciGetDeviceIDFromElementIDW: elementId(
-            'MCIDEVICEID mciGetDeviceIDFromElementIDW(DWORD dwElementID, LPCWSTR lpstrType)'),
-        mciGetErrorStringA: signed('BOOL mciGetErrorStringA(MCIERROR mcierr, LPSTR pszText, '
-            + 'UINT cchText)', errorString(false)),
-        mciGetErrorStringW: signed('BOOL mciGetErrorStringW(MCIERROR mcierr, LPWSTR pszText, '
-            + 'UINT cchText)', errorString(true)),
+        }
     };
+
+    return paired(guest, {
+        mciSendCommand: { text: true, handler: sendCommand,
+            sig: 'MCIERROR mciSendCommand(MCIDEVICEID IDDevice, UINT uMsg, '
+                + 'DWORD_PTR fdwCommand, DWORD_PTR dwParam)' },
+        mciSendString: { text: true, handler: sendString,
+            sig: 'MCIERROR mciSendString(LPCTSTR lpszCommand, LPTSTR lpszReturnString, '
+                + 'UINT cchReturn, HWND hwndCallback)' },
+        mciGetDeviceID: {
+            text: true,
+            sig: 'MCIDEVICEID mciGetDeviceID(LPCTSTR pszDevice)',
+            handler: ([name], text)=>mci.deviceId(text.optional(name, DEVICE_NAME) ?? ''),
+        },
+        /** An element id belongs to a device that opened it by one, and none does. */
+        mciGetDeviceIDFromElementID: {
+            text: true,
+            sig: 'MCIDEVICEID mciGetDeviceIDFromElementID(DWORD dwElementID, LPCTSTR lpstrType)',
+            handler: ()=>0,
+        },
+        /**
+         * TRUE with the text of an MCI error, cut to the buffer; FALSE, and the buffer left
+         * alone, for a code MCI has no text for.
+         */
+        mciGetErrorString: {
+            text: true,
+            sig: 'BOOL mciGetErrorString(MCIERROR mcierr, LPTSTR pszText, UINT cchText)',
+            handler: ([error, buffer, room], text)=>{
+                const said = MCI_ERROR_TEXT.get(error >>> 0);
+                if (said === undefined || !buffer)
+                {
+                    return 0;
+                }
+                text.write(buffer, said, room >>> 0);
+                return 1;
+            },
+        },
+    });
 }

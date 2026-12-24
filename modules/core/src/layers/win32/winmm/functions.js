@@ -37,6 +37,7 @@
 import { keepWave, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
+import { paired } from '../common/text.js';
 import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
@@ -331,6 +332,8 @@ const SND_ALIAS_ID = 0x00110000;
 /** The characters of a name read: a path's. */
 const SOUND_NAME = 260;
 
+/** @typedef {import('../common/text.js').Text} Text */
+
 /** MMTIME's wType values. Milliseconds is 1, not 0 -- zero is no unit at all. */
 const TIME_MS = 0x0001;
 const TIME_SAMPLES = 0x0002;
@@ -493,33 +496,19 @@ export function createWinmmFunctions(host){
     };
 
     /**
-     * A string into a caller's buffer of `room` characters, cut to fit with
-     * its terminator; nothing at all when there is no room or no buffer.
-     *
-     * @param {number} address @param {number} room @param {string} text
-     * @param {boolean} wide
-     */
-    const writeText = (address, room, text, wide)=>{
-        if (address)
-        {
-            guest.setText(address, text, wide, room >>> 0);
-        }
-    };
-
-    /**
-     * WAVEOUTCAPS of the one device, its name ANSI or, `wide`, UTF-16, cut
+     * WAVEOUTCAPS of the one device, its name at the text's width, cut
      * to what the caller offered: an older header is shorter, and writing the
      * whole of ours past it would land in whatever follows.
      *
-     * @param {number} caps @param {number} size @param {boolean} wide
+     * @param {number} caps @param {number} size @param {Text} text
      */
-    const putCaps = (caps, size, wide)=>{
-        const layout = wide ? WAVEOUTCAPSW : WAVEOUTCAPS;
+    const putCaps = (caps, size, text)=>{
+        const layout = text.wide ? WAVEOUTCAPSW : WAVEOUTCAPS;
         const bytes = new Uint8Array(layout.size);
         const fields = bufferPort(bytes);
         for (let at = 0; at < WAVE_OUT_NAME.length; at++)
         {
-            (wide ? fields.set16 : fields.set8)(layout.szPname + at * (wide ? 2 : 1),
+            (text.wide ? fields.set16 : fields.set8)(layout.szPname + at * text.unit,
                 WAVE_OUT_NAME.charCodeAt(at));
         }
         fields.set32(layout.dwFormats, WAVE_FORMATS);
@@ -530,17 +519,18 @@ export function createWinmmFunctions(host){
     };
 
     /**
-     * A family's GetErrorText, for either width: the codes it knows are the
-     * shared ones and its own.
+     * A family's GetErrorText: the codes it knows are the shared ones and its own.
      *
-     * @param {boolean} wide @param {Map<number, string>} texts
+     * @template {string} N
+     * @param {N} name @param {Map<number, string>} texts
      */
-    const errorText = (wide, texts)=>({
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([error, buffer, room])=>{
-            const text = texts.get(error >>> 0);
-            if (text === undefined)
+    const errorText = (name, texts)=>/** @type {const} */ ({
+        text: true,
+        sig: `MMRESULT ${name}(MMRESULT mmrError, LPTSTR pszText, UINT cchText)`,
+        /** @type {import('../common/text.js').PairedHandler} */
+        handler: ([error, buffer, room], text)=>{
+            const said = texts.get(error >>> 0);
+            if (said === undefined)
             {
                 return MMSYSERR_BADERRNUM;
             }
@@ -548,7 +538,10 @@ export function createWinmmFunctions(host){
             {
                 return MMSYSERR_INVALPARAM;
             }
-            writeText(buffer, room, text, wide);
+            if (buffer)
+            {
+                text.write(buffer, said, room >>> 0);
+            }
             return MMSYSERR_NOERROR;
         },
     });
@@ -944,10 +937,10 @@ export function createWinmmFunctions(host){
      * first and a file's after; no system sound is defined here, the default one
      * that stands in for a sound not found included.
      *
-     * @param {number} sound @param {number} module @param {number} flags @param {boolean} wide
+     * @param {number} sound @param {number} module @param {number} flags @param {Text} text
      * @returns {number | Promise<number>}
      */
-    const playSound = (sound, module, flags, wide)=>{
+    const playSound = (sound, module, flags, text)=>{
         if (!sound)
         {
             stopSound();
@@ -961,7 +954,7 @@ export function createWinmmFunctions(host){
         if ((flags & SND_RESOURCE) === SND_RESOURCE)
         {
             const found = host.resource?.(module, sound < 0x10000 ? sound
-                : guest.text(sound, wide, SOUND_NAME * 2), 'WAVE');
+                : text.read(sound, SOUND_NAME), 'WAVE');
             return found ? startSound(found.at, found.size, flags) : notFound(flags);
         }
         if ((flags & SND_MEMORY) !== 0)
@@ -980,15 +973,8 @@ export function createWinmmFunctions(host){
             host.divergence?.('PlaySound', 'a name is not looked up among the system sounds, '
                 + 'and is played as a file');
         }
-        return playFile(guest.text(sound, wide, SOUND_NAME * 2), flags);
+        return playFile(text.read(sound, SOUND_NAME), flags);
     };
-
-    /** @param {string} sig @param {boolean} wide */
-    const soundCall = (sig, wide)=>({
-        sig,
-        /** @param {number[]} args */
-        handler: ([sound, module, flags])=>playSound(sound, module, flags >>> 0, wide),
-    });
 
     /**
      * How often each period under the system's tick is held, its index: Windows grants one
@@ -1138,55 +1124,44 @@ export function createWinmmFunctions(host){
          * waveIn's pair is this pair under another name, and midiIn's is
          * midiOut's: winmm exports each as the other.
          */
-        waveOutGetErrorTextA: signed(
-            'MMRESULT waveOutGetErrorTextA(MMRESULT mmrError, '
-                + 'LPSTR pszText, UINT cchText)',
-            errorText(false, WAVE_ERROR_TEXT)),
-        waveOutGetErrorTextW: signed(
-            'MMRESULT waveOutGetErrorTextW(MMRESULT, LPWSTR, UINT)',
-            errorText(true, WAVE_ERROR_TEXT)),
-        waveInGetErrorTextA: errorText(false, WAVE_ERROR_TEXT),
-        waveInGetErrorTextW: errorText(true, WAVE_ERROR_TEXT),
-        midiOutGetErrorTextA: errorText(false, MIDI_ERROR_TEXT),
-        midiOutGetErrorTextW: errorText(true, MIDI_ERROR_TEXT),
-        midiInGetErrorTextA: errorText(false, MIDI_ERROR_TEXT),
-        midiInGetErrorTextW: errorText(true, MIDI_ERROR_TEXT),
-
-        waveOutGetDevCapsA: {
-            sig: 'MMRESULT waveOutGetDevCapsA(UINT_PTR uDeviceID, LPWAVEOUTCAPSA pwoc, UINT cbwoc)',
-            /** @param {number[]} args */
-            handler: ([device, caps, size])=>{
-                // WAVE_MAPPER is -1 and names whichever device the system would
-                // pick, which here is the only one; an open handle names its
-                // own device, as winmm's wave tests ask it.
-                if (volumeTarget(device) !== MMSYSERR_NOERROR)
-                {
-                    return MMSYSERR_BADDEVICEID;
-                }
-                if (wholeAddress(caps) < NEVER_MAPPED)
-                {
-                    return MMSYSERR_INVALPARAM;
-                }
-                return putCaps(caps, size, false);
+        ...paired(guest, {
+            waveOutGetErrorText: errorText('waveOutGetErrorText', WAVE_ERROR_TEXT),
+            waveInGetErrorText: errorText('waveInGetErrorText', WAVE_ERROR_TEXT),
+            midiOutGetErrorText: errorText('midiOutGetErrorText', MIDI_ERROR_TEXT),
+            midiInGetErrorText: errorText('midiInGetErrorText', MIDI_ERROR_TEXT),
+            waveOutGetDevCaps: {
+                text: true,
+                sig: 'MMRESULT waveOutGetDevCaps(UINT_PTR uDeviceID, LPWAVEOUTCAPSA/W pwoc, '
+                    + 'UINT cbwoc)',
+                handler: ([device, caps, size], text)=>{
+                    // WAVE_MAPPER is -1 and names whichever device the system would
+                    // pick, which here is the only one; an open handle names its
+                    // own device, as winmm's wave tests ask it.
+                    if (volumeTarget(device) !== MMSYSERR_NOERROR)
+                    {
+                        return MMSYSERR_BADDEVICEID;
+                    }
+                    if (wholeAddress(caps) < NEVER_MAPPED)
+                    {
+                        return MMSYSERR_INVALPARAM;
+                    }
+                    return putCaps(caps, size, text);
+                },
             },
-        },
-
-        /** The name in UTF-16. */
-        waveOutGetDevCapsW: {
-            sig: 'MMRESULT waveOutGetDevCapsW(UINT_PTR, LPWAVEOUTCAPSW, UINT)',
-            /** @param {number[]} args */
-            handler: ([device, caps, size])=>{
-                if (volumeTarget(device) !== MMSYSERR_NOERROR)
-                {
-                    return MMSYSERR_BADDEVICEID;
-                }
-                if (wholeAddress(caps) < NEVER_MAPPED)
-                {
-                    return MMSYSERR_INVALPARAM;
-                }
-                return putCaps(caps, size, true);
+            /** The bare name is the one it had first. */
+            PlaySound: {
+                text: true,
+                bare: 'A',
+                sig: 'BOOL PlaySound(LPCTSTR pszSound, HMODULE hmod, DWORD fdwSound)',
+                handler: ([sound, module, flags], text)=>playSound(sound, module, flags >>> 0,
+                    text),
             },
-        },
+            sndPlaySound: {
+                text: true,
+                sig: 'BOOL sndPlaySound(LPCTSTR pszSound, UINT fuSound)',
+                handler: ([sound, flags], text)=>playSound(sound, 0, flags >>> 0, text),
+            },
+        }),
 
         /**
          * The driver messages a program sends past the API, to the device by
@@ -1483,24 +1458,6 @@ export function createWinmmFunctions(host){
                 return MMSYSERR_NOERROR;
             })),
 
-        PlaySoundA: soundCall('BOOL PlaySoundA(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-            false),
-        PlaySoundW: soundCall('BOOL PlaySoundW(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-            true),
-        /** PlaySoundA under the name it had first. */
-        PlaySound: soundCall('BOOL PlaySound(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-            false),
-        sndPlaySoundA: {
-            sig: 'BOOL sndPlaySoundA(LPCSTR pszSound, UINT fuSound)',
-            /** @param {number[]} args */
-            handler: ([sound, flags])=>playSound(sound, 0, flags >>> 0, false),
-        },
-        sndPlaySoundW: {
-            sig: 'BOOL sndPlaySoundW(LPCWSTR pszSound, UINT fuSound)',
-            /** @param {number[]} args */
-            handler: ([sound, flags])=>playSound(sound, 0, flags >>> 0, true),
-        },
-
         /**
          * Recording. There is no capture device, and saying so is what lets a
          * program fall back; the rest of the wave-in surface then answers on a
@@ -1612,7 +1569,6 @@ export function createWinmmFunctions(host){
                     keyDown: host.keyDown ?? (()=>false), divergence: host.divergence }) : null,
             },
             post: host.postMessage,
-            writeText,
             divergence: host.divergence,
         }),
 

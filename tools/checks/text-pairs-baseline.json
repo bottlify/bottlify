@@ -306,9 +306,9 @@
   "factories": 0
  },
  "win32/winmm": {
-  "pairs": 23,
-  "bodies": 1,
-  "flags": 11,
+  "pairs": 11,
+  "bodies": 0,
+  "flags": 7,
   "factories": 0
  },
  "win32/winspool": {

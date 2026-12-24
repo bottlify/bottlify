@@ -10,7 +10,6 @@
  * the owner is told what is opened and chosen as Windows tells it.
  */
 
-import { decodeAnsi } from '../kernel32/locale.js';
 import { sendDrawItem, measureItem } from './owner-draw.js';
 import { isSeparator, layOutPopup, paintPopup } from './menu-popup.js';
 
@@ -123,10 +122,6 @@ export const POPUP_CLASS = '#32768';
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
  *     translate: Function, repaintBar: (of: any) => any }} TrackingHost
  */
-
-/** The text of WM_CHAR's character. @param {number} code @param {boolean} unicode */
-export const letterOf = (code, unicode)=>(unicode ? String.fromCharCode(code & 0xffff)
-    : decodeAnsi(Uint8Array.of(code & 0xff)));
 
 /** @param {TrackingHost} given */
 export function createMenuTracking(given){
@@ -607,7 +602,7 @@ export function createMenuTracking(given){
                 }
                 else if (message === WM_CHAR || message === WM_SYSCHAR)
                 {
-                    const typedText = letterOf(entry.wParam, entry.unicode);
+                    const typedText = host.guest[entry.unicode ? 'W' : 'A'].char(entry.wParam);
                     await (typedText > ' ' && typedText !== '\x7f' ? letter(typedText) : 0);
                 }
                 else if (message === WM_KEYDOWN || message === WM_SYSKEYDOWN)
