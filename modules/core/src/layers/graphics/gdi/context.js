@@ -43,7 +43,8 @@ import {
     polygon, polyline, rectangle,
 } from './shapes.js';
 import {
-    MONOCHROME, colorToPixel, intersectRect, isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
+    INDEXED, MONOCHROME, colorToPixel, intersectRect,
+    isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
 } from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
 import { extTextOut, textExtent } from './text.js';
@@ -360,24 +361,39 @@ export function createGdiDrawing(options = {}){
     };
 
     /**
-     * The colour a pen or a brush draws a COLORREF in. On a one-bit DIB section one that its
-     * table does not have is the entry the background is not nearest to, unless it is the
-     * background itself (Wine's dib.c "h and v solid lines" and "PaintRgn" on "1": blue is 0
-     * over a black background and 1 over a green one).
+     * `resolveColor`, but a DIBINDEX on a bitmap that has a table is the index itself, and one
+     * the bitmap's depth cannot say is the first (Wine's bitmap.c test_dibsections).
+     *
+     * @param {any} context @param {number} color
+     */
+    const exactColor = (context, color)=>{
+        const { palette, mono, bitCount } = context.surface;
+        const index = color & 0xffff;
+        return (color & 0xffff0000) >>> 0 === 0x10ff0000 && palette && !mono
+            ? INDEXED + (index < 2 ** bitCount ? index : 0) : resolveColor(context, color);
+    };
+
+    /**
+     * The colour a pen or a brush draws a COLORREF in. On one bit, a section's or a monochrome
+     * bitmap's, a colour it does not have is the entry the background is not nearest to, unless
+     * it is the background, the same COLORREF with its flags (Wine's dib.c "h and v solid
+     * lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
      *
      * @param {any} context @param {number} color
      */
     const inkColor = (context, color)=>{
-        const named = resolveColor(context, color);
-        const { bitCount, mono, palette } = context.surface;
+        const named = exactColor(context, color);
+        const { bitCount, mono } = context.surface;
+        const palette = mono ? MONOCHROME : context.surface.palette;
         const pixel = colorToPixel(named);
-        if (bitCount !== 1 || mono || !palette || nearestEntry(palette, pixel).exact)
+        if (bitCount !== 1 || !palette || named >= INDEXED || nearestEntry(palette, pixel).exact)
         {
             return named;
         }
         const background = resolveColor(context, context.state.bkColor);
         const { index } = nearestEntry(palette, colorToPixel(background));
-        return pixelToColor(palette[named === background ? index : 1 - index] & 0xffffff);
+        const entry = palette[color === context.state.bkColor ? index : 1 - index];
+        return pixelToColor(entry & 0xffffff);
     };
 
     /** @param {any} context @returns {import("./shapes.js").Pen} */
@@ -400,31 +416,10 @@ export function createGdiDrawing(options = {}){
         const ink = nib && (pen.brushStyle ?? BS_SOLID) !== BS_SOLID
             ? patternBy(context, objects.get(pen.ink)?.attributes
                 ?? { style: pen.brushStyle, color: pen.color, hatch: pen.hatch }) : undefined;
-        return { ...pen, nib, ink, color: context.surface.mono === true
-            ? monoPenColor(context, pen.color >>> 0) : inkColor(context, pen.color),
+        return { ...pen, nib, ink, color: inkColor(context, pen.color),
         // Between them the background as itself, on a monochrome bitmap the nearer of its two.
-        ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
-            ? inkColor(context, context.state.bkColor) : null } : {} };
-    };
-
-    /**
-     * A pen's colour on a monochrome device bitmap is not its nearest one.
-     * With the DC's text colour black or its background white, the pen is
-     * black unless it is exactly white or exactly the background; with
-     * both the other way, it is black only when it is black or the
-     * background (Wine's bitmap.c test_mono_bitmap, is_black_pen). The
-     * COLORREFs are compared as they were given: PALETTEINDEX(0) is not
-     * black here.
-     *
-     * @param {any} context @param {number} color  The pen's COLORREF.
-     */
-    const monoPenColor = (context, color)=>{
-        const text = context.state.textColor >>> 0;
-        const background = context.state.bkColor >>> 0;
-        const black = text === 0 || background === WHITE
-            ? color !== WHITE && color !== background
-            : color === 0 || color === background;
-        return black ? 0 : WHITE;
+            ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
+                ? inkColor(context, context.state.bkColor) : null } : {} };
     };
 
     /**
@@ -468,8 +463,8 @@ export function createGdiDrawing(options = {}){
     const conversionOf = (context, from)=>sourceConversion({
         src: from.surface,
         dest: context.surface,
-        textColor: resolveColor(context, context.state.textColor),
-        bkColor: resolveColor(context, context.state.bkColor),
+        textColor: exactColor(context, context.state.textColor),
+        bkColor: exactColor(context, context.state.bkColor),
         srcBkColor: resolveColor(from, from.state.bkColor),
     });
 
@@ -650,7 +645,7 @@ export function createGdiDrawing(options = {}){
             {
                 return CLR_INVALID;
             }
-            const pixel = colorToPixel(resolveColor(context, color));
+            const pixel = colorToPixel(exactColor(context, color));
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
@@ -1017,8 +1012,11 @@ export function createGdiDrawing(options = {}){
             {
                 return false;
             }
-            clipped(context, ()=>gradientFill(createPainter(context.surface, context.clip),
-                vertices, mesh, mode), undefined, meshBounds(vertices, mesh));
+            // On a monochrome bitmap Windows shades nothing, though the DC's bounds count the
+            // shapes (Wine's dib.c "GdiGradientFill").
+            clipped(context, ()=>context.surface.mono === true || gradientFill(createPainter(
+                context.surface, context.clip), vertices, mesh, mode), undefined,
+            meshBounds(vertices, mesh));
             return true;
         },
 
@@ -1510,7 +1508,7 @@ export function createGdiDrawing(options = {}){
                 width: context.surface.width,
                 height: context.surface.height,
                 rop: PATCOPY,
-                pattern: solidPattern(resolveColor(context, color)),
+                pattern: solidPattern(inkColor(context, color)),
             }));
         },
     };

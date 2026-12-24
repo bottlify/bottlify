@@ -15,6 +15,7 @@
  */
 
 import { copiesOf } from './copies.js';
+import { heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
@@ -211,7 +212,7 @@ export function createDiagnostics(state){
         formedApart: 0, askedAgain: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
-        firstsApart: 0, firstsGone: 0,
+        firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
         unrunStops: 0,
         formedBlocks: 0,
@@ -841,6 +842,8 @@ export function createDiagnostics(state){
             askedAgain: counts.askedAgain,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
+            // Of the regions formed again for their calls, by a translator.
+            reformsApart: counts.reformsApart,
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
@@ -848,6 +851,8 @@ export function createDiagnostics(state){
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
+                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
                 : {},
