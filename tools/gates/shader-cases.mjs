@@ -27,9 +27,10 @@ import { fromHalf, toHalf } from '../../modules/core/src/system/floats.js';
 import {
     D3DTADDRESS, D3DTEXF, D3DTSS,
 } from '../../modules/core/src/layers/graphics/d3d8/constants.js';
-import {
-    addressVariantOf, lodBiasOf, samplerDescriptorOf,
-} from '../../modules/core/src/layers/graphics/d3d8/render.js';
+import { samplerDescriptorOf }
+    from '../../modules/core/src/layers/graphics/d3d8/render.js';
+import { addressVariantOf, lodBiasOf }
+    from '../../modules/core/src/layers/graphics/d3d8/sampling.js';
 
 /** @param {number} seed */
 export function generator(seed){
