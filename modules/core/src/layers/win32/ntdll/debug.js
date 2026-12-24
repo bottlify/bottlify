@@ -83,8 +83,6 @@ const REMOTE_BREAKIN_RESUME_FROM = 46 - 92;
 /** The most DbgPrint formats: the system's own buffer. */
 const DBG_PRINT_LIMIT = 512;
 
-/** How many argument slots DbgPrint's format is read for. */
-
 /**
  * @typedef {Object} DebugHost
  * @property {import('../common/guest.js').Guest} guest
