@@ -1445,6 +1445,8 @@ test('64-bit local contexts read in place and keep only the state needed on resu
     block[layout.xmm] = 0x42;
     host.register(0x20, 'thread', other);
     host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        thread.parkedReturn = where.eip;
+        thread.resumeStack = where.esp ?? null;
         thread.resumeRegisters = where.registers;
     };
     const fns = createSyncFunctions(host);
@@ -1573,4 +1575,45 @@ test('a 32-bit thread in a wait stands where its call returns to, not in our stu
     assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
     assert.deepEqual([view.getUint32(at + 0xb8, true), view.getUint32(at + 0xc4, true)],
         [0x401551, 0x500c]);
+});
+
+test('a context read and put back in a call keeps the call\'s answer, one way or another', ()=>{
+    // In a wait, and in a call the host has yet to answer: EAX in the record is what the
+    // thread held as it called, and the call has not said its own yet.
+    const host = /** @type {any} */ (fakeHost());
+    /** @type {any[]} */
+    const scheduled = [];
+    /** @type {any[]} */
+    const sent = [];
+    host.kernel.scheduleResume = (/** @type {any} */ _thread, /** @type {any} */ where)=>
+        scheduled.push(where);
+    const context = { reg32: Int32Array.of(0x51, 0, 0, 0x77, 0x5d00, 0, 0, 0), eip: 0x10051a,
+        flags: 0x202 };
+    const waiting = { id: 1, parkedReturn: 0x404000, resumeStack: 0x5e00, waitResult: 0xc0,
+        context };
+    const calling = { id: 2, context };
+    host.goesOnAt = (/** @type {any} */ thread)=>(thread === calling
+        ? { eip: 0x405000, esp: 0x5e10, registers: null } : null);
+    host.sendOn = (/** @type {any} */ thread, /** @type {any} */ where)=>sent.push([thread, where]);
+    host.register(0x20, 'thread', waiting);
+    host.register(0x24, 'thread', calling);
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const at = 0x400;
+    for (const handle of [0x20, 0x24])
+    {
+        view.setUint32(at, 0x10003, true);
+        assert.equal(fns.GetThreadContext.handler([handle, at]), 1);
+        assert.equal(fns.SetThreadContext.handler([handle, at]), 1);
+    }
+    assert.equal(scheduled.length, 1, 'the thread in the host\'s call is not moved');
+    assert.deepEqual([scheduled[0].eip, scheduled[0].esp, scheduled[0].returnValue],
+        [0x404000, 0x5e00, 0xc0]);
+    assert.equal(sent[0][0], calling);
+    assert.deepEqual([sent[0][1].eip, sent[0][1].esp], [0x405000, 0x5e10]);
+    for (const { registers } of [scheduled[0], sent[0][1]])
+    {
+        assert.equal(registers.ebx, 0x77);
+        assert.equal(registers.eax, undefined, 'the answer is the call\'s');
+    }
 });

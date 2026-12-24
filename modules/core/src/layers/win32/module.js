@@ -4156,6 +4156,9 @@ export function createWin32Module(){
                             memory.compareExchangeU64(address, expected, value),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
+                        goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
+                        sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
+                            bridge.sendOn(thread, where),
                         critical,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),

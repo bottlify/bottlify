@@ -11,7 +11,8 @@
  * goes round through its threads often enough to meet each of these.
  *
  * Each thread holds a number of its own in EBX and compares it, and its stack pointer, at
- * every turn of its loop; the asker compares what GetThreadContext answers with the same.
+ * every turn of its loop, and what its wait answers; the asker compares what GetThreadContext
+ * answers with the same.
  */
 
 import { test } from 'node:test';
@@ -36,8 +37,8 @@ const LAYOUT = {
     64: { flags: 0x30, bx: 0x90, sp: 0x98, asked: 0x100003, size: 0x4d0 },
 };
 
-/** Whether a thread's stack pointer was moved: what the program ends with, by who saw it. */
-const WRONG = { read: 0x100, ran: 0x200, stack: 0x300, noApc: 0x400 };
+/** What the program ends with where something was wrong: by who saw it, with the thread. */
+const WRONG = { read: 0x100, ran: 0x200, stack: 0x300, noApc: 0x400, answer: 0x500 };
 
 /** @param {32 | 64} bits */
 const program = bits=>{
@@ -80,7 +81,6 @@ const program = bits=>{
         /** A jump by its condition's opcode. @param {number[]} op @param {string} to */
         const jump = (op, to)=>put(...op,
             ...u32((labels[to] ?? 0) - (bytes.length + op.length + 4)));
-        const ALWAYS = [0xe9];
         const [NOT_EQUAL, ABOVE, NOT_ABOVE, EQUAL] = [0x85, 0x87, 0x86, 0x84].map(op=>[0x0f, op]);
         /** An argument: a number, what lies at an address, or the address itself. */
         const of = (/** @type {number} */ where)=>({ of: where });
@@ -181,7 +181,12 @@ const program = bits=>{
             on([...wide, 0x3b], 4, slot('seen', index)); // cmp esp, [seen]
             jump(NOT_EQUAL, `lost${index}`);
             call('SleepEx', 0, 1);
-            jump(ALWAYS, `turn${index}`);
+            put(0x85, 0xc0); // test eax, eax: its answer, 0 or WAIT_IO_COMPLETION
+            jump(EQUAL, `turn${index}`);
+            put(0x3d, ...u32(0xc0)); // cmp eax, WAIT_IO_COMPLETION
+            jump(EQUAL, `turn${index}`);
+            wrong(WRONG.answer + index);
+            call('ExitThread', 0);
             label(`lost${index}`);
             wrong(WRONG.ran + index);
             call('ExitThread', 0);

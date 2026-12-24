@@ -753,3 +753,59 @@ test('a routine where the process has nothing is refused by the name of who call
     to(0x401000);
     assert.deepEqual(resumed.at(-1), ['eip', 0x401000]);
 });
+
+test('a thread in a call not answered yet goes on where the call returns to, or where it was sent',
+    ()=>{
+        // Its own context is our park loop's: read by GetThreadContext and put back once the
+        // call had answered, it sent the thread there for good.
+        const worker = /** @type {any} */ (thread('thread-2'));
+        const { made, resumed } = callbacks([worker]);
+        const call = { name: 'KERNEL32.dll!SleepEx', restingStack: 0x40, hostReturn: 0x50 };
+        assert.equal(made.goesOnAt(worker), null, 'in its own code');
+        made.suspended(worker, { ...call });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null });
+        made.finish(worker, 7);
+        assert.equal(made.goesOnAt(worker), null);
+
+        made.suspended(worker, { ...call });
+        const sent = { eip: 0x90, esp: 0x80, registers: { ebx: 5 } };
+        made.sendOn(worker, sent);
+        assert.deepEqual(made.goesOnAt(worker), sent, 'read back as it will run');
+        assert.equal(resumed.length, 1, 'not moved before the call answers');
+        made.finish(worker, 9, { ecx: 3 });
+        assert.deepEqual(resumed[1], ['thread-2', { eip: 0x90, esp: 0x80, returnValue: 9,
+            registers: { ecx: 3, ebx: 5 } }], 'with the call\'s answer');
+        made.suspended(worker, { ...call });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null },
+            'and the next call is its own');
+    });
+
+test('where a thread was sent goes with the call it was in: left by an exception, never answered',
+    ()=>{
+        const worker = /** @type {any} */ (thread('thread-2'));
+        const { made, resumed } = callbacks([worker]);
+        const outer = { name: 'USER32.dll!SendMessageA', restingStack: 0x90, hostReturn: 0x95 };
+        const inner = { name: 'KERNEL32.dll!SleepEx', restingStack: 0x40, hostReturn: 0x50 };
+        made.suspended(worker, { ...outer });
+        made.suspended(worker, { ...inner });
+        made.sendOn(worker, { eip: 0x70, esp: 0x30, registers: { ebx: 5 } });
+        made.transfer(worker, { eip: 0x60, esp: 0x80 });
+        assert.deepEqual(resumed.pop(), ['thread-2', { eip: 0x60, esp: 0x80 }],
+            'the handler goes on where it said');
+        // The outer call, still out, and one made after it are not sent anywhere.
+        made.suspended(worker, { ...inner });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null });
+        made.finish(worker, 1);
+        made.finish(worker, 2);
+        assert.deepEqual(resumed, [['thread-2', { eip: 0x50, esp: 0x40, returnValue: 1 }],
+            ['thread-2', { eip: 0x95, esp: 0x90, returnValue: 2 }]]);
+
+        // A thread that ended in its call: nothing of it is another's.
+        const other = /** @type {any} */ (thread('thread-3'));
+        made.suspended(worker, { ...inner });
+        made.sendOn(worker, { eip: 0x70, esp: 0x30, registers: null });
+        worker.state = 'terminated';
+        made.suspended(other, { ...inner });
+        made.finish(other, 3);
+        assert.deepEqual(resumed.at(-1), ['thread-3', { eip: 0x50, esp: 0x40, returnValue: 3 }]);
+    });

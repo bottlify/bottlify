@@ -138,9 +138,21 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     const callbackFrames = thread=>(thread.callbackFrames ??= []);
     /**
      * @param {any} thread
-     * @returns {{ name: string, restingStack: number, hostReturn: number, at?: number }[]}
+     * @returns {{ name: string, restingStack: number, hostReturn: number, at?: number,
+     *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }[]}
      */
     const hostCalls = thread=>(thread.hostCalls ??= []);
+    /**
+     * Where a call's answer sends its thread, under what another thread sent it to meanwhile
+     * (`sendOn`).
+     *
+     * @param {{ sent?: { eip: number, esp: number, registers: Record<string, any> | null } }
+     *     | undefined} call
+     * @param {any} where
+     */
+    const sentOver = (call, where)=>(call?.sent === undefined ? where
+        : { ...where, eip: call.sent.eip, esp: call.sent.esp,
+            registers: { ...where.registers, ...call.sent.registers } });
 
     /** @param {any} thread */
     const finishCall = thread=>{
@@ -608,6 +620,35 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         },
 
         /**
+         * Where a thread whose host call has not answered yet goes on once it has: what the
+         * thread's context is meanwhile, its own being our park loop's. Null for a thread in no
+         * such call, one running a callback of the call's among them.
+         *
+         * @param {any} thread
+         * @returns {{ eip: number, esp: number, registers: Record<string, any> | null } | null}
+         */
+        goesOnAt(thread){
+            const call = thread.awaitingHost === true ? hostCalls(thread).at(-1) : undefined;
+            return call === undefined ? null : call.sent ?? { eip: wholeAddress(call.hostReturn),
+                esp: call.restingStack, registers: null };
+        },
+
+        /**
+         * Sends such a thread elsewhere: kept with the call, applied as it answers and gone with
+         * it where it never does (an exception that left it, a thread ended).
+         *
+         * @param {any} thread
+         * @param {{ eip: number, esp: number, registers: Record<string, any> | null }} where
+         */
+        sendOn(thread, where){
+            const call = hostCalls(thread).at(-1);
+            if (call !== undefined)
+            {
+                call.sent = where;
+            }
+        },
+
+        /**
          * Where the guest was last sent, newest last, and by which host call.
          *
          * @returns {{ entry: number, by: string, thread: string }[]}
@@ -762,7 +803,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                     where.registers[name] = registers[name];
                 }
             }
-            kernel.scheduleResume(thread, where);
+            kernel.scheduleResume(thread, sentOver(call, where));
         },
 
         /**
