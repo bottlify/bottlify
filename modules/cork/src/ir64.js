@@ -1372,19 +1372,21 @@ function floatToQuadword(value, mode){
  * The 32-bit model's memory over long mode's (`evaluateSimd`, `evaluateX87`), and
  * the operand addresses it is given: it reckons an access's parts in 32 bits
  * (`>>> 0`), so each part is put back in the 4 GiB block of the operand's own
- * address, which a space's (`spaceLayout`) may lie past 4 GiB.
- * ponytail: a part across a 4 GiB line lands in the block below it; the model in
- * 64 bits when a program keeps a vector across one.
+ * address, which a space's (`spaceLayout`) may lie past 4 GiB, or in the next
+ * one: a part below where the operand starts has gone over the line.
  *
  * @param {State64} state
  */
 function narrowMemory(state){
     let block = 0;
-    const at = (/** @type {number} */ address)=>BigInt(block + (address >>> 0));
+    let start = 0;
+    const at = (/** @type {number} */ address)=>BigInt(block + (address >>> 0)
+        + ((address >>> 0) < start ? 2 ** 32 : 0));
     return {
         address: (/** @type {import('./decode/decoder.js').Operand} */ operand)=>{
             const full = Number(operandAddress64(state, operand));
-            block = full - (full >>> 0);
+            start = full >>> 0;
+            block = full - start;
             return full;
         },
         memory: {

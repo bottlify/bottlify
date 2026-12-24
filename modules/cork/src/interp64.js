@@ -178,11 +178,8 @@ class WindowMemory {
         const at = this.place(address, size);
         if (at < 0)
         {
-            // Every byte placed, and so tested, before any of them lands.
-            for (let offset = 0; offset < size; offset++)
-            {
-                this.place(address + BigInt(offset), 1);
-            }
+            // Every page the store reaches is tested before a byte of it lands.
+            this.probeStore(address, size);
             for (let offset = 0; offset < size; offset++)
             {
                 this.write(address + BigInt(offset), 1, value >> BigInt(offset * 8) & 0xffn);
