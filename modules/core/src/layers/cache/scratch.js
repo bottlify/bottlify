@@ -482,7 +482,8 @@ export function createScratches(hold, reserve = null){
     /** Why the cache refused a room last, in its own words. @type {string | undefined} */
     let why;
     /**
-     * @param {string} key @param {number} size @param {{ urgent?: boolean, zero?: boolean }} [asked]
+     * @param {string} key @param {number} size
+     * @param {{ urgent?: boolean, zero?: boolean }} [asked]
      * @returns {ReturnType<Hold>}  null where it is refused
      */
     const ask = (key, size, asked)=>{

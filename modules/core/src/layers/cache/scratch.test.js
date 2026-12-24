@@ -482,7 +482,7 @@ test('zeros are asked of the cache, which clears only what was used before: a ne
     assert.deepEqual(asked.slice(4), [undefined]);
 });
 
-test('a room asked zero is asked zero at every step a refusal takes, the reserve\'s place too', ()=>{
+test('a room asked zero is asked zero at every step a refusal takes, the reserve\'s too', ()=>{
     /** @type {string[]} */
     const asks = [];
     let free = 0;
