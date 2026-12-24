@@ -235,7 +235,9 @@ sequenceDiagram
   rules have it. Any other class answers CLASS_E_NOAGGREGATION.
   quartz's own filters (File Source, the WAVE Parser, the AVI Splitter, the AVI Decompressor
   over msvfw32, the ACM Wrapper over msacm32, the Color Space Converter, the renderers) are one base, `quartz/filter.js`: pins, media type
-  negotiation, allocators. Each is registered as DllRegisterServer registers it, its moniker's
+  negotiation, allocators. If `IEnumPins::Skip` asks for more pins than remain, it returns
+  `S_FALSE` and leaves the cursor in place for a retry.
+  Each is registered as DllRegisterServer registers it, its moniker's
   property bag answering the FilterData a program reads (`devenum.js`); the devices devenum
   lists itself (the audio renderers, each installed video compressor) are `@device:cm:` monikers
   whose bags answer what their keys hold (`registrations.js`). A filter pushes its

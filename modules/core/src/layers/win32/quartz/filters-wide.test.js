@@ -218,6 +218,15 @@ test('a number the program keeps with a request comes back as it was, whatever i
 for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],
     [8, PAST_4_GIB]]))
 {
+    test(`a failed IEnumPins skip leaves the next pin in place, ${width * 8}-bit`, async()=>{
+        const process = processAt(width, base);
+        const pins = await from(process, await source(process), 'EnumPins');
+        assert.equal(await call(process, pins, 'Skip', 2), 1);
+        assert.equal(await call(process, pins, 'Skip', 1), 0);
+        assert.equal(await call(process, pins, 'Next', 1, process.allocateFar(width), 0), 1);
+        process.end();
+    });
+
     test(`the WAVE Parser reads its file through the source's pin, ${width * 8}-bit`, async()=>{
         const process = processAt(width, base);
         const guest = guestOf(process);

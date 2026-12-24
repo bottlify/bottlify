@@ -633,9 +633,18 @@ export function createFilterBase(host){
                 return given === (count >>> 0) ? S_OK : S_FALSE;
             },
             Skip: (s, [count])=>{
-                const left = s.items.length - s.position;
-                s.position = Math.min(s.items.length, s.position + (count >>> 0));
-                return (count >>> 0) <= left ? S_OK : S_FALSE;
+                const next = s.position + (count >>> 0);
+                if (next > s.items.length)
+                {
+                    // IEnumPins lets the caller retry with a smaller count.
+                    if (iid !== IID_IENUM_PINS)
+                    {
+                        s.position = s.items.length;
+                    }
+                    return S_FALSE;
+                }
+                s.position = next;
+                return S_OK;
             },
             Reset: s=>{
                 s.position = 0;
