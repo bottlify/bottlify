@@ -94,7 +94,6 @@ const FILE_MAP_COPY = 0x0001;
 const FILE_MAP_WRITE = 0x0002;
 const FILE_MAP_READ = 0x0004;
 const FILE_MAP_EXECUTE = 0x0020;
-const FILE_MAP_ALL_ACCESS = 0xf001f;
 /** A section's own rights: to query it, and to map views that read, write and execute. */
 const SECTION_QUERY = 0x0001;
 const SECTION_RIGHTS = 0x000f;

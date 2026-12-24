@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { callProgram, le } from '../../../tools/fixtures/call-program.mjs';
 import { createApp } from './app.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const WS_POPUP_VISIBLE = 0x90000000;
 const FOREVER = 0x7fffffff;
