@@ -107,6 +107,7 @@ import {
 import {
     D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
 } from './samplerstates.js';
+import { countedByPool } from '../internal/held-by.js';
 
 /** D3DUSAGE_QUERY_SRGBREAD and D3DUSAGE_QUERY_SRGBWRITE, asked of CheckDeviceFormat. */
 const USAGE_QUERY_SRGBREAD = 0x00010000;
@@ -1254,7 +1255,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *
      * @param {number} bytes @param {boolean} [cleared]
      */
-    const allocate = (bytes, cleared = true)=>{
+    const place = (bytes, cleared = true)=>{
         // Real guest memory when the assembling caller supplied a way to get
         // some. An address invented here has nothing behind it, so a program
         // that locks, writes and unlocks loses everything it wrote and no call
@@ -1284,23 +1285,28 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * of four targets, 22 MB, every frame of a view toward the sea, and the
      * program's thread cleared all of them each time.
      *
-     * @param {number} usage @param {boolean} [lockable]
+     * @param {number} usage @param {number} pool @param {boolean} [lockable]
      * @returns {(bytes: number) => number}
      */
-    const storageFor = (usage, lockable = false)=>(!lockable
-        && (usage & D3DUSAGE.RENDERTARGET) !== 0
-        && (services.renderedElsewhere === true || services.drawsNothing === true)
-        ? unread : allocate);
-    /** @param {number} bytes */
-    const unread = bytes=>allocate(bytes, false);
+    const storageFor = (usage, pool, lockable = false)=>{
+        if ((usage & D3DUSAGE.RENDERTARGET) === 0)
+        {
+            return storageOf.texture(pool);
+        }
+        return !lockable && (services.renderedElsewhere === true || services.drawsNothing === true)
+            ? storageOf.unread : storageOf.target;
+    };
 
     /** @param {number} address */
-    const free = address=>{
+    const release = address=>{
         if (!fabricated.has(address))
         {
             services.free?.(address);
         }
     };
+    /** What the resources take, by pool, for the report. */
+    const storageOf = countedByPool(place, address=>release(address));
+    const { free, surface: allocate } = storageOf;
 
     /** What a surface answers `describe` in. @type {{ desc?: any }} */
     const described = {};
@@ -1614,7 +1620,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // the device's binding, whichever is later.
         const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
             options.length);
-        const storages = [allocate(options.length)];
+        const storages = [storageOf.buffer(options.pool)(options.length)];
         const locks = createBufferLocks({
             length: options.length,
             lock: (offset, length, flags)=>renderer?.lockBuffer(buffer, offset, length, flags),
@@ -1683,7 +1689,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate, renderer, left: services.leftStorage }));
+            { allocate: storageOf.buffer(options.pool), renderer,
+                left: services.leftStorage }));
         return buffer;
     };
 
@@ -2457,7 +2464,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             count: textureCount(spec.pool, spec.usage,
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
-            allocate: spec.allocate ?? storageFor(spec.usage),
+            allocate: spec.allocate ?? storageFor(spec.usage, spec.pool),
             free: spec.free ?? free,
             // This version refuses a lock rectangle that is not one.
             rejectsMalformedRects: true,
@@ -2875,7 +2882,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         figures: ()=>renderer?.figures() ?? null,
 
         diagnostics(){
-            return renderer ? renderer.diagnostics() : null;
+            return renderer
+                ? Object.assign(renderer.diagnostics(), { held: storageOf.line() }) : null;
         },
 
         /**
@@ -4529,7 +4537,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
                 count: textureCount(pool, usage,
-                    chainBytes(format, width, height, depth, chain)), allocate, free,
+                    chainBytes(format, width, height, depth, chain)),
+                allocate: storageOf.texture(pool), free,
             });
             renderer?.trackTexture?.(texture,
                 { width, height, depth, format, levels: chain, usage });
@@ -4565,7 +4574,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 pool: D3DPOOL.DEFAULT,
                 usage: D3DUSAGE.RENDERTARGET | usage,
                 lockable,
-                base: storageFor(D3DUSAGE.RENDERTARGET, lockable)(
+                base: storageFor(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT, lockable)(
                     surfaceBytes(format, width, height)),
                 count: explicitCount(D3DPOOL.DEFAULT, ()=>retireSurface(surface),
                     surfaceBytes(format, width, height)),

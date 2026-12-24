@@ -88,6 +88,7 @@ import {
     REGISTER, SHADER_KIND, createConstantFile, functionOf, parseShader,
 } from '../d3d9/shader.js';
 import { D3D8_COMMANDS } from './commands.js';
+import { countedByPool } from '../internal/held-by.js';
 
 export { DEVICE_STATE, LIGHT_ENABLED };
 
@@ -1030,7 +1031,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      *
      * @param {number} bytes @param {boolean} [cleared]
      */
-    const allocate = (bytes, cleared = true)=>{
+    const place = (bytes, cleared = true)=>{
         // Real guest memory when the assembling caller supplied a way to get
         // some, and given back when the last reference goes -- see `free`.
         if (services.allocate)
@@ -1056,14 +1057,17 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * drawn into is undefined, and its pixels live on the worker's GPU, whose
      * texture starts out as zeroes.
      *
-     * @param {number} usage @param {boolean} [lockable]
+     * @param {number} usage @param {number} pool @param {boolean} [lockable]
      * @returns {(bytes: number) => number}
      */
-    const storageFor = (usage, lockable = false)=>(!lockable
-        && (usage & D3DUSAGE.RENDERTARGET) !== 0
-        && services.renderedElsewhere === true ? unread : allocate);
-    /** @param {number} bytes */
-    const unread = bytes=>allocate(bytes, false);
+    const storageFor = (usage, pool, lockable = false)=>{
+        if ((usage & D3DUSAGE.RENDERTARGET) === 0)
+        {
+            return storageOf.texture(pool);
+        }
+        return !lockable && services.renderedElsewhere === true
+            ? storageOf.unread : storageOf.target;
+    };
 
     /**
      * Gives a resource's storage back.
@@ -1079,13 +1083,16 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      *
      * @param {number} address
      */
-    const free = address=>{
+    const release = address=>{
         if (address === 0 || fabricated.has(address))
         {
             return;
         }
         services.free?.(address);
     };
+    /** What the resources take, by pool, for the report. */
+    const storageOf = countedByPool(place, address=>release(address));
+    const { free, surface: allocate } = storageOf;
 
     const videoMemory = createVideoMemory(caps.videoMemory ?? AVAILABLE_TEXTURE_MEMORY);
 
@@ -1430,7 +1437,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      *           format?: number }} spec
      */
     const createBuffer = spec=>{
-        const storages = [allocate(spec.length)];
+        const storages = [storageOf.buffer(spec.pool)(spec.length)];
         // Its storages go back with its last reference, as a Direct3D 9
         // buffer's do.
         const bufferCount = explicitCount(spec.pool, ()=>storages.forEach(free), spec.length);
@@ -1504,7 +1511,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             strips: { from: 0, to: 0 },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate, renderer, left: services.leftStorage }));
+            { allocate: storageOf.buffer(spec.pool), renderer,
+                left: services.leftStorage }));
         return buffer;
     };
 
@@ -2041,7 +2049,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             const { swapEffect, backBufferCount, windowed, backBufferWidth, backBufferHeight,
                 backBufferFormat, flags } = presentParameters;
             return Object.defineProperty({
-                ...drawn, redundantTransforms,
+                ...drawn, redundantTransforms, held: storageOf.line(),
                 // How the program asked to present: what a back buffer holds
                 // after Present follows from it.
                 present: { swapEffect, backBufferCount, windowed, backBufferWidth,
@@ -3113,7 +3121,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 pool,
                 usage,
                 count: textureCount(pool, usage, chainBytes(format, width, height, 1, chain)),
-                allocate: storageFor(usage),
+                allocate: storageFor(usage, pool),
                 free,
                 // Video memory checks a lock's rectangle (Wine's d3d8
                 // test_surface_blocks); other pools take any.
@@ -3150,7 +3158,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
                 count: textureCount(pool, usage,
-                    chainBytes(format, width, height, depth, chain)), allocate, free,
+                    chainBytes(format, width, height, depth, chain)),
+                allocate: storageOf.texture(pool), free,
             });
             renderer?.trackTexture(texture, { width, height, depth, format, levels: chain, usage });
             out.texture = texture;
@@ -3185,7 +3194,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 usage,
                 count: textureCount(pool, usage,
                     chainBytes(format, edgeLength, edgeLength, 1, chain) * 6),
-                allocate: storageFor(usage),
+                allocate: storageFor(usage, pool),
                 free,
                 cube: true,
                 rejectsMalformedRects: true,
@@ -3221,7 +3230,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 divergence: services.divergence ?? null,
                 lockable,
                 pixels: targetPixels(),
-                base: storageFor(D3DUSAGE.RENDERTARGET, lockable)(
+                base: storageFor(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT, lockable)(
                     surfaceBytes(format, width, height)),
                 count: explicitCount(D3DPOOL.DEFAULT, ()=>retireSurface(surface),
                     surfaceBytes(format, width, height)),

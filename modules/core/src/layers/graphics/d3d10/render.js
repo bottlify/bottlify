@@ -29,7 +29,7 @@
  */
 
 import { putRows } from '../internal/guest-span.js';
-import { createHeldBy, heldKind } from './held-bytes.js';
+import { createHeldByHolder, heldKind } from './held-bytes.js';
 import {
     D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
@@ -1239,7 +1239,7 @@ export function createRenderer(services){
     const offsetIn = (backing, view)=>view.byteOffset - backing.bytes.byteOffset;
 
     /** The bytes held now by what holds them (`heldKind`), for the report. */
-    const heldBy = createHeldBy();
+    const heldBy = createHeldByHolder();
 
     /**
      * @param {any} resource
