@@ -1438,6 +1438,8 @@ export function createKernelModule(){
                      */
                     open: (type, object, access, flags)=>live()
                         ? state.handles.open(type, object, access, flags) : 0,
+                    /** Room for one more handle, or the refusal (`createHandleTable`). */
+                    room: ()=>live() && state.handles.room(),
                     /** @param {number} handle @param {number | null} access @param {number} flags */
                     replace: (handle, access, flags)=>live()
                         && state.handles.replace(handle, access, flags),

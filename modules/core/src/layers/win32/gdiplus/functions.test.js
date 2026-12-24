@@ -530,6 +530,25 @@ test('RotateFlip covers all turns, negative stride, packed indices and native co
     }
 });
 
+test('a turn there is no memory for leaves the picture as it was, not half turned', ()=>{
+    const { guest, memory, view, fns } = machine();
+    const [address, stride, height] = [0x300000, 8, 4];
+    for (let i = 0; i < height * stride; i++)
+    {
+        memory[address + i] = i;
+    }
+    assert.equal(fns.GdipCreateBitmapFromScan0.handler([7, height, stride,
+        PixelFormat8bppIndexed, address, 0x300]), Ok);
+    const before = memory.slice(address, address + height * stride);
+    const { run } = guest;
+    guest.run = /** @type {any} */ ({ ...run, place(){
+        throw new NoRoom('a row', stride, 'nothing');
+    } });
+    assert.throws(()=>fns.GdipImageRotateFlip.handler([view.getUint32(0x300, true), 2]), NoRoom);
+    assert.deepEqual(memory.slice(address, address + height * stride), before);
+    guest.run = run;
+});
+
 test('RotateFlip works across bands and rows wider than 64 KiB', ()=>{
     const { guest, memory, view, fns } = machine();
     const address = 0x300000;

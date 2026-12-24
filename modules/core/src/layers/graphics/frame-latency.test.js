@@ -19,6 +19,7 @@ import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { D3DFMT, D3D_OK } from './d3d9/constants.js';
 import { D3DCLEAR } from './d3d8/constants.js';
 import { GL } from './opengl/constants.js';
+import { glRun } from './opengl/run.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
@@ -64,6 +65,7 @@ async function build(maxFrameLatency){
     const api = await graphicsModule.create({
         device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
         maxFrameLatency,
+        run: glRun,
     }, await hostWith());
     return {
         gpu,

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { tableBytes } from '@bottlify/cellar';
 import { localTable } from './slot-rows.js';
 
 /** @typedef {import('./slot-rows.js').Run} Run */
@@ -82,6 +83,43 @@ export class KeyedRows {
         }
     }
 
+    /** Whether `least` more go in with no more room. @param {number} least */
+    #fits(least){
+        return this.size + least <= this.rows * 3 / 4;
+    }
+
+    #more(){
+        return this.rows * 2 || this.fewest;
+    }
+
+    /** Room for one more, or the refusal. */
+    room(){
+        if (!this.#fits(1))
+        {
+            this.#resize(this.#more());
+        }
+    }
+
+    /**
+     * Has room for `least` more before they are asked for: a record is often the last thing a
+     * call makes, and refused there it is refused half way. Not waited for: no room for it is
+     * nobody's failure yet, and it is asked for again the next time.
+     *
+     * @param {number} least  at most half of `fewest`
+     */
+    ahead(least){
+        if (!this.#fits(least))
+        {
+            const rows = this.#more();
+            const at = this.run?.place(tableBytes({ columns: this.columns, rows }),
+                { wait: false });
+            if (at !== -1)
+            {
+                this.#resize(rows, at);
+            }
+        }
+    }
+
     /**
      * A row for a key no record has; its other columns are the caller's to
      * set. Where there is no room it throws and nothing has changed.
@@ -90,9 +128,9 @@ export class KeyedRows {
      */
     add(key, object){
         const { rows } = this;
-        if (this.size + 1 > rows * 3 / 4)
+        if (!this.#fits(1))
         {
-            this.#resize(rows * 2 || this.fewest);
+            this.#resize(this.#more());
         }
         else if (rows > this.fewest && this.size < rows / 8)
         {
@@ -120,9 +158,9 @@ export class KeyedRows {
         return row;
     }
 
-    /** @param {number} rows */
-    #resize(rows){
-        const table = localTable(this.run, { columns: this.columns, rows });
+    /** @param {number} rows @param {number} [at]  the table's placement, where it is made */
+    #resize(rows, at){
+        const table = localTable(this.run, { columns: this.columns, rows }, 0, at);
         const old = this.#table;
         const { objects } = this;
         this.#table = table;
