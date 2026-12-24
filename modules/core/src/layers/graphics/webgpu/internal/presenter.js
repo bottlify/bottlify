@@ -549,6 +549,7 @@ export function createPresenter(options = {}){
     const recomputeGamma = ()=>{
         const latest = [...ramps.values()].at(-1) ?? null;
         gammaInEffect = latest && !isIdentityRamp(latest) ? gammaTable(latest) : null;
+        /** @type {any} */ (options.display)?.gamma?.(latest);
         gammaVersion++;
     };
 
@@ -1237,6 +1238,11 @@ export function createPresenter(options = {}){
             const from = machine ?? newest();
             if (from.source === undefined || !gpu || !queue)
             {
+                if (desktop && rects?.length)
+                {
+                    /** @type {any} */ (options.display)?.said?.(
+                        'windows over a GPU\'s picture are not shown');
+                }
                 return;
             }
             const source = from.source >>> 0;
@@ -1397,7 +1403,8 @@ export function createPresenter(options = {}){
          * canvas, so a presenter with none -- a headless build handing frames
          * to a caller's sink -- shows every frame as it was drawn.
          */
-        appliesGamma: ()=>Boolean(gpu && queue && screen),
+        appliesGamma: ()=>Boolean(gpu && queue && screen
+            || /** @type {any} */ (options.display)?.gamma),
 
         /** The delivery rhythm, when the assembling caller gave a clock and a schedule. */
         pacing: ()=>pacer ? pacer.diagnostics() : null,

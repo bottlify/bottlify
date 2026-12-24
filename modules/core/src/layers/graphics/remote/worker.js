@@ -109,6 +109,8 @@ import { createParts } from '../../../system/parts.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
+import { tickFrameClock } from '../../../host/frame-clock.js';
+import { screenHere } from './canvas-there.js';
 import { linkSide } from '../../../system/run-link.js';
 
 /** What OpenGL's texel digests are where no OpenGL root was ever played. */
@@ -536,6 +538,11 @@ export function serveGraphics(scope, deps){
         {
             return;
         }
+        if (screenOn.showing())
+        {
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing });
+            return;
+        }
         const { surface } = frame;
         let slot = newest.get(playing);
         if (!slot || slot.width !== surface.width || slot.height !== surface.height
@@ -579,6 +586,16 @@ export function serveGraphics(scope, deps){
         }
     };
 
+    /** The run's canvas, once the engine has given it here. */
+    const screenOn = screenHere({ scope,
+        opened: async()=>{
+            opened ??= open(false);
+            return { run: /** @type {any} */ (await run), device: (await opened).device };
+        },
+        tell: (method, args)=>tellDisplay(method, args, 'screen'),
+        clockAt: (at, length)=>tickFrameClock(
+            bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length),
+    });
     /** @type {Slot | null} */
     let next = null;
     /** @param {Slot} slot */
@@ -1267,6 +1284,7 @@ export function serveGraphics(scope, deps){
             backendCache = channelSpace(space, space);
         },
         ...controls(own),
+        ...screenOn.answers,
         /** @param {number} id @param {number} at */
         async client(id, at){
             const here = await run;
