@@ -8,7 +8,8 @@
  * A program runs until it ends or is stopped, however long: a limit is there for who names
  * one. What ends the run's program without its exit - its limit, a fault nothing handles - rejects
  * `run()` with its reason, whether the program runs on the engine's thread or in a worker of
- * its own; a child ended so ends alone, and its parent's code is the run's.
+ * its own; a child ended so ends alone, and its parent's code is the run's. A time named is
+ * the run's, what the program started and left with it.
  */
 
 import { test } from 'node:test';
@@ -34,9 +35,13 @@ const counting = ()=>buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, co
 /** xor eax, eax; mov [eax], eax */
 const FAULTS = [0x31, 0xc0, 0x89, 0x00];
 
-/** @param {Record<string, any>} options @param {any} limit */
-async function outcome(options, limit){
+/**
+ * @param {Record<string, any>} options @param {any} limit
+ * @param {(event: any) => void} [failed]  told each `error` event
+ */
+async function outcome(options, limit, failed = ()=>{}){
     const app = await createApp(/** @type {any} */ (options));
+    app.on('error', failed);
     try
     {
         return await app.run(limit).then((/** @type {number} */ code)=>({ code }),
@@ -82,4 +87,34 @@ for (const concurrency of [1, 2])
                 { call: 'Sleep', with: [100] }]) }, { timeoutMs: 30000 });
             assert.deepEqual(ended, { code: 0 });
         });
+
+    for (const [how, last, reason] of /** @type {[string, any[], string][]} */ ([
+        ['exited', [], 'runaway'],
+        // Still running itself, it is told once, by its own loop.
+        ['waits', [{ call: 'Sleep', with: [-1] }], 'runaway'],
+        // Memory that is not there read: its fault is why the run failed, told as it came.
+        ['fell', [{ call: 'GetModuleHandleA', with: [{ text: 'none.dll' }], into: 'none' },
+            { peek: 'none', at: 16 }], 'guest-fault']]))
+    {
+        test(`a run's time ends a child whose parent ${how}: concurrency ${concurrency}`,
+            { timeout: 60000 }, async()=>{
+                const child = 'C:\\App\\child.exe';
+                /** @type {string[]} */
+                const told = [];
+                const begun = performance.now();
+                const ended = await outcome({ concurrency, files: [{ path: child,
+                    bytes: program(SPINS) }], executable: programOf(32, [
+                    { call: 'CreateProcessA', with: [{ text: child }, 0, 0, 0, 0, 0, 0, 0,
+                        { to: 'v:start' }, { to: 'v:made' }] },
+                    { call: 'Sleep', with: [100] }, ...last]) }, { timeoutMs: 5000 },
+                event=>{
+                    told.push(event.reason);
+                });
+                assert.equal(ended.reason, reason, JSON.stringify(ended));
+                // A process ended in a worker is told as one too.
+                assert.deepEqual(told.filter(one=>one !== 'process'),
+                    reason === 'runaway' ? [reason] : [reason, 'runaway']);
+                assert.ok(performance.now() - begun > 5000, 'the child went on until then');
+            });
+    }
 }

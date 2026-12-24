@@ -104,7 +104,7 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController, runStopped } from './process/controller.js';
+import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
@@ -132,6 +132,9 @@ const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
  * implements. Neither should. Assembling a process is what knows both.
  */
 
+
+/** The longest a timer waits: one asked for more goes off at once. */
+const LONGEST_TIMER = 2 ** 31 - 1;
 
 /** @typedef {import('./app-options.js').BundleLayer} BundleLayer */
 
@@ -4397,6 +4400,8 @@ async function startApp(options, onFailure){
      * system alone and runs no program (`buildSystemHost`).
      */
     const rootAcross = processesAtOnce && !options.system;
+    /** The number of the program the run began with. */
+    const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
     const serveHere = {
         launch: (request, process)=>{
@@ -4870,6 +4875,59 @@ async function startApp(options, onFailure){
     /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
     let stopAsked = null;
 
+    /**
+     * Every process of the run stopped, wherever it runs.
+     *
+     * @param {boolean} [program]  the program that began the run too, not alone what it started
+     */
+    const stopAll = (program = true)=>{
+        for (const [id, child] of reachable)
+        {
+            if (program || id !== programId)
+            {
+                child.terminate(STOPPED_CODE);
+            }
+        }
+        for (const one of new Set([current, ...standing,
+            ...[...serving].map(line=>line.current)]))
+        {
+            if (program || one !== mainLine.current)
+            {
+                one.stop();
+            }
+        }
+    };
+
+    /**
+     * A run's time, held over what its program started and left: at its end they are stopped,
+     * and `failure` says why. The program's own loop ends by itself, and says where it stood.
+     *
+     * @param {number | null | undefined} timeoutMs
+     */
+    const holdTime = timeoutMs=>{
+        const held = { failure: /** @type {Error | null} */ (null), done: ()=>{} };
+        if (timeoutMs === null || timeoutMs === undefined)
+        {
+            return held;
+        }
+        const timer = setTimeout(()=>{
+            const inWorker = reachable.has(programId);
+            if (besides.size > (inWorker ? 1 : 0))
+            {
+                held.failure = runLate(timeoutMs);
+                if (!inWorker && !standing.has(mainLine.current))
+                {
+                    // As `fail` has it: a handler may answer with an error of its own.
+                    held.failure = events.emit('error', { reason: 'runaway',
+                        error: held.failure }) ?? held.failure;
+                }
+            }
+            stopAll(false);
+        }, Math.min(timeoutMs, LONGEST_TIMER));
+        held.done = ()=>clearTimeout(timer);
+        return held;
+    };
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5043,15 +5101,21 @@ async function startApp(options, onFailure){
          *
          * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
-         * @param {number | null} [runOptions.timeoutMs]
+         * @param {number | null} [runOptions.timeoutMs]  of the run, and what the program
+         *     left running with it
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
             const asked = stopAsked = { value: false };
+            const time = holdTime(runOptions?.timeoutMs);
             try
             {
                 const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (time.failure !== null)
+                {
+                    throw time.failure;
+                }
                 if (!asked.value)
                 {
                     return code;
@@ -5065,6 +5129,7 @@ async function startApp(options, onFailure){
             }
             finally
             {
+                time.done();
                 stopAsked = null;
             }
             while (besides.size > 0)
@@ -5085,15 +5150,7 @@ async function startApp(options, onFailure){
                 return;
             }
             stopAsked.value = true;
-            for (const child of reachable.values())
-            {
-                child.terminate(STOPPED_CODE);
-            }
-            for (const one of new Set([current, ...standing,
-                ...[...serving].map(line=>line.current)]))
-            {
-                one.stop();
-            }
+            stopAll();
         },
 
         /**
