@@ -424,6 +424,11 @@ export const VTABLE = {
     QueryInterface: 0,
     /** IReferenceClock */
     ClockGetTime: 3,
+    /** IFilterGraph, IFilterMapper2 and IMoniker */
+    GraphAddFilter: 3,
+    GraphRemoveFilter: 4,
+    MapperEnumMatchingFilters: 6,
+    MonikerBindToObject: 8,
     /** IBaseFilter */
     FilterStop: 4,
     FilterPause: 5,
@@ -441,6 +446,7 @@ export const VTABLE = {
     PinConnectedTo: 6,
     PinQueryPinInfo: 8,
     PinQueryDirection: 9,
+    PinEnumMediaTypes: 12,
     PinEndOfStream: 14,
     PinBeginFlush: 15,
     PinEndFlush: 16,

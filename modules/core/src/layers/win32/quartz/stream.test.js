@@ -10,7 +10,8 @@ import { createComRegistry } from '../ole32/objects.js';
 import { formatGuid } from '../../../system/guid.js';
 import { registerQuartzClasses } from './graph.js';
 import { IID_IFILE_SOURCE_FILTER } from './filesource.js';
-import { packBottomUpRgb24 } from './stream.js';
+import { AM_MEDIA_TYPE } from '../common/media-type.js';
+import { createStreaming, packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
     CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK,
@@ -1184,3 +1185,107 @@ testAtWidths('a direct connection returns the successful status of the output pi
     assert.equal(await m.invoke(builder, 'Connect', [from, into]), 0x40200);
     await releaseAll(graph);
 });
+
+testAtWidths('the mapper reads the offered type in place and releases rejected filters',
+    async width=>{
+        const m = machine(width);
+        const { guest, stream, thread } = m.host;
+        const freed = new Set();
+        const playback = createStreaming({
+            ...stream,
+            free: at=>{
+                assert.ok(!freed.has(at));
+                freed.add(at);
+            },
+            callGuest: (entry, args, caller)=>{
+                assert.equal(caller, thread);
+                assert.ok(args.every(arg=>typeof arg === 'number'));
+                return stream.callGuest(entry, args);
+            },
+        });
+        const ignored = ()=>0x80004001;
+        let refs = 0;
+        const add = ()=>++refs;
+        const drop = ()=>--refs;
+        /** @param {number} at @param {number} value */
+        const give = (at, value)=>{
+            guest.setPtr(at, value);
+            add();
+            return S_OK;
+        };
+        /** @param {number[]} entries */
+        const list = entries=>{
+            let index = 0;
+            return m.guestObject([ignored, add, drop, ([, , out])=>index === entries.length
+                ? S_FALSE : give(out, entries[index++])]);
+        };
+        const T = AM_MEDIA_TYPE.at(width);
+        const type = m.allocate(T.SIZE);
+        const format = m.allocate(12);
+        const unknown = m.guestObject([ignored, add, drop]);
+        guest.setPtr(type + T.pUnk, unknown);
+        guest.setPtr(type + T.pbFormat, format);
+        guest.set32(type + T.cbFormat, 12);
+        guest.setGuid(type + T.majortype, MEDIATYPE_VIDEO);
+        const sink = m.guestObject([ignored, add, drop, ignored, ignored, ignored,
+            ignored, ignored, ignored]);
+        /** @type {number[]} */
+        const disconnected = [];
+        /** @param {number[]} args */
+        const disconnect = ([self])=>(disconnected.push(self), S_OK);
+        /** @param {number} direction */
+        const pin = direction=>m.guestObject([ignored, add, drop,
+            ([, peer])=>peer === sink ? S_OK : E_NOINTERFACE, ignored, disconnect,
+            ()=>0x80040209, ignored, ignored, ([, out])=>(guest.set32(out, direction), S_OK)]);
+        const input = pin(0);
+        const output = pin(1);
+        let sent = false;
+        const types = m.guestObject([ignored, add, drop, ([, , out])=>{
+            if (sent)
+            {
+                return S_FALSE;
+            }
+            sent = true;
+            add();
+            guest.setPtr(out, type);
+            return S_OK;
+        }]);
+        let result = E_NOINTERFACE;
+        const source = m.guestObject([ignored, add, drop,
+            ([, peer])=>peer === input ? S_OK : 0x8004022a,
+            ignored, disconnect, ignored, ignored, ignored, ignored, ignored, ignored,
+            ([, out])=>result || give(out, types)]);
+        /** @param {number[]} pins */
+        const candidate = pins=>m.guestObject([ignored, add, drop, ignored, ignored, ignored,
+            ignored, ignored, ignored, ignored, ([, out])=>give(out, list(pins))]);
+        const wrong = candidate([input]);
+        const right = candidate([input, output]);
+        /** @param {number} filter */
+        const moniker = filter=>m.guestObject([ignored, add, drop, ignored, ignored, ignored,
+            ignored, ignored, ([, , , iid, out])=>{
+                assert.equal(guest.guid(iid), IID_IBASE_FILTER);
+                return give(out, filter);
+            }]);
+        const mapper = m.guestObject([ignored, add, drop, ignored, ignored, ignored, args=>{
+            assert.equal(args[7], type + T.majortype);
+            assert.equal(guest.guid(args[7]), MEDIATYPE_VIDEO);
+            assert.equal(args[11], 1);
+            return give(args[1], list([moniker(wrong), moniker(right)]));
+        }]);
+        const joined = new Set();
+        const graph = m.guestObject([ignored, add, drop, ([, filter])=>{
+            joined.add(filter);
+            return S_OK;
+        }, ([, filter])=>{
+            joined.delete(filter);
+            return S_OK;
+        }]);
+        const connect = ()=>playback.connectGraph(thread, [], source, sink, graph, mapper);
+        assert.equal(await connect(), E_NOINTERFACE);
+        result = S_OK;
+        assert.equal(await connect(), S_OK);
+        assert.deepEqual(disconnected, [input, source]);
+        assert.deepEqual([...joined], [right]);
+        assert.equal(refs, 0);
+        assert.ok(freed.has(type) && freed.has(format));
+    });

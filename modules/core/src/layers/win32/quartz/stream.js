@@ -33,7 +33,7 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { createComObject } from '../ole32/objects.js';
-import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
+import { AM_MEDIA_TYPE, mediaTypes, VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 import { write } from '../../../system/layout.js';
 import { describe, handlersOf } from '../common/com-interface.js';
@@ -72,6 +72,7 @@ const PINDIR_OUTPUT = 1;
 const PIN_NAME = 'Output';
 
 const STATE_STOPPED = 0;
+const MERIT_DO_NOT_USE = 0x200000;
 
 /** A REFERENCE_TIME is a hundred nanoseconds. */
 const TICKS_PER_SECOND = 10_000_000;
@@ -990,33 +991,42 @@ export function createStreaming(host){
         {
             return false;
         }
-        const pins = guest.ptr(out);
-        if (!pins)
+        return visitObjects(thread, guest.ptr(out), out, visit, filter, output);
+    };
+
+    /**
+     * IEnumPins and IEnumMoniker both return one owned interface per Next.
+     * @param {any} thread @param {number} list @param {number} out
+     * @param {(entry: number, owner: number, output: number) => Promise<boolean>} visit
+     * @param {number} owner @param {number} output
+     */
+    const visitObjects = async(thread, list, out, visit, owner, output)=>{
+        if (!list)
         {
             return false;
         }
         try
         {
-            while (await call(thread, pins, VTABLE.EnumNext, [1, out, 0]) === S_OK)
+            while (await call(thread, list, VTABLE.EnumNext, [1, out, 0]) === S_OK)
             {
-                const pin = guest.ptr(out);
+                const entry = guest.ptr(out);
                 try
                 {
-                    if (await visit(pin, filter, output))
+                    if (await visit(entry, owner, output))
                     {
                         return true;
                     }
                 }
                 finally
                 {
-                    await call(thread, pin, VTABLE.Release);
+                    await call(thread, entry, VTABLE.Release);
                 }
             }
             return false;
         }
         finally
         {
-            await call(thread, pins, VTABLE.Release);
+            await call(thread, list, VTABLE.Release);
         }
     };
 
@@ -1083,12 +1093,127 @@ export function createStreaming(host){
         return owner;
     };
 
+    const media = mediaTypes(guest, host);
+    const T = AM_MEDIA_TYPE.at(guest.pointerSize);
+
+    /**
+     * A mapper candidate joins provisionally. Its constructor reference and
+     * the graph's reference have different lifetimes on success.
+     * @param {any} thread @param {number} graph @param {number} moniker
+     * @param {number} out @param {number} from
+     * @param {(pin: number, filter: number, output: number) => Promise<boolean>} tryInput
+     */
+    const tryMoniker = async(thread, graph, moniker, out, from, tryInput)=>{
+        const iid = out + guest.pointerSize;
+        guest.setGuid(iid, IID_IBASE_FILTER);
+        guest.setPtr(out, 0);
+        const bound = await call(thread, moniker, VTABLE.MonikerBindToObject, [0, 0, iid, out]);
+        const filter = guest.ptr(out);
+        if (failed(bound) || !filter)
+        {
+            return false;
+        }
+        try
+        {
+            if (failed(await call(thread, graph, VTABLE.GraphAddFilter, [filter, 0])))
+            {
+                return false;
+            }
+            let keep = false;
+            try
+            {
+                keep = await pinsOf(thread, filter, out, tryInput, from);
+                return keep;
+            }
+            finally
+            {
+                if (!keep)
+                {
+                    await call(thread, graph, VTABLE.GraphRemoveFilter, [filter]);
+                }
+            }
+        }
+        finally
+        {
+            await call(thread, filter, VTABLE.Release);
+        }
+    };
+
+    /**
+     * AM_MEDIA_TYPE begins with the adjacent major and subtype GUIDs the
+     * mapper accepts. Let it read that pair before releasing the offered type.
+     * @param {any} thread @param {number} mapper @param {number} type @param {number} out
+     */
+    const candidates = async(thread, mapper, type, out)=>{
+        const unknown = guest.ptr(type + T.pUnk);
+        try
+        {
+            guest.setPtr(out, 0);
+            const hr = await call(thread, mapper, VTABLE.MapperEnumMatchingFilters,
+                [out, 0, 0, MERIT_DO_NOT_USE + 1, 1, 1, type + T.majortype,
+                    0, 0, 0, 1, 0, 0, 0, 0]);
+            return failed(hr) ? 0 : guest.ptr(out);
+        }
+        finally
+        {
+            media.freeFormat(type);
+            host.free(type);
+            if (unknown)
+            {
+                await call(thread, unknown, VTABLE.Release);
+            }
+        }
+    };
+
+    /**
+     * @param {any} thread @param {number} graph @param {number} mapper
+     * @param {number} out @param {number} from
+     * @param {(pin: number, filter: number, output: number) => Promise<boolean>} tryInput
+     */
+    const registered = async(thread, graph, mapper, out, from, tryInput)=>{
+        guest.setPtr(out, 0);
+        const hr = await call(thread, from, VTABLE.PinEnumMediaTypes, [out]);
+        if (failed(hr))
+        {
+            return hr;
+        }
+        /** @param {number} moniker */
+        const attempt = moniker=>tryMoniker(thread, graph, moniker, out, from, tryInput);
+        const types = guest.ptr(out);
+        if (!types)
+        {
+            return VFW_E_CANNOT_CONNECT;
+        }
+        try
+        {
+            while (await call(thread, types, VTABLE.EnumNext, [1, out, 0]) === S_OK)
+            {
+                const type = guest.ptr(out);
+                if (!type)
+                {
+                    break;
+                }
+                const list = await candidates(thread, mapper, type, out);
+                if (await visitObjects(thread, list, out, attempt, graph, from))
+                {
+                    return S_OK;
+                }
+            }
+            return VFW_E_CANNOT_CONNECT;
+        }
+        finally
+        {
+            await call(thread, types, VTABLE.Release);
+        }
+    };
+
     /**
      * Only the links made on this branch belong to the search. An existing
      * connection is never torn down to make room for a different path.
      * @param {any} thread @param {number[]} filters @param {number} from @param {number} into
+     * @param {number} [graph] @param {number} [mapper]
      */
-    const connectGraph = async(thread, filters, from, into)=>{
+    const connectGraph = async(thread, filters, from, into, graph = 0, mapper = 0)=>{
         const direct = await call(thread, from, VTABLE.PinConnect, [into, 0]);
         // Preserve the pin's success status on a direct connection.
         if (!failed(direct) || direct === VFW_E_NOT_CONNECTED
@@ -1097,7 +1222,7 @@ export function createStreaming(host){
             return direct;
         }
         const count = filters.length;
-        if (!count)
+        if (!count && !mapper)
         {
             return VFW_E_CANNOT_CONNECT;
         }
@@ -1169,7 +1294,12 @@ export function createStreaming(host){
                     guest.set8(used + i, 1);
                 }
             }
-            return await through(from) ? S_OK : VFW_E_CANNOT_CONNECT;
+            if (await through(from))
+            {
+                return S_OK;
+            }
+            return mapper ? await registered(thread, graph, mapper, out, from, tryInput)
+                : VFW_E_CANNOT_CONNECT;
         }
         finally
         {

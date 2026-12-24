@@ -248,8 +248,10 @@ sequenceDiagram
   ConnectDirect calls the output pin once. Connect also tries free pins on
   transforms already in the graph, newest first. It preserves the direct
   result on success. A leading tilde in a pin name excludes it from automatic
-  selection. If a route fails, the graph
-  disconnects both ends of each link it made on that route.
+  selection. If a route fails, the graph disconnects both ends of each link
+  it made on that route. After exhausting joined filters, it gives each
+  offered type to the mapper and tries registered transforms by merit.
+  Failed candidates leave the graph before the next attempt.
   The graph follows connected pins to pause, run and stop downstream filters
   first. A producer can send a segment and samples before Pause returns.
   If there is no memory for that ordering, Pause and Run fail. Stop still

@@ -1160,8 +1160,9 @@ function createQuartz(host, base){
      *
      * @param {FilterGraphState} graph @param {number} out @param {number} into
      * @param {number} [type]  ConnectDirect supplies an AM_MEDIA_TYPE or NULL.
+     * @param {import('../ole32/objects.js').ComObject} [self]
      */
-    const connectPins = async(graph, out, into, type)=>{
+    const connectPins = async(graph, out, into, type, self)=>{
         const source = graph.source;
         if (streaming && source && host.stream?.objectAt(out) === source.pin)
         {
@@ -1173,9 +1174,11 @@ function createQuartz(host, base){
             return out === 0 || into === 0 ? E_POINTER : VFW_E_CANNOT_CONNECT;
         }
         const thread = stream.currentThread();
-        if (type === undefined && streaming)
+        if (streaming && self)
         {
-            return streaming.connectGraph(thread, graph.filters, out, into);
+            return streaming.connectGraph(thread, graph.filters, out, into,
+                mapping ? stream.publish(self, IID_IFILTER_GRAPH2) : 0,
+                mapping ? stream.publish(self, IID_IFILTER_MAPPER2) : 0);
         }
         return (await stream.callGuest(guest.method(out, VTABLE.PinConnect),
             [out, into, type ?? 0], thread)) | 0;
@@ -1290,7 +1293,7 @@ function createQuartz(host, base){
         SetDefaultSyncSource: graph=>selectClock(graph, host.stream?.currentThread()),
 
         /** HRESULT Connect(IPin *ppinOut, IPin *ppinIn) */
-        Connect: (graph, [out, into])=>connectPins(graph, out, into),
+        Connect: (graph, [out, into], self)=>connectPins(graph, out, into, undefined, self),
 
         /**
          * HRESULT Disconnect(IPin *ppin)
