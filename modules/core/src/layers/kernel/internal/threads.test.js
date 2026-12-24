@@ -1899,8 +1899,10 @@ test('a shared turn is counted in the same interval it contributes to the total'
  * instructions, and the long one calls the host once in 160 000 - rarely enough to be let go
  * elsewhere (`HOST_BOUND`). A call it makes on the second executor stands until this one looks.
  *
- * @typedef {{ work: number | ((visit: number) => number), wait: number }} Other  What it does
- *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit.
+ * @typedef {{ work: number | ((visit: number) => number), wait: number, handed?: boolean,
+ *     priority?: number }} Other  What it does
+ *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit. One
+ *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
  * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number }} how
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
@@ -1912,6 +1914,9 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
     let goOn = false;
     let placements = 0;
     let fromSleep = 0;
+    /** What the long thread ran on this executor, in ms, and since its last call from here. */
+    let hereMs = 0;
+    let sinceCall = 0;
     /** What each thread did, in ms. @type {Map<any, number>} */
     const did = new Map();
     const workOf = (/** @type {Other} */ { work }, /** @type {number} */ visit)=>(
@@ -1930,11 +1935,22 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
             its.left = workOf(its.other, ++its.visit);
             if (its.other.wait > 0)
             {
-                sched.block(thread, 'its timer', { deadline: wall + its.other.wait });
+                sched.block(thread, 'its timer', its.other.handed ? {}
+                    : { deadline: wall + its.other.wait });
                 return true;
             }
         }
         return false;
+    };
+    /** The long thread's call: what waits for it is given work. */
+    const hands = ()=>{
+        for (const [thread, { other }] of visits)
+        {
+            if (other.handed && thread.state === ThreadState.BLOCKED)
+            {
+                sched.wake(thread);
+            }
+        }
     };
     // The second executor's slice: a stretch of a call's length at a time, or a turn's.
     const STRETCH = 0.2;
@@ -1956,7 +1972,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
             if (thread === long)
             {
                 fromSleep += slept ? 1 : 0;
-                answering(()=>{});
+                answering(()=>hands());
             }
             if (!waits && goOn)
             {
@@ -2001,6 +2017,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
         const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000 + at * 0x1000,
             name: `other-${at}` });
         thread.home = 0;
+        thread.priority += other.priority ?? 0;
         visits.set(thread, { other, visit: 0, left: workOf(other, 0) });
         if (first === 'long')
         {
@@ -2013,6 +2030,16 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
         const ms = Math.min(max / PER_MS, visits.get(thread)?.left ?? Infinity);
         wall += ms;
         ran(thread, ms);
+        if (thread === long)
+        {
+            hereMs += ms;
+            sinceCall += ms;
+            if (sinceCall >= STRETCH)
+            {
+                sinceCall = 0;
+                hands();
+            }
+        }
         return Math.round(ms * PER_MS);
     };
     const goesOn = ()=>wall < length;
@@ -2020,7 +2047,8 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
     {
         sched.runOnce();
     }
-    return { placements, fromSleep, long: did.get(long) ?? 0,
+    return { placements, fromSleep, hereMs, long: did.get(long) ?? 0,
+        recalls: sched.diagnostics().recalls,
         other: [...visits.keys()].reduce((sum, thread)=>sum + (did.get(thread) ?? 0), 0) };
 }
 
@@ -2037,6 +2065,26 @@ test('a long thread that runs here is not sent to its home for a visitor known t
             // It makes 4500: a tenth of a second elsewhere at most.
             assert.ok(fromSleep <= 500, `${which}: ${fromSleep} calls answered from sleep in ${
                 placements} runs elsewhere`);
+        }
+    }
+});
+
+test('a long thread elsewhere that hands work to a helper here is not called back for it', ()=>{
+    // A game's main thread, its sound thread above it and a helper it wakes at each call.
+    for (const home of [0, 1])
+    {
+        for (const [work, wait] of [[0.05, 10], [0.5, 5], [1.5, 5], [3, 10]])
+        {
+            for (const helps of [0.05, 0.1, 0.3])
+            {
+                const { recalls, long, other } = besideLong({ home, others: [
+                    { work, wait, priority: 1 }, { work: helps, wait: 1, handed: true }] });
+                const which = `home ${home}, sound ${work} ms in ${wait}, helper ${helps}`;
+                const { recalled = 0 } = JSON.parse(recalls).long ?? {};
+                assert.ok(recalled <= 3, `${which}: called back ${recalled} times in a second`);
+                assert.ok(long > 850, `${which}: it ran ${long} ms`);
+                assert.ok(other > 250, `${which}: the others ran ${other} ms`);
+            }
         }
     }
 });
@@ -2892,8 +2940,9 @@ test('a thread called back after doing as much beside this executor as it did ke
             told.goOn = null;
             return { instructions: retired++, fault: null };
         };
+        let clock = 0;
         const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-            wall: ()=>0 });
+            wall: ()=>clock });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const render = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'render' });
         Object.assign(main, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 });
@@ -2905,7 +2954,7 @@ test('a thread called back after doing as much beside this executor as it did ke
             if (where === 1)
             {
                 // The render thread signalled the frame from there before: the two hand off.
-                render.wokeHereAt = 0;
+                render.wokeHereAt = clock;
                 sched.block(main, 'the frame');
                 assert.equal(sched.runOnce().ran, render, 'called back, it finishes here');
                 sched.wake(main);
@@ -2915,12 +2964,20 @@ test('a thread called back after doing as much beside this executor as it did ke
 
         for (let i = 0; i < 1030; i++)
         {
+            // Whether they take turns by now is tried anew each second.
+            clock += 1000;
             assert.equal(round(), 1);
         }
         const rows = sched.diagnostics().recentRecalls.split(' | ');
         assert.equal(rows.length, 1024);
         assert.equal(rows[0], 'render 3006/5000 beside');
         assert.equal(rows.at(-1), 'render 4029/5000 beside');
+
+        assert.equal(sched.runOnce().ran, main);
+        sched.block(main, 'the frame');
+        assert.notEqual(sched.runOnce().ran, render, 'waited on again in the same second, it is'
+            + ' not called back');
+        assert.equal(sched.processorOf(render), 1, 'and goes on there');
     });
 
 test('a thread elsewhere that wakes none of this executor\'s is called back only once it idled',
