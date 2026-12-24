@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { STILL } from '../fixtures/still-programs.mjs';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
+import { heapPaths } from '../lib/heap-paths.mjs';
 import { REPO_ROOT, isMain, number, option } from '../lib/common.mjs';
 import { ensureEntry, servePlayer } from '../run/play.mjs';
 
@@ -118,6 +119,31 @@ async function picturesOf(cdp, url, ends, seconds, kept){
         await cdp.send('Runtime.releaseObject', { objectId: objects.objectId }, session);
         return count.value;
     };
+    /** Who holds each memory a worker reaches, by a snapshot of its heap. @param {string} file */
+    const holders = async file=>{
+        /** @type {string[]} */
+        const parts = [];
+        const offParts = cdp.on('HeapProfiler.addHeapSnapshotChunk', ({ chunk }, from)=>{
+            if (from === workers[file])
+            {
+                parts.push(chunk);
+            }
+        });
+        try
+        {
+            await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false },
+                workers[file], 60000);
+            return heapPaths(JSON.parse(parts.join('')), /^Memory$/)
+                .map(steps=>`\n  held by ${steps.join('\n    ')}`).join('');
+        }
+        catch (e){
+            return `, by whom is not known: ${e instanceof Error ? e.message : e}`;
+        }
+        finally
+        {
+            offParts();
+        }
+    };
     /** @param {string} expression */
     const ask = expression=>evaluate(cdp, sessionId, expression);
     const deadline = Date.now() + seconds * 1000;
@@ -184,8 +210,8 @@ async function picturesOf(cdp, url, ends, seconds, kept){
                 await until(`${file} with the memory of ${runs} runs`, async()=>{
                     held = await memories(file);
                     return held === runs;
-                }).catch(e=>{
-                    throw new Error(`${e.message}, it holds ${held}`);
+                }).catch(async e=>{
+                    throw new Error(`${e.message}, it holds ${held}${await holders(file)}`);
                 });
             }
         }

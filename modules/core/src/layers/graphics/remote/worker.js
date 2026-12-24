@@ -106,6 +106,7 @@ import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
 import { createParts } from '../../../system/parts.js';
+import { runOver } from '../../../system/run-scratch.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -1517,6 +1518,7 @@ export function serveGraphics(scope, deps){
             backendCache = null;
             deaf();
             device?.destroy?.();
+            runOver();
             return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */
