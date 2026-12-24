@@ -10,6 +10,7 @@
  */
 
 import { NOT_MEASURED } from '../memory-zones.js';
+import { journalPlaces } from '../host/journal-places.js';
 
 /** What the run keeps rather than a process, by the name the app has it under. */
 const RUN_FIGURES = ['runCache', 'storeModules', 'translationPool'];
@@ -20,6 +21,8 @@ const LONGEST_LIST = 64;
 /** Between two looks at a process, and how many there are at most. */
 const LOOK_MS = 100;
 const LOOKS = 10;
+/** What a process has to answer: one that never comes to its link holds nobody else's answer. */
+const ANSWER_MS = 5000;
 
 /** Whether names may be looked for in a value. @param {any} value */
 const holdsNames = value=>value !== null && typeof value === 'object' && !ArrayBuffer.isView(value)
@@ -111,13 +114,49 @@ async function tablesNow(look){
 }
 
 /**
+ * Each layer's counters as they lie in the run's memory, read without asking the process.
+ *
+ * @param {unknown} places  what the process published (`journalPlaces`)
+ * @param {WebAssembly.Memory | SharedArrayBuffer} memory  the run's
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function countersAt(places, memory){
+    // Loaded for a process that does not answer, never at a start.
+    const { createLogReader } = await import('../layers/log/internal/reader.js');
+    const at = /** @type {import('../layers/log/internal/reader.js').LogMemory} */ (
+        journalPlaces(places, memory));
+    const reader = createLogReader({ memory: at });
+    return Object.fromEntries(Object.keys(at.tables ?? {})
+        .map(layer=>[layer, reader.counters(layer)]));
+}
+
+/** @template T @param {Promise<T>} work @param {number} ms @returns {Promise<T>} */
+async function within(work, ms){
+    /** @type {any} */
+    let timer;
+    try
+    {
+        return await Promise.race([work, new Promise((_, reject)=>{
+            timer = setTimeout(()=>reject(new Error(`no answer in ${ms / 1000} s`)), ms);
+        })]);
+    }
+    finally
+    {
+        clearTimeout(timer);
+    }
+}
+
+/**
  * The figures asked for. With no name, the names there are: each layer's own. A name found
- * nowhere is in `missing`, never left out in silence; a process that did not answer says why.
+ * nowhere is in `missing`, never left out in silence; a process that did not answer says why,
+ * and its counters are read where they lie (`from`), the rest of its tables being its own.
  *
  * @param {string | string[]} names  one, several, or several in one text with commas
- * @param {any} app  what has `debug.processes`, `debug.diagnosticsOf` and the run's figures
+ * @param {any} app  what has `debug.processes`, `debug.diagnosticsOf`, `debug.countersOf` and
+ *     the run's figures
+ * @param {number} [answerMs]
  */
-export async function figuresOf(names, app){
+export async function figuresOf(names, app, answerMs = ANSWER_MS){
     const asked = (Array.isArray(names) ? names : String(names ?? '').split(','))
         .map(name=>name.trim()).filter(Boolean);
     /** @param {Record<string, any>} tree */
@@ -131,13 +170,15 @@ export async function figuresOf(names, app){
     const processes = await Promise.all([...listed.values()].map(async({ id, image })=>{
         try
         {
-            const tables = await tablesNow(()=>app.debug.diagnosticsOf(id));
-            return { id, image, figures: read(Object.fromEntries(tables.map(
+            const tables = await within(tablesNow(()=>app.debug.diagnosticsOf(id)), answerMs);
+            return { id, image, from: 'process', figures: read(Object.fromEntries(tables.map(
                 (/** @type {any} */ table)=>[table.name, table.metrics ?? {}]))) };
         }
         catch (e){
-            return { id, image, figures: {},
-                failed: String(e instanceof Error ? e.message : e) };
+            const failed = String(e instanceof Error ? e.message : e);
+            const counters = await app.debug.countersOf?.(id) ?? null;
+            return counters ? { id, image, from: 'counters', figures: read(counters), failed }
+                : { id, image, figures: {}, failed };
         }
     }));
     const places = [run, ...processes.map(one=>one.figures)].flatMap(Object.keys);

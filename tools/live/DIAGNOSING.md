@@ -50,7 +50,10 @@ frame for one method is the defect, whatever each one costs.
 
 `app.debug.figures('NAME,NAME...')` answers any part of the layers' diagnostics as JSON, of every
 process standing, at every place it is found, and what the run keeps (`run`); a name found nowhere
-is in `missing`, and no name at all lists the names. In a `game.mjs --control PORT` run it is
+is in `missing`, and no name at all lists the names. A process that does not answer in five
+seconds says so (`failed`), and one in a worker of its own has its counters read from the run's
+memory instead (`from: 'counters'`): nothing nested, no text, and most as the last frame shown
+left them. In a `game.mjs --control PORT` run it is
 `/eval?js=window.__bottlify__.debug('figures','sharedTime,runCache')`. Each is a total since the
 start: take two and subtract. The ones that answered most:
 

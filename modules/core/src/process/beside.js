@@ -11,7 +11,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
-import { figuresOf } from './figures.js';
+import { countersAt, figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
@@ -149,6 +149,14 @@ export function processesBeside(deps){
                     return child ? child.diagnostics()
                         : Promise.reject(new Error(`no process ${id} stands`));
                 },
+                /**
+                 * The counters of a process in a worker of its own, read where they
+                 * lie: it is not asked. Null for any other, and before it has them.
+                 *
+                 * @param {number} id
+                 */
+                countersOf: async id=>[...standingAcross].find(each=>each.id === id)
+                    ?.counters() ?? null,
                 /**
                  * Bytes of a process's memory by its id, the first's, one
                  * running beside it or one in a worker of its own (asked across
@@ -316,7 +324,10 @@ export function processesBeside(deps){
                     built.settle();
                 },
                 /** Where its figures lie, null once they do not. @param {unknown} places */
-                tables: places=>events.emit('process-tables', { id: request.id, places }),
+                tables: places=>{
+                    held.tables = places;
+                    events.emit('process-tables', { id: request.id, places });
+                },
             },
             // Everything else that happens to it, for the page subscribed here.
             events: {
@@ -384,7 +395,7 @@ export function processesBeside(deps){
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
          *     shown: ReturnType<typeof processDisplay> | null,
          *     client?: Awaited<ReturnType<typeof placeGraphicsClient>>,
-         *     asked: any, holder?: number, attached: boolean }}
+         *     asked: any, holder?: number, attached: boolean, tables?: unknown }}
          */
         const held = { worker: null, shown: null, asked: null, attached: false };
         /** The code it exited with, once it has. @type {number | null} */
@@ -449,6 +460,7 @@ export function processesBeside(deps){
                 },
                 ready: built.promise,
                 diagnostics: ()=>report('diagnostics', []),
+                counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
                 standing: (/** @type {number} */ journal)=>report('standing', [journal]) };
