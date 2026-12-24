@@ -143,7 +143,7 @@ for (let tick = 0; ; tick++)
                 const out = [];
                 for (const one of list)
                 {
-                    const d = one.id === 'run' ? await app.diagnostics()
+                    const d = one.id === 'run' ? await app.debug.tables()
                         : await app.debug.diagnosticsOf(one.id);
                     const of = name=>d?.find?.(x=>x.name === name)?.metrics ?? {};
                     out.push({ id: one.id, image: one.image ?? '',

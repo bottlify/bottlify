@@ -840,7 +840,7 @@ test('a program in a worker of its own whose tables run past what its link gathe
     for (let turn = 0; turn < 200 && wide === 0; turn++)
     {
         await new Promise(resolve=>setTimeout(resolve, 20));
-        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        const cpu = (await app.debug.tables()).find((/** @type {any} */ layer)=>layer.name === 'cpu');
         wide = JSON.stringify(cpu ?? null).match(/"exitsWide":\[/g)?.length ?? 0;
     }
     assert.ok(wide > 0, 'its tables came whole while it ran');

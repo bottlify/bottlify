@@ -100,10 +100,19 @@ export async function assembleModules(config = {}, modules = undefined){
             }
             return api;
         },
-        /** Every module's table, or the one module's named. @param {string | null} [only] */
-        diagnostics(only = null){
+        /**
+         * Every module's table, or the one module's named: what each counts, and `whole` with
+         * what it has to walk for (`ModuleDiagnostics.whole`).
+         *
+         * @param {string | null} [only] @param {boolean} [whole]
+         */
+        diagnostics(only = null, whole = false){
             return plan.filter(entry=>only === null || entry.module.name === only)
-                .map(entry=>entry.module.diagnostics());
+                .map(entry=>{
+                    const { whole: rest, ...table } = entry.module.diagnostics();
+                    return whole && rest !== undefined
+                        ? { ...table, metrics: { ...table.metrics, ...rest() } } : table;
+                });
         },
         dispose(){
             disposing ??= (async()=>{

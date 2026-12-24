@@ -527,6 +527,11 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             free.dispose();
         },
 
+        /** How many are open and how the numbers go, no handle looked at. */
+        figures: ()=>({ open: entries.size, opened, closed, pendingReuse: free.count,
+            reuseRanges: free.ranges }),
+
+        /** And by type, every handle asked for its own. */
         diagnostics(){
             /** @type {Record<string, number>} */
             const byType = {};
@@ -535,8 +540,7 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
                 const type = typeOf(entry);
                 byType[type] = (byType[type] ?? 0) + 1;
             }
-            return { open: entries.size, opened, closed, pendingReuse: free.count,
-                reuseRanges: free.ranges, byType };
+            return { ...this.figures(), byType };
         },
     };
 }

@@ -4682,7 +4682,7 @@ async function startApp(options, onFailure){
      * running beside it there.
      *
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
-     *     diagnostics: () => Promise<any>,
+     *     diagnostics: (whole?: boolean) => Promise<any>,
      *     frames: (count: number) => Promise<any[] | null>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
@@ -4697,7 +4697,7 @@ async function startApp(options, onFailure){
      * their memory, and a list without it says the run has one process.
      *
      * @type {Set<{ image: string, id: number, beside: true,
-     *     diagnostics: () => Promise<any>,
+     *     diagnostics: (whole?: boolean) => Promise<any>,
      *     read: (address: number, length: number) => Uint8Array,
      *     hook: (address: number, how: any) => any }>}
      */
@@ -4963,7 +4963,7 @@ async function startApp(options, onFailure){
          * (`withHeldModules`), including how many it dropped on a runtime's
          * request after replacement or eviction. A run that keeps none says so.
          */
-        storeModules: ()=>translationStore?.stats?.()?.heldModules
+        storeModules: ()=>translationStore?.heldModules?.()
             ?? `${NOT_MEASURED}: this run keeps no compiled modules for its processes`,
         /**
          * A worker of the run's pool lent to a process of this app: its own
@@ -4996,7 +4996,7 @@ async function startApp(options, onFailure){
          */
         answerCall: (/** @type {any} */ call)=>mainLine.current.answerCall(call),
         /**
-         * Every process standing, each with its image and its own diagnostics:
+         * Every process standing, each with its image and its own diagnostics, whole:
          * the facade speaks for one of them, and an install several processes
          * deep that waits on itself shows nothing through one.
          *
@@ -5013,7 +5013,7 @@ async function startApp(options, onFailure){
             return Promise.all([
                 ...[...machines].map(async made=>({
                     image: images.get(made) || imagePath,
-                    diagnostics: await made.diagnostics(),
+                    diagnostics: await (made.debug.tables ?? made.diagnostics)(),
                     ...journal > 0 ? { journal: (made.log?.recent?.(journal) ?? [])
                         .map((/** @type {any} */ entry)=>({ time: entry.time,
                             text: String(entry.text) })) } : {},

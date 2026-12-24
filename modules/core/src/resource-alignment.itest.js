@@ -201,7 +201,7 @@ test('a lock hands a program a pointer on a 16-byte boundary, on every storage o
             const bits = await app.run({ timeoutMs: 50000 });
             assert.equal(bits, 0, `the low four bits of the pointers handed out: 0x${
                 (bits >>> 0).toString(16)}`);
-            const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
+            const graphics = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'graphics');
             const moved = movesIn(graphics?.metrics?.shadow);
             assert.ok(moved && moved.storages > 0 && moved.made > 0,

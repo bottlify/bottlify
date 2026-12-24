@@ -144,10 +144,10 @@ export function processesBeside(deps){
                 diagnosticsOf: id=>{
                     if (id === (options.processId ?? FIRST_PROCESS_ID))
                     {
-                        return firstProcess().diagnostics();
+                        return firstProcess().debug.tables();
                     }
                     const child = [...standingAcross, ...standingBeside].find(each=>each.id === id);
-                    return child ? child.diagnostics()
+                    return child ? child.diagnostics(true)
                         : Promise.reject(new Error(`no process ${id} stands`));
                 },
                 /**
@@ -504,7 +504,7 @@ export function processesBeside(deps){
                     return true;
                 },
                 ready: built.promise,
-                diagnostics: ()=>report('diagnostics', []),
+                diagnostics: (/** @type {boolean} */ whole)=>report('diagnostics', [whole]),
                 frames: (/** @type {number} */ count)=>report('frames', [count]),
                 profile: (/** @type {number} */ worst)=>report('profile', [worst]),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
@@ -1198,7 +1198,8 @@ export function processesBeside(deps){
                 child.terminate(reach.code);
             }
             const listed = { id: request.id, image: request.imagePath, beside: /** @type {true} */ (true),
-                diagnostics: ()=>line.current.diagnostics(),
+                diagnostics: (/** @type {boolean} */ whole)=>
+                    (whole ? line.current.debug.tables() : line.current.diagnostics()),
                 frames: (/** @type {number} */ count)=>line.current.log.frames(count),
                 profile: (/** @type {number} */ worst)=>line.current.log.profile(worst),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>

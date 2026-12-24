@@ -30,7 +30,7 @@ app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
     console.error(e.message);
     process.exit(1);
 });
-const calls = ()=>app.diagnostics().find((/** @type {any} */ layer)=>
+const calls = ()=>app.debug.tables().find((/** @type {any} */ layer)=>
     layer.name === 'bridge').metrics.calls;
 await sleep(Number(settle) * 1000);
 const from = { calls: calls(), at: performance.now() };

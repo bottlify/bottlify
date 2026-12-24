@@ -1942,7 +1942,6 @@ export function createGraphicsModule(){
                 };
             }
             const worker = instance.remote ? instance.remote.diagnostics() : null;
-            const seam = instance.seam.diagnostics();
             const gpuMemory = instance.ledger?.diagnostics() ?? null;
             return {
                 name: 'graphics',
@@ -1962,15 +1961,14 @@ export function createGraphicsModule(){
                     worker,
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
-                    // Direct3D 10's and 11's rings, flat for the same reason.
-                    d3d10Rings: ringLine(seam?.direct3d10),
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker
                         ? worker.blockCompression ?? { ...instance.blockCompression,
                             on: 'not said: no root in the graphics worker has answered' }
                         : instance.blockCompression,
-                    seam,
+                    // The device's draws and its last frame, as it counts them.
+                    seam: { device: instance.seam.figures() },
                     // What this layer holds of the tab's memory (`memory-zones.js`).
                     bytesHeld: bytesHeldOf([gpuMemory, worker?.gpuMemory]),
                     // What this thread's own device holds (`webgpu/ledger.js`);
@@ -1981,13 +1979,6 @@ export function createGraphicsModule(){
                     desktops: { ...desktops },
                     // GDI's copies by path, and why one went a pixel at a time.
                     blits: { ...blitPaths, why: { ...blitPaths.why } },
-                    // State the program set in the guest, and the calls that never
-                    // crossed: the saving is a number here, not a belief.
-                    shadow: instance.seam.shadow(),
-                    backend: instance.backend ? instance.backend.diagnostics() : null,
-                    // The dynamic buffers' uploads as numbers, which a report keeps
-                    // where it drops the structure above.
-                    ...reportedBufferTotals(instance.backend, worker),
                     // Counted separately from the backend's own: a surface shown
                     // through DirectDraw never enters a drawing pass, so nothing
                     // in those numbers says whether anything reached the screen.
@@ -1996,6 +1987,23 @@ export function createGraphicsModule(){
                     // is the presenter's now, because the rhythm it enforces is a
                     // property of the canvas rather than of the process.
                     pacing: instance.presenter ? instance.presenter.pacing() : null,
+                },
+                // The textures, the shadows and the dynamic buffers each asked for its own.
+                whole: ()=>{
+                    const seam = instance.seam.diagnostics();
+                    const backend = instance.backend?.diagnostics() ?? null;
+                    return {
+                        seam,
+                        // Direct3D 10's and 11's rings, flat, where a report drops the
+                        // structure above.
+                        d3d10Rings: ringLine(seam?.direct3d10),
+                        // State the program set in the guest, and the calls that never
+                        // crossed: the saving is a number here, not a belief.
+                        shadow: instance.seam.shadow(),
+                        backend,
+                        // The dynamic buffers' uploads as numbers, for the same reason.
+                        ...reportedBufferTotals(backend, worker),
+                    };
                 },
             };
         },

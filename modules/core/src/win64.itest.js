@@ -45,7 +45,7 @@ for (const fixed of [false, true])
         assert.match(text, /^ok the TLS callback heard the thread start and end/m);
         assert.match(text, /failed 0\n$/, text);
         assert.equal(code, 0);
-        const layer = (/** @type {string} */ name)=>app.diagnostics()
+        const layer = (/** @type {string} */ name)=>app.debug.tables()
             .find((/** @type {any} */ found)=>found.name === name);
         const sections = layer('win32')?.metrics?.criticalSections;
         /** @type {Map<string, number>} */

@@ -261,8 +261,9 @@ const translationState = figures=>(typeof figures?.stateBytes?.total === 'number
  *
  * @param {any} instance
  * @param {any} cork  the process's own runtime's diagnostics, or null
+ * @param {any} store  the store's figures where they were asked, null where not
  */
-const bytesHeldOf = (instance, cork)=>{
+const bytesHeldOf = (instance, cork, store)=>{
     /** @type {Record<string, number | string>} */
     const translation = {
         tables: instance.host?.engineBytes?.() ?? NOT_MEASURED,
@@ -277,7 +278,7 @@ const bytesHeldOf = (instance, cork)=>{
         heaps[`translationState ${remote.index}`] = translationState(figures);
     }
     return { translation,
-        heaps: { ...heaps, ...instance.store ? storeHeld(instance.store.stats?.() ?? null) : {} } };
+        heaps: { ...heaps, ...instance.store ? storeHeld(store) : {} } };
 };
 
 /** The long-mode general registers, in the encoding's order. */
@@ -333,26 +334,39 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
- * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, unless one is out; it answers between its slices. One refused is
- * said in the row and counted (`executorReportsRefused`); one still out says since when it was
- * asked and whether a slice is out.
+ * Another executor's row of the process's account, as its translator answered last, and the next
+ * report asked of it, unless one is out: it answers between its slices. A report refused or still
+ * out is said in the row.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>,
- *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
- * @param {any} remote
+ *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
+ *     remoteWhole?: Set<number> }} instance
+ * @param {any} remote @param {boolean} [whole]  with what its worker walks for, else its counts
  */
-export function executorRow(instance, remote){
+export function executorRow(instance, remote, whole = false){
     const { remoteAsked } = instance;
     const asked = remoteAsked.get(remote.index);
+    if (whole)
+    {
+        instance.remoteWhole?.add(remote.index);
+    }
     // Asked again only once it answered: looks more frequent than its answers would queue.
     if (asked === undefined)
     {
         instance.figures?.add(0, EXECUTOR_REPORTS, 1);
         remoteAsked.set(remote.index, performance.now());
-        remote.diagnostics().then((/** @type {any} */ value)=>{
+        // A look at the counts while a whole report is wanted asks for that one.
+        const all = whole || instance.remoteWhole?.delete(remote.index) === true;
+        remote.diagnostics(all).then((/** @type {any} */ value)=>{
             remoteAsked.delete(remote.index);
-            instance.remoteFigures.set(remote.index, value);
+            if (all)
+            {
+                instance.remoteWhole?.delete(remote.index);
+            }
+            // What a whole report walked for stays beside newer counts.
+            const before = value === null ? null : instance.remoteFigures.get(remote.index);
+            instance.remoteFigures.set(remote.index, all || !before ? value
+                : { ...before, ...value });
             instance.remoteUnanswered.delete(remote.index);
         }, (/** @type {any} */ e)=>{
             remoteAsked.delete(remote.index);
@@ -401,6 +415,8 @@ export function executorRow(instance, remote){
         said,
         // Why the last report asked was not answered: the figures above are the one before.
         unanswered,
+        // Whether the whole report asked for is still to come.
+        waiting: unanswered === null && instance.remoteWhole?.has(remote.index) === true,
     } : { index: remote.index, instructions, said, waiting: unanswered === null,
         answer: unanswered ?? `not answered yet: ${asked === undefined
             ? 'asked now, for the first time'
@@ -521,7 +537,8 @@ export function createCpuModule(){
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
-             *          remoteAsked: Map<number, number>, closedRows: Map<number, any>,
+             *          remoteAsked: Map<number, number>, remoteWhole: Set<number>,
+             *          closedRows: Map<number, any>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          loss: (detail: string) => void,
@@ -587,6 +604,8 @@ export function createCpuModule(){
                 remoteUnanswered: new Map(),
                 // When the first report still out was asked of each.
                 remoteAsked: new Map(),
+                // Those whose whole report is wanted (`executorRow`) while another is out.
+                remoteWhole: new Set(),
                 // The rows of those closed or lost and not opened again (`closedRow`).
                 closedRows: new Map(),
                 // Why fewer executors run than were asked, if they do.
@@ -2555,12 +2574,11 @@ export function createCpuModule(){
                     metrics: {},
                 };
             }
-            // The translator's own report, with what its host adds -- the
+            // The translator's own counts, with what its host adds -- the
             // interpreter tier's reads, instructions no tier carries -- or
             // null when none is attached.
-            const cork = instance.cork
-                ? instance.host?.corkDiagnostics?.() ?? instance.cork.diagnostics()
-                : null;
+            const cork = instance.cork ? instance.host?.corkFigures?.()
+                ?? (instance.cork.figures ?? instance.cork.diagnostics)() : null;
             return {
                 name: 'cpu',
                 version: '0.1.0',
@@ -2587,9 +2605,6 @@ export function createCpuModule(){
                     // the run holds it now, and the grows refused this process; null
                     // where the run has none (`machineMemory`).
                     machineMemory: instance.host?.machineMemory?.() ?? null,
-                    // The space's frames (Cellar's figures): resident, paged out, the
-                    // evictions that failed and the faults answered later.
-                    frames: instance.host?.framesFigures?.() ?? null,
                     // The tab's account beside it: the engine's parts and the
                     // translator's modules, which take nothing of the machine's.
                     tabMemory: instance.host?.tabMemory?.() ?? null,
@@ -2628,27 +2643,40 @@ export function createCpuModule(){
                             `${name}=${(instance.host.readReg32(name) >>> 0).toString(16)}`)
                             .join(' ')
                         : 'not measured',
-                    // Where every slice since boot has gone, by address bucket.
-                    // `top` is reported by the bucket's own address rather than
-                    // by rank, so a caller polling this once a second (the
-                    // overlay's own pattern) can take a delta per bucket across
-                    // two readings instead of per position in the list.
-                    samples: {
-                        slices: instance.samples.slices,
-                        overflow: instance.samples.overflow,
-                        top: topSamples(instance.samples, 64),
-                    },
                     cork,
-                    // The translations' store: what its opening found, kept and swept.
-                    store: instance.store?.stats?.() ?? null,
                     // What this layer holds of the tab's memory, by zone
                     // (`memory-zones.js`).
-                    bytesHeld: bytesHeldOf(instance, cork),
+                    bytesHeld: bytesHeldOf(instance, cork, null),
                     // The other executors' translators, as each answered last.
                     executors: instance.remotes.map((/** @type {any} */ remote)=>
                         executorRow(instance, remote)),
                     // Those closed or lost and not opened again, as each was then.
                     executorsGone: [...instance.closedRows.values()],
+                },
+                whole: ()=>{
+                    const report = instance.cork ? instance.host?.corkDiagnostics?.()
+                        ?? instance.cork.diagnostics() : null;
+                    const store = instance.store?.stats?.() ?? null;
+                    return {
+                        cork: report,
+                        // The space's frames (Cellar's figures): resident, paged out, the
+                        // evictions that failed and the faults answered later.
+                        frames: instance.host?.framesFigures?.() ?? null,
+                        // The translations' store: what its opening found, kept and swept.
+                        store,
+                        bytesHeld: bytesHeldOf(instance, report, store),
+                        // Where every slice since boot has gone, by address bucket.
+                        // `top` is reported by the bucket's own address rather than by
+                        // rank, so two readings are compared bucket by bucket. A page
+                        // reads the same without asking (`log.guestByModule`).
+                        samples: {
+                            slices: instance.samples.slices,
+                            overflow: instance.samples.overflow,
+                            top: topSamples(instance.samples, 64),
+                        },
+                        executors: instance.remotes.map((/** @type {any} */ remote)=>
+                            executorRow(instance, remote, true)),
+                    };
                 },
             };
         },

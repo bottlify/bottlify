@@ -8,7 +8,7 @@ unmeasured cause is a second bug.
 
 ## 1. Know what you are reading
 
-- **Which process answers.** `app.diagnostics()` is the first process of the run. A launcher that
+- **Which process answers.** `app.diagnostics()` is the first process of the run, and what its layers count; `app.debug.tables()` has the rest too, what is found by walking the regions, the textures and the handles, for some tens of milliseconds of the program's thread. A launcher that
   started a child (a setup's game, a benchmark's test runner) has the work in the child:
   `app.debug.processes()` lists them, beside ones included, `app.debug.diagnosticsOf(id)` reads one, `app.debug.framesOf(id, count)` its frames and `app.debug.readOf(id, address, length)` its memory, a process in a worker of its own (concurrency 2, the launcher's default) included. Numbers from the
   wrong process look plausible and say nothing.

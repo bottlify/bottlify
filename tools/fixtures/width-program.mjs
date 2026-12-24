@@ -196,14 +196,14 @@ export async function run(executable, crossed, options = {}, during = undefined)
         const ended = during?.(app);
         const code = (await running) >>> 0;
         ended?.();
-        const bridge = /** @type {any[]} */ (app.diagnostics())
+        const bridge = /** @type {any[]} */ (await app.debug.tables())
             .find(layer=>layer.name === 'bridge');
         const calls = (bridge?.metrics?.byFunction ?? [])
             .map((/** @type {string} */ line)=>line.split(' '))
             .filter((/** @type {string[]} */ [name])=>crossed.test(name))
             .reduce((/** @type {number} */ sum, /** @type {string[]} */ parts)=>
                 sum + Number(parts[1]), 0);
-        const { looks } = /** @type {any[]} */ (app.diagnostics())
+        const { looks } = /** @type {any[]} */ (await app.debug.tables())
             .find(layer=>layer.name === 'win32').metrics;
         return { code, calls, shown, looks };
     }

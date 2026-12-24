@@ -468,7 +468,7 @@ test('a report keeps what the engine says of the calls guest code hands to the h
         ['GetForegroundWindow'], 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0xf4] }) });
     try
     {
-        const of = (/** @type {string} */ name)=>scalars(app.diagnostics())
+        const of = (/** @type {string} */ name)=>scalars(app.debug.tables())
             .find(layer=>layer.name === name)?.metrics ?? {};
         assert.deepEqual(Object.keys(of('win32').looks ?? {}),
             ['found', 'filtered', 'timed', 'emptied']);

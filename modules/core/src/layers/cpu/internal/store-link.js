@@ -166,10 +166,14 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
             modules.retire(key);
             retired += before - modules.stats().held;
         },
+        /** The modules alone, for who asks in play: the store's own `stats` walks its records. */
+        heldModules(){
+            const { held, bytes, hits, added, dropped } = modules.stats();
+            return { held, bytes, hits, added, dropped, retired };
+        },
         stats(){
             const own = store.stats?.();
-            const { held, bytes, hits, added, dropped } = modules.stats();
-            const heldModules = { held, bytes, hits, added, dropped, retired };
+            const heldModules = kept.heldModules();
             return own && typeof own === 'object' ? { ...own, heldModules } : { heldModules };
         },
     });

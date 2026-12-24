@@ -545,6 +545,7 @@ export function engineContractProblem(engineModule, url){
  *     store's from the call on, as `put`'s are. Optional.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
+ * @property {() => any} [heldModules]  The compiled modules it keeps alive (`withHeldModules`).
  * @property {() => any} [stats]  What the store holds and what its opening kept, for the
  *     report. Optional.
  * @property {(key: string, module: WebAssembly.Module, bytes: number) => void} [hold]  Keeps a
@@ -963,6 +964,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
+ *     walk of what it holds, so it may be asked while the program plays.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean }} counters

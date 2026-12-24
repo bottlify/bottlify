@@ -476,7 +476,7 @@ test('the diagnostics table carries the last 256 calls in detail, not the whole 
         machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
     }
     await settle();
-    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).metrics.recentDetailed;
+    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).whole().recentDetailed;
     assert.equal(detailed.length, 256);
     assert.equal(detailed.at(-1).name, 'TEST.dll!Often');
     await bridgeModule.dispose();

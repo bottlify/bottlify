@@ -135,7 +135,7 @@ test('references not crossing zero are taken and given back in the guest, each a
         try
         {
             assert.equal(await app.run({ timeoutMs: 50000 }), 0, 'every count answered was owed');
-            const bridge = app.diagnostics().find((/** @type {any} */ layer)=>
+            const bridge = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'bridge');
             /** @type {string[]} */
             const byFunction = bridge?.metrics?.byFunction ?? [];

@@ -42,7 +42,7 @@ async function run(){
         const divergences = [];
         app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
         const code = await app.run({ timeoutMs: 50000 });
-        const layers = app.diagnostics();
+        const layers = app.debug.tables();
         const metrics = layers.find((/** @type {any} */ layer)=>layer.name === 'graphics')?.metrics;
         // A report is the first ask of the run for the played device's own
         // account, and waits for it rather than saying nothing.
