@@ -348,7 +348,9 @@ export function createModules(state){
                     ? key : undefined;
                 const runs = instanceKeys.get(instance);
                 // One compiled code for every executor that runs the module whole: one pays.
-                const whole = runs !== undefined ? rt.codeShared?.holdModule(runs) ?? null : null;
+                // Where the engine keeps no code by bytes it is not told, and each pays its own.
+                const whole = runs !== undefined && settings.codeByBytes
+                    ? rt.codeShared?.holdModule(runs) ?? null : null;
                 const charged = sharedKey !== undefined ? 0
                     : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
                 const functions = regionFunctions(instance);
@@ -393,7 +395,6 @@ export function createModules(state){
             held.sharedKey = undefined;
         }
     };
-    /** An engine ending can still have live regions on its table. */
     /** A module this executor runs whole no more, for the others to know. @param {Held} held */
     const leaveWhole = held=>{
         if (held.wholeKey !== undefined)
@@ -403,6 +404,7 @@ export function createModules(state){
             held.part = false;
         }
     };
+    /** An engine ending can still have live regions on its table. */
     const releaseModules = ()=>{
         for (const held of heldModules.values())
         {

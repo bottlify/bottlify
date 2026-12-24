@@ -68,6 +68,11 @@ export const SETTINGS = {
         value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
         doc: 'Where the process\'s record of code shared between its executors lies, and which'
             + ' executor this runtime is, when other executors share its page flags.' },
+    codeByBytes: { kind: 'host', value: false,
+        doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
+            + ' the process, as V8 does: a stored module another executor runs is then taken whole'
+            + ' and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody'
+            + ' ran it.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'

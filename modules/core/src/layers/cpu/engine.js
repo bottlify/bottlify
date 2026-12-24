@@ -296,6 +296,8 @@ export function engineContractProblem(engineModule, url){
  *     code shared between its executors lies in memory and which executor this runtime is, when
  *     other executors share its page flags (cork's `shared-code.js`); the cpu layer sets it.
  *     Absent or null, one executor.
+ * @property {boolean} [codeByBytes]  Whether the engine keeps one compiled code for a module's
+ *     bytes in every worker of the process (V8 does). The cpu layer sets it. Default false.
  * @property {() => boolean} [awaited]  Whether another executor waits for this thread's
  *     answer: forming and looking up regions stop at the next region, as when their time is
  *     up, and go on once it is answered. Absent, nothing waits.
