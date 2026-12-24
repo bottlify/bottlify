@@ -6692,7 +6692,8 @@ export function createRenderer(options){
         {
             // Sampled all the same, it is one empty texel: there is nothing in it to read.
             record.gpu = backend.createSurface({ width: 1, height: 1, format: COLOR_FORMAT,
-                label: 'none', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
+                label: 'placeholder',
+                usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
             return record;
         }
         if (!record.gpu)
