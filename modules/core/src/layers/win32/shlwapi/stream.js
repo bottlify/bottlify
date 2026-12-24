@@ -687,7 +687,6 @@ export function createStreams(host){
      * @param {'A' | 'W'} width
      */
     const shCreateStreamOnFile = width=>({
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([path, mode, out])=>{
             if (((mode >>> 0) & (STGM_CONVERT | STGM_DELETEONRELEASE | STGM_TRANSACTED)) !== 0)

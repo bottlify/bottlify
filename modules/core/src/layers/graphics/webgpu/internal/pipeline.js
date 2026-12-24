@@ -30,6 +30,7 @@
  * picture.
  */
 
+import { blendPart } from './blend-part.js';
 import { ObjectCache } from './object-cache.js';
 import { formatTraits } from './textures.js';
 
@@ -214,7 +215,7 @@ function lookUp(table, value, what){
  * @property {number} fvf                 Zero when a vertex shader is bound.
  * @property {number} vertexShader        Handle, or zero for fixed function.
  * @property {number} pixelShader         Handle, or zero for fixed function.
- * @property {string} targetFormat
+ * @property {string | undefined} targetFormat  Undefined where the target holds nothing.
  * @property {string} [depthFormat]       Absent when there is no depth target.
  * @property {number} [sampleCount]
  * @property {string} [topology]
@@ -571,23 +572,10 @@ export function pipelineDescriptor(state, layout){
             ...(state.stencil ? stencilDescriptor(state.stencil) : {}),
         };
 
-    /**
-     * One blend component. D3DBLENDOP_MIN and MAX take the source and the
-     * destination as they are, whatever the factors say, and WebGPU refuses a
-     * min or max whose factors are not both one: the program's factors would
-     * make the pipeline invalid and its draws vanish.
-     *
-     * @param {number} src @param {number} dst @param {number} op
-     */
-    const component = (src, dst, op)=>{
-        const operation = lookUp(BLEND_OP, op, 'blend operation');
-        const minMax = operation === 'min' || operation === 'max';
-        return {
-            srcFactor: minMax ? 'one' : lookUp(BLEND_FACTOR, src, 'source blend'),
-            dstFactor: minMax ? 'one' : lookUp(BLEND_FACTOR, dst, 'destination blend'),
-            operation,
-        };
-    };
+    /** One blend component. @param {number} src @param {number} dst @param {number} op */
+    const component = (src, dst, op)=>blendPart(lookUp(BLEND_OP, op, 'blend operation'),
+        ()=>lookUp(BLEND_FACTOR, src, 'source blend'),
+        ()=>lookUp(BLEND_FACTOR, dst, 'destination blend'));
     const blend = state.blend
         ? {
             color: component(state.srcBlend, state.destBlend, state.blendOp),
@@ -622,7 +610,9 @@ export function pipelineDescriptor(state, layout){
         },
         // Every colour target, by location: the first, then the extra ones.
         targets: [
-            { format: state.targetFormat, blend, writeMask: colorWriteMask(state.colorWrite) },
+            state.targetFormat === undefined ? null
+                : { format: state.targetFormat, blend,
+                    writeMask: colorWriteMask(state.colorWrite) },
             ...(state.extraTargets ?? []).map(extra=>(extra
                 ? {
                     format: extra.format,

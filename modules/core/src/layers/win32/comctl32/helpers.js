@@ -23,7 +23,6 @@ import { STATUSBAR_CLASS } from './statusbar.js';
 import { COLORMAP, TBADDBITMAP, fieldsIn } from './structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 const WS_CHILD = 0x40000000;
 const IMAGE_BITMAP = 0;
@@ -219,7 +218,7 @@ export function createHelperFunctions(host){
                             [hwnd, message, wParam, lParam]);
                         // HINST_COMMCTRL is -1, all ones at either width; a module is an address.
                         put(block + name, bitmap, 'hInst',
-                            instance === -1 ? -1 : wholeAddress(instance));
+                            instance === 0xffffffff ? -1 : instance);
                         put(block + name, bitmap, 'nID', bitmapId);
                         const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
                         // Each pair is used when neither side is zero, -1 a
@@ -354,10 +353,8 @@ export function createHelperFunctions(host){
          * and the call fails as it does when the list box cannot be
          * subclassed, so a program knows its items will not be dragged.
          */
-        MakeDragList: signed(
-            'BOOL MakeDragList(HWND hLB)',
-            refuse('MakeDragList', { argBytes: 4, answer: 0,
-                why: 'a list box is not made a drag list: no drag notifications are sent' })),
+        MakeDragList: refuse('BOOL MakeDragList(HWND hLB)', {
+            why: 'a list box is not made a drag list: no drag notifications are sent' }),
 
         /**
          * Ordinal 14. The item of a list box under a point on the screen, or

@@ -215,7 +215,7 @@ const FLOODFILLSURFACE = 1;
  * carries a premultiplied alpha in each pixel.
  */
 const AC_SRC_OVER = 0;
-const AC_SRC_ALPHA = 1;
+export const AC_SRC_ALPHA = 1;
 /**
  * GradientFill's last mode, triangles; the two before it are rectangles
  * shaded across and shaded down.
@@ -2943,7 +2943,7 @@ export function createDrawingFunctions(
             },
         },
         GetArcDirection: {
-            argBytes: 4,
+            sig: 'int GetArcDirection(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);

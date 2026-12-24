@@ -9,7 +9,6 @@ import { bitsFloat } from '../../../system/floats.js';
 import { withMeshWork } from './mesh-work.js';
 import { adjacencyFromPointReps, pointRepsFromPositions } from './mesh-topology.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * D3DX's shapes -- a box, a sphere, a cylinder, a torus and a regular
@@ -338,16 +337,13 @@ export function createShapes(host, meshes, buffers){
      * A shape's export: its arguments after the device, the mesh and adjacency
      * out-pointers last; refused at once where the shape cannot be.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[]) => Shape | null} shapeOf  Its own arguments, raw; null for
      *     arguments that make no shape.
      * @param {(args: number[]) => number} count  The vertices they make.
-     * @param {{ floats: Record<number, 'f32'> }} marshal  Its FLOATs, by dword: in XMM
-     *     registers at 64 bits, among the first four (the bridge's `floats`).
      */
-    const entry = (argBytes, shapeOf, count, marshal)=>({
-        argBytes,
-        ...marshal,
+    const entry = (sig, shapeOf, count)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const [device, ...rest] = args.map(wholeAddress);
@@ -378,70 +374,38 @@ export function createShapes(host, meshes, buffers){
     });
 
     return {
-        /**
-         * HRESULT D3DXCreateBox(LPDIRECT3DDEVICE9 pDevice, FLOAT Width, FLOAT Height,
-         *     FLOAT Depth, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)
-         */
-        D3DXCreateBox: signed(
-            'HRESULT D3DXCreateBox(LPDIRECT3DDEVICE9 pDevice, '
-                + 'FLOAT Width, FLOAT Height, FLOAT Depth, LPD3DXMESH *ppMesh, '
-                + 'LPD3DXBUFFER *ppAdjacency)',
-            entry(24, ([w, h, d])=>{
-                const [width, height, depth] = [w, h, d].map(bitsFloat);
-                return width >= 0 && height >= 0 && depth >= 0 ? box(width, height, depth) : null;
-            }, ()=>24, { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /**
-         * HRESULT D3DXCreateSphere(LPDIRECT3DDEVICE9 pDevice, FLOAT Radius, UINT Slices,
-         *     UINT Stacks, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)
-         */
-        D3DXCreateSphere: signed(
-            'HRESULT D3DXCreateSphere(LPDIRECT3DDEVICE9 pDevice, '
-                + 'FLOAT Radius, UINT Slices, UINT Stacks, LPD3DXMESH *ppMesh, '
-                + 'LPD3DXBUFFER *ppAdjacency)',
-            entry(24, ([r, slices, stacks])=>{
-                const radius = bitsFloat(r);
-                return radius >= 0 && slices >= 2 && stacks >= 2 ? sphere(radius, slices, stacks)
-                    : null;
-            }, ([, slices, stacks])=>slices * stacks, { floats: { 1: 'f32' } })),
-        /**
-         * HRESULT D3DXCreateCylinder(LPDIRECT3DDEVICE9 pDevice, FLOAT Radius1,
-         *     FLOAT Radius2, FLOAT Length, UINT Slices, UINT Stacks, LPD3DXMESH *ppMesh,
-         *     LPD3DXBUFFER *ppAdjacency)
-         */
-        D3DXCreateCylinder: signed(
-            'HRESULT D3DXCreateCylinder(LPDIRECT3DDEVICE9 pDevice, '
-                + 'FLOAT Radius1, FLOAT Radius2, FLOAT Length, UINT Slices, UINT Stacks, '
-                + 'LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)',
-            entry(32, ([r1, r2, l, slices, stacks])=>{
-                const [radius1, radius2, length] = [r1, r2, l].map(bitsFloat);
-                return radius1 >= 0 && radius2 >= 0 && length >= 0 && slices >= 2 && stacks >= 1
-                    ? cylinder(radius1, radius2, length, slices, stacks) : null;
-            }, ([, , , slices, stacks])=>slices * (stacks + 3),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /**
-         * HRESULT D3DXCreateTorus(LPDIRECT3DDEVICE9 pDevice, FLOAT InnerRadius,
-         *     FLOAT OuterRadius, UINT Sides, UINT Rings, LPD3DXMESH *ppMesh,
-         *     LPD3DXBUFFER *ppAdjacency)
-         */
-        D3DXCreateTorus: signed(
-            'HRESULT D3DXCreateTorus(LPDIRECT3DDEVICE9 pDevice, FLOAT InnerRadius, '
-                + 'FLOAT OuterRadius, UINT Sides, UINT Rings, LPD3DXMESH *ppMesh, '
-                + 'LPD3DXBUFFER *ppAdjacency)',
-            entry(28, ([i, o, sides, rings])=>{
-                const [inner, outer] = [i, o].map(bitsFloat);
-                return inner >= 0 && outer >= 0 && sides >= 3 && rings >= 3
-                    ? torus(inner, outer, sides, rings) : null;
-            }, ([, , sides, rings])=>sides * rings, { floats: { 1: 'f32', 2: 'f32' } })),
-        /**
-         * HRESULT D3DXCreatePolygon(LPDIRECT3DDEVICE9 pDevice, FLOAT Length, UINT Sides,
-         *     LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)
-         */
-        D3DXCreatePolygon: signed(
-            'HRESULT D3DXCreatePolygon(LPDIRECT3DDEVICE9 pDevice, '
-                + 'FLOAT Length, UINT Sides, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)',
-            entry(20, ([l, sides])=>{
-                const length = bitsFloat(l);
-                return length >= 0 && sides >= 3 ? polygon(length, sides) : null;
-            }, ([, sides])=>sides, { floats: { 1: 'f32' } })),
+        D3DXCreateBox: entry('HRESULT D3DXCreateBox(LPDIRECT3DDEVICE9 pDevice, FLOAT Width, '
+            + 'FLOAT Height, FLOAT Depth, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)',
+        ([w, h, d])=>{
+            const [width, height, depth] = [w, h, d].map(bitsFloat);
+            return width >= 0 && height >= 0 && depth >= 0 ? box(width, height, depth) : null;
+        }, ()=>24),
+        D3DXCreateSphere: entry('HRESULT D3DXCreateSphere(LPDIRECT3DDEVICE9 pDevice, '
+            + 'FLOAT Radius, UINT Slices, UINT Stacks, LPD3DXMESH *ppMesh, '
+            + 'LPD3DXBUFFER *ppAdjacency)', ([r, slices, stacks])=>{
+            const radius = bitsFloat(r);
+            return radius >= 0 && slices >= 2 && stacks >= 2 ? sphere(radius, slices, stacks)
+                : null;
+        }, ([, slices, stacks])=>slices * stacks),
+        D3DXCreateCylinder: entry('HRESULT D3DXCreateCylinder(LPDIRECT3DDEVICE9 pDevice, '
+            + 'FLOAT Radius1, FLOAT Radius2, FLOAT Length, UINT Slices, UINT Stacks, '
+            + 'LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)', ([r1, r2, l, slices, stacks])=>{
+            const [radius1, radius2, length] = [r1, r2, l].map(bitsFloat);
+            return radius1 >= 0 && radius2 >= 0 && length >= 0 && slices >= 2 && stacks >= 1
+                ? cylinder(radius1, radius2, length, slices, stacks) : null;
+        }, ([, , , slices, stacks])=>slices * (stacks + 3)),
+        D3DXCreateTorus: entry('HRESULT D3DXCreateTorus(LPDIRECT3DDEVICE9 pDevice, '
+            + 'FLOAT InnerRadius, FLOAT OuterRadius, UINT Sides, UINT Rings, LPD3DXMESH *ppMesh, '
+            + 'LPD3DXBUFFER *ppAdjacency)', ([i, o, sides, rings])=>{
+            const [inner, outer] = [i, o].map(bitsFloat);
+            return inner >= 0 && outer >= 0 && sides >= 3 && rings >= 3
+                ? torus(inner, outer, sides, rings) : null;
+        }, ([, , sides, rings])=>sides * rings),
+        D3DXCreatePolygon: entry('HRESULT D3DXCreatePolygon(LPDIRECT3DDEVICE9 pDevice, '
+            + 'FLOAT Length, UINT Sides, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)',
+        ([l, sides])=>{
+            const length = bitsFloat(l);
+            return length >= 0 && sides >= 3 ? polygon(length, sides) : null;
+        }, ([, sides])=>sides),
     };
 }

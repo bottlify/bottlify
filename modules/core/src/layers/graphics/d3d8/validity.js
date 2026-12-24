@@ -53,7 +53,7 @@ const TABLE_USAGE = D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL | D3DUSAGE.DYN
  */
 function validityRow(format, pool, usage){
     const info = FORMAT_INFO[format];
-    if (!info)
+    if (!info || info.driver)
     {
         return undefined;
     }

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
+    argBytesOf, declarationOf, isDeclared, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
     returnsPointer, shapeOf, slotsOf,
 } from './signature.js';
 
@@ -20,6 +20,26 @@ test('each parameter has the kind its typedef names, and its dwords of the 32-bi
     assert.deepEqual(params.map(p=>p.words), [1, 1, 1, 1, 2, 2, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
     assert.deepEqual(parametersOf('void'), []);
     assert.deepEqual(parametersOf('LPCSTR fmt, ...').map(p=>p.kind), ['ptr']);
+});
+
+test('an enumeration is a dword, a P or an H first in its name notwithstanding', ()=>{
+    for (const type of ['PROCESSINFOCLASS', 'HEAP_INFORMATION_CLASS', 'POWER_REQUEST_TYPE',
+        'PixelFormat', 'GpMatrixOrder', 'SE_OBJECT_TYPE'])
+    {
+        assert.equal(kindOf(`${type} one`), 'i32', type);
+        assert.deepEqual(pointersOf(`HANDLE h, ${type} one`, { addresses: true }), [], type);
+    }
+    assert.equal(kindOf('HLINE line'), 'u32');
+    assert.deepEqual(['COORD at', 'BLENDFUNCTION blend'].map(kindOf), ['struct', 'struct']);
+});
+
+test('the C library\'s and the host\'s opaque types have the kind the headers give them', ()=>{
+    assert.deepEqual(['_locale_t locale', 'jmp_buf env', 'wint_t c', 'time_t t', '__time64_t t',
+        'SOCKET s', 'SC_HANDLE h', 'MSIHANDLE h'].map(kindOf),
+    ['ptr', 'ptr', 'u16', 'iptr', 'i64', 'handle', 'handle', 'u32']);
+    assert.equal(resultKindOf('void operator'), 'void');
+    assert.deepEqual(parametersOf('cef_thread_id_t id, void *task, int64 delay_ms')
+        .map(p=>p.words), [1, 1, 2]);
 });
 
 test('a result has a kind too, void its own', ()=>{
@@ -38,7 +58,7 @@ test('the address places count each wide parameter before them as the stack has 
 test('a routine of the program\'s is an address, however its type is named', ()=>{
     for (const type of ['WNDPROC', 'FONTENUMPROCA', 'LOCALE_ENUMPROCEX', 'DATEFMT_ENUMPROCEXEX',
         'WAITORTIMERCALLBACK', 'RTL_WAITORTIMERCALLBACKFUNC', 'ACMDRIVERENUMCB', '_onexit_t',
-        'terminate_function', 'PAPCFUNC'])
+        'terminate_function', 'PAPCFUNC', 'EnumerateMetafileProc', 'DrawImageAbort'])
     {
         assert.deepEqual(pointersOf(`DWORD flags, ${type} routine`, { addresses: true }), [1],
             type);
@@ -85,7 +105,7 @@ test('a method has its interface pointer first: on the stack it is a dword of ar
     assert.deepEqual(method.quadwords, [1]);
     assert.deepEqual(method.addresses, [0, 4], 'this and the pointer out');
     const thiscall = declarationOf('void Set(double d, int n)', { thiscall: true });
-    assert.equal(argBytesOf(thiscall), 12, 'this is in ECX');
+    assert.equal(argBytesOf(thiscall), 16, 'this is in ECX, and counted');
     assert.deepEqual(thiscall.floats, { 1: 'f64' });
 });
 
@@ -102,4 +122,12 @@ test('a spec names a field beside its sig, and that is its own', ()=>{
     assert.equal(argBytesOf({ argBytes: 4 }), 4);
     assert.equal(argBytesOf({}), undefined);
     assert.deepEqual(shapeOf({ quadwords: [0] }), { quadwords: [0] });
+});
+
+test('a spec is declared by a signature, a decorated name or a field, not by its bytes', ()=>{
+    assert.equal(isDeclared({ sig: 'BOOL Close(HANDLE h)' }), true);
+    assert.equal(isDeclared({ argBytes: 4 }, { name: '??1exception@@UEAA@XZ' }), true);
+    assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8, addresses: [1] })), true);
+    assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8 }), { name: 'MsiLoadStringW' }),
+        false);
 });

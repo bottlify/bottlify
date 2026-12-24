@@ -42,6 +42,7 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     r32float: 4,
     rg32float: 8,
     rgba32float: 16,
+    r8unorm: 1, rgba16uint: 8,
 });
 
 /** GPUBufferUsage's two that let a program map a buffer. */

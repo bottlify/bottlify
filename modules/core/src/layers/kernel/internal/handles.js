@@ -500,14 +500,18 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             free.dispose();
         },
 
+        /** How many are open and how the numbers go, no handle looked at. */
+        figures: ()=>({ open: entries.size, opened, closed, pendingReuse: free.count,
+            reuseRanges: free.ranges }),
+
+        /** And by type, every handle asked for its own. */
         diagnostics(){
             /** @type {Record<string, number>} */
             const byType = {};
             entries.forEach(row=>{
                 byType[typeAt(row)] = (byType[typeAt(row)] ?? 0) + 1;
             });
-            return { open: entries.size, opened, closed, pendingReuse: free.count,
-                reuseRanges: free.ranges, byType };
+            return { ...this.figures(), byType };
         },
     };
 }
