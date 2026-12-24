@@ -51,6 +51,7 @@ import {
     ellipseCurves, figuresOf, flattened, pathBezierTo, pathClose, pathFigure, pathLineTo,
     pathMoved, roundRectCurves, widened,
 } from './paths.js';
+import { HAIRLINE, nibOf } from './wide.js';
 import {
     BITMAP,
     BITMAP64,
@@ -1688,9 +1689,15 @@ export function createDrawingFunctions(
             const back = { ...dc.position };
             for (const { points, closed } of figures)
             {
+                if (closed && points.length > 1)
+                {
+                    // Joined where it began, where a stroke that comes back would have two caps.
+                    interfaces.polyPolygon(handle >>> 0, [points], undefined,
+                        { fill: false, stroke: true });
+                    continue;
+                }
                 interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                interfaces.strokeTo(handle >>> 0, closed ? [...points.slice(1), points[0]]
-                    : points.slice(1));
+                interfaces.strokeTo(handle >>> 0, points.slice(1));
             }
             dc.position = back;
         }
@@ -2748,7 +2755,8 @@ export function createDrawingFunctions(
                     return pathRefused(handle);
                 }
                 const pen = objects.get(dc.pen);
-                dc.path = widened(dc.path, Math.max(1, pen?.attributes?.width | 0));
+                dc.path = widened(dc.path, nibOf(pen?.attributes ?? {}, dc.miterLimit)
+                    ?? HAIRLINE);
                 return 1;
             },
         },
@@ -3102,8 +3110,7 @@ export function createDrawingFunctions(
 
         /**
          * A limit below one is refused with the old one left unwritten: a
-         * miter is never shorter than the line is wide. Nothing drawn here
-         * joins lines by it yet; the value is kept, saved and answered.
+         * miter is never shorter than the line is wide.
          */
         SetMiterLimit: {
             sig: 'BOOL SetMiterLimit(HDC hdc, FLOAT limit, PFLOAT old)',
