@@ -763,14 +763,16 @@ export function createIoCompletionPorts(host){
             },
         },
         NtSetIoCompletion: {
-            sig: 'NTSTATUS NtSetIoCompletion(HANDLE, PVOID KeyContext, PVOID ApcContext, '
+            // The two contexts are the caller's own numbers, which nothing here follows: whole,
+            // where an address past what a process has is cut to its dword.
+            sig: 'NTSTATUS NtSetIoCompletion(HANDLE, ULONG_PTR KeyContext, ULONG_PTR ApcContext, '
                 + 'NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
             handler: args=>setCompletion(args, 1),
         },
         NtSetIoCompletionEx: {
-            sig: 'NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, PVOID KeyContext, '
-                + 'PVOID ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
+            sig: 'NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, ULONG_PTR KeyContext, '
+                + 'ULONG_PTR ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
             handler: args=>setCompletion(args, 2),
         },
