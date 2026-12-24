@@ -12,14 +12,11 @@ import { CdpEndpoint } from '../lib/cdp.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { isMain } from '../lib/common.mjs';
 
-// Keep the queue paths on the engine's staging policy as it changes.
 async function install(){
     if (!crossOriginIsolated || !navigator.gpu)
     {
         throw new Error('Need cross-origin isolation and WebGPU');
     }
-    const path = '/src/layers/graphics/webgpu/internal/uploadable.js';
-    const { writeBufferFrom, writeTextureFrom } = await import(path);
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter)
     {
@@ -36,10 +33,9 @@ async function install(){
         /** @type {number} */ count, /** @type {string} */ arm)=>
     {
         device.pushErrorScope('validation');
-        const mapped = arm === 'c' || arm === 'd';
+        const mapped = arm === 'b';
         // Offsets into one view of the memory, made once: nothing made in JS an upload.
-        const offsets = arm === 'e';
-        const grows = arm === 'b' || arm === 'd';
+        const offsets = arm === 'c';
         const mix = kind === 'mix';
         const lengths = mix ? [65640, 35008, ...Array(90).fill(1024),
             ...Array(90).fill(1200)] : Array(kind === 'buffer' ? count : 0).fill(size);
@@ -53,13 +49,7 @@ async function install(){
         const texture = device.createTexture({ size: [width, images * height || 1],
             format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC });
         const total = bufferBytes + images * imageBytes;
-        const memory = grows ? new SharedArrayBuffer(total, { maxByteLength: total * 2 })
-            : new SharedArrayBuffer(total);
-        if (Boolean(memory.growable) !== grows)
-        {
-            throw new Error('Unexpected shared memory capacity');
-        }
-        const source = new Uint8Array(memory);
+        const source = new Uint8Array(new SharedArrayBuffer(total));
         for (let i = 0; i < total; i++)
         {
             source[i] = (Math.imul(i, 2654435761) >>> 24) ^ (i >>> 18);
@@ -68,7 +58,7 @@ async function install(){
         const parts = [...lengths, ...Array(images).fill(imageBytes)].map((length, index)=>{
             const at = offset;
             offset += length;
-            const data = new Uint8Array(memory, at, length);
+            const data = new Uint8Array(source.buffer, at, length);
             const dest = index < lengths.length ? null
                 : { texture, origin: { y: (index - lengths.length) * height } };
             // One short row can omit the otherwise aligned pitch.
@@ -134,11 +124,11 @@ async function install(){
                     {
                         if (dest)
                         {
-                            writeTextureFrom(queue, dest, data, layout, extent);
+                            queue.writeTexture(dest, data, layout, extent);
                         }
                         else
                         {
-                            writeBufferFrom(queue, buffer, at, data);
+                            queue.writeBuffer(buffer, at, data);
                         }
                     }
                     slot.ready = queue.onSubmittedWorkDone();
@@ -271,8 +261,8 @@ async function main(){
         const frames = 48;
         const { gpu } = await cdp.send('SystemInfo.getInfo');
         console.log(JSON.stringify({ devices: gpu.devices, arms: {
-            a: 'queue fixed', b: 'queue staged growable',
-            c: 'ring fixed', d: 'ring growable', e: 'queue fixed, offsets over one view',
+            a: 'queue, a view a part', b: 'mapped ring',
+            c: 'queue, offsets over one view',
         } }));
         console.log(JSON.stringify({ product, info, pid, frames, load: loadavg() }));
         const cases = ['buffer', 'texture'].flatMap(kind=>[64, 1024, 16384, 262144, 4194304]
@@ -281,7 +271,7 @@ async function main(){
         for (const { kind, size, count } of cases)
         {
             const rows = [];
-            for (const order of ['abcde', 'ebdac', 'cedba', 'dcbae'])
+            for (const order of ['abc', 'cba', 'bca', 'acb'])
             {
                 for (const arm of order)
                 {

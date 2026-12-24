@@ -4,12 +4,13 @@
  * See LICENSE for details
  */
 
-import { calleeCleanup, registerArgumentCount } from './conventions.js';
+import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
     ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
+import { placesByHand, shapeOf } from '../../../system/signature.js';
 
 /**
  * A trap becomes a host call.
@@ -26,6 +27,8 @@ import { isDriven } from './drive.js';
  * @property {string} name
  * @property {string} [convention]  Unused, and may be omitted, by a `site` entry.
  * @property {number} [argBytes]    Unused, and may be omitted, by a `site` entry.
+ * @property {any} [spec]  Its declaration, for what it says of the arguments: read at the first
+ *     call (`shapeOf`), and none of it kept here before.
  * @property {Function} handler
  * @property {boolean} [forwards]  The call goes on into guest code afterwards,
  *     so the handler's answer is not the call's answer.
@@ -484,6 +487,22 @@ const NO_ERROR = ()=>0;
  */
 export function createDispatcher(deps){
     return new Dispatcher(deps);
+}
+
+/**
+ * What a function's spec says of its arguments, read onto it (`shapeOf`), once.
+ *
+ * @param {any} fn
+ */
+function declare(fn){
+    if (fn.spec === undefined)
+    {
+        return;
+    }
+    // `library!export`: a C++ export's decorated name is a declaration.
+    Object.assign(fn, shapeOf(fn.spec, { thiscall: fn.convention === Convention.THISCALL,
+        name: fn.name.slice(fn.name.indexOf('!') + 1) }));
+    fn.spec = undefined;
 }
 
 /**
@@ -1221,7 +1240,7 @@ class Dispatcher {
         journal.write(journal.Level.TRACE, HOOK_AREA, '{0} {1} eip={2} esp={3}',
             entry.name, kind,
             `0x${(this.cpu.readReg32('eip') >>> 0).toString(16)}`,
-            `0x${(this.cpu.readReg32('esp') >>> 0).toString(16)}`);
+            `0x${this.cpu.stackPointer().toString(16)}`);
     }
 
     /**
@@ -1252,7 +1271,7 @@ class Dispatcher {
                 cpu.writeReg32('ebp', r.ebp >>> 0);
                 cpu.writeReg32('esi', r.esi >>> 0);
                 cpu.writeReg32('edi', r.edi >>> 0);
-                cpu.writeReg32('esp', (r.esp + entry.stackAdjust) >>> 0);
+                cpu.setStackPointer((r.esp + entry.stackAdjust) >>> 0);
                 cpu.writeReg32('eip', entry.resume);
             }
             else
@@ -1271,7 +1290,7 @@ class Dispatcher {
                 cpu.writeReg32('ebp', args[5] >>> 0);
                 cpu.writeReg32('esi', args[6] >>> 0);
                 cpu.writeReg32('edi', args[7] >>> 0);
-                cpu.writeReg32('esp', esp);
+                cpu.setStackPointer(esp);
                 cpu.writeReg32('eip', entry.trampoline);
             }
             return;
@@ -1289,7 +1308,7 @@ class Dispatcher {
             // the CPU to run on its own.
             const returnTo = this.memory.readU32(esp);
             cpu.writeReg32('eax', 0);
-            cpu.writeReg32('esp', esp + 4 + entry.cleanup);
+            cpu.setStackPointer(esp + 4 + entry.cleanup);
             cpu.writeReg32('eip', returnTo);
         }
         else
@@ -1298,7 +1317,7 @@ class Dispatcher {
             // the guest's own function exactly as its caller made it
             // -- the return address and stack arguments untouched,
             // now that ECX/EDX are restored.
-            cpu.writeReg32('esp', esp);
+            cpu.setStackPointer(esp);
             cpu.writeReg32('eip', entry.target);
         }
     }
@@ -1414,7 +1433,7 @@ class Dispatcher {
         // here) and its calls follow the x64 convention (`readLongCall`).
         const long = this.cpu.bits() === 64;
         const regs = long ? null : this.registers();
-        const pushed = regs === null ? this.cpu.readReg32('esp') : regs[ESP] >>> 0;
+        const pushed = regs === null ? this.cpu.stackPointer() : regs[ESP] >>> 0;
         const esp = pushed + entry.saved;
         const args = entry.args;
         if (long && (entry.site || entry.saved !== 0 || entry.hook))
@@ -1750,7 +1769,7 @@ class Dispatcher {
             // the registers exactly as its caller set them.
             this.cpu.writeReg32('eax', this.memory.readU32(pushed + 28));
             this.cpu.writeReg32('edx', this.memory.readU32(pushed + 20));
-            this.cpu.writeReg32('esp', esp);
+            this.cpu.setStackPointer(esp);
             return;
         }
         if (long)
@@ -1785,8 +1804,14 @@ class Dispatcher {
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
-        // Checked now, made when first called (`entry`): a process registers
-        // every export of every system library, and calls a few hundred.
+        // Checked now, made when first called (`entry`), what its signature says of its
+        // arguments read then too (`spec`): a process registers every export of the system
+        // libraries it loads, and calls a few hundred.
+        if (fn.spec !== undefined && placesByHand(fn.spec))
+        {
+            // What is named by hand is refused where it is written.
+            declare(fn);
+        }
         const { hook } = this.shape(fn);
         this.pending[id] = fn;
         this.implemented++;
@@ -1816,6 +1841,7 @@ class Dispatcher {
             return undefined;
         }
         this.pending[id] = undefined;
+        declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
             addresses, sizes, numbers, words } = this.shape(fn);
         /** @type {Entry} */

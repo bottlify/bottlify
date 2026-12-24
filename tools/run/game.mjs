@@ -74,7 +74,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeRelinked,
+    describePageFile, describeRelinked, describeShare,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
@@ -952,6 +952,24 @@ function symbolName(at, symbols){
 }
 
 /**
+ * How long a turn of the engine's thread went to the translator, by what held it, the longest
+ * first: past `heldOver` it is time a frame has not got.
+ * @param {any} cork
+ */
+function describeHeld({ held, heldOver }){
+    if (held === undefined)
+    {
+        return 'the engine\'s thread held by the translator: not measured (timings off)';
+    }
+    const rows = Object.entries(held).sort(([, a], [, b])=>b.longestMs - a.longestMs);
+    return rows.length === 0
+        ? `the engine's thread held by the translator: never ${heldOver} ms`
+        : `ABOVE ${heldOver} MS, the engine's thread held by the translator: ${rows.map(
+            ([what, { times, longestMs }])=>`${what} ${times} times, ${longestMs.toFixed(1)} ms at`
+                + ' most').join('; ')}`;
+}
+
+/**
  * The translator's own account: the share of retired instructions it ran, why
  * the rest ran interpreted (the refused opcodes and the untranslated exits by
  * target), and how much translating cost. The loading-phase question -- is a
@@ -963,10 +981,8 @@ function symbolName(at, symbols){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    const share = cork.translatedShare ?? 0;
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
-        + `, share ${(share * 100).toFixed(1)}%`
-        + ` (retired ${cork.retired ?? 0})`
+        + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
@@ -1229,6 +1245,7 @@ function describeCork(cork, say){
                 + ` ${row.perInstruction.toFixed(0).padStart(5)} B ${part}`);
         }
     }
+    say(`    ${describeHeld(cork)}`);
     if (cork.stalls?.length)
     {
         // The engine thread's long holds (host ms): laid beside the audio
@@ -1366,7 +1383,8 @@ function describe(result, context, calls, symbols){
             }
             if (one.unanswered)
             {
-                say(`    e${one.index}: its last report ${one.unanswered}; the one before:`);
+                say(`    e${one.index}: its last report ${one.unanswered}; the one before,`
+                    + ` ${seconds(one.answeredMsAgo)} old:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
             // Where this executor's interpreter spent its instructions (`timings`).
@@ -1582,6 +1600,7 @@ function describe(result, context, calls, symbols){
         : '  page holds: not measured');
     say('');
 
+    say(`  ${describePageFile(result.layers)}`);
     if (result.cork)
     {
         describeCork({ ...result.cork, staleAt: result.staleAt, staleTrail: result.staleTrail },

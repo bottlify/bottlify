@@ -14,7 +14,7 @@
 
 import { tellOpen } from '../../../system/link-tell.js';
 import { sharedNow } from './channel.js';
-import { bitmapMaker, handPictures } from './pictures.js';
+import { bitmapMaker, edgesOf, handPictures } from './pictures.js';
 import { openShown } from './shown.js';
 
 /** @typedef {import('@bottlify/cellar').Link} Link */
@@ -68,20 +68,25 @@ export async function surfacesThere(run, there, source){
     const { link } = there;
     const at = Number(await link.call('graphics', 'surfaces', [source]));
     const shown = openShown(run.memory, at, true);
+    /** @param {string} method @param {number} serial @param {any[]} picture */
+    const handOn = (method, serial, picture)=>{
+        if (typeof there.lost === 'number')
+        {
+            // Nobody there takes it any more: its memory is given back from here.
+            there.lost++;
+            shown.show(serial, sharedNow());
+            return;
+        }
+        tellOpen(link, 'graphics', method, [source, source, ...picture]);
+    };
     return {
         at,
         handlers: {
             /** @param {any[]} frame  its number the seventh */
-            frame(...frame){
-                if (typeof there.lost === 'number')
-                {
-                    // Nobody there takes it any more: its memory is given back from here.
-                    there.lost++;
-                    shown.show(frame[6], sharedNow());
-                    return;
-                }
-                tellOpen(link, 'graphics', 'surface', [source, source, ...frame]);
-            },
+            frame: (...frame)=>handOn('surface', frame[6], frame),
+            /** @param {any[]} veil  its number the sixth */
+            veil: (...veil)=>handOn('veil', veil[5], veil),
+            unveil: ()=>void tellOpen(link, 'graphics', 'unveil', [source]),
             drain: ()=>shown.serial(),
         },
         dispose: ()=>void tellOpen(link, 'graphics', 'surfacesGone', [source]),
@@ -90,7 +95,6 @@ export async function surfacesThere(run, there, source){
 
 /**
  * The first process's display and the screen there, as the presenter's half beside it calls them.
- *
  * @param {RunMemory} run @param {any} worker  which `giveCanvas` gave the canvas
  * @param {ScreenLink} there @param {number} source
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} windows
@@ -193,8 +197,7 @@ export async function displayThere(run, worker, there, source, windows, count, h
              */
             veil: (of, { width, height }, rects, bytes)=>pictures.send(bytes, serial=>
                 tell('veil', [source, of, bytes.byteOffset, bytes.length, width, height,
-                    rects.flatMap(rect=>[rect.left, rect.top, rect.right, rect.bottom]),
-                    serial])),
+                    edgesOf(rects), serial])),
             /** @param {number} of */
             unveil: of=>void tell('unveil', [of]),
             /** @param {number} of */

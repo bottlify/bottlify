@@ -298,7 +298,7 @@ test('the named calls (4.5) set an object\'s state with another one bound', ()=>
 test('on the device a zero stride is an instance-stepped buffer of the one element', async()=>{
     const { createGpuRenderer } = await import('./gpu.js');
     const { createBackend } = await import('../webgpu/backend.js');
-    const { createFakeDevice } = await import('../webgpu/internal/fake-device.js');
+    const { createFakeDevice } = await import('../webgpu/internal/fake-device.fixture.js');
     const gpu = createFakeDevice();
     const renderer = createGpuRenderer({
         backend: createBackend({ scratches: testScratch,

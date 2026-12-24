@@ -196,7 +196,7 @@ async function run(seed, which, guests, buffer){
         },
         onTimeout: (/** @type {(thread: any) => void} */ stop)=>void (stopWaiting = stop),
     };
-    const sync = createSyncObjects({ scheduler, eventChanged(){}, words: table });
+    const sync = createSyncObjects({ scheduler, words: table });
     /** @type {any[]} */
     const objects = [];
     const make = ()=>{
