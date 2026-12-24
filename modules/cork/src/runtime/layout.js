@@ -296,7 +296,8 @@ export const runReach = top=>top - NULL_RANGE - WIDEST + 1;
 
 /** Whether a plain access at `address` lies in such a run. @param {number} address
  * @param {number} top */
-export const runReaches = (address, top)=>(address - NULL_RANGE) >>> 0 < runReach(top);
+export const runReaches = (address, top)=>address >= NULL_RANGE
+    && address - NULL_RANGE < runReach(top);
 
 /**
  * What a growing memory holds past the RAM the wrap reaches: a read wrapped to
@@ -804,7 +805,7 @@ export function closeFramesPastRam(memory, layout){
 }
 
 /**
- * `layout` of a 32-bit space whose frames below `bytes` lie in one run of the memory, each
+ * `layout` of a space whose frames below `bytes` lie in one run of the memory, each
  * `at` past its address, wherever they lie in it: code finds them with no table read
  * (`flatLayout`). A frame it does not find there has its pages closed to it (`shutTo`).
  *
@@ -813,11 +814,11 @@ export function closeFramesPastRam(memory, layout){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function inRun(layout, { at, bytes }){
-    if (layout.place === undefined || layout.bits !== 32 || layout.address === 'i64'
+    if (layout.place === undefined || layout.address === 'i64'
         || !(at > 0 && at % PAGE === 0 && bytes > PAGE && bytes % PAGE === 0
             && at + bytes <= LOW_SPACE))
     {
-        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a 32-bit`
+        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a`
             + ' space\'s memory');
     }
     /** @type {Record<string, any>} */
@@ -861,7 +862,7 @@ function shutWhole(flags, frame){
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity){
-    if (layout.space !== undefined || layout.address === 'i64')
+    if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
     {
         return { flat: false, closed: false };
     }
@@ -873,7 +874,9 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     {
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
         const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
-        for (let frame = Math.max(0, from); frame < last; frame++)
+        // Past 4 GiB flat code leaves by the address, whatever lies there.
+        const flagged = Math.min(last, LOW_SPACE / 0x10000);
+        for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
             const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
             if (!found && !shutWhole(flags, frame))

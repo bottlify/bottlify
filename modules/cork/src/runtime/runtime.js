@@ -196,6 +196,13 @@ export function createCorkRuntime(env){
          * @param {number} entry */
         recordOf: entry=>rt.recordOf.get(entry),
         entryOf(eip, top = 0){
+            if (wide && rt.loose && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
+            {
+                // A stack past 4 GiB in a space: moved there by the host or the
+                // interpreter, or by translated code, which left at once. Before the entry is
+                // found: the regions that test no stack go, the one at `eip` among them.
+                stackCodeSeen('stackFar', 'a stack past 4 GiB');
+            }
             const entry = entries.entryOf(eip, top);
             if (entry < 0 && (entries.isSpecialised(eip) || entries.isBlocked(eip)))
             {
@@ -246,12 +253,6 @@ export function createCorkRuntime(env){
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
             const leftBy = heldBy;
             heldAt = -1;
-            if (wide && rt.loose && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
-            {
-                // A stack past 4 GiB in a space: moved there by the host or the
-                // interpreter, or by translated code, which left at once.
-                stackCodeSeen('stackFar', 'a stack past 4 GiB');
-            }
             const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
