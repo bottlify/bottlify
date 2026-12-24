@@ -58,6 +58,13 @@ const quartz = (clsid, iid)=>/** @type {(process: WideProcess) => number} */ (pr
             divergence: ()=>{}, video: { open: ()=>null },
             devices: { ...memory, allocateString: ()=>0, createInstance: ()=>0,
                 store: createFilterStore() },
+            // The mapper tests register their own filters in an empty catalogue.
+            filters: clsid === CLSID_FILTER_GRAPH ? {
+                ...memory, callGuest: call, currentThread: ()=>null,
+                createInstance: (/** @type {string} */ id, /** @type {string} */ face)=>
+                    ole.publish(ole.registry.create(id), face),
+                files: { open: async()=>({ size: 0, read: async()=>new Uint8Array(0),
+                    close: ()=>{} }) } } : undefined,
             stream: { ...memory, callGuest: call, currentThread: ()=>null } }));
     }
     return ole.publish(ole.registry.create(clsid), iid);
@@ -126,7 +133,9 @@ const registered = async(/** @type {WideProcess} */ process, /** @type {number} 
         [0, 0, 0, 0, process.base, 0]) | 0, 0);
 
 const INTERFACES = [
-    interfaceOf('IFilterGraph2', graph(IID_IFILTER_GRAPH2), { before: { RenderFile: film } }),
+    interfaceOf('IFilterGraph2', graph(IID_IFILTER_GRAPH2), {
+        before: { RenderFile: film, AddSourceFilter: film },
+    }),
     interfaceOf('IMediaControl', graph(IID_IMEDIA_CONTROL),
         { before: { RenderFile: film, AddSourceFilter: film } }),
     interfaceOf('IMediaEventEx', graph(IID_IMEDIA_EVENT_EX),
