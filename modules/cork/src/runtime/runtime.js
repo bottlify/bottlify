@@ -585,6 +585,7 @@ export function createCorkRuntime(env){
         seedRecords,
         attachTranslator,
         translatedHere: rt.translatorDemand,
+        collectTranslators: rt.collectTranslators,
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */
         executorGone: index=>codeShared?.forgetModules(index),

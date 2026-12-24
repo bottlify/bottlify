@@ -10,7 +10,7 @@ import { DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE,
     DEFAULT_THUNK_CAPACITY, MAX_EXECUTORS, processorsFor } from './machine.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
-import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
+import { codeNudgesMade, collectionsAsked, releasedCode } from './internal/gc-nudge.js';
 import { createBell, createRemoteExecutor } from './internal/executor.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
@@ -2652,6 +2652,8 @@ export function createCpuModule(){
                     // Collections brought forward on this thread for translated
                     // code let go (`releasedCode`), every process's on it together.
                     codeNudges: codeNudgesMade(),
+                    // What this thread asked of JavaScriptCore by itself (`collectOften`).
+                    collections: collectionsAsked(),
                     // The machine's memory every process takes its memory from, as
                     // the run holds it now, and the grows refused this process; null
                     // where the run has none (`machineMemory`).
