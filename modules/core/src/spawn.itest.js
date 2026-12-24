@@ -235,7 +235,8 @@ function exclusiveDirectory(){
 function withOrigin(t, directory, asked = ()=>{}){
     const was = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', { configurable: true,
-        value: { storage: { getDirectory: async()=>{
+        // The engine's own name stays: what it is known to keep goes by it.
+        value: { userAgent: navigator.userAgent, storage: { getDirectory: async()=>{
             asked();
             return directory;
         } } } });
