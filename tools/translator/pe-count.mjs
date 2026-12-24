@@ -28,7 +28,7 @@
  *
  *     node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64]
  *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--json]
- *         [--helpers]
+ *         [--helpers] [--caches KB]
  *         workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
@@ -50,6 +50,11 @@
  * `--helpers` tells cork's own wasm by the name of each function under its row, the dearest
  * first: the interpreter's by theirs, a module's by its place in the module (`emitted.test.js`
  * and `region.js` have their order), V8's jumps between functions as `jump table`.
+ * `--caches KB` models a processor's caches under the run, the second level of so many KB (1024 a
+ * Cascade Lake core's, 2048 a Sapphire Rapids'), and tells by kind of code what missed them in a
+ * thousand of the guest's instructions, how large the functions are any of which ran, how much of
+ * them did, and in how little of it 90 % of the fetches fall. Misses, not time; and some eight
+ * times as long a run.
  * `--arm64` and what follows it count an arm64 host, as run-count's.
  */
 
@@ -57,7 +62,7 @@ import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KINDS, between, guestCode, keepModules, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
+import { KINDS, MISSES, between, guestCode, keepModules, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
 
 /** The options that take a text. */
 const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file',
@@ -78,6 +83,7 @@ const optionsOf = argv=>{
         windows: '1200-1300', exe: '', args: '', file: '', stretch: '',
         cork: '{}', app: '{}', jobs: Math.max(1, availableParallelism() - 1),
         qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false, json: false, helpers: false,
+        caches: 0,
         names: /** @type {string[]} */ ([]),
         target: /** @type {import('../lib/qemu-count.mjs').Target} */ ({}) };
     for (let i = 0; i < argv.length; i++)
@@ -99,6 +105,14 @@ const optionsOf = argv=>{
         else if (name === '--jobs')
         {
             options.jobs = Number(argv[++i]);
+        }
+        else if (name === '--caches')
+        {
+            options.caches = Number(argv[++i]);
+            if (!(options.caches >= 64 && Number.isInteger(Math.log2(options.caches))))
+            {
+                throw new Error('pe-count: --caches takes the second level\'s KB, a power of two');
+            }
         }
         else if (takeTarget(options.target, argv, i) > 0)
         {
@@ -306,6 +320,35 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
         + ` instructions, before ${bounds[at.length]}`);
 };
 
+/**
+ * What missed the modelled caches in a thousand of the guest's instructions, by kind of code;
+ * the code's own size in KB.
+ *
+ * @param {ReturnType<typeof import('../lib/qemu-count.mjs').namedMisses>[number]} missed
+ * @param {number} guest
+ */
+const missesIn = (missed, guest)=>/** @type {Record<string, Record<string, number>>} */ (
+    Object.fromEntries(Object.entries(missed).map(([kind, counts])=>[kind, Object.fromEntries(
+        Object.entries(counts).map(([what, count])=>[what, MISSES.some(miss=>miss === what)
+            ? count / guest * 1000 : count / 1024]))])));
+
+/**
+ * The table of one window's misses, a kind of code a line.
+ *
+ * @param {ReturnType<typeof missesIn>} missed @param {number} window
+ */
+const tellMisses = (missed, window)=>{
+    const columns = [...MISSES, 'whole', 'touched', 'hot'];
+    const heads = [...MISSES, 'KB whole', 'KB ran', 'KB hot'];
+    console.log(`      missed in a thousand, window ${window + 1}: `
+        + heads.map(head=>head.padStart(9)).join(''));
+    for (const [kind, counts] of Object.entries(missed))
+    {
+        counts.touched > 0 && console.log(`          ${kind.padEnd(29)}${columns.map((column, k)=>
+            counts[column].toFixed(k < MISSES.length ? 3 : 0).padStart(9)).join('')}`);
+    }
+};
+
 const options = optionsOf(process.argv.slice(2));
 if (options.inner)
 {
@@ -322,18 +365,19 @@ else
     const windows = boundsOf(options.windows).length / 2;
     const jobs = options.names.flatMap(name=>options.roots.map(root=>({ root, name })));
     /** @type {Map<string, { each: { code: number, all: number, compile: number,
-     *     left: number }[], told: any, helpers: { helper: string, each: number[] }[] }>} */
+     *     left: number, missed?: ReturnType<typeof missesIn> }[], told: any,
+     *     helpers: { helper: string, each: number[] }[] }>} */
     const rows = new Map();
     let next = 0;
     const one = async()=>{
         while (next < jobs.length)
         {
             const { root, name } = jobs[next++];
-            const { marks, out, helpers } = await runCounted(options.qemu,
+            const { marks, out, helpers, missed } = await runCounted(options.qemu,
                 [fileURLToPath(import.meta.url),
                     '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
                     /** @type {any} */ (options)[text.slice(2)]]),
-                    root, name], {}, options.target, { named: true });
+                    root, name], {}, options.target, { named: true, second: options.caches });
             const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
             if (marks.length !== told.at.length || options.windows !== WHOLE
                 && marks.length !== 2 * windows)
@@ -347,7 +391,9 @@ else
                 return { code: guestCode(counted) / guest, all: work(counted) / guest,
                     ...Object.fromEntries(KINDS.map(kind=>[kind, counted[kind] / guest])),
                     compile: counted.compile / guest,
-                    left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6 };
+                    left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6,
+                    ...options.caches > 0
+                        ? { missed: missesIn(missed[2 * w + 1], guest) } : {} };
             });
             const byHelper = [...helpers].map(([helper, counts])=>({ helper,
                 each: each.map((_, w)=>(counts[2 * w + 1] - counts[2 * w])
@@ -380,6 +426,7 @@ else
                 left.toFixed(1)} exits`);
             console.log(`  ${label.padEnd(16)} arm ${i + 1}  ${cells.join('  ')}  [${told.regions} `
                 + `regions, ${told.reforms} formed again, ${told.callees} callees]`);
+            each.forEach(({ missed }, w)=>missed && tellMisses(missed, w));
             for (const { helper, each: by } of options.helpers ? helpers : [])
             {
                 console.log(`      ${helper.padEnd(28)} ${by.map(count=>count.toFixed(4))
