@@ -48,7 +48,7 @@ import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import {
     LastSampled, NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey,
-    textureDimensionOf, variantsKey,
+    putLodBias, textureDimensionOf, variantsKey,
 } from './sampling.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -7806,7 +7806,7 @@ export function createRenderer(options){
                 : placeholderView(planned.dimension);
             const sampler = lod === planned.lod || planned.compared
                 ? planned.sampler
-                : programSamplerFor(model.stageStates(planned.stage), lod);
+                : planned.byLod[lod] ??= programSamplerFor(model.stageStates(planned.stage), lod);
             boundTextures[index] = texture;
             boundViews[index] = view;
             boundSamplers[index] = sampler;
@@ -8077,8 +8077,8 @@ export function createRenderer(options){
     const levelBiases = (model, floats, register, first)=>{
         for (let index = 0; index < 16; index++)
         {
-            floats[register * 4 + index] = lodBiasOf(model.stageStates(first + index)
-                .get(D3DTSS.MIPMAPLODBIAS) ?? 0);
+            putLodBias(floats, register * 4 + index,
+                model.stageStates(first + index).get(D3DTSS.MIPMAPLODBIAS) ?? 0);
         }
     };
 
@@ -8358,6 +8358,8 @@ export function createRenderer(options){
                 // is said, as the translations are tagged by it, so one
                 // translation pair is one pipeline.
                 key: `${state.vertexShader}/${state.pixelShader}/${program.declarationId}`
+                /** Its samplers under a texture of another level of detail, by that. */
+                byLod: /** @type {any[]} */ ([]),
                     + `/${shapes}/${stride}${streamsKey(layout)}${hybridKey}`
                     + (sampling.key === '' ? '' : `|${sampling.key}`) + (srgbWrite ? '|srgb' : ''),
                 vertex, pixel, layout,
