@@ -1199,8 +1199,8 @@ export function processesBeside(deps){
                 code = await runProcesses(runOptionsNow(), line, true);
             }
             catch (e){
-                // A run the page ended under it is no failure of the child.
-                if (/** @type {any} */ (e)?.reason !== 'disposed')
+                // A run the page ended or stopped under it is no failure of the child.
+                if (!['disposed', 'stopped'].includes(/** @type {any} */ (e)?.reason))
                 {
                     events.emit('error', { reason: 'process', error: e });
                 }
@@ -1416,7 +1416,7 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
  * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
  */
 const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
-    'keepImages', 'fog', 'mips', 'nanProbe'];
+    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,
