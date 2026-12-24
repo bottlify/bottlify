@@ -192,7 +192,10 @@ function connection(send, loan = null){
             // Untouched, and let go at once: JavaScriptCore collects for it (core's `gc-nudge.js`).
             try
             {
-                /** @type {any} */ (new ArrayBuffer(2 ** 31 - 65536)).transfer(0);
+                for (let time = 0; time < 4; time++)
+                {
+                    /** @type {any} */ (new ArrayBuffer(2 ** 31 - 65536)).transfer(0);
+                }
             }
             catch {
                 // Refused near the tab's limit: the next ask comes.

@@ -60,9 +60,12 @@ const CODE_NUDGE = Object.freeze({ afterBytes: 32 * 1024 * 1024, bytes: 64 * 102
  * lets about as much garbage stand before it collects: in Safari 26.6 a worker beside a bottle
  * of 512 MB grew to 960 MB in a minute, and stood at 44 asking once a second. What asks is an
  * untouched buffer, let go at once: one the collection still finds is counted alive as well.
+ * Up to `times` in a row, till one took as long as only a collection does (`collectedMs`): one
+ * is small beside a bottle counted at each length it has had.
  * `loadMs` between two asks while code is made (`loadBytes` of wasm since the last).
  */
-const ASK = Object.freeze({ bytes: 2 ** 31 - 65536, loadMs: 2000, loadBytes: 1 << 20 });
+const ASK = Object.freeze({ bytes: 2 ** 31 - 65536, times: 4, collectedMs: 1, loadMs: 2000,
+    loadBytes: 1 << 20 });
 
 /** This thread's asking: its period (0: never asks), what it waits on and what it cost. */
 const often = { everyMs: 0, at: 0, gathered: 0, framed: false, frames: 0, due: false,
@@ -115,7 +118,17 @@ function askNow(){
     Object.assign(often, { at: from, gathered: 0, due: false });
     try
     {
-        /** @type {any} */ (new ArrayBuffer(ASK.bytes)).transfer(0);
+        let made = from;
+        for (let time = 0; time < ASK.times; time++)
+        {
+            /** @type {any} */ (new ArrayBuffer(ASK.bytes)).transfer(0);
+            const now = performance.now();
+            if (now - made >= ASK.collectedMs)
+            {
+                break;
+            }
+            made = now;
+        }
         often.asked++;
     }
     catch {
