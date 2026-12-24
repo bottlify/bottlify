@@ -88,7 +88,7 @@ games' functions are larger; the value is theirs to give, and 0 stands until the
 - Whether the rules pay on games in speed, with one scan a process; and `functionStopBytes` there.
 - Hot code at another depth in a function on the x87 stack stays as it was formed without a map:
   all 128 such blocks of `entities` and all 4 of `containers` lie in one. Its start formed at an
-  empty stack instead, for its other callers, gave nothing on `entities`; games may differ.
+  empty stack instead did not pay ([negative-results.md](negative-results.md)); games may differ.
 - What a second start gains: its map is there from the first region, its store was filled by a run
   whose map came late.
 - What the scans of a game's many libraries cost at its start, and whether 16 regions is the right
