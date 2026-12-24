@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
-import { at, widthProgram } from '../../../tools/fixtures/width-program.mjs';
+import { FRAME, at, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 /** @typedef {import('../../../tools/fixtures/width-program.mjs').Writer} Writer */
 /** @typedef {import('../../../tools/fixtures/width-program.mjs').Argument} Argument */
@@ -37,7 +37,8 @@ const CLOSED = AREA + 2 * PAGE;
 const KERNEL = ['VirtualAlloc', 'VirtualProtect', 'lstrlenA', 'lstrlenW',
     'lstrcpyA', 'lstrcpyW', 'AddVectoredExceptionHandler', 'CreateThread',
     'InitializeSListHead', 'InterlockedPopEntrySList', 'SetLastError', 'GetLastError',
-    'ExitProcess'];
+    'lstrcatA', 'lstrcatW', 'lstrcpynA', 'lstrcpynW', 'lstrcmpA', 'lstrcmpW', 'FormatMessageA',
+    'FormatMessageW', 'HeapAlloc', 'GetProcessHeap', 'ExitProcess'];
 const what = { imports: { 'KERNEL32.dll': KERNEL, 'msvcrt.dll': ['strlen', 'memset'] },
     data: { old: 8, heard: 8, buffer: 64, head: 32, page: 8, thread: 8, ready: 8, go: 8,
         rounds: 8 },
@@ -141,6 +142,68 @@ for (const bits of WIDTHS)
                 && !(bits === 32 && from === 0xdeadbeef)).length);
         });
         assert.equal(await run(program), folded(expected));
+    });
+
+    test(`their kin, which the host answers, answer 0 for the same memory, at ${bits} bits`,
+        { timeout: 60_000 }, async()=>{
+            /** @type {number[]} */
+            const expected = [];
+            const FROM_STRING = 0x600;
+            const program = listening(w=>{
+                area(w, NOACCESS);
+                w.store('buffer', 0, 0);
+                /** @type {[string, (from: number) => Argument[]][]} */
+                const reads = ['A', 'W'].flatMap(letter=>/** @type {any} */ ([
+                    [`lstrcat${letter}`, (/** @type {number} */ from)=>[at('buffer'), from]],
+                    [`lstrcpyn${letter}`, (/** @type {number} */ from)=>[at('buffer'), from, 20]],
+                    [`lstrcmp${letter}`, (/** @type {number} */ from)=>[from, at('word')]],
+                    [`FormatMessage${letter}`, (/** @type {number} */ from)=>
+                        [FROM_STRING, from, 0, 0, at('buffer'), 20, 0]]]));
+                for (const from of [0x30000000, CLOSED, CLOSED - 6])
+                {
+                    for (const [call, args] of reads)
+                    {
+                        w.call('SetLastError', [0]);
+                        w.call(call, args(from));
+                        w.fold();
+                        w.call('GetLastError');
+                        w.fold();
+                        expected.push(0, ERROR_INVALID_PARAMETER);
+                    }
+                }
+                w.call('lstrcatA', [CLOSED, at('word')]);
+                w.fold();
+                w.call('lstrcpynA', [CLOSED - 2, at('word'), 20]);
+                w.fold();
+                w.foldWord('heard', 0);
+                expected.push(0, 0, 0);
+            });
+            assert.equal(await run(program), folded(expected));
+        });
+
+    test(`and they read and write what the program may: the image, the heap, the stack, and as`
+        + ` far as a bounded copy goes, at ${bits} bits`, { timeout: 60_000 }, async()=>{
+        const program = listening(w=>{
+            area(w, NOACCESS);
+            // Six bytes before the closed page, five of them copied, and no terminator there.
+            w.call('lstrcpynA', [at('buffer'), CLOSED - 6, 6]);
+            w.call('lstrlenA', [at('buffer')]);
+            w.fold();
+            w.call('GetProcessHeap');
+            w.keep('page');
+            w.call('HeapAlloc', [held('page'), 0, 64]);
+            w.keep('page');
+            w.call('lstrcpynA', [held('page'), at('word'), 20]);
+            w.call('lstrcatA', [held('page'), at('word')]);
+            w.call('lstrlenA', [held('page')]);
+            w.fold();
+            w.call('lstrcpynA', [at(FRAME), at('word'), 5]);
+            w.call('lstrlenA', [at(FRAME)]);
+            w.fold();
+            w.call('lstrcmpA', [at('word'), at('word')]);
+            w.fold();
+        });
+        assert.equal(await run(program), folded([5, 12, 4, 0]));
     });
 
     test(`a vectored handler that opens the page has lstrlen go on and count it, at ${bits} bits`,

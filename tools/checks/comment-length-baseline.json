@@ -634,7 +634,6 @@
  "modules/core/src/layers/win32/kernel32/locale-data.js": 1,
  "modules/core/src/layers/win32/kernel32/locale.js": 17,
  "modules/core/src/layers/win32/kernel32/locales.js": 2,
- "modules/core/src/layers/win32/kernel32/lstr.js": 1,
  "modules/core/src/layers/win32/kernel32/machine-status.js": 1,
  "modules/core/src/layers/win32/kernel32/mailslots.js": 5,
  "modules/core/src/layers/win32/kernel32/manifest.js": 5,
