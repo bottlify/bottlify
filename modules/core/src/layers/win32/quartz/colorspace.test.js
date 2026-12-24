@@ -453,3 +453,73 @@ testAtWidths('the input allocator reserves the output until the input sample ret
         assert.deepEqual(calls, [7, 13, 2]);
         assert.equal(await call('Decommit'), 0);
     });
+
+testAtWidths('a negotiated palette keeps exact nearest colours until replaced', width=>{
+    const memory = new Uint8Array(2 << 20);
+    const guest = guestOver(memory, width);
+    let next = 0x10000;
+    let limit = memory.length;
+    const live = new Set();
+    const host = /** @type {any} */ ({ guest,
+        allocate: (/** @type {number} */ size)=>{
+            if (next + size > limit)
+            {
+                return 0;
+            }
+            live.add(next);
+            next += size;
+            return next - size;
+        },
+        free: (/** @type {number} */ at)=>assert.ok(live.delete(at)),
+    });
+    const base = createFilterBase(host);
+    const [[clsid, define]] = createColorSpaceConverter(base, host, createPassThru(base, host));
+    const filter = createComObject(clsid, /** @type {() => any} */ (define)());
+    const [input, output] = filter.state.pins;
+    const source = video(RGB24, 256, 16, 24);
+    assert.equal(input.spec.connected(input, source), 0);
+    const from = layoutOf(source);
+    assert.ok(from);
+    const bytes = memory.subarray(0x1000, 0x4000);
+    let seed = 1;
+    for (let i = 0; i < bytes.length; i++)
+    {
+        seed = Math.imul(seed, 1103515245) + 12345 | 0;
+        bytes[i] = seed >>> 16;
+    }
+    bytes.set([26, 26, 26, 229, 229, 229, 64, 64, 64]);
+    const made = output.spec.types(output).at(-1);
+    const at = base.createMediaType(made);
+    assert.ok(at);
+    const cube = base.readMediaType(at);
+    base.deleteMediaType(at);
+    const connect = (/** @type {any} */ type)=>{
+        const reference = layoutOf(type);
+        assert.ok(reference);
+        const expected = convertFrame(bytes, from, reference);
+        assert.equal(output.spec.connected(output, type), 0);
+        const layout = filter.state.state2.to;
+        assert.equal(writeConverted(host, 0x1000, bytes.length, 0x5000, from, layout), 0);
+        assert.deepEqual(memory.subarray(0x5000, 0x6000), expected);
+        return layout;
+    };
+    assert.equal(connect(cube).palette, null, 'the negotiated cube uses its formula');
+    assert.equal(live.size, 0);
+    const colors = Array.from({ length: 256 }, (_, i)=>Math.imul(i, 2654435761) >>> 8);
+    const custom = video(RGB8, 256, 16, 8, { extra: colors });
+    const indexed = connect(custom);
+    assert.equal(live.size, 1, 'one search table for the connection');
+    limit = 0;
+    assert.equal(output.spec.connected(output, custom) >>> 0, 0x8007000e);
+    assert.equal(filter.state.state2.to, indexed);
+    assert.equal(live.size, 1);
+    connect(cube);
+    assert.equal(live.size, 0, 'a format change releases the old search table');
+    limit = memory.length;
+    connect(custom);
+    output.spec.disconnected(output);
+    assert.equal(live.size, 0);
+    connect(video(RGB8, 256, 16, 8, { extra: colors.fill(0x808080) }));
+    filter.release();
+    assert.equal(live.size, 0);
+});

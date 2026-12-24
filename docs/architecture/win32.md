@@ -267,7 +267,10 @@ sequenceDiagram
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors
-  with a six-level color cube. The converter's input allocator reserves a downstream
+  with a six-level color cube. A matching output palette uses the cube formula.
+  For other palettes the connection indexes candidates by RGB region in guest memory.
+  Each pixel still selects the nearest color, breaking ties in palette order.
+  The converter's input allocator reserves a downstream
   sample when it hands out an input buffer. It checks the format again on delivery
   and releases an unused reservation on the input sample's last Release. A paired
   input reports whether its downstream receiver can block. An input or output sample
