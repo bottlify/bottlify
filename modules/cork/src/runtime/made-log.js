@@ -40,6 +40,10 @@ export function createMadeLog(nowMs){
     const last = new Map();
     /** The addresses any was at. @type {Set<number>} */
     const known = new Set();
+    /** The addresses the program asked for: met interpreted often enough to be queued. */
+    const askedFor = new Set();
+    /** By address, why its region was published last, and what for. @type {Map<number, string>} */
+    const causes = new Map();
 
     /** @param {Why} why @param {number} entry @param {number} guest @param {boolean} stored */
     const add = (why, entry, guest, stored)=>{
@@ -70,7 +74,13 @@ export function createMadeLog(nowMs){
         /** @param {Made} one */
         published(one){
             const { entry, entryTop, hash, form, guest, stored } = one;
-            add(whyOf(one), entry, guest, stored);
+            const why = whyOf(one);
+            add(why, entry, guest, stored);
+            if (causes.size < REMEMBERED || causes.has(entry))
+            {
+                causes.set(entry, `${why}, ${askedFor.has(entry) ? 'asked for' : 'taken along'}${
+                    stored ? ', from the store' : ''}`);
+            }
             if (known.size < REMEMBERED)
             {
                 known.add(entry);
@@ -79,6 +89,16 @@ export function createMadeLog(nowMs){
         },
         /** @param {number} entry @param {number} guest */
         relinked: (entry, guest)=>add('relinked', entry, guest, false),
+        /** @param {number} entry */
+        asked(entry){
+            if (askedFor.size < REMEMBERED)
+            {
+                askedFor.add(entry);
+            }
+        },
+        /** Why a held region is here: what `published` said of its address last, and whether
+         * the program asked for it or a region calling it took it along. @param {number} entry */
+        causeOf: entry=>causes.get(entry) ?? 'not known',
         report: ()=>({ minutes: Object.fromEntries(minutes),
             // Those met more than once.
             again: Object.fromEntries([...met].map(([why, times])=>[why, [...times]

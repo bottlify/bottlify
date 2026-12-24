@@ -239,6 +239,21 @@ export function describeMade({ minutes, again }){
 }
 
 /**
+ * The held regions by why they were made (`madeLog`), and of each kind those never entered, the
+ * most bytes of these first: what a rule that made fewer could spare.
+ *
+ * @param {{ byCause?: Record<string, { regions: number, bytes: number, never: number,
+ *     neverBytes: number }> }} entered  cork's `entered`
+ * @returns {string[]}
+ */
+export function describeCauses({ byCause }){
+    return byCause === undefined ? ['not measured'] : Object.entries(byCause)
+        .sort(([, a], [, b])=>b.neverBytes - a.neverBytes)
+        .map(([cause, { regions, bytes, never, neverBytes }])=>`${cause}: ${regions} held, ${
+            mib(bytes)} MiB; never entered ${never}, ${mib(neverBytes)} MiB`);
+}
+
+/**
  * The regions let go and asked for again (cork's `returns`): how many, after how long, and
  * how many of them had been let go before.
  *

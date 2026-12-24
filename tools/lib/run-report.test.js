@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkTook,
-    describeRelinkWave,
+import { describeBatchRooms, describeBuffers, describeCauses, describeFrames,
+    describeRun, describeRelinkTook, describeRelinkWave,
     describeRelinked,
     describeShare,
     describeLinks,
@@ -282,6 +282,15 @@ test('what a run went on making is a line a minute, and what each reason met mor
         stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
     ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
         'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+});
+
+test('the held regions are told by why they were made, those never entered first', ()=>{
+    assert.deepEqual(describeCauses({ byCause: {
+        'new, asked for': { regions: 9, bytes: 4 << 20, never: 1, neverBytes: 1 << 19 },
+        'new, taken along': { regions: 5, bytes: 3 << 20, never: 4, neverBytes: 2 << 20 } } }),
+    ['new, taken along: 5 held, 3.0 MiB; never entered 4, 2.0 MiB',
+        'new, asked for: 9 held, 4.0 MiB; never entered 1, 0.5 MiB']);
+    assert.deepEqual(describeCauses({}), ['not measured']);
 });
 
 test('the regions brought back are told by how long they were gone', ()=>{

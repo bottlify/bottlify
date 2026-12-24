@@ -54,3 +54,21 @@ test('a runtime asked for it says what it published and why', async()=>{
     assert.equal(madeLog.minutes[0].code.regions, 1);
     await m.runtime.flush();
 });
+
+test('a held region is told by what brought it: one a caller took along that never ran', async()=>{
+    const m = machine({ madeLog: true, relinkAfter: 0, leafCalls: false });
+    const callee = CODE + 0x1000;
+    // xor eax, eax; jz past the call; call callee; hlt
+    m.write(CODE, [0x31, 0xc0, 0x74, 0x05, 0xe8, 0xf7, 0x0f, 0, 0, 0xf4]);
+    m.write(callee, [0x40, 0xc3]);
+    m.runtime.noteHot(CODE, 0, 64);
+    await m.runtime.translatePending();
+    assert.ok(m.runtime.entryOf(callee) >= 0, 'the batch took the callee along');
+    m.runtime.run(m.runtime.entryOf(CODE), 100);
+    const { byCause } = /** @type {any} */ (m.runtime.diagnostics()).entered;
+    const told = Object.fromEntries(Object.entries(byCause).map(([cause, one])=>
+        [cause, [one.regions, one.never, one.bytes > 0, one.neverBytes > 0]]));
+    assert.deepEqual(told, { 'new, asked for': [1, 0, true, false],
+        'new, taken along': [1, 1, true, true] });
+    await m.runtime.flush();
+});

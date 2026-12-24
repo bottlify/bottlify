@@ -913,7 +913,8 @@ export function createDiagnostics(state){
                 heldDigests: heldDigests(rt.heldModules.values(), rt.keyOfInstance,
                     record=>rt.facts.spans(record.facts)) } : {},
             ...spanned ? { ...heldWeight(rt.heldModules.values(),
-                record=>rt.facts.spans(record.facts)), entered: rt.entered.report() } : {},
+                record=>rt.facts.spans(record.facts)),
+            entered: rt.entered.report(rt.madeLog?.causeOf) } : {},
             batchModulesHeld: rt.batchInstances.live(),
             sharedHeld: rt.sharedModules?.stats() ?? null,
             // Regions taken as a runtime sharing the store formed them, and
