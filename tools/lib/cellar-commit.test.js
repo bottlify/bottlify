@@ -112,7 +112,7 @@ test('a build over another Cellar is refused by its line, and one that cannot te
     /** @type {string[]} */
     const said = [];
     refuseWrongCellar({ state: 'right', line }, text=>said.push(text));
-    assert.deepEqual(said, []);
+    assert.equal(said.length, 0);
     refuseWrongCellar({ state: 'not measured', line }, text=>said.push(text));
     assert.match(said.join(), /^!!! .*aaaaaaa is linked/);
 });
