@@ -873,7 +873,7 @@ export function createMemoryModule(){
                 makeRuns: (length, count)=>live()
                     && /** @type {any} */ (cpu).makeRuns(length, count),
                 /** The bytes that may still be committed (the cpu layer's `commitRoom`), or null. */
-                commitRoom: ()=>(live() ? /** @type {any} */ (cpu).commitRoom?.() ?? null : null),
+                commitRoom: ()=>(live() ? /** @type {any} */ (cpu).commitRoom() : null),
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
