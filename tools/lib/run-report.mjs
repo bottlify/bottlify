@@ -309,6 +309,30 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
             + ' of MB on the renderer\'s malloc; take each in a run of its own';
 }
 
+/**
+ * When an executor was opened by need or let go and by what share of a window, how often one
+ * came back within a minute, and the threads that ran whole windows with no call into the host:
+ * one that spins looks like one that computes, and may have had an executor for nothing.
+ *
+ * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
+ *     share: number }[], spun: Record<string, number> } | null | undefined} need
+ *     The scheduler's `executorNeed`.
+ * @returns {string[]}
+ */
+export function describeNeed(need){
+    if (!need)
+    {
+        return ['executors by need: not measured'];
+    }
+    const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
+    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
+        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
+            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
+        need.soonAgain} back within a minute`,
+    ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
+        spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
+}
+
 /** How long after an executor opened its cost to the frames is looked for, and before it. */
 const OPENING_MS = 5000;
 
