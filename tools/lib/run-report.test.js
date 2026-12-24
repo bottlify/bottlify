@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
     describeShare,
     describeLinks,
@@ -432,12 +433,14 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
 });
 
 test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
-    assert.equal(describeMemoryRoad({ oneRun: true }), 'memory: oneRun true, read at a constant');
-    const slow = describeMemoryRoad({ oneRun: false, noRunFor: 'the bottle has too few places' });
+    assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf), 'memory: oneRun true, read at a constant');
+    const slow = describeMemoryRoad({ oneRun: false,
+        noRunFor: 'the bottle has too few places' }, mb=>(mb >= 384 * MIB ? 1 : 0));
     assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
-    assert.match(slow, /under 512 MB/);
-    assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
-    assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
+    assert.match(slow, /from 384 MB up/, 'the size the rule it is given has');
+    assert.match(describeMemoryRoad({ oneRun: false }, flatBytesOf), /from \d+ MB up/);
+    assert.equal(describeMemoryRoad({}, flatBytesOf), 'memory: oneRun not measured');
+    assert.equal(describeMemoryRoad(null, flatBytesOf), 'memory: oneRun not measured');
 });
 
 test('a program that plays to a device that takes nothing is said loudly', ()=>{

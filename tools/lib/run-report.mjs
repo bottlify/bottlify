@@ -360,17 +360,21 @@ export function describeSoundTaken(audio){
  * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
  *
  * @param {any} cork  the translator's figures, or null
+ * @param {(hot: number) => number} flatBytesOf  the engine's rule (app.js), so that the size
+ *     named is its own
  * @returns {string}
  */
-export function describeMemoryRoad(cork){
+export function describeMemoryRoad(cork, flatBytesOf){
     if (typeof cork?.oneRun !== 'boolean')
     {
         return 'memory: oneRun not measured';
     }
+    const least = Array.from({ length: 64 }, (_, k)=>(k + 1) * 64).find(mb=>
+        flatBytesOf(mb * 2 ** 20) > 0);
     return cork.oneRun ? 'memory: oneRun true, read at a constant'
-        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
-            + ' 512 MB (640 in Safari) has none, and its figures are not to be set beside a larger'
-            + ' one\'s !!!';
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a 32-bit`
+            + ` program has one from ${least} MB up here, and these figures are not to be set`
+            + ' beside such a one\'s !!!';
 }
 
 /**
