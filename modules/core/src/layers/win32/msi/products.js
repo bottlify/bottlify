@@ -386,7 +386,7 @@ export function createProductFunctions(context){
         ...both('UINT MsiEnumFeatures(LPCSTR szProduct, DWORD iFeatureIndex, LPSTR lpFeatureBuf, '
             + 'LPSTR lpParentBuf)', wide=>([product, index, feature, parent])=>{
             const code = reader(wide)(product);
-            if (code === null || (feature >>> 0) === 0)
+            if (code === null || feature === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -395,13 +395,13 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PRODUCT;
             }
-            const entry = features[index >>> 0];
+            const entry = features[index];
             if (!entry)
             {
                 return ERROR_NO_MORE_ITEMS;
             }
             putFixed(wide, entry.feature.slice(0, MAX_FEATURE_CHARS), feature);
-            if ((parent >>> 0) !== 0)
+            if (parent !== 0)
             {
                 putFixed(wide, entry.parent.slice(0, MAX_FEATURE_CHARS), parent);
             }
@@ -409,11 +409,11 @@ export function createProductFunctions(context){
         }),
         ...both('UINT MsiEnumComponents(DWORD iComponentIndex, '
             + 'LPSTR lpComponentBuf)', wide=>([index, buffer])=>{
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const component = registration.components()[index >>> 0];
+            const component = registration.components()[index];
             if (!component)
             {
                 return ERROR_NO_MORE_ITEMS;
@@ -424,7 +424,7 @@ export function createProductFunctions(context){
         ...both('UINT MsiEnumClients(LPCSTR szComponent, DWORD iProductIndex, '
             + 'LPSTR lpProductBuf)', wide=>([component, index, buffer])=>{
             const id = reader(wide)(component);
-            if (id === null || squashGuid(id) === null || (buffer >>> 0) === 0)
+            if (id === null || squashGuid(id) === null || buffer === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -433,7 +433,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_COMPONENT;
             }
-            const product = clients[index >>> 0];
+            const product = clients[index];
             if (!product)
             {
                 return ERROR_NO_MORE_ITEMS;
@@ -445,12 +445,12 @@ export function createProductFunctions(context){
             + 'DWORD iProductIndex, LPSTR lpProductBuf)',
         wide=>([upgrade, reserved, index, buffer])=>{
             const code = reader(wide)(upgrade);
-            if (code === null || squashGuid(code) === null || (reserved >>> 0) !== 0
-                || (buffer >>> 0) === 0)
+            if (code === null || squashGuid(code) === null || reserved !== 0
+                || buffer === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const product = registration.relatedProducts(code)[index >>> 0];
+            const product = registration.relatedProducts(code)[index];
             if (!product)
             {
                 return ERROR_NO_MORE_ITEMS;
@@ -464,7 +464,7 @@ export function createProductFunctions(context){
             qualifierSize, data, dataSize])=>{
             const code = reader(wide)(category);
             const squashed = code === null ? null : squashGuid(code);
-            if (squashed === null || (qualifier >>> 0) === 0 || (qualifierSize >>> 0) === 0)
+            if (squashed === null || qualifier === 0 || qualifierSize === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -474,7 +474,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_COMPONENT;
             }
-            const value = hive.values(key)[index >>> 0];
+            const value = hive.values(key)[index];
             if (!value)
             {
                 return ERROR_NO_MORE_ITEMS;
@@ -489,7 +489,7 @@ export function createProductFunctions(context){
             + 'LPSTR lpTransformsBuf, LPDWORD pcchTransformsBuf)',
         wide=>([product, index, patch, transforms, size])=>{
             const code = reader(wide)(product);
-            if (code === null || squashGuid(code) === null || (patch >>> 0) === 0)
+            if (code === null || squashGuid(code) === null || patch === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -497,7 +497,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PRODUCT;
             }
-            const entry = registration.patches(code)[index >>> 0];
+            const entry = registration.patches(code)[index];
             if (!entry)
             {
                 return ERROR_NO_MORE_ITEMS;
@@ -522,16 +522,16 @@ export function createProductFunctions(context){
             }
             const all = registration.products().filter(code=>wanted === null || wanted === ''
                 || code.toUpperCase() === wanted.toUpperCase());
-            const code = all[index >>> 0];
+            const code = all[index];
             if (!code)
             {
                 return ERROR_NO_MORE_ITEMS;
             }
-            if ((installed >>> 0) !== 0)
+            if (installed !== 0)
             {
                 putFixed(wide, code, installed);
             }
-            if ((installedContext >>> 0) !== 0)
+            if (installedContext !== 0)
             {
                 writeU32(installedContext, MSIINSTALLCONTEXT_MACHINE);
             }
@@ -558,7 +558,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            if ((attributes >>> 0) !== 0)
+            if (attributes !== 0)
             {
                 writeU32(attributes, Number(row[7] ?? 0));
             }
@@ -584,11 +584,11 @@ export function createProductFunctions(context){
             }
             // Nothing counts uses through MsiUseFeature here, which is
             // where Windows counts them.
-            if ((count >>> 0) !== 0)
+            if (count !== 0)
             {
                 writeU32(count, 0);
             }
-            if ((date >>> 0) !== 0)
+            if (date !== 0)
             {
                 context.guest.fill(date, 0, 2);
             }
@@ -607,7 +607,7 @@ export function createProductFunctions(context){
             void mode;
             const code = reader(wide)(product);
             const name = reader(wide)(feature);
-            return code === null || name === null || (reserved >>> 0) !== 0
+            return code === null || name === null || reserved !== 0
                 ? INSTALLSTATE.INVALIDARG : featureState(code, name);
         }),
         ...both('UINT MsiQueryFeatureStateEx(LPCSTR szProductCode, LPCSTR szUserSid, '
@@ -631,7 +631,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            if ((state >>> 0) !== 0)
+            if (state !== 0)
             {
                 writeU32(state, answer);
             }
@@ -692,7 +692,7 @@ export function createProductFunctions(context){
         ...both('UINT MsiGetProductCode(LPCSTR szComponent, '
             + 'LPSTR lpBuf39)', wide=>([component, buffer])=>{
             const id = reader(wide)(component);
-            if (id === null || squashGuid(id) === null || (buffer >>> 0) === 0)
+            if (id === null || squashGuid(id) === null || buffer === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -740,7 +740,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_COMPONENT;
             }
-            if ((state >>> 0) !== 0)
+            if (state !== 0)
             {
                 writeU32(state, answer.state);
             }
@@ -773,7 +773,7 @@ export function createProductFunctions(context){
         ...both('UINT MsiIsProductElevated(LPCSTR szProduct, '
             + 'BOOL *pfElevated)', wide=>([product, elevated])=>{
             const code = reader(wide)(product);
-            if (code === null || squashGuid(code) === null || (elevated >>> 0) === 0)
+            if (code === null || squashGuid(code) === null || elevated === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -800,7 +800,7 @@ export function createProductFunctions(context){
         ...both('UINT MsiGetFileHash(LPCSTR szFilePath, DWORD dwOptions, '
             + 'PMSIFILEHASHINFO pHash)', wide=>async([path, options, hash])=>{
             const name = reader(wide)(path);
-            if (name === null || (hash >>> 0) === 0 || (options >>> 0) !== 0)
+            if (name === null || hash === 0 || options !== 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -854,15 +854,15 @@ export function createProductFunctions(context){
             {
                 return ERROR_FUNCTION_FAILED;
             }
-            if ((product >>> 0) !== 0)
+            if (product !== 0)
             {
                 putFixed(wide, parts.product, product);
             }
-            if ((feature >>> 0) !== 0)
+            if (feature !== 0)
             {
                 putFixed(wide, parts.feature, feature);
             }
-            if ((component >>> 0) !== 0)
+            if (component !== 0)
             {
                 putFixed(wide, parts.component ?? '', component);
             }
@@ -1039,7 +1039,7 @@ export function createProductFunctions(context){
             void user;
             const code = reader(wide)(product);
             const folder = reader(wide)(source);
-            if (code === null || folder === null || folder === '' || (reserved >>> 0) !== 0)
+            if (code === null || folder === null || folder === '' || reserved !== 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1076,8 +1076,8 @@ export function createProductFunctions(context){
             const kind = kindOf(options);
             const entries = listed(list, kind).filter(entry=>entry.toLowerCase()
                 !== asSource(folder).toLowerCase());
-            const at = (index >>> 0) === 0 || (index >>> 0) > entries.length ? entries.length
-                : (index >>> 0) - 1;
+            const at = index === 0 || index > entries.length ? entries.length
+                : index - 1;
             entries.splice(at, 0, asSource(folder));
             relist(list, kind, entries);
             return ERROR_SUCCESS;
@@ -1086,7 +1086,7 @@ export function createProductFunctions(context){
             + 'DWORD dwReserved)', wide=>([product, user, reserved])=>{
             void user;
             const code = reader(wide)(product);
-            if (code === null || (reserved >>> 0) !== 0)
+            if (code === null || reserved !== 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1140,7 +1140,7 @@ export function createProductFunctions(context){
             + 'DWORD dwReserved)', wide=>([product, user, reserved])=>{
             void user;
             const code = reader(wide)(product);
-            if (code === null || (reserved >>> 0) !== 0)
+            if (code === null || reserved !== 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1185,7 +1185,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PRODUCT;
             }
-            const entry = listed(list, kindOf(options))[index >>> 0];
+            const entry = listed(list, kindOf(options))[index];
             return entry === undefined ? ERROR_NO_MORE_ITEMS
                 : answerString(wide, entry, source, size);
         }),
@@ -1283,13 +1283,13 @@ export function createProductFunctions(context){
             const media = hive.open(list, 'Media');
             const disks = media ? hive.values(media).filter(value=>/^\d+$/.test(value.name))
                 .sort((left, right)=>Number(left.name) - Number(right.name)) : [];
-            const entry = disks[index >>> 0];
+            const entry = disks[index];
             if (!entry)
             {
                 return ERROR_NO_MORE_ITEMS;
             }
             const [volume = '', text = ''] = (valueText(entry) ?? '').split(';');
-            if ((disk >>> 0) !== 0)
+            if (disk !== 0)
             {
                 writeU32(disk, Number(entry.name));
             }
@@ -1313,7 +1313,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PRODUCT;
             }
-            hive.setValue(hive.create(list, 'Media').key, String(disk >>> 0), REG_SZ,
+            hive.setValue(hive.create(list, 'Media').key, String(disk), REG_SZ,
                 encodeAnsi(`${reader(wide)(label) ?? ''};${reader(wide)(prompt) ?? ''}\0`));
             return ERROR_SUCCESS;
         }),
@@ -1335,7 +1335,7 @@ export function createProductFunctions(context){
             }
             if (media)
             {
-                hive.deleteValue(media, String(disk >>> 0));
+                hive.deleteValue(media, String(disk));
             }
             return ERROR_SUCCESS;
         }),
@@ -1345,7 +1345,7 @@ export function createProductFunctions(context){
             + 'INSTALLTYPE eInstallType, LPCSTR szCommandLine)',
         wide=>async([patch, installPackage, type, commandLine])=>{
             const path = reader(wide)(patch);
-            if (path === null || (installPackage >>> 0) !== 0 || (type >>> 0) !== 0)
+            if (path === null || installPackage !== 0 || (type >>> 0) !== 0)
             {
                 // Patching an administrative image has no image to patch here.
                 return ERROR_INVALID_PARAMETER;
@@ -1505,7 +1505,7 @@ export function createProductFunctions(context){
             infos])=>{
             void sid;
             const code = reader(wide)(product);
-            if (code === null || contextMask !== MSIINSTALLCONTEXT_MACHINE || (infos >>> 0) === 0)
+            if (code === null || contextMask !== MSIINSTALLCONTEXT_MACHINE || infos === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1513,12 +1513,12 @@ export function createProductFunctions(context){
             {
                 return ERROR_UNKNOWN_PRODUCT;
             }
-            return sequencePatches(wide, count >>> 0, infos >>> 0, [code]);
+            return sequencePatches(wide, count, infos, [code]);
         }),
         ...both('UINT MsiDetermineApplicablePatches(LPCSTR szProductPackagePath, DWORD cPatchInfo, '
             + 'PMSIPATCHSEQUENCEINFOA pPatchInfo)', wide=>async([packagePath, count, infos])=>{
             const path = reader(wide)(packagePath);
-            if (path === null || (infos >>> 0) === 0)
+            if (path === null || infos === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1527,7 +1527,7 @@ export function createProductFunctions(context){
             {
                 return ERROR_INSTALL_PACKAGE_INVALID;
             }
-            return sequencePatches(wide, count >>> 0, infos >>> 0, [product]);
+            return sequencePatches(wide, count, infos, [product]);
         }),
         ...both('UINT MsiExtractPatchXMLData(LPCSTR szPatchPath, DWORD dwReserved, '
             + 'LPSTR szXMLData, LPDWORD pcchXMLData)', ()=>noPatches('MsiExtractPatchXMLData',
@@ -1538,7 +1538,7 @@ export function createProductFunctions(context){
         ...both('UINT MsiAdvertiseProductEx(LPCSTR szPackagePath, LPCSTR szScriptfilePath, '
             + 'LPCSTR szTransforms, LANGID lgidLanguage, DWORD dwPlatform, DWORD dwOptions)',
         wide=>async([path, script, transforms, , platform,
-            options])=>((platform >>> 0) > 2 || (options >>> 0) > 1 ? ERROR_INVALID_PARAMETER
+            options])=>(platform > 2 || options > 1 ? ERROR_INVALID_PARAMETER
             : advertiseProduct(wide, path, script, transforms))),
         ...both('UINT MsiAdvertiseScript(LPCSTR szScriptFile, DWORD dwFlags, PHKEY phRegData, '
             + 'BOOL fRemoveItems)', ()=>noAdvertising('MsiAdvertiseScript',
@@ -1559,7 +1559,7 @@ export function createProductFunctions(context){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if ((preview >>> 0) !== 0)
+                if (preview !== 0)
                 {
                     writeU32(preview, 0);
                 }
@@ -1577,7 +1577,7 @@ export function createProductFunctions(context){
             + 'MSIHANDLE *phTransactionHandle, HANDLE *phChangeOfOwnerEvent)',
         wide=>([name, attributes, transaction, event])=>{
             void attributes;
-            if (reader(wide)(name) === null || (transaction >>> 0) === 0 || (event >>> 0) === 0)
+            if (reader(wide)(name) === null || transaction === 0 || event === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -1596,7 +1596,7 @@ export function createProductFunctions(context){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if ((event >>> 0) !== 0)
+                if (event !== 0)
                 {
                     context.guest.setPtr(event, 0);
                 }
@@ -1607,7 +1607,7 @@ export function createProductFunctions(context){
             sig: 'UINT MsiEndTransaction(DWORD dwTransactionState)',
             /** @param {number[]} args */
             handler: ([state])=>{
-                if ((state >>> 0) === MSITRANSACTIONSTATE_ROLLBACK)
+                if (state === MSITRANSACTIONSTATE_ROLLBACK)
                 {
                     sayOnce('MsiEndTransaction', 'nothing is rolled back: the installations in'
                         + ' the transaction stay');
@@ -1624,16 +1624,16 @@ export function createProductFunctions(context){
             {
                 return ERROR_NO_MORE_ITEMS;
             }
-            const id = registration.components()[index >>> 0];
+            const id = registration.components()[index];
             if (!id)
             {
                 return ERROR_NO_MORE_ITEMS;
             }
-            if ((component >>> 0) !== 0)
+            if (component !== 0)
             {
                 putFixed(wide, id, component);
             }
-            if ((installedContext >>> 0) !== 0)
+            if (installedContext !== 0)
             {
                 writeU32(installedContext, MSIINSTALLCONTEXT_MACHINE);
             }
@@ -1651,16 +1651,16 @@ export function createProductFunctions(context){
             }
             const clients = (contextMask & MSIINSTALLCONTEXT_MACHINE) === 0 ? []
                 : registration.clients(id);
-            const code = clients[index >>> 0];
+            const code = clients[index];
             if (!code)
             {
                 return ERROR_NO_MORE_ITEMS;
             }
-            if ((product >>> 0) !== 0)
+            if (product !== 0)
             {
                 putFixed(wide, code, product);
             }
-            if ((installedContext >>> 0) !== 0)
+            if (installedContext !== 0)
             {
                 writeU32(installedContext, MSIINSTALLCONTEXT_MACHINE);
             }
