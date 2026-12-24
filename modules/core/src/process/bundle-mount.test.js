@@ -590,84 +590,32 @@ test('a block the device does not answer is a loss, and a bundle to be waited fo
         }
     });
 
-for (const stop of [false, true])
-{
-    test(`background fill wakes on ${stop ? 'stop' : 'last read'} without polling`, async t=>{
+test('a bundle fills from where the program read last, once it has read nothing for a second',
+    async t=>{
         const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
-        const { container, file } = await containerOf('S'.repeat(66), 65536);
+        const { container, file } = await containerOf('S'.repeat(130), 65536);
         const home = await openRunCache({ store: fakeOpfs().root, sweepMs: Infinity });
         t.after(()=>home.close());
-        // The last run asked for the first block. The filler fetches its window
-        // first while the program asks for the last, leaving one window between.
-        const read = home.reader.with.bind(home.reader);
-        t.mock.method(home.reader, 'with', (/** @type {string} */ name,
-            /** @type {any} */ use, /** @type {any} */ options)=>name.endsWith('/order')
-            ? [0] : read(name, use, options));
-        const hold = ()=>{
-            let release = ()=>{};
-            const pending = new Promise(resolve=>{ release = ()=>resolve(undefined); });
-            return { pending, release };
-        };
-        const first = hold();
-        const demand = hold();
-        const active = hold();
-        const parked = hold();
-        const filled = hold();
         const events = createEvents();
-        let windows = 0;
-        events.on('bundle-prefetch', ()=>{
-            if (++windows === 1)
-            {
-                parked.release();
-            }
-            else if (windows === 2)
-            {
-                filled.release();
-            }
-        });
-        let requests = 0;
-        const fetch = fromRead(async(offset, length)=>{
-            if (inBlocks(offset, container))
-            {
-                requests++;
-                if (requests === 1)
-                {
-                    await first.pending;
-                }
-                else if (requests === 2)
-                {
-                    active.release();
-                    await demand.pending;
-                }
-            }
-            return container.subarray(offset, offset + length);
-        });
-        const bundle = await mountBundle({ options: { bundle: { fetch, prefix: '' } },
-            home, events });
-        assert.ok(bundle);
+        const { asked, fetch } = recording(container);
+        const filled = new Promise(resolve=>events.on('bundle-prefetch',
+            (/** @type {any} */ payload)=>payload.resident === payload.blocks && resolve(payload)));
+        const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: { fetch,
+            prefix: '' } }, home, events }));
         t.after(()=>bundle.stop());
-        const wanted = readOf(bundle, file.length - 1, 1);
-        await active.pending;
-        const timers = t.mock.method(globalThis, 'setTimeout');
-        first.release();
-        await parked.pending;
-        await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(windows, 1);
-        assert.equal(requests, 2);
-        if (stop)
-        {
-            bundle.stop();
-        }
-        demand.release();
-        assert.equal((await wanted)[0], file.at(-1));
-        if (!stop)
-        {
-            await filled.pending;
-        }
-        assert.equal(requests, stop ? 2 : 3);
-        assert.equal(timers.mock.calls.some(call=>call.arguments[1] === 50), false);
+        const inFile = (/** @type {number} */ offset)=>offset - Buffer.from(container)
+            .indexOf(Buffer.from(file.subarray(0, 65536)));
+        const before = asked.length;
+        // The middle of three windows.
+        await readOf(bundle, 70 * 65536, 1);
+        const read = asked.length;
+        assert.equal(read, before + 1, 'the read\'s own request alone');
+        await filled;
+        const fills = asked.slice(read).map(one=>inFile(one.offset) / 65536);
+        assert.ok(fills[0] > 70, `filled from block ${fills[0]} on`);
+        assert.ok(fills.some(block=>block < 32), 'and round to the start');
+        assert.deepEqual(await readOf(bundle, 0, 256), file.subarray(0, 256));
     });
-}
 
 // Doom 3 at 512 MB: every block of its bottle on this device the program read was made a
 // body of the run's cache, hot 30 s beside the bytes ReadFile copied out of it - a cache
