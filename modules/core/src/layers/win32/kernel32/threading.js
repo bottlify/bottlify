@@ -2166,7 +2166,7 @@ export function createThreadingFunctions(host){
             /** @param {number[]} args */
             handler: ([process, security, stack, start, parameter, flags, attributes, threadId])=>{
                 const { processors } = host;
-                const affinity = attributeValue(guest, wholeAddress(attributes),
+                const affinity = attributeValue(guest, attributes,
                     PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY);
                 const asked = affinity && processors
                     ? groupMaskAt(guest, processors, affinity.at) : null;
