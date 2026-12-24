@@ -4180,7 +4180,7 @@ async function startApp(options, onFailure){
     // the canvas or clear the frame the parent last presented.
     /** The first process's surfaces and the screen, where that is the graphics thread's. */
     const displayed = options.device?.shows && runCache && !options.graphics?.presenter
-        ? await displayThere(run, options.device.worker, options.device.link.link,
+        ? await displayThere(run, options.device.worker, options.device.link,
             options.processId ?? FIRST_PROCESS_ID,
             system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
             ownedSpace(runCache.reader, runCache.own('frames')).space.hold,

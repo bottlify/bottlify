@@ -544,7 +544,7 @@ export function serveGraphics(scope, deps){
         if (screenOn.showing())
         {
             screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
-                playingAt);
+                playingAt, device);
             return;
         }
         const { surface } = frame;
@@ -598,6 +598,7 @@ export function serveGraphics(scope, deps){
         },
         tell: (method, args)=>tellDisplay(method, args, 'screen'),
         clockAt: deps.clockAt,
+        tryCanvas: canvas,
     });
     /** @type {Slot | null} */
     let next = null;
@@ -716,6 +717,16 @@ export function serveGraphics(scope, deps){
         return buffer;
     };
 
+    /** A device for the screen alone, where the one everything was drawn with is lost. */
+    const another = async()=>{
+        const adapter = await gpu.requestAdapter();
+        if (!adapter)
+        {
+            throw new Error('no GPU adapter answered requestAdapter');
+        }
+        return await adapter.requestDevice();
+    };
+
     /** @param {boolean} software  The browser's software adapter, as the engine's (AppOptions.gpuAdapter). */
     const open = async software=>{
         const adapter = await gpu.requestAdapter(software
@@ -734,6 +745,7 @@ export function serveGraphics(scope, deps){
                 return;
             }
             lose();
+            screenOn.lost(another);
             lostWith = { type: 'lost', reason: info?.reason ?? 'unknown',
                 message: String(info?.message ?? ''), recent: ledger?.recent() ?? [] };
             tellDisplay('lost', [lostWith.reason, lostWith.message, lostWith.recent]);

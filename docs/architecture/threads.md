@@ -61,7 +61,7 @@ flowchart LR
   P["Page"] -->|"Cellar link ⇄<br/>OffscreenCanvas, file transfers"| E["Engine thread"]
   P -->|"Cellar link ⇄"| K["Log keeper"]
   E -->|"SAB: journal ring"| K
-  E -->|"Cellar rings and links ⇄<br/>postMessage: ImageBitmap"| G["Graphics thread"]
+  E -->|"Cellar rings and links ⇄<br/>postMessage: the canvas, Vulkan's ImageBitmap"| G["Graphics thread"]
   E -->|"MessagePort ⇄<br/>SAB: the run's cache, busy cells"| T["Translation threads"]
   E -->|"SAB: voice table<br/>or MessagePort: the mix"| A["AudioWorklet"]
   E -->|"link: two rings in SAB"| R["Process threads"]
@@ -96,7 +96,7 @@ flowchart LR
   list opens a temporary port, closed on receipt before the engine builds the run.
   Shared byte views of the run travel as live ranges, including sound tables.
   Native handles outside the link's mapping still require structured clone.
-  The canvas is handed over once (`transferControlToOffscreen`), and from then on only the engine draws into it.
+  The canvas is handed over once (`transferControlToOffscreen`), and from then on only the engine and its graphics thread draw into it.
 - **Engine → log keeper.** Shared memory only: the keeper waits on the journal's doorbell for each record and reads it (Cellar's `waitForAsync`). The
   page reads the keeper's history over a Cellar link the engine places in the run's memory beside
   the page's. The keeper receives only its link end when it joins. Each journal, including
@@ -123,7 +123,9 @@ flowchart LR
   and presents. The worker acknowledges its cache channel on the link before clients start.
   Each process has its own link for roots and memory growth. A root names its rings, cache
   channel, lending and RAM by place. The engine requests the device over this link after
-  the worker joins the run. Only `ImageBitmap` needs a separate transfer.
+  the worker joins the run. Only the canvas, once a run, and an
+  `ImageBitmap` (a Vulkan frame; a played frame where the engine's thread has the canvas) need a
+  separate transfer.
 - **Engine ⇄ translation.** Regions missing from the store go one way; module bytes and an already
   compiled `WebAssembly.Module` come back.
 - **Engine → AudioWorklet.** No messages at all. The voice table lives in shared memory: the page

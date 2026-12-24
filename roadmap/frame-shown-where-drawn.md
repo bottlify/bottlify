@@ -1,6 +1,6 @@
 # The frame is shown where it is drawn
 
-Status: plan, no code. 2026-12-24. **Tried** marks what was tried in Chromium 159 (headless, Linux,
+Status: steps 1 and 2 done; step 3 written for one run, not landed; 4 and 5 a plan. 2026-12-24. **Tried** marks what was tried in Chromium 159 (headless, Linux,
 SwiftShader, with a control that shows a canvas at all); **read** what was read in the code and not
 run. Nothing here was measured on a real GPU, or in Safari or Firefox.
 
@@ -81,7 +81,8 @@ composes its windows in the program's own memory, so what a program may read bac
 - **A hidden tab: not known.** The browser used here cannot hide one. With the canvas not displayed
   at all the worker went on, 2,549 presents in 1.5 s against 2,900 displayed (tried). To be tried in
   a real window before step 3 lands.
-- Whether the browser makes the worker wait at `getCurrentTexture` on a real GPU: not known.
+- The browser does not make the worker wait at `getCurrentTexture`: 0.069 ms a frame on an NVIDIA L4
+  (the owner's stand, Doom 3).
 
 ## Who reads the shown picture (read, but where marked)
 
@@ -110,8 +111,10 @@ composes its windows in the program's own memory, so what a program may read bac
 - A child's devices draw in the same worker already, each frame with its process; its own surfaces go
   the way of the first process's. Whether a present is shown at all is still decided beside the
   process (`seam/present-window.js`), and exclusive mode stays in `module.js`.
-- A GPU frame and a desktop picture of one process come by two ways. Each picture carries a number
-  that rises in its process, and the screen drops one older than what it shows.
+- A GPU frame and a desktop picture of one process come by two ways. Each picture carries the time
+  its program presented it, taken on that program's own thread (the ring's batch has it already),
+  and the screen drops one older than what it was given. Limit: of two presents of one device that
+  wait for pipelines at once, a later one done first takes the earlier's time.
 - **Vulkan** has a device of its own, and two devices share no texture: its frame crosses the other
   way, a bitmap made on the engine's thread and copied in on the graphics thread, one more kind of
   picture for the same screen. It ends when Vulkan is played in the worker as the others are.
