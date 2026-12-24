@@ -714,6 +714,14 @@ class Shader extends ComObject {
         return this.#container ??= this.#read();
     }
 
+    /** Its last reference gone: the room of its bytecode may be another shader's from here on. */
+    forget(){
+        this.#container = null;
+        this.#read = ()=>{
+            throw new Error('a shader is read after the program released it');
+        };
+    }
+
     /** @param {{ device?: any }} target */
     GetDevice(target){
         return this.#deviceInto(target);
@@ -1195,15 +1203,17 @@ function createDevice(options = {}){
         const lasting = made || !kept ? container : null;
         const read = ()=>parseShaderOfKind(/** @type {any} */ (kept).bytes, kind, shaderModel);
         const programKind = /** @type {any} */ (container.shader).kind;
-        out.shader = attachCom(new Shader(lasting, read,
+        const shader = new Shader(lasting, read,
             // A geometry shader made of a vertex or domain shader's bytecode
             // to stream its vertices out: no stage of its own.
             programKind === SHADER_KIND.VERTEX || programKind === SHADER_KIND.DOMAIN,
-            deviceInto), {
+            deviceInto);
+        out.shader = attachCom(shader, {
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,
             onLastRef: ()=>{
+                shader.forget();
                 kept?.release();
                 releaseDevice();
             },
@@ -2736,6 +2746,8 @@ function createDevice(options = {}){
             }
             renderer.dispose();
             adapter.release();
+            // What the seam keeps for it (`device-memory.itest.js`).
+            /** @type {any} */ (self).whenGone?.();
         },
     });
 

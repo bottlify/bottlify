@@ -2004,6 +2004,26 @@ test('a run whose calls its routines have all seen raises no error, whatever bec
     assert.ok(raised > 500, `${raised} errors`);
 });
 
+/** A program, 4, whose geometry shader takes points and no other primitive. @param {Gl} gl */
+const pointsOnly = gl=>{
+    const program = [[GL.VERTEX_SHADER, `#version 150 compatibility
+void main() { gl_Position = gl_Vertex; }`], [GL.GEOMETRY_SHADER, `#version 150 compatibility
+layout(points) in; layout(points, max_vertices = 1) out;
+void main() { gl_Position = gl_in[0].gl_Position; EmitVertex(); }`],
+    [GL.FRAGMENT_SHADER, `#version 150 compatibility
+void main() { gl_FragColor = vec4(1.0); }`]].map(([kind, text])=>{
+        const shader = gl('glCreateShader', /** @type {number} */ (kind));
+        const at = gl.put(new TextEncoder().encode(`${text}\0`));
+        gl('glShaderSource', shader, 1, gl.put([at]), 0);
+        gl('glCompileShader', shader);
+        return shader;
+    });
+    const made = gl('glCreateProgram');
+    program.forEach(shader=>gl('glAttachShader', made, shader));
+    gl('glLinkProgram', made);
+    assert.equal(made, 4);
+};
+
 /** @param {string} ring @param {(number | string)[]} args @returns {Step} */
 const step = (ring, ...args)=>({ ring, args, data: [0x00010000, 2, 0, 0] });
 /** @param {string} host @param {(number | string)[]} args @returns {Step} */
@@ -2072,6 +2092,20 @@ const HANGS = {
         made: [{ make: uniforms }],
         seen: [step('glUniform1f', 0, f(1)), step('glUseProgram', 0)],
         then: [step('glUseProgram', 0), step('glUniform1f', 0, f(1))],
+        error: GL.INVALID_OPERATION,
+    },
+    'the primitives its geometry shader takes, at glBegin': {
+        made: [{ make: pointsOnly }],
+        seen: [step('glUseProgram', 4), step('glUseProgram', 0),
+            step('glBegin', GL.TRIANGLES), step('glEnd')],
+        then: [step('glUseProgram', 4), step('glBegin', GL.TRIANGLES)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the primitives its geometry shader takes, at a draw': {
+        made: [{ make: drawable() }, { make: pointsOnly }],
+        seen: [step('glUseProgram', 4), step('glUseProgram', 0),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glUseProgram', 4), step('glDrawArrays', GL.TRIANGLES, 0, 3)],
         error: GL.INVALID_OPERATION,
     },
     'what a name was made for since': {
@@ -2174,4 +2208,21 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     assert.deepEqual(wrong, []);
     assert.deepEqual(doubts.errors, { asked: 3, sure: 2 });
     assert.equal(doubts.runs.doubtful, 1);
+});
+
+test('a ring played while its thread stands inside a routine settles no doubt', ()=>{
+    const processor = machine();
+    const { ring } = pair(processor);
+    const settled = ()=>/** @type {any} */ (ring.opengl.diagnostics().doubts).runs.doubtful;
+    ring.gl('glGetError');
+    const before = settled();
+    // As the routine leaves it that has raised its doubt and not written its call.
+    const slot = GL_COMMANDS.commandSlot('glEnable');
+    const [block] = new Uint32Array(processor.host.readPhysical(TEBS[0] + TEB_GL_CONTEXT, 4)
+        .slice().buffer);
+    processor.host.writePhysical(block + GL_DOUBT.CALL, new Uint8Array(u32(slot)));
+    ring.opengl.drainRings(0);
+    assert.equal(settled(), before);
+    ring.gl('glGetError');
+    assert.equal(settled(), before + 1);
 });

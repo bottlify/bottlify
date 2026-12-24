@@ -1061,6 +1061,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         const ring = createDeviceRing({
             allocate: ringAllocate,
+            free,
             memory,
             device,
             objectAt: pointer=>publisher.objectAt(pointer),
@@ -1072,6 +1073,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             rings.add(ring);
             ringsOf.set(device, ring);
             device.guestState = ()=>ring.address();
+            device.whenGone = ()=>{
+                ring.close();
+                rings.delete(ring);
+                publisher.unpublish(device);
+            };
         }
     };
     /** @type {import('../d3d10/dxgi.js').FactoryOptions} */

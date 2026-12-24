@@ -83,12 +83,14 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
         return marked[usedSlot(entry)];
     };
     return {
-        /** Ends the window that is over, where one is: between slices. */
+        /** Ends the window that is over, where one is, and says so: between slices. */
         step(){
-            if (everyMs > 0 && due())
+            const over = everyMs > 0 && due();
+            if (over)
             {
                 endWindow();
             }
+            return over;
         },
         /** Whether the region at `entry` was ever entered. @param {number} entry */
         ever: entry=>marksOf(entry) !== 0,

@@ -52,7 +52,7 @@ async function run(how, wide, cores = 1){
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
             output.push(text));
         const code = await app.run({ timeoutMs: 250000 });
-        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        const cpu = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         return { code, lines: output.join('').split('\r\n').filter(Boolean),
             instructions: cpu?.metrics?.instructions, below: cpu?.metrics?.cork?.belowBlock,
             translated: cpu?.metrics?.cork?.retired ?? 0,

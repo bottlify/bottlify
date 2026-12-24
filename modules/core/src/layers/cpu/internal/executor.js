@@ -912,9 +912,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /**
          * Its translator's diagnostics.
          *
+         * @param {boolean} [whole]  with what its regions are walked for, else its counts
          * @returns {Promise<Record<string, any> | null>}
          */
-        diagnostics: ()=>askWorker('diagnostics', []),
+        diagnostics: (whole = true)=>askWorker('diagnostics', [whole]),
         /**
          * Has its translator take the regions the process runs (`enteredLately`) before a
          * thread is put on it: one put there with none ran interpreted for half a second, and

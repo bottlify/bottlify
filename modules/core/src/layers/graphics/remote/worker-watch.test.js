@@ -98,7 +98,8 @@ test('a device\'s calls that may hold the thread are told, made as they were ask
             queue: { writeBuffer: answers('writeBuffer'), submit: answers('submit') } };
         /** @type {string[]} */
         const told = [];
-        watchDevice(device, name=>told.push(name), ()=>'commands');
+        const own = [device.createTexture, device.queue.submit];
+        const letGo = watchDevice(device, name=>told.push(name), ()=>'commands');
         assert.equal(device.createTexture({ size: 1 }), 'createTexture');
         assert.equal(device.queue.writeBuffer(1, 2, 3, 4, 5), 'writeBuffer');
         device.queue.writeBuffer(1, 2, 3);
@@ -108,6 +109,8 @@ test('a device\'s calls that may hold the thread are told, made as they were ask
             ['submit', true, [7]]]);
         assert.deepEqual(told, ['commands', 'createTexture', 'commands', 'writeBuffer', 'commands',
             'writeBuffer', 'commands', 'submit']);
+        letGo();
+        assert.deepEqual([device.createTexture, device.queue.submit], own, 'nothing left on it');
     });
 
 test('a claim that waits for room in the stash says which call the other thread was in', async()=>{

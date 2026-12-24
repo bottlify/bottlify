@@ -891,7 +891,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     // Whoever lets the last reference go -- the program, or a resource or
     // state block that held the device -- the device's teardown runs
     // (Wine's test_refcount: the last state block destroys it).
-    const count = createReferenceCount({ onLastRef: ()=>teardown() });
+    const count = createReferenceCount({ onLastRef: ()=>{
+        teardown();
+        // What the seam keeps for it, given back: a function it set (`device-memory.itest.js`).
+        /** @type {any} */ (device).whenGone?.();
+    } });
 
     /**
      * The vertices each range of an index buffer named, while none of its pages is written:
@@ -1677,7 +1681,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         stopWatchingLoss?.();
         releasePalettes();
         showGamma(true);
-        // The targets it kept bound go with it.
+        // What it kept bound goes with it.
+        unbindAll();
         renderTarget = rebound(renderTarget, null);
         depthStencil = rebound(depthStencil, null);
         retireImplicitResources();

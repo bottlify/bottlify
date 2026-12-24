@@ -666,8 +666,8 @@ function parse(argv){
         fog: !argv.includes('--no-fog'),
         mips: !argv.includes('--no-mips'),
         // Fields of the graphics layer's configuration, as `createApp` takes
-        // them: `--graphics-config {"compressedTextures":true}`. Generic, so a
-        // run can turn on any switch the layer has without a flag of its own.
+        // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
+        // run can turn any switch the layer has without a flag of its own.
         graphics: argv.includes('--graphics-config')
             ? JSON.parse(argv[argv.indexOf('--graphics-config') + 1])
             : null,

@@ -16,8 +16,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { apartMemory, placesOver } from './apart-memory.fixture.js';
 import * as cork from '../../cork/src/index.js';
+import { apartMemory, placesOver } from './apart-memory.fixture.js';
 import { D3D10_BIND, D3D10_PRIMITIVE_TOPOLOGY, D3D10_USAGE, DXGI_FORMAT, IID }
     from './layers/graphics/d3d10/constants.js';
 import { defaultSwapChainDesc } from './layers/graphics/d3d10/dxgi.js';
@@ -325,7 +325,7 @@ for (const { api, open, bits, worker, place } of WAYS)
     test(`${api} in a ${bits}-bit process at 0x${place.base.toString(16)}, executors ${
         place.executors}, ${worker ? 'through the worker\'s calls' : 'drawn here'
     }: every byte uploaded is the GPU's`, { timeout: 120_000 }, async t=>{
-        const memory = await apartMemory({ engine: cork, bits, ...place });
+        const memory = await apartMemory({ cork, bits, ...place });
         t.after(()=>memory.close());
         const { expects, missing, said, roads, frame } = open(memory, worker, bits === 64 ? 8 : 4);
         const random = randoms(bits + (worker ? 1 : 0));

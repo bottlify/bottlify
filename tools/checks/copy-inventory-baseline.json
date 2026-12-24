@@ -182,11 +182,11 @@
   "src/layers/graphics/d3d10/render.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 3,
-   "block into block (.set)": 18,
+   "block into block (.set)": 22,
    "guest -> host (readMemory)": 1,
-   "guest -> unverified destination": 2,
+   "guest -> unverified destination": 3,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 1
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/graphics/d3d10/shader-fixtures.js": {
    "block into a JS array ([...])": 4,
@@ -323,8 +323,8 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/context-arrays.js": {
-   "block into block (.set)": 6,
-   "guest -> unverified destination": 4,
+   "block into block (.set)": 5,
+   "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/opengl/context-legacy.js": {
@@ -521,7 +521,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 3
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1

@@ -72,7 +72,7 @@ test('a program whose memory does not fit beside the engine\'s has it back as it
             const code = await app.run({ timeoutMs: 40_000 });
             assert.deepEqual(losses, []);
             assert.equal(code, 0, 'every frame read as it was written');
-            const cpu = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'cpu');
+            const cpu = (await app.debug.tables()).find((/** @type {any} */ table)=>table.name === 'cpu');
             const { evictions, pagesIn } = cpu.metrics.cork.frameBacking;
             assert.ok(evictions > 0 && pagesIn > 0,
                 `${evictions} frames put out, ${pagesIn} brought back`);
@@ -157,7 +157,7 @@ const runTwo = async takes=>{
             app.on('loss', (/** @type {any} */ event)=>losses.push(String(event.detail)));
             const ended = await app.run({ timeoutMs: 40_000 }).catch(
                 (/** @type {Error} */ error)=>error.message);
-            const cpu = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'cpu');
+            const cpu = (await app.debug.tables()).find((/** @type {any} */ table)=>table.name === 'cpu');
             return { ended, losses, evictions: cpu.metrics.cork.frameBacking.evictions };
         }
         finally

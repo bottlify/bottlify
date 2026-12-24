@@ -122,12 +122,8 @@ async function measure(dist, program, { concurrency, settle, realCanvas, shownTh
         });
         /** @type {Map<string, number>} */
         const source = new Map();
-        /** Each thread's scripts by their numbers. @type {Map<string, Record<string, string>>} */
-        const scripts = new Map();
-        cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>{
-            source.set(own, (source.get(own) ?? 0) + script.length);
-            scripts.set(own, { ...scripts.get(own), [script.scriptId]: script.url });
-        });
+        cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>
+            source.set(own, (source.get(own) ?? 0) + script.length));
         /** @type {[string, Held][]} */
         const held = [];
         // Each thread's own workers are told of by it, and come to the list's end.
@@ -158,8 +154,6 @@ async function measure(dist, program, { concurrency, settle, realCanvas, shownTh
                 off();
                 mkdirSync(snapshots, { recursive: true });
                 writeFileSync(join(snapshots, `${name}.heapsnapshot`), chunks.join(''));
-                writeFileSync(join(snapshots, `${name}.scripts.json`),
-                    JSON.stringify(scripts.get(own) ?? {}));
             }
         }
         const [ended, lost] = await inPage('Promise.all([globalThis.ended, globalThis.lost()])');

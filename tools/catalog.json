@@ -2449,7 +2449,7 @@
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,
-   "question": "Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI",
+   "question": "Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI",
    "command": "",
    "tests": []
   },

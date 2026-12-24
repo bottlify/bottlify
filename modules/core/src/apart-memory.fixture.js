@@ -27,10 +27,11 @@ import { spaceLending } from './layers/graphics/remote/lending.fixture.js';
 export const FRAME = 0x10000;
 
 /**
- * @param {{ engine: any, bits?: 32 | 64, base?: number, frames?: number, executors?: number }}
- *     options  the translator, and the program's memory: `frames` of them from `base`
+ * @param {{ cork: any, bits?: 32 | 64, base?: number, frames?: number,
+ *     executors?: number }} options
+ *     the translator, and the program's memory: `frames` of them from `base`
  */
-export async function apartMemory({ engine, bits = 32, base = 0x40000000, frames = 64,
+export async function apartMemory({ cork, bits = 32, base = 0x40000000, frames = 64,
     executors = 1 })
 {
     const long = bits === 64;
@@ -42,7 +43,7 @@ export async function apartMemory({ engine, bits = 32, base = 0x40000000, frames
     const cache = await testCache({ memory: run.arena, budget: 48 << 20, segmentBytes: 16 << 20 });
     cache.api.hold('in use before the process', 4096);
     const host = createCorkHost({ memoryBudget: testAccount(), memorySize: 64 << 20,
-        trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x300000, engine, run,
+        trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x300000, engine: cork, run,
         space: long ? 2 ** 33 : 2 ** 31, executors, ...long ? { bits: /** @type {64} */ (64) } : {},
         // One run of pages lays every frame beside the next: the frames table does not.
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, flatSpace: false } });

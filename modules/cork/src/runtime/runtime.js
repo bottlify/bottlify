@@ -127,7 +127,7 @@ export function createCorkRuntime(env){
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
     const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        diagnostics
+        figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { queue, buckets, heatOf, bucketOf, enqueue, barrenHas, misses, exitTargets, bornAt,
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, inFlight, overdue
@@ -704,7 +704,11 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
-                rt.entered.step();
+                if (rt.entered.step())
+                {
+                    // Which modules ran in it, for the order they go in where memory is short.
+                    rt.readMarks();
+                }
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
@@ -842,6 +846,7 @@ export function createCorkRuntime(env){
         interpretedAt,
         forcedStep,
         counters,
+        figures,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
             writeWatch: env.writeWatch?.() }) : diagnostics,
     };

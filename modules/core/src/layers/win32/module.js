@@ -7984,11 +7984,14 @@ export function createWin32Module(){
                     heap: current ? current.heap().diagnostics() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
+                    exitCode: current ? current.exitCode() : null,
+                },
+                whole: ()=>({
+                    // Of all the handles, the pipes'; every window, and the messages each is in.
                     pipes: current ? current.pipes() : [],
                     windows: current ? current.windows() : [],
                     windowProcedures: current ? current.windowProcedures() : [],
-                    exitCode: current ? current.exitCode() : null,
-                },
+                }),
             };
         },
 

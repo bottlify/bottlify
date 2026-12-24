@@ -644,6 +644,8 @@ export function createDirect3D7(ddraw, services = {}){
             length,
             usage: 0,
             pool: 0,
+            // Written over and over by locks of the whole of it, which no usage says.
+            gathered: true,
             fvf: desc.fvf >>> 0,
             caps: desc.caps >>> 0,
             numVertices: desc.numVertices,
@@ -662,6 +664,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     ddraw.freeStorage(base);
                     ddraw.release('IDirectDraw7');
+                    /** @type {any} */ (buffer).whenGone?.();
                 }
                 return Math.max(count, 0);
             },
@@ -1045,6 +1048,7 @@ export function createDirect3D7(ddraw, services = {}){
          * makes the renderer read them.
          */
         const indexScratch = {
+            gathered: true,
             length: INDEX_SCRATCH * 2,
             format: D3DFMT_INDEX.INDEX16,
             base: 0,
@@ -1395,6 +1399,8 @@ export function createDirect3D7(ddraw, services = {}){
                 stopWatchingColor();
                 renderTarget.release();
                 ddraw.release('IDirectDraw7');
+                // What the seam keeps for it (`device-memory.itest.js`).
+                /** @type {any} */ (device).whenGone?.();
                 return 0;
             },
 

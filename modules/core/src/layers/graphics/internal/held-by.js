@@ -66,3 +66,17 @@ const DYNAMIC = 0x200;
  */
 export const bufferKind = (pool, usage)=>(pool === 0 && (usage & DYNAMIC) !== 0
     ? 'buffer-default-dynamic' : BUFFERS_BY_POOL[pool]);
+
+/** D3DPOOL_MANAGED. */
+const MANAGED = 1;
+
+/**
+ * Whether a buffer's bytes are guest memory's alone, its copy on the GPU written from there
+ * (A302): every one but a dynamic buffer, whose many small writes gather in a copy of the
+ * renderer's for one upload a frame, as Direct3D 7's all do (`gathered`). A managed one is,
+ * whatever its usage says.
+ *
+ * @param {{ pool?: number, usage?: number, gathered?: boolean }} buffer
+ */
+export const inGuestAlone = buffer=>!buffer.gathered && (buffer.pool === MANAGED
+    || ((buffer.usage ?? 0) & DYNAMIC) === 0);
