@@ -331,6 +331,11 @@ sequenceDiagram
   GetCurrentImage can report the DIB size before Pause.
   It writes the header and pixels directly to the caller's buffer only
   while Receive holds a paused frame. Run, Stop and flushing release it.
+  The video input pin exposes the renderer's USER32 window through IOverlay.
+  Closing it hides the window, releases a paused Receive and sends EC_USERABORT.
+  Stop clears the abort. The renderer destroys the window on its last release.
+  GetVideoPosition uses the same rectangles as IBasicVideo. The software renderer
+  has no hardware overlay key, palette, clip list or change notifications.
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors

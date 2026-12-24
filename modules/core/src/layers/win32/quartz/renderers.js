@@ -16,6 +16,7 @@ import {
 import {
     audioControls, audioFormat, basicAudio, loadAudioDevice, playSample, sampleBuffer,
 } from './controls.js';
+import { rendererWindows } from './overlay.js';
 import { basicVideo, connectVideo, currentImage, videoControls } from './video.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
@@ -41,6 +42,7 @@ const IQUAL_PROP_SLOTS = [
 const CLSID_SYSTEM_CLOCK = '{E436EBB1-524F-11CE-9F53-0020AF0BA770}';
 const IID_IMEDIA_EVENT_SINK = '{56A868A2-0AD4-11CE-B03A-0020AF0BA770}';
 const EC_COMPLETE = 0x01;
+const EC_USERABORT = 0x02;
 const IS_PREROLL = 9;
 /** IMediaEventSink::Notify's slot. */
 const NOTIFY = 3;
@@ -93,11 +95,10 @@ const RENDERERS = [
 export function createRenderers(base, host, passThru){
     const { guest } = host;
     /**
-     * EC_COMPLETE to the graph the filter is in, which counts one per renderer.
-     *
      * @param {import('./filter.js').Filter} filter
+     * @param {number} code
      */
-    const complete = async filter=>{
+    const notify = async(filter, code)=>{
         if (filter.graph === 0)
         {
             return;
@@ -107,15 +108,22 @@ export function createRenderers(base, host, passThru){
         {
             return;
         }
-        const self = host.publish(/** @type {any} */ (filter.object),
-            '{56A86895-0AD4-11CE-B03A-0020AF0BA770}');
-        await base.call(sink, NOTIFY, [EC_COMPLETE, S_OK, self]);
-        await base.release(sink);
+        try
+        {
+            const self = code === EC_COMPLETE ? host.publish(/** @type {any} */ (filter.object),
+                '{56A86895-0AD4-11CE-B03A-0020AF0BA770}') : 0;
+            await base.call(sink, NOTIFY, [code, S_OK, self]);
+        }
+        finally
+        {
+            await base.release(sink);
+        }
     };
 
     /**
      * @typedef {import('./controls.js').Playback & {
      *     primed: boolean, told: boolean, waiting: (() => void)[],
+     *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
      *     drawn: number, clock: number, video: ReturnType<typeof videoControls>
      * }} RendererState
      */
@@ -137,13 +145,21 @@ export function createRenderers(base, host, passThru){
     /** @param {import('./filter.js').Filter} filter */
     const ready = filter=>!connected(filter) || stateOf(filter).primed;
 
+    const windows = rendererWindows(host, async filter=>{
+        const state = stateOf(filter);
+        state.aborted = true;
+        state.generation++;
+        releaseHeld(state);
+        await notify(filter, EC_USERABORT);
+    });
+
     /** EC_COMPLETE once a run. @param {import('./filter.js').Filter} filter */
     const tellEnd = async filter=>{
         const state = stateOf(filter);
         if (filter.pins[0].ended && !state.told)
         {
             state.told = true;
-            await complete(filter);
+            await notify(filter, EC_COMPLETE);
         }
     };
 
@@ -158,6 +174,7 @@ export function createRenderers(base, host, passThru){
         }
         if (to === base.STATE_STOPPED)
         {
+            state.aborted = false;
             state.generation++;
             state.audio.track?.reset();
             filter.state = to;
@@ -175,7 +192,7 @@ export function createRenderers(base, host, passThru){
             if (from !== to && !connected(filter))
             {
                 // There is no input stream to send EndOfStream for this run.
-                await complete(filter);
+                await notify(filter, EC_COMPLETE);
             }
             else
             {
@@ -263,12 +280,14 @@ export function createRenderers(base, host, passThru){
     return new Map(RENDERERS.map(spec=>[spec.clsid, base.defineFilter({
         clsid: spec.clsid,
         state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
+            aborted: false, hwnd: 0, destroyed: false, opening: null,
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
             address: 0, length: 0, video: videoControls(),
             generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
             const state = stateOf(filter);
+            windows.destroy(filter);
             releaseHeld(state);
             wake(state);
             if (state.clock !== 0)
@@ -280,6 +299,7 @@ export function createRenderers(base, host, passThru){
         stateAnswer,
         pins: owner=>[{
             name: spec.pin,
+            interfaces: spec.video ? [windows.overlay(owner)] : [],
             id: spec.id,
             direction: 'input',
             types: ()=>spec.audio ? [AUDIO_OFFER] : [],
@@ -298,6 +318,10 @@ export function createRenderers(base, host, passThru){
             },
             receive: serialReceiver(async(sample, thread)=>{
                 const state = stateOf(owner);
+                if (state.aborted)
+                {
+                    return E_UNEXPECTED;
+                }
                 if (owner.pins[0].ended)
                 {
                     return VFW_E_SAMPLE_REJECTED_EOS;
