@@ -575,13 +575,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
-     * The float form of the same read, for a fixed-count vector argument
-     * (`glProgramEnvParameter4fvARB`'s four words, `glLoadMatrixf`'s sixteen):
-     * one span check, `raw.readF32` per word, nothing allocated.
+     * The float form of the same read, for numbers to compute with: one span check,
+     * `raw.readF32` per word, nothing allocated.
      *
      * @param {number} address
      * @param {number} count
-     * @param {number[] | Float32Array} into
+     * @param {number[]} into
      */
     const readF32sInto = (address, count, into)=>{
         address = wholeAddress(address);

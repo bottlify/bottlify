@@ -72,7 +72,7 @@ import {
 } from '../d3d7/constants.js';
 import { D3DCLEAR, D3DPT } from '../d3d8/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { withPointers } from '../../memory/pointers.fixture.js';
+import { NAN_BITS, withPointers } from '../../memory/pointers.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 import { videoCard } from '../../win32/devices.js';
@@ -1371,6 +1371,19 @@ test('each version lists and finds its own devices: the ramp emulation before ID
     assert.deepEqual([listed[2][0].flags, listed[2][0].devCaps], [0x7ff, 0x551],
         'through IDirect3D3');
     h.assertAllReleased();
+});
+
+test('a matrix handle set and read back keeps a NaN\'s bits', ()=>{
+    const h = seamed();
+    const device = h.query(h.surface1(h.create1()), DEVICE_IDS.HAL).pointer;
+    const { memory } = h.box;
+    assert.equal(h.device1(device, 'CreateMatrix', [0x4600]), D3D_OK);
+    const handle = memory.readU32(0x4600);
+    const given = Array.from({ length: 16 }, (_, k)=>NAN_BITS[k % 4]);
+    given.forEach((bits, k)=>memory.writeU32(0x6000 + k * 4, bits));
+    assert.equal(h.device1(device, 'SetMatrix', [handle, 0x6000]), D3D_OK);
+    assert.equal(h.device1(device, 'GetMatrix', [handle, 0x6100]), D3D_OK);
+    assert.deepEqual(given.map((_, k)=>memory.readU32(0x6100 + k * 4)), given);
 });
 
 test('a surface asked for a device is one, with the surface\'s interfaces and count', ()=>{

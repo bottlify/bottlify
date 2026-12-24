@@ -457,7 +457,7 @@ export function installProgramCalls(context, kernel){
         /**
          * @param {number} target
          * @param {number} index
-         * @returns {number[] | null}
+         * @returns {Float32Array | null}  its own copy, bits and all
          */
         glGetProgramEnvParameterfvARB(target, index){
             if (!enter('glGetProgramEnvParameterfvARB', target, index))
@@ -475,13 +475,13 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return null;
             }
-            return [...file.subarray(index * 4, index * 4 + 4)];
+            return file.slice(index * 4, index * 4 + 4);
         },
 
         /**
          * @param {number} target
          * @param {number} index
-         * @returns {number[] | null}
+         * @returns {Float32Array | null}  its own copy, bits and all
          */
         glGetProgramLocalParameterfvARB(target, index){
             if (!enter('glGetProgramLocalParameterfvARB', target, index))
@@ -499,7 +499,7 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return null;
             }
-            return [...program.local.subarray(index * 4, index * 4 + 4)];
+            return program.local.slice(index * 4, index * 4 + 4);
         },
 
         /**

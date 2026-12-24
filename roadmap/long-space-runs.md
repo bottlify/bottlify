@@ -199,7 +199,7 @@ player would soon lose the form (guessed). It was no slower for it: `rest` read 
 | an address past them all | the compare is of the whole address, so it misses; the table's own window test faults it |
 | memory in the window's reach another process has | the table, for the process, as at 32 bits |
 
-It stays in the run's one memory. Its homes are the bottle's own RAM, so a bottle under 640 MiB has
+It stays in the run's one memory. Its homes are the bottle's own RAM, so a bottle under 512 MiB has
 none, as at 32 bits.
 
 **Threads after the first** begin at their stack's top still, where the frame before a seam is.

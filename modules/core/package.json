@@ -189,7 +189,9 @@
     "src/system/signature.js",
     "src/system/small.js",
     "src/system/text.js",
+    "src/system/reserved.js",
     "src/system/undname.js",
+    "src/system/waited.js",
     "src/system/x86.js",
     "src/zstd.js"
   ],
