@@ -668,7 +668,6 @@
      "forcedStep modules/cork/src/runtime/diagnostics.js": 210,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 88.3,
      "handler modules/core/src/layers/win32/gdi32/drawing.js": 58.4,
-     "heldWindow modules/cork/src/runtime/variants.js": 331,
      "hold modules/core/src/layers/memory/internal/page-holds.js": 577,
      "lookAsync cellar/src/bell.js": 276,
      "moveFrom cellar/src/lending.js": 211,

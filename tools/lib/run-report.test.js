@@ -9,11 +9,10 @@ import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
     describeShare,
     describeLinks,
-    describeHeldTwice, describeModuleLives, describeProcesses, describeReturns, describeRunCache,
-    describeStoreModules,
-    describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
-    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint,
-    describeMappings, describeTabMemory,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
+    describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
+    describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 

@@ -26,7 +26,9 @@ import { emitCrt } from './crt.js';
 import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
 export { translatesLong } from './long-ops.js';
-import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
+import {
+    AF, ARITH_FLAGS, CF, DF, OF, PF, SELECTORS, SF, TF, USER_FLAGS, ZF,
+} from '../decode/table.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
@@ -124,9 +126,6 @@ function getReg32(e, reg){
         e.b.op(I64.wrap);
     }
 }
-
-/** The selector values the flat segments carry, by segment index. */
-const SELECTORS = [0x10, 0x08, 0x10, 0x10, 0x18, 0x10];
 
 /**
  * @typedef {import('./region.js').RegionEmitter} E
@@ -1049,10 +1048,15 @@ export function emitInstruction(e, instruction, flagsLive){
         {
             // As the model's: NT, AC and ID too, which the 386, 486 and CPUID
             // probes flip; the word form writes the low sixteen bits alone.
-            const writable = (0xcd5 | DF | 1 << 11 | 1 << 14 | 1 << 18 | 1 << 21)
-                & (size === 2 ? 0xffff : -1);
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
             e.materialise();
             stackAccess(e, size);
+            // One that sets TF is the interpreter's, and so is every instruction until it is
+            // clear: no translated code runs with it set.
+            b.localGet(Local.addr).load('i32_16u', ram(e)).i32const(TF).op(I32.and);
+            e.openGuard('stepped', EMPTY);
+            e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE);
+            e.close();
             b.localGet(Local.addr)
                 .load(size === 2 ? 'i32_16u' : 'i32', ram(e))
                 .i32const(writable).op(I32.and);

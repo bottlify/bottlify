@@ -412,8 +412,8 @@ test('blockState keeps its fields fast and sees code rewritten in place', ()=>{
     // prototype's: one literal holding both fell into V8's dictionary mode.
     assert.deepEqual(Object.keys(state).sort(), ['eflags', 'eip', 'f80Halves', 'f80Values',
         'f80Words', 'faultEip', 'frameAway', 'halted', 'layout', 'memory', 'ports', 'rdtsc',
-        'reg', 'retired', 'trapped', 'view', 'wasmMemory', 'x87Exact', 'x87In', 'x87Shadow',
-        'xmmIn', 'xmmWords']);
+        'reg', 'retired', 'shadow', 'stepping', 'trapped', 'view', 'wasmMemory', 'x87Exact',
+        'x87In', 'x87Shadow', 'xmmIn', 'xmmWords']);
     for (const accessor of ['f80', 'f80bits', 'f80words', 'xmm', 'top', 'empty', 'status',
         'control', 'mxcsr', 'fsBase'])
     {
@@ -509,6 +509,20 @@ test('fxsave writes the x87 and SSE image and fxrstor reads it back', ()=>{
     assert.equal(m.state.empty & 0x80, 0, 'and the register it emptied');
     assert.equal(m.state.f80[7], 1);
     assert.equal(m.state.halted, true);
+});
+
+test('an fxsave image off sixteen bytes is a general protection fault, nothing stored', ()=>{
+    for (const code of [[0x0f, 0xae, 0x05, 0x08, 0x20, 0, 0], [0x0f, 0xae, 0x0d, 0x08, 0x20, 0, 0]])
+    {
+        const m = machine();
+        m.ram.set(code, 0x1000);
+        m.ram.fill(0x5a, 0x2000, 0x2300);
+        const { top, control } = m.state;
+        assert.throws(()=>interpret(m.state, 1), e=>e instanceof Fault && e.vector === 13
+            && e.eip === 0x1000);
+        assert.ok(m.ram.subarray(0x2000, 0x2300).every(byte=>byte === 0x5a));
+        assert.deepEqual([m.state.top, m.state.control], [top, control]);
+    }
 });
 
 test('a run of instructions sees a store into its own bytes decoded before it', ()=>{

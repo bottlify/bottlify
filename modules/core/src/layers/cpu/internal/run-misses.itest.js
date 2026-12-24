@@ -22,6 +22,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
+import { FrameFallback } from '../../../../../cork/src/emit/region.js';
 import { le, random } from '../../../../../cork/src/testing/frame-programs.js';
 import { testAccount, testPageFile } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
@@ -116,7 +117,9 @@ function programOf(seed, bits, home){
     // dec ecx; jnz loop; hlt
     body.push(0xff, 0xc9, 0x0f, 0x85);
     body.push(...le(-(body.length + 4)), 0xf4);
-    const routine = [...some(2 + pick(4)), 0xc3];
+    // On the stack alone in half the programs: it stays over the run where the loop does not.
+    const routine = [...seed % 2 === 0 ? [0x50, 0x53, 0x58, 0x5b, 0xc1, 0xc3, 1 + pick(30)]
+        : some(2 + pick(4)), 0xc3];
     // Which pointers a program has, so some regions never leave the run and some always do.
     const kinds = [[0], [0, 0, 0, 1], [1], [0, 1]][seed % 4];
     const pointer = ()=>{
@@ -226,6 +229,13 @@ async function run(seed, bits, home, cork){
         const esp = START + (late ? 0 : raised);
         bits === 64 ? h.writeReg64('rsp', BigInt(esp)) : h.writeReg32('esp', esp);
     }
+    if (seed % 2 === 0)
+    {
+        // Translated before the loop, the routine keeps a region of its own beside it.
+        h.cork().noteHot(ROUTINE, 0);
+        await h.cork().translatePending();
+    }
+    let both = false;
     for (let slices = 0; slices < 4000 && !h.halted(); slices++)
     {
         h.runSlice(500);
@@ -234,16 +244,38 @@ async function run(seed, bits, home, cork){
             h.cork().noteHot(at, 0);
         }
         await h.cork().translatePending();
+        both ||= bothKinds(h.cork(), [[CODE, body.length], [ROUTINE, routine.length]]);
     }
     assert.ok(h.halted(), 'ended');
-    const { tabled, runMisses, framesMapped, regions } = h.corkDiagnostics();
+    const { tabled, runMisses, framesMapped } = h.corkDiagnostics();
     const registers = REGISTERS.map(name=>(bits === 32 ? h.readReg32(name) >>> 0
         : h.readReg64(/** @type {any} */ (name.replace('e', 'r'))).toString(16)));
     const left = { fault, traps, registers,
         memory: data.map(([from, to])=>Buffer.from(h.readPhysical(from, to - from))
             .toString('base64')) };
     memory.close();
-    return { left, tabled, runMisses, framesMapped, regions };
+    return { left, tabled, runMisses, framesMapped, both };
+}
+
+/**
+ * Whether regions of both kinds are published now, by the entries the program's code has.
+ *
+ * @param {any} cork @param {[number, number][]} code  where, and how many bytes
+ */
+function bothKinds(cork, code){
+    const kinds = new Set();
+    for (const [from, length] of code)
+    {
+        for (let at = from; at < from + length; at++)
+        {
+            const entry = cork.entryOf(at, 0);
+            if (entry >= 0)
+            {
+                kinds.add((cork.recordOf(entry).frameFallback & FrameFallback.TABLE) !== 0);
+            }
+        }
+    }
+    return kinds.size === 2;
 }
 
 const SEEDS = 24;
@@ -264,12 +296,12 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
             assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
                 [false, true, 0], `seed ${seed}`);
             met.tabled += flat.tabled;
-            met.mixed += Number(flat.tabled > 0 && flat.regions > flat.tabled);
+            met.mixed += Number(flat.both);
             met.faults += Number(flat.left.fault !== null);
         }
-        // At home a program of 32 bits has nothing off its run, and none meets a closed page.
-        const [tabled, mixed, faults] = !home ? [SEEDS / 2, 3, 3]
-            : bits === 64 ? [SEEDS / 2, 1, 0] : [0, 0, 0];
+        // At home a program of 32 bits has a stack alone off its run, and none meets a closed page.
+        const [tabled, mixed, faults] = !home ? [SEEDS / 2, 10, 3]
+            : [SEEDS / 2, bits === 64 ? 10 : 5, 0];
         assert.ok(met.tabled >= tabled && met.mixed >= mixed && met.faults >= faults,
             JSON.stringify(met));
         home && assert.equal(met.faults, 0);

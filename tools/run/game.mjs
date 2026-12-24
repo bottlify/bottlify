@@ -74,9 +74,8 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeRelinked, describeShare, describeHeldTwice,
-    describeLinks, describeModuleLives, describeProcesses, describeReturns, describeRunCache,
-    describeStoreModules,
+    describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
+    describeRelinked, describeReturns, describeRunCache, describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
     describeTabMemory, describeWriteWatch,
