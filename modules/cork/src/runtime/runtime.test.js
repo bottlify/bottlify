@@ -3406,6 +3406,52 @@ test('a slice whose budget is spent at a ret ends at the return address, none wa
     }
 });
 
+test('a block whose stored region cannot be formed here gets one of its own', async()=>{
+    // H: dec ecx; jz OUT; B: test dl, 1; jnz C; inc ebx; jmp H; OUT: hlt. C: add ebx, 5;
+    // xor esi, 3; hlt. The first run knows B's region alone, which holds C; in the second H is
+    // hot while C has not run, so B lies closed in H's loop when C is met.
+    const { memoryTranslationStore } = await import('./cache.js');
+    const store = memoryTranslationStore();
+    const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+    const code = [0x49, 0x74, 0x08, 0xf6, 0xc2, 0x01, 0x0f, 0x85, ...le32(0x1100 - 0x100c),
+        0x43, 0xeb, 0xf1];
+    code[2] = code.length - 3;
+    code.push(0xf4);
+    const other = [0x83, 0xc3, 0x05, 0x83, 0xf6, 0x03, 0xf4];
+    /** @param {number} hot */
+    const run = async hot=>{
+        const m = machine({ store, bundleId: 'test' });
+        m.write(CODE, code);
+        m.write(0x1100, other);
+        await settle();
+        const ran = new Set([CODE, CODE + 3, CODE + 12, CODE + 15]);
+        m.runtime.seenWith?.(address=>ran.has(address));
+        hot === CODE + 3 && ran.add(0x1100);
+        m.runtime.noteHot(hot, 0, 64);
+        for (let turn = 0; turn < 20 && m.runtime.entryOf(hot) < 0; turn++)
+        {
+            await m.runtime.translatePending();
+            await settle();
+        }
+        assert.ok(m.runtime.entryOf(hot) >= 0);
+        ran.add(0x1100);
+        return m;
+    };
+    await (await run(CODE + 3)).runtime.flush();
+    const m = await run(CODE);
+    assert.ok(m.runtime.entryOf(CODE + 3) < 0, 'closed in the loop');
+    let asks = 0;
+    while (m.runtime.entryOf(0x1100) < 0 && asks++ < 50)
+    {
+        m.runtime.noteHot(0x1100, 0, 64);
+        await m.runtime.translatePending();
+        await settle();
+        await m.runtime.translatePending();
+        await settle();
+    }
+    assert.ok(asks > 0 && asks < 12, `${asks} asks`);
+});
+
 test('code run in a trap that goes where no code is, a call waiting, says all it ran', async()=>{
     // call F; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap: inc esi; inc esi; jmp to the
     // address nothing lies at, where no call waits.
