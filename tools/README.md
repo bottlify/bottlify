@@ -773,6 +773,47 @@ held alike by 2 executors: the same bytes 197 modules again, 3.5 MB of 10.1; the
 
 From `two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threads, each held to its processor, the same four tasks begun half way round (tools/translator/programs/two-threads.c, made by translator-bench-setup.mjs), node 24.24.0, 4 cores with other work on them, 2026-12-24`. Every live region of the later executor is on one line, by the region of the first nearest it; `common` is how much of its guest code the first holds, and the last line is the wasm for it. `one module` is the same bytes, compiled once where the browser shares them: the later pays its instance and its table, not the code. `cut out of a module` is the same function copied out of the stored batch because the executor runs no instance of the whole batch: the same bytes held twice. `made by each`: both translated it before either stored it. `written otherwise` says by which causes: the x87 top, the form, calls formed in, a stop at code its executor held in another region or that had not run there, a jump table's base. `starts inside` is a region begun where the code got hot on the later while the first's begins elsewhere, as a rule at the same function's start. A region's wasm is its share of its module's by guest bytes, an estimate; functions of a module no region runs any more are in no line. The last lines are by executor what it cut out of stored modules into modules of its own, how much of that came from modules another executor runs whole, which it could have shared, and how much from modules it runs whole itself. All of it is as the rows were read: a game's other executors are asked some seconds before its end, the first at it, and a relink between the two shows as modules nobody runs. The sample ended before a relink; after one, an executor may hold most of the other's gathered module as cuts. The very last line is a game report's own: whole modules by their bytes, dead functions with them, where the lines above count live regions alone. Who translates first is a matter of time: over three runs `one module` moved by up to 21 points in a hundred.
 
+### What is the live wasm of a run made of: code run lately, code no longer entered, the same code twice, dead functions, a module's own overhead, sequences that repeat?
+
+[`translator/live-wasm.mjs`](translator/live-wasm.mjs): `node tools/translator/live-wasm.mjs PROGRAM.exe [--cork JSON] [--cores N] [-- ARGUMENT...] | REPORT.json SEED (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{"regionRows":true}' --export-translations SEED)`
+
+```
+live wasm: 10.51 MiB, 1259 regions of 623 KB of guest code, 13.2 wasm bytes a guest byte
+the whole, parted:
+  the live regions' functions                                   7.25   69.0 %
+  their functions of copies                                     0.81    7.7 %
+  functions no live region has any more                         1.59   15.2 %
+  functions a module's regions share                            0.47    4.5 %
+  modules but their functions: names, types, imports            0.39    3.7 %
+  the same of modules cut out for a few regions                 0.00    0.0 %
+  not measured: modules not among the translations              0.00    0.0 %
+the same bytes seen otherwise, each line by itself:
+  modules an executor before holds too                          0.00    0.0 %
+  regions it holds too, in another module                       0.00    0.0 %
+  guest code another region of the executor holds, its share    3.47   33.1 %
+    of it, regions of one entry                                 0.00    0.0 %
+  regions not entered in the last three windows                 0.60    5.8 %
+    last entered 0 windows ago                                  7.45   70.9 %
+    last entered never                                          0.60    5.8 %
+the functions by kind of instruction, of their own bytes:
+  locals                                                        3.27   40.6 %
+  constants                                                     1.58   19.7 %
+  control                                                       1.19   14.8 %
+  loads                                                         0.73    9.0 %
+  stores                                                        0.70    8.7 %
+  integer                                                       0.49    6.1 %
+  calls                                                         0.06    0.7 %
+  float                                                         0.01    0.1 %
+  vector                                                        0.00    0.0 %
+  atomic                                                        0.00    0.0 %
+sequences met four times and more, taken out into functions, at the most (of 4.11 MiB looked through):
+  of 12 instructions, 5434 functions                            1.22   29.6 %
+  of 24 instructions, 2237 functions                            0.83   20.1 %
+  of 48 instructions, 722 functions                             0.40    9.6 %
+```
+
+From `live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made by translator-bench-setup.mjs, one executor, node 24.24.0, 4 cores with other work on them, 2026-12-24`. The first block parts the held wasm, by the length of every function in its modules, and adds up to the whole. `functions no live region has any more` lie in modules kept for their other regions: a region formed again or given way leaves its function behind until the module goes. `functions of copies` are the ways into the middle of a loop. The second block looks at the same bytes again, each line by itself, and does not add up: `modules an executor before holds too` cost their bytes once where the browser shares them; `guest code another region holds` is each region's share by guest bytes of blocks a larger region holds as well, so an estimate; a window is `enteredMs`, 20 s, and one never entered was made for code that has not come back. The kinds are of the functions' own bytes. The last lines are a bound, not a saving: a run of instructions counts wherever the same ones stand, locals and constants apart, four times and more, with no branch out of it, at a call's price of nine bytes; what it would cost in speed and which locals it writes is not looked at. Those are looked for in every n-th region up to 6 MiB, and what repeats outside those is missed.
+
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
 [`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)`
@@ -1411,6 +1452,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
 - [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
+- [`lib/wasm-code.mjs`](lib/wasm-code.mjs) - A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/audio-thread.mjs`](lib/audio-thread.mjs) - The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock
 - [`lib/endless-programs.mjs`](lib/endless-programs.mjs) - Programs that run one path of the engine and never end, for a measure of a settled run

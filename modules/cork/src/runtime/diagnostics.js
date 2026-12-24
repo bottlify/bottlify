@@ -942,7 +942,9 @@ export function createDiagnostics(state){
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
-                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance) } : {},
+                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
+                    fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),
+                    ageOf: ({ entry })=>rt.entered.ageOf(entry) }) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
             new Map((blocks || []).map(([start, count])=>[start, count])),

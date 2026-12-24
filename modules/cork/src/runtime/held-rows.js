@@ -15,27 +15,34 @@
 
 /**
  * `top`: the x87 top it was formed for, -1 where any does. `form`: what else it was compiled for.
- * `wasm`: its share of its module's bytes by its guest code's, no size of its own being kept.
- * `module`: the stored module it runs in, whole; `cutFrom`: the one it was cut out of, into one of
- * its own (`cut-module.js`). `spans`: each block's start and end, one after another.
- *
+ * `wasm`: its share of its module's bytes by its guest code's. `module`: the stored module it runs
+ * in, whole, or `cutFrom`, the one it was cut out of. `name`: its function's in either. `age`: the
+ * windows since it was last entered (`entered.js`). `spans`: each block's start and end in turn.
  * @typedef {{ entry: number, hash: string, top: number, form: string, wasm: number,
- *     module: string | null, cutFrom: string | null, spans: number[],
- *     targets: [number, number[]][], stops: number[], bases: [number, number][] }} HeldRow
+ *     module: string | null, cutFrom: string | null, name: string | null, age: string | null,
+ *     spans: number[], targets: [number, number[]][], stops: number[],
+ *     bases: [number, number][] }} HeldRow
  */
 
 /** The ways a region is compiled that its record names (`RegionRecord`). */
 const FORMS = /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat',
     'checked', 'copies', 'ownWindows']);
 
+/** What an instance exports a function as.
+ * @param {WebAssembly.Instance | undefined} instance @param {unknown} fn */
+const nameIn = (instance, fn)=>(fn === undefined ? null
+    : Object.entries(instance?.exports ?? {}).find(([, one])=>one === fn)?.[0] ?? null);
+
 /**
  * @param {Iterable<RegionRecord>} regions
  * @param {(record: RegionRecord) => [number, number][]} spansOf
  * @param {(instance: WebAssembly.Instance) => string | undefined} keyOf  the stored module an
  *     instance is of, whole
+ * @param {{ fnOf: (record: RegionRecord) => unknown, ageOf: (record: RegionRecord) => string }}
+ *     [told]
  * @returns {HeldRow[]}
  */
-export function heldRows(regions, spansOf, keyOf){
+export function heldRows(regions, spansOf, keyOf, told = undefined){
     const rows = [...regions].map(record=>({ record, spans: spansOf(record) }));
     /** @param {[number, number][]} spans */
     const guest = spans=>spans.reduce((sum, [start, end])=>sum + end - start, 0);
@@ -62,6 +69,8 @@ export function heldRows(regions, spansOf, keyOf){
             wasm: held ? Math.round(bytes * guest(spans) / Math.max(1, live.get(held) ?? 1)) : 0,
             module: module ?? null,
             cutFrom: module === undefined ? record.moduleKey ?? null : null,
+            name: nameIn(held?.instance, told?.fnOf(record)),
+            age: told?.ageOf(record) ?? null,
             spans: spans.flat(),
             targets: record.targets ?? [],
             stops: record.stops ?? [],
