@@ -318,12 +318,12 @@ export function createFilterBase(host){
     const { guest } = host;
 
     /**
-     * A method of one of the program's objects, on the thread the program is in.
-     *
      * @param {number} self @param {number} slot @param {(number | bigint)[]} [args]
+     * @param {any} [thread] The caller before a wait that can switch threads.
      */
-    const call = async(self, slot, args = [])=>(await host.callGuest(guest.method(self, slot),
-        [self, ...args], host.currentThread())) >>> 0;
+    const call = async(self, slot, args, thread = host.currentThread())=>
+        (await host.callGuest(guest.method(self, slot), args ? [self, ...args] : [self],
+            thread)) >>> 0;
 
     /** @param {number} result */
     const failed = result=>(result | 0) < 0;
@@ -1285,14 +1285,14 @@ export function createFilterBase(host){
         QueryVendorInfo: ()=>E_NOTIMPL,
     };
 
-    /** @param {Filter} filter @param {number} count */
-    const decommit = async(filter, count)=>{
+    /** @param {Filter} filter @param {number} count @param {any} thread */
+    const decommit = async(filter, count, thread)=>{
         for (let i = 0; i < count; i++)
         {
             const pin = filter.pins[i];
             if (pin.spec.direction === 'output' && pin.allocator)
             {
-                await call(pin.allocator, ALLOCATOR.Decommit);
+                await call(pin.allocator, ALLOCATOR.Decommit, undefined, thread);
             }
         }
     };
@@ -1304,6 +1304,8 @@ export function createFilterBase(host){
      */
     async function changeState(filter, to){
         const from = filter.state;
+        // Stop may wait for a delivery to return on a different guest stack.
+        const thread = host.currentThread();
         let ready = 0;
         try
         {
@@ -1314,7 +1316,8 @@ export function createFilterBase(host){
                     const pin = filter.pins[ready];
                     if (pin.spec.direction === 'output' && pin.allocator)
                     {
-                        const result = await call(pin.allocator, ALLOCATOR.Commit);
+                        const result = await call(pin.allocator, ALLOCATOR.Commit,
+                            undefined, thread);
                         if (failed(result))
                         {
                             return result;
@@ -1339,7 +1342,7 @@ export function createFilterBase(host){
                 }
                 if (from !== STATE_STOPPED)
                 {
-                    await decommit(filter, filter.pins.length);
+                    await decommit(filter, filter.pins.length, thread);
                 }
             }
             return answer;
@@ -1348,7 +1351,7 @@ export function createFilterBase(host){
         {
             if (ready)
             {
-                await decommit(filter, ready);
+                await decommit(filter, ready, thread);
             }
         }
     }

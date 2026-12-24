@@ -254,7 +254,7 @@ testAtWidths('AVI proposes standard formats before the codec choice and queries 
 testAtWidths('a cropped AVI frame uses the extended codec contract throughout', async width=>{
     const guest = guestOver(new Uint8Array(0x10000), width);
     let next = 0x1000;
-    const host = /** @type {any} */ ({ guest, free: ()=>{},
+    const host = /** @type {any} */ ({ guest, currentThread: ()=>null, free: ()=>{},
         allocate: (/** @type {number} */ size)=>(next += size) - size });
     const base = createFilterBase(host);
     const X = ICDECOMPRESSEX.at(width);
