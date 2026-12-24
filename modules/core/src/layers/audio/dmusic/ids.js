@@ -90,14 +90,10 @@ export const GUID_DIRECTMUSIC_ALL_TYPES = '{D2AC2893-B39B-11D1-8704-00600893B1BD
 /** GUID_TempoParam, which a segment answers its tempo through. */
 export const GUID_TEMPO_PARAM = '{D2AC28A5-B39B-11D1-8704-00600893B1BD}';
 
-/** The characters a descriptor's name and file name have room for, the terminator's too. */
-export const MAX_NAME = 64;
-export const MAX_FILE = 260;
-
 /** DMUS_OBJECTDESC, which is where a program says what it wants loaded. */
 export const DMUS_OBJECTDESC = struct([['dwSize', 'u32'], ['dwValidData', 'u32'],
     ['guidObject', GUID], ['guidClass', GUID], ['ftDate', 'u32', 2], ['vVersion', 'u32', 2],
-    ['wszName', 'u16', MAX_NAME], ['wszCategory', 'u16', 64], ['wszFileName', 'u16', MAX_FILE],
+    ['wszName', 'u16', 64], ['wszCategory', 'u16', 64], ['wszFileName', 'u16', 260],
     ['llMemLength', 'u64'], ['pbMemData', 'ptr'], ['pStream', 'ptr']]);
 
 /** DMUS_OBJECTDESC.dwValidData. */

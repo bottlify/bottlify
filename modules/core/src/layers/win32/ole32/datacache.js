@@ -1073,7 +1073,7 @@ export function createDataCaches(context){
                     return CACHE_S_SAMECACHE;
                 }
                 const entry = addEntry(state, accepted.format, aspect, lindex, accepted.tymed,
-                    advf);
+                    advf >>> 0);
                 guest.set32(out, entry.id);
                 await adviseRunning(state, entry, env.callerThread());
                 return accepted.hr;
@@ -1081,7 +1081,7 @@ export function createDataCaches(context){
         { sig: 'HRESULT Uncache(DWORD dwConnection)',
             name: 'Uncache', invoke: async(object, [connection])=>{
                 const state = stateOf(object);
-                const at = state.entries.findIndex(entry=>entry.id === connection);
+                const at = state.entries.findIndex(entry=>entry.id === (connection >>> 0));
                 if (at < 0)
                 {
                     return OLE_E_NOCONNECTION;
@@ -1170,13 +1170,13 @@ export function createDataCaches(context){
                 {
                     return E_INVALIDARG;
                 }
-                return updateFrom(state, data, flags, env.callerThread());
+                return updateFrom(state, data, flags >>> 0, env.callerThread());
             } },
         { sig: 'HRESULT DiscardCache(DWORD dwDiscardOptions)',
             name: 'DiscardCache', invoke: async(object, [options])=>{
                 const state = stateOf(object);
                 const thread = env.callerThread();
-                if (options === DISCARDCACHE_SAVEIFDIRTY && state.dirty
+                if ((options >>> 0) === DISCARDCACHE_SAVEIFDIRTY && state.dirty
                     && state.storage !== 0)
                 {
                     const hr = await save(state, state.storage, thread);
@@ -1469,7 +1469,7 @@ export function createDataCaches(context){
             {
                 guest.set32(out, 0);
             }
-            return state.entries.some(entry=>entry.aspect === aspect) ? S_OK : OLE_E_BLANK;
+            return state.entries.some(entry=>entry.aspect === (aspect >>> 0)) ? S_OK : OLE_E_BLANK;
         } },
         { sig: 'HRESULT Unfreeze(DWORD dwFreeze)',
             name: 'Unfreeze', invoke: ()=>S_OK },
@@ -1482,14 +1482,14 @@ export function createDataCaches(context){
                 {
                     await env.callMethod(sink, SLOT.ADD_REF, [], thread);
                 }
-                state.view = { aspects, advf, sink };
+                state.view = { aspects: aspects >>> 0, advf: advf >>> 0, sink: sink };
                 if (previous !== 0)
                 {
                     await release(previous, thread);
                 }
                 if (sink !== 0 && (advf & ADVF_PRIMEFIRST) !== 0)
                 {
-                    await env.callMethod(sink, SLOT.ON_VIEW_CHANGE, [aspects, -1],
+                    await env.callMethod(sink, SLOT.ON_VIEW_CHANGE, [aspects >>> 0, -1],
                         thread);
                 }
                 return S_OK;
@@ -1524,8 +1524,8 @@ export function createDataCaches(context){
             {
                 return E_INVALIDARG;
             }
-            const entry = state.entries.find(candidate=>candidate.aspect === aspect
-                && (lindex === -1 || candidate.lindex === lindex));
+            const entry = state.entries.find(candidate=>candidate.aspect === (aspect >>> 0)
+                && ((lindex | 0) === -1 || candidate.lindex === (lindex | 0)));
             if (!entry || !(await ensureData(state, entry, env.callerThread())))
             {
                 return OLE_E_BLANK;

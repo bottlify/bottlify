@@ -59,12 +59,6 @@
   "flags": 2,
   "factories": 0
  },
- "win32": {
-  "pairs": 2,
-  "bodies": 0,
-  "flags": 0,
-  "factories": 0
- },
  "win32/avifil32": {
   "pairs": 2,
   "bodies": 0,
@@ -92,7 +86,7 @@
  "win32/common": {
   "pairs": 0,
   "bodies": 0,
-  "flags": 6,
+  "flags": 8,
   "factories": 0
  },
  "win32/crypt32": {
@@ -117,6 +111,12 @@
   "pairs": 0,
   "bodies": 0,
   "flags": 1,
+  "factories": 0
+ },
+ "win32": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
   "factories": 0
  },
  "win32/display": {
@@ -284,7 +284,7 @@
  "win32/user32": {
   "pairs": 0,
   "bodies": 0,
-  "flags": 47,
+  "flags": 48,
   "factories": 0
  },
  "win32/version": {
@@ -297,12 +297,6 @@
   "pairs": 28,
   "bodies": 0,
   "flags": 24,
-  "factories": 0
- },
- "win32/winmm": {
-  "pairs": 4,
-  "bodies": 0,
-  "flags": 5,
   "factories": 0
  },
  "win32/winspool": {

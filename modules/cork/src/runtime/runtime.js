@@ -99,12 +99,23 @@ export function createCorkRuntime(env){
         placeWorkspaceIn(workspaceOf);
     }
     // A field can hold a double in place once the total outgrows a small integer.
-    const translated = { retired: 0 };
-    join(rt, { get corkRetired(){ return translated.retired; } });
+    const translated = { retired: 0, all: 0, last: counterWord() };
+    /** All the counter word counted, translated or not. At each run, not as a report asks: the
+     * word begins again every 2^32 instructions, a few seconds of a program.
+     * @param {number} word */
+    const countAll = word=>{
+        translated.all += (word - translated.last) >>> 0;
+        translated.last = word;
+    };
+    join(rt, { get corkRetired(){ return translated.retired; },
+        allRetired(){
+            countAll(counterWord());
+            return translated.all;
+        } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
     const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        diagnostics
+        figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { queue, buckets, heatOf, bucketOf, enqueue, barrenHas, misses, exitTargets, bornAt,
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decayMisses, inFlight, overdue
@@ -256,7 +267,9 @@ export function createCorkRuntime(env){
             const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
-            const retired = (counterWord() - before) >>> 0;
+            const after = counterWord();
+            const retired = (after - before) >>> 0;
+            countAll(after);
             translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);
             const left = KINDS[code & 0xff] ?? 'untranslated';
@@ -590,6 +603,7 @@ export function createCorkRuntime(env){
         async flush(){
             try
             {
+                rt.keepWaiting();
                 await flushStore();
             }
             finally
@@ -606,7 +620,11 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
-                rt.entered.step();
+                if (rt.entered.step())
+                {
+                    // Which modules ran in it, for the order they go in where memory is short.
+                    rt.readMarks();
+                }
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
@@ -649,6 +667,7 @@ export function createCorkRuntime(env){
         interpretedAt,
         forcedStep,
         counters,
+        figures,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
             writeWatch: env.writeWatch?.() }) : diagnostics,
     };

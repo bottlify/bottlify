@@ -15,17 +15,19 @@ import { requireGraphicsWorker } from './graphics-worker.js';
 import { setTimeout } from 'node:timers/promises';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
-import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
+ * @param {{ vendor?: string, features?: string[] }} [card]  its adapter
  */
-export function graphicsThread(open, look){
+export function graphicsThread(open, look, card){
     const { port1, port2 } = new MessageChannel();
     const thread = new Worker(new URL('../../../../tools/fixtures/fake-graphics-worker.mjs',
         import.meta.url), look
-        ? { workerData: { look, port: port2 }, transferList: [port2] } : {});
+        ? { workerData: { look, port: port2, card }, transferList: [port2] }
+        : { workerData: { card } });
     /**
      * Which of them it saw, and the draws submitted.
      *

@@ -8,9 +8,9 @@ unmeasured cause is a second bug.
 
 ## 1. Know what you are reading
 
-- **Which process answers.** `app.diagnostics()` is the first process of the run. A launcher that
+- **Which process answers.** `app.diagnostics()` is the first process of the run, and what its layers count; `app.debug.tables()` has the rest too, what is found by walking the regions, the textures and the handles, for some tens of milliseconds of the program's thread. A launcher that
   started a child (a setup's game, a benchmark's test runner) has the work in the child:
-  `app.debug.processes()` lists them, beside ones included, `app.debug.diagnosticsOf(id)` reads one, `app.debug.framesOf(id, count)` its frames and `app.debug.readOf(id, address, length)` its memory, a process in a worker of its own (concurrency 2, the launcher's default) included. Numbers from the
+  `app.debug.processes()` lists them, beside ones included, `app.debug.diagnosticsOf(id)` reads one, `app.debug.readOf(id, address, length)` its memory, a process in a worker of its own (concurrency 2, the launcher's default) included. Numbers from the
   wrong process look plausible and say nothing.
 - **Which build is loaded.** A minified build names functions `a`, `Ze`; build readable for a
   profile (`BOTTLIFY_READABLE=1 BOTTLIFY_DIAGNOSTICS=1 npm run build`). `npm run
@@ -52,7 +52,10 @@ frame for one method is the defect, whatever each one costs.
 
 `app.debug.figures('NAME,NAME...')` answers any part of the layers' diagnostics as JSON, of every
 process standing, at every place it is found, and what the run keeps (`run`); a name found nowhere
-is in `missing`, and no name at all lists the names. In a `game.mjs --control PORT` run it is
+is in `missing`, and no name at all lists the names. A process that does not answer in five
+seconds says so (`failed`), and one in a worker of its own has its counters read from the run's
+memory instead (`from: 'counters'`): nothing nested, no text, and most as the last frame shown
+left them. In a `game.mjs --control PORT` run it is
 `/eval?js=window.__bottlify__.debug('figures','sharedTime,runCache')`. Each is a total since the
 start: take two and subtract. The ones that answered most:
 

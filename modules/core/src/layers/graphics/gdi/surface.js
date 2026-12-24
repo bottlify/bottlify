@@ -149,11 +149,14 @@ export function ddbPitch(width, bitCount){
 }
 
 /**
- * A colour, or a pixel, that names an index of the bitmap's own table: this and the index. A
- * DIBINDEX is drawn as the index it is, past the end of the table too (Wine's dib.c "Colors" on
- * palettes of 5 and 236 entries), which no colour could say.
+ * A colour, or a pixel, that names a word of the bitmap: this and the word. A DIBINDEX is drawn
+ * as the index it is, past the end of the table too (Wine's dib.c "Colors" on palettes of 5 and
+ * 236 entries), and a brush of the bitmap's own layout with its spare bit, which no colour says.
  */
 export const INDEXED = 2 ** 32;
+
+/** What a pattern reports where it paints nothing at all. */
+export const TRANSPARENT_PIXEL = -1;
 
 /**
  * The colour of a pixel meant for a surface, for who computes with it instead of writing it.
@@ -319,7 +322,7 @@ export function createSurface(options){
     const indexOf = pixel=>{
         const entries = /** @type {number[]} */ (palette);
         const remembered = nearest.get(pixel);
-        if (remembered !== undefined && (entries[remembered] >>> 0) === pixel)
+        if (remembered !== undefined && (entries[remembered] >>> 0) === (pixel >>> 0))
         {
             return remembered;
         }
@@ -378,12 +381,15 @@ export function createSurface(options){
         }
     };
 
-    /** The word a pixel is held as: the nearest index, a packed word. @type {(pixel: number) => number} */
-    const toWord = bitCount <= 8 ? pixel=>(pixel >= INDEXED ? pixel - INDEXED
-        : indexOf(pixel >>> 0)) & ((1 << bitCount) - 1)
-        : channels ? pixel=>packPixel(pixel >>> 0, channels)
-            : bitCount === 16 ? pixel=>narrow16(pixel >>> 0, format)
-                : bitCount === 24 ? pixel=>pixel & 0xffffff : pixel=>pixel >>> 0;
+    /** The word a pixel is held as: the one it names, the nearest index, a packed word. */
+    const packed = bitCount <= 8 ? (/** @type {number} */ pixel)=>indexOf(pixel >>> 0)
+        : channels ? (/** @type {number} */ pixel)=>packPixel(pixel >>> 0, channels)
+            : bitCount === 16 ? (/** @type {number} */ pixel)=>narrow16(pixel >>> 0, format)
+                : bitCount === 24 ? (/** @type {number} */ pixel)=>pixel & 0xffffff
+                    : (/** @type {number} */ pixel)=>pixel >>> 0;
+    const all = 2 ** bitCount - 1;
+    /** @type {(pixel: number) => number} */
+    const toWord = pixel=>(pixel >= INDEXED ? ((pixel - INDEXED) & all) >>> 0 : packed(pixel));
     /** And the pixel a word shows. @type {(word: number) => number} */
     const fromWord = bitCount <= 8
         ? word=>(/** @type {number[]} */ (palette)[word] ?? 0) >>> 0

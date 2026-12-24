@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import { createGraphicsLibraries } from './exports.js';
 import { TRAPS, callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
@@ -57,6 +57,7 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
 
 await bringDrawingApis();
@@ -197,7 +198,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
                 lent));
             },
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         only: [eleven ? 'D3D11.dll' : 'D3D10.dll', 'DXGI.dll'],
         memory,

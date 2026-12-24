@@ -38,10 +38,11 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
+import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
+import { createRoutineFaults } from './routine-faults.js';
 import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerArg, wholeAddress } from '../common/pointers.js';
 
 /** EXCEPTION_RECORD at 64 bits: the code and flags, then quadword fields. */
 const RECORD64 = Object.freeze({
@@ -346,7 +347,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     stack at `stack`; answers RAX whole, as a catch block answers where its
  *     function goes on.
  * @property {(registers: { rip: number, rsp: number, below?: number,
- *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
+ *     eflags: number, long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
  *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
  *     below `below`.
  * @property {(call: { entry: number, args: (number | bigint)[], thread: any,
@@ -357,7 +358,8 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {() => any} currentThread
  * @property {{ exception: { entry: number }[], continue: { entry: number }[] }} [vectored]
  *     The process's vectored handlers, first in line first (`createSeh`'s).
- * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
+ * @property {(address: number, length: number) => boolean} writable  Whether the process may
+ *     write each page there: what a dispatch lays lies there.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {() => number} [teb]  The running thread's block, which says where its stack is.
@@ -386,6 +388,16 @@ export function createSeh64(host){
     const stackGuard = createStackGuard({ guest, teb: ()=>host.teb?.() ?? 0,
         guardPages: host.guardPages });
     const { unwinder } = host;
+    /** Where a fault in a routine of ours that answers for it goes on. */
+    const routineFault = createRoutineFaults({
+        routineOf: unwinder.routineOf, currentThread: ()=>host.currentThread(),
+        general: context=>context.gpr,
+        /** @param {UnwindContext} context */
+        enter: (context, _routine, { at, args })=>{
+            const entered = copyContext(context);
+            return unwinder.enterRoutine(entered, args)
+                ? Object.assign(entered, { rip: at }) : null;
+        } });
     /** A quadword's 64 bits. @param {number} at */
     const readQuad = at=>guest.u64(wholeAddress(at));
     /** A pointer-wide field, whole. @param {number} at */
@@ -393,7 +405,7 @@ export function createSeh64(host){
     /** A DWORD64 argument from its two dwords, low first. @param {number} low @param {number} high */
     const joined = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
     /** @param {number} at @param {number | bigint} value */
-    const writeQuad = (at, value)=>guest.set64(at, quadOf(value));
+    const writeQuad = (at, value)=>guest.set64(wholeAddress(at), quadOf(value));
 
     /** The last top-level filter SetUnhandledExceptionFilter installed. */
     let topLevelFilter = 0;
@@ -509,6 +521,7 @@ export function createSeh64(host){
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
         long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        eflags: eflagsOf(context.eflags),
         ...below === undefined ? {} : { below },
     });
 
@@ -641,6 +654,10 @@ export function createSeh64(host){
             const unwound = unwinder.virtualUnwind(type, fn, context.rip, context);
             return { visit: { fn, handler: unwound.handler, handlerData: unwound.handlerData,
                 establisher: unwound.establisher, context: frameContext, memo } };
+        }
+        if (unwinder.unwindRoutine(context))
+        {
+            return {};
         }
         if (unwinder.known(context.rip))
         {
@@ -1094,12 +1111,11 @@ export function createSeh64(host){
                     faultContext.gpr[index].toString(16)}`).join(' ')} stack=${
                 stackWords(stackOf(faultContext))}` : ''}`);
         // No memory under the stack pointer for the record and the context: the thread
-        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
-        // ends a process whose exception has no stack left.
+        // ran off its stack, and nothing can be dispatched - as Windows ends a process
+        // whose exception has no stack left. The stack grows for them first.
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
-        if (host.isMapped !== undefined && (!host.isMapped(scratch.record)
-            || !host.isMapped(scratch.pointers + 0xf))
-            || !stackGuard.roomFor(scratch.record, stackOf(faultContext)))
+        if (!stackGuard.roomFor(scratch.record, stackOf(faultContext))
+            || !host.writable(scratch.record, scratch.pointers + 0x10 - scratch.record))
         {
             host.stackOverflowed?.(stackOf(faultContext));
             return { handled: false };
@@ -1122,6 +1138,12 @@ export function createSeh64(host){
         {
             return { handled: true,
                 continuation: await goOn(pass.pointers, pass.floor, thread) };
+        }
+        const back = record.code === STATUS.ACCESS_VIOLATION
+            ? routineFault('handled', record.address, faultContext) : null;
+        if (back !== null)
+        {
+            return { handled: true, continuation: resumeOwned(back) };
         }
         /** @type {Map<string, any>} */
         const memo = new Map();
@@ -1252,8 +1274,8 @@ export function createSeh64(host){
      * @param {number} recordPtr @param {number} returnValue
      */
     const unwindCalled = (context, targetFrame, targetIp, recordPtr, returnValue)=>{
-        const record = recordPtr !== 0
-            ? readRecord(recordPtr)
+        const record = wholeAddress(recordPtr) !== 0
+            ? readRecord(wholeAddress(recordPtr))
             : { code: STATUS.UNWIND, flags: EH_UNWINDING, address: context.rip };
         return unwindEx(context, targetFrame, targetIp, returnValue, record,
             host.currentThread());
@@ -1316,7 +1338,7 @@ export function createSeh64(host){
             resume.gpr[register] = view.getBigUint64(at, true);
         }
         resume.rip = rip;
-        resume.gpr[0] = BigInt((value === 0 ? 1 : value) >>> 0);
+        resume.gpr[0] = BigInt(((value | 0) === 0 ? 1 : value) >>> 0);
         resume.mxcsr = view.getUint32(JUMP_BUFFER64.MXCSR, true);
         resume.xmm.set(bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE), 6 * 16);
         host.setControlWord?.(view.getUint16(JUMP_BUFFER64.FPCSR, true));
@@ -1415,6 +1437,12 @@ export function createSeh64(host){
             {
                 return { handled: true, continuation: resumeOwned(faultContext) };
             }
+            const back = fault.vector === 14 && touch === null && fault.inPage === undefined
+                ? routineFault('unheard', wholeAddress(faultContext.rip), faultContext) : null;
+            if (back !== null)
+            {
+                return { handled: true, continuation: resumeOwned(back) };
+            }
             const code = touch === 'overflow' ? STATUS.STACK_OVERFLOW
                 : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
                     : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
@@ -1500,7 +1528,7 @@ export function createSeh64(host){
                 /** @param {number[]} args */
                 handler: ([out])=>{
                     // The stub has not moved the non-volatiles the unwinder reads.
-                    writeContext(out, callerContext());
+                    writeContext(wholeAddress(out), callerContext());
                     return 0;
                 },
             },
@@ -1516,18 +1544,18 @@ export function createSeh64(host){
                     + 'PVOID *BackTrace, PDWORD BackTraceHash)',
                 /** @param {number[]} args */
                 handler: async([skip, wanted, out, hash])=>{
-                    if (out === 0)
+                    if (wholeAddress(out) === 0)
                     {
                         return 0;
                     }
                     const context = callerContext();
-                    const count = Math.min(wanted, 0xffff);
+                    const count = Math.min(wanted >>> 0, 0xffff);
                     /** @type {number[]} */
                     const frames = [];
                     for (let depth = 0; frames.length < count && context.rip !== 0
-                        && depth < skip + count; depth++)
+                        && depth < (skip >>> 0) + count; depth++)
                     {
-                        if (depth >= skip)
+                        if (depth >= (skip >>> 0))
                         {
                             frames.push(context.rip);
                         }
@@ -1540,7 +1568,7 @@ export function createSeh64(host){
                         {
                             unwinder.unwindLeaf(context);
                         }
-                        else
+                        else if (!unwinder.unwindRoutine(context))
                         {
                             break;
                         }
@@ -1552,10 +1580,10 @@ export function createSeh64(host){
                         view.setBigUint64(index * 8, quadOf(address), true);
                         sum = (sum + (address >>> 0)) >>> 0;
                     });
-                    guest.setBytes(out, bytes);
-                    if (hash !== 0)
+                    guest.setBytes(wholeAddress(out), bytes);
+                    if (wholeAddress(hash) !== 0)
                     {
-                        guest.set32(hash, sum);
+                        guest.set32(wholeAddress(hash), sum);
                     }
                     return frames.length;
                 },
@@ -1570,10 +1598,10 @@ export function createSeh64(host){
                 sig: 'PVOID RtlPcToFileHeader(PVOID PcValue, PVOID *BaseOfImage)',
                 /** @param {number[]} args */
                 handler: ([pc, baseOut])=>{
-                    const base = unwinder.imageBase(pc);
-                    if (baseOut !== 0)
+                    const base = unwinder.imageBase(wholeAddress(pc));
+                    if (wholeAddress(baseOut) !== 0)
                     {
-                        writeQuad(baseOut, base);
+                        writeQuad(wholeAddress(baseOut), base);
                     }
                     return BigInt(base);
                 },
@@ -1586,9 +1614,9 @@ export function createSeh64(host){
                 handler: ([pc, pcHigh, imageBaseOut])=>{
                     /** @param {FunctionEntry | null} fn */
                     const answer = fn=>{
-                        if (fn && imageBaseOut !== 0)
+                        if (fn && wholeAddress(imageBaseOut) !== 0)
                         {
-                            writeQuad(imageBaseOut, fn.imageBase);
+                            writeQuad(wholeAddress(imageBaseOut), fn.imageBase);
                         }
                         return BigInt(fn ? fn.entry : 0);
                     };
@@ -1611,18 +1639,18 @@ export function createSeh64(host){
                 handler: ([type, imageBase, imageBaseHigh, controlPc, controlPcHigh,
                     functionEntry, contextRecord, handlerDataOut, establisherOut])=>{
                     const fn = unwinder.entryAt(joined(imageBase, imageBaseHigh),
-                        functionEntry);
-                    const context = readContext(contextRecord);
-                    const unwound = unwinder.virtualUnwind(type, fn,
+                        wholeAddress(functionEntry));
+                    const context = readContext(wholeAddress(contextRecord));
+                    const unwound = unwinder.virtualUnwind(type >>> 0, fn,
                         joined(controlPc, controlPcHigh), context);
-                    writeContext(contextRecord, context);
-                    if (handlerDataOut !== 0)
+                    writeContext(wholeAddress(contextRecord), context);
+                    if (wholeAddress(handlerDataOut) !== 0)
                     {
-                        writeQuad(handlerDataOut, unwound.handlerData);
+                        writeQuad(wholeAddress(handlerDataOut), unwound.handlerData);
                     }
-                    if (establisherOut !== 0)
+                    if (wholeAddress(establisherOut) !== 0)
                     {
-                        writeQuad(establisherOut, unwound.establisher);
+                        writeQuad(wholeAddress(establisherOut), unwound.establisher);
                     }
                     return BigInt(unwound.handler);
                 },
@@ -1686,7 +1714,7 @@ export function createSeh64(host){
                         return Disposition.CONTINUE_SEARCH;
                     }
                     const visit = { ...found.visit, handlerData:
-                        addressAt(dispatcher + DISPATCHER64.HANDLER_DATA) };
+                        addressAt(wholeAddress(dispatcher) + DISPATCHER64.HANDLER_DATA) };
                     if (found.unwinding)
                     {
                         return scopeTable.unwind(visit, found.pass, found.unwinding)
@@ -1701,8 +1729,8 @@ export function createSeh64(host){
                 sig: 'BOOLEAN RtlAddFunctionTable(PRUNTIME_FUNCTION FunctionTable, '
                     + 'DWORD EntryCount, DWORD64 BaseAddress)',
                 /** @param {number[]} args */
-                handler: ([table, count, base, baseHigh])=>(unwinder.add(table,
-                    count, joined(base, baseHigh)) ? 1 : 0),
+                handler: ([table, count, base, baseHigh])=>(unwinder.add(wholeAddress(table),
+                    count >>> 0, joined(base, baseHigh)) ? 1 : 0),
             },
 
             /**
@@ -1712,7 +1740,7 @@ export function createSeh64(host){
             RtlDeleteFunctionTable: {
                 sig: 'BOOLEAN RtlDeleteFunctionTable(PRUNTIME_FUNCTION FunctionTable)',
                 /** @param {number[]} args */
-                handler: ([table])=>(unwinder.remove(table) ? 1 : 0),
+                handler: ([table])=>(unwinder.remove(wholeAddress(table)) ? 1 : 0),
             },
 
             /**
@@ -1729,8 +1757,8 @@ export function createSeh64(host){
                     + 'PCWSTR OutOfProcessCallbackDll)',
                 /** @param {number[]} args */
                 handler: ([id, idHigh, base, baseHigh, length, callback, context])=>(
-                    unwinder.install(joined(id, idHigh), joined(base, baseHigh), length,
-                        callback, context) ? 1 : 0),
+                    unwinder.install(joined(id, idHigh), joined(base, baseHigh), length >>> 0,
+                        wholeAddress(callback), wholeAddress(context)) ? 1 : 0),
             },
 
             /** A table the program grows in place: Windows 8 and later. */
@@ -1749,7 +1777,7 @@ export function createSeh64(host){
                         return STATUS_INVALID_PARAMETER;
                     }
                     writeQuad(wholeAddress(out), unwinder.addGrowable(wholeAddress(table),
-                        count >>> 0, max >>> 0, args[4], args[5]));
+                        count >>> 0, max >>> 0, pointerArg(args, 4), pointerArg(args, 5)));
                     return 0;
                 },
             },
@@ -1758,7 +1786,7 @@ export function createSeh64(host){
                 sig: 'VOID RtlGrowFunctionTable(PVOID DynamicTable, DWORD NewEntryCount)',
                 /** @param {number[]} args */
                 handler: ([handle, count])=>{
-                    unwinder.grow(handle, count);
+                    unwinder.grow(wholeAddress(handle), count >>> 0);
                     return 0;
                 },
             },
@@ -1767,7 +1795,7 @@ export function createSeh64(host){
                 sig: 'VOID RtlDeleteGrowableFunctionTable(PVOID DynamicTable)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
-                    unwinder.deleteGrowable(handle);
+                    unwinder.deleteGrowable(wholeAddress(handle));
                     return 0;
                 },
             },
@@ -1778,7 +1806,7 @@ export function createSeh64(host){
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
-                    topLevelFilter = filter;
+                    topLevelFilter = wholeAddress(filter);
                     return BigInt(previous);
                 },
             },
@@ -1793,16 +1821,17 @@ export function createSeh64(host){
                     + 'const ULONG_PTR *Arguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, argsPtr])=>{
-                    const total = argsPtr === 0 ? 0 : Math.min(count, 15);
+                    const from = wholeAddress(argsPtr);
+                    const total = from === 0 ? 0 : Math.min(count >>> 0, 15);
                     /** @type {(number | bigint)[]} */
                     const parameters = [];
                     for (let index = 0; index < total; index++)
                     {
-                        parameters.push(valueOf(readQuad(argsPtr + index * 8)));
+                        parameters.push(valueOf(readQuad(from + index * 8)));
                     }
                     const context = callerContext();
-                    return raiseOn({ code,
-                        flags: flags & EXCEPTION_NONCONTINUABLE,
+                    return raiseOn({ code: code >>> 0,
+                        flags: flags >>> 0 & EXCEPTION_NONCONTINUABLE,
                         address: context.rip, parameters }, context)
                         .then(result=>result.continuation ?? 0);
                 },

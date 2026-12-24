@@ -26,7 +26,7 @@ import { blockLayouts } from '../kernel32/teb.js';
 import { STATUS } from './status.js';
 import { verifyVersion, windowsVersion } from '../kernel32/versions.js';
 import { RTL_THREAD_ERROR_MODES } from '../kernel32/error-mode.js';
-import { allows } from '../kernel32/access.js';
+import { allows, everyRight } from '../kernel32/access.js';
 import { PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION }
     from '../kernel32/process-target.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -261,9 +261,6 @@ function writeObjectType(port, entry, name, at){
     }
 }
 
-/** STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL: every right any object has. */
-const ALL_ACCESS = 0x001fffff;
-
 /** NtCurrentProcess() and NtCurrentThread(), which name without a table entry. */
 const CURRENT_PROCESS = 0xffffffff;
 /** The first argument was refused. */
@@ -456,7 +453,7 @@ function systemHandleInformation(visit, owner, addressOf, extended, guest, buffe
             guest.set16(at + ENTRY.HANDLE, handle);
             guest.set8(at + ENTRY.TYPE, type);
         }
-        guest.set32(at + ENTRY.ACCESS, access ?? ALL_ACCESS);
+        guest.set32(at + ENTRY.ACCESS, access ?? everyRight(kind));
         at += SIZE;
     });
     return STATUS.SUCCESS;
@@ -840,16 +837,17 @@ export function createQueryFunctions(host){
             /** @param {number[]} args */
             handler: ([address, out])=>{
                 const block = peb();
-                if (block === 0 || out === 0)
+                if (block === 0 || wholeAddress(out) === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
+                const wanted = wholeAddress(address);
                 for (const entry of loadOrder(guest, block, layout))
                 {
                     const base = guest.ptr(entry + ENTRY.DLL_BASE);
-                    if (address >= base && address - base < guest.u32(entry + ENTRY.SIZE_OF_IMAGE))
+                    if (wanted >= base && wanted - base < guest.u32(entry + ENTRY.SIZE_OF_IMAGE))
                     {
-                        guest.setPtr(out, entry);
+                        guest.setPtr(wholeAddress(out), entry);
                         return STATUS.SUCCESS;
                     }
                 }
@@ -866,7 +864,8 @@ export function createQueryFunctions(host){
             sig: 'NTSTATUS RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const declared = guest.u32(pointer + OSVERSIONINFO.SIZE_FIELD);
+                const at = wholeAddress(pointer);
+                const declared = guest.u32(at + OSVERSIONINFO.SIZE_FIELD);
                 if (declared !== OSVERSIONINFOW_SIZE && declared !== OSVERSIONINFOEXW_SIZE)
                 {
                     return STATUS.INVALID_PARAMETER;
@@ -903,10 +902,10 @@ export function createQueryFunctions(host){
                     view.setUint16(OSVERSIONINFO.SUITE_MASK, version.suiteMask, true);
                     view.setUint8(OSVERSIONINFO.PRODUCT_TYPE, version.productType);
                 }
-                guest.setBytes(pointer + 4, struct.subarray(4));
+                guest.setBytes(at + 4, struct.subarray(4));
                 if (csdLength > 0 && csdText !== 0)
                 {
-                    guest.copy(pointer + OSVERSIONINFO.CSD_VERSION, csdText, csdLength);
+                    guest.copy(at + OSVERSIONINFO.CSD_VERSION, csdText, csdLength);
                 }
                 return STATUS.SUCCESS;
             },
@@ -928,12 +927,13 @@ export function createQueryFunctions(host){
                 {
                     return STATUS.UNSUCCESSFUL;
                 }
-                const extended = pointer + OSVERSIONINFO.SERVICE_PACK_MAJOR;
+                const at = wholeAddress(pointer);
+                const extended = at + OSVERSIONINFO.SERVICE_PACK_MAJOR;
                 const answer = verifyVersion(versionIn(block), {
-                    major: guest.u32(pointer + OSVERSIONINFO.MAJOR),
-                    minor: guest.u32(pointer + OSVERSIONINFO.MINOR),
-                    build: guest.u32(pointer + OSVERSIONINFO.BUILD),
-                    platformId: guest.u32(pointer + OSVERSIONINFO.PLATFORM),
+                    major: guest.u32(at + OSVERSIONINFO.MAJOR),
+                    minor: guest.u32(at + OSVERSIONINFO.MINOR),
+                    build: guest.u32(at + OSVERSIONINFO.BUILD),
+                    platformId: guest.u32(at + OSVERSIONINFO.PLATFORM),
                     servicePackMajor: guest.u16(extended),
                     servicePackMinor: guest.u16(extended + 2),
                     suiteMask: guest.u16(extended + 4),
@@ -960,7 +960,7 @@ export function createQueryFunctions(host){
             handler: ([infoClass, buffer, length, returnLength])=>{
                 // The kernel probes the buffer for a ULONG's alignment before it
                 // reads the class: a misaligned one is refused, nothing written.
-                if (length !== 0 && (buffer & 3) !== 0)
+                if ((length >>> 0) !== 0 && (buffer & 3) !== 0)
                 {
                     return STATUS.DATATYPE_MISALIGNMENT;
                 }
@@ -975,12 +975,12 @@ export function createQueryFunctions(host){
                     {
                         needed += processSize(entry, entry.path.lastIndexOf('\\') + 1, width);
                     }
-                    writeU32If(returnLength, needed);
-                    if (length < needed || buffer === 0)
+                    writeU32If(wholeAddress(returnLength), needed);
+                    if ((length >>> 0) < needed || wholeAddress(buffer) === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    writeProcesses(guest, buffer, processes, needed);
+                    writeProcesses(guest, wholeAddress(buffer), processes, needed);
                     return STATUS.SUCCESS;
                 }
                 const extended = (infoClass >>> 0) === SYSTEM_EXTENDED_HANDLE_INFORMATION;
@@ -988,32 +988,33 @@ export function createQueryFunctions(host){
                     && host.visitHandles)
                 {
                     return systemHandleInformation(host.visitHandles, host.processId ?? 0,
-                        addressOf, extended, guest, buffer, length,
-                        returnLength);
+                        addressOf, extended, guest, wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 const other = host.systemClasses?.[infoClass >>> 0];
                 if (other)
                 {
                     const whole = other.read();
-                    const short = other.head !== undefined && length < whole.length;
+                    const given = length >>> 0;
+                    const short = other.head !== undefined && given < whole.length;
                     const bytes = short ? whole.subarray(0, other.head) : whole;
-                    const fits = other.partial ? length <= bytes.length
-                        : other.exact ? length === bytes.length : length >= bytes.length;
+                    const fits = other.partial ? given <= bytes.length
+                        : other.exact ? given === bytes.length : given >= bytes.length;
                     if (!fits)
                     {
-                        writeU32If(returnLength, other.partial ? 0 : bytes.length);
+                        writeU32If(wholeAddress(returnLength), other.partial ? 0 : bytes.length);
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    if (buffer === 0 && length !== 0)
+                    if (wholeAddress(buffer) === 0 && given !== 0)
                     {
                         return STATUS.ACCESS_VIOLATION;
                     }
-                    const written = other.partial ? bytes.subarray(0, length) : bytes;
+                    const written = other.partial ? bytes.subarray(0, given) : bytes;
                     if (written.length > 0)
                     {
-                        guest.setBytes(buffer, written);
+                        guest.setBytes(wholeAddress(buffer), written);
                     }
-                    writeU32If(returnLength, written.length);
+                    writeU32If(wholeAddress(returnLength), written.length);
                     return STATUS.SUCCESS;
                 }
                 // The emulated and the native views of the basic structure are
@@ -1024,16 +1025,16 @@ export function createQueryFunctions(host){
                 }
                 // The basic structure is asked for at its exact size; one the
                 // right size with nowhere to go is the kernel's probe failing.
-                if (length !== SYSTEM_BASIC.SIZE)
+                if ((length >>> 0) !== SYSTEM_BASIC.SIZE)
                 {
-                    writeU32If(returnLength, SYSTEM_BASIC.SIZE);
+                    writeU32If(wholeAddress(returnLength), SYSTEM_BASIC.SIZE);
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                if (buffer === 0)
+                if (wholeAddress(buffer) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                writeU32If(returnLength, SYSTEM_BASIC.SIZE);
+                writeU32If(wholeAddress(returnLength), SYSTEM_BASIC.SIZE);
 
                 const struct = new Uint8Array(SYSTEM_BASIC.SIZE);
                 const port = bufferPort(struct, width);
@@ -1055,7 +1056,7 @@ export function createQueryFunctions(host){
                 // The machine's processors, whatever the process is narrowed to.
                 port.setPtr(SYSTEM_BASIC.ACTIVE_PROCESSORS, processors.systemMask());
                 port.set8(SYSTEM_BASIC.PROCESSOR_COUNT, processors.count());
-                guest.setBytes(buffer, struct);
+                guest.setBytes(wholeAddress(buffer), struct);
                 return STATUS.SUCCESS;
             },
         },
@@ -1076,11 +1077,11 @@ export function createQueryFunctions(host){
                 {
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                if (length !== fileCache.sizeOf(width))
+                if ((length >>> 0) !== fileCache.sizeOf(width))
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                return buffer === 0 ? STATUS.ACCESS_VIOLATION : STATUS.SUCCESS;
+                return wholeAddress(buffer) === 0 ? STATUS.ACCESS_VIOLATION : STATUS.SUCCESS;
             },
         },
 
@@ -1096,16 +1097,16 @@ export function createQueryFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 const wanted = wholeAddress(infoClass);
-                const named = handle === CURRENT_PROCESS ? null
-                    : host.processOf?.(handle) ?? null;
+                const named = (handle >>> 0) === CURRENT_PROCESS ? null
+                    : host.processOf?.(handle >>> 0) ?? null;
                 // The run's record of this process is this process too.
                 const child = named && !named.current && named.id !== host.processId ? named : null;
                 const needed = LIMITED_PROCESS_CLASSES.has(wanted)
                     ? PROCESS_QUERY_LIMITED_INFORMATION : PROCESS_QUERY_INFORMATION;
-                const refused = handle === CURRENT_PROCESS ? null
-                    : named === null ? host.handleType?.(handle)
+                const refused = (handle >>> 0) === CURRENT_PROCESS ? null
+                    : named === null ? host.handleType?.(handle >>> 0)
                         ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE
-                        : allows(host.handleAccess?.(handle) ?? null, needed) ? null
+                        : allows(host.handleAccess?.(handle >>> 0) ?? null, needed) ? null
                             : STATUS.ACCESS_DENIED;
                 // Windows checks the class, then a fixed-size class's length, then
                 // the handle and its rights (Wine's info.c 1860, 2115,
@@ -1120,23 +1121,23 @@ export function createQueryFunctions(host){
                     {
                         return STATUS.INVALID_INFO_CLASS;
                     }
-                    return (length) < (fixed.get(wanted) ?? 0)
+                    return (length >>> 0) < (fixed.get(wanted) ?? 0)
                         ? STATUS.INFO_LENGTH_MISMATCH : refused;
                 }
                 if (DEBUG_CLASSES.has(wanted) && host.debugState)
                 {
                     return debugInformation(child, wanted,
-                        buffer, length, returnLength);
+                        wholeAddress(buffer), length >>> 0, wholeAddress(returnLength));
                 }
                 if (child)
                 {
-                    return childInformation(child, wanted, buffer, length,
-                        returnLength);
+                    return childInformation(child, wanted, wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 if (wanted === PROCESS_BASIC_INFORMATION)
                 {
-                    writeU32If(returnLength, PROCESS_BASIC.SIZE);
-                    if (length < PROCESS_BASIC.SIZE || buffer === 0)
+                    writeU32If(wholeAddress(returnLength), PROCESS_BASIC.SIZE);
+                    if ((length >>> 0) < PROCESS_BASIC.SIZE || buffer === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
@@ -1148,7 +1149,7 @@ export function createQueryFunctions(host){
                     // its parent makes in it runs between its threads' turns.
                     // The process list names this process first, with the
                     // process that started it; 0 where none did.
-                    writeBasic(buffer, { exit: STATUS.PENDING, peb: peb(),
+                    writeBasic(wholeAddress(buffer), { exit: STATUS.PENDING, peb: peb(),
                         id: host.processId ?? (teb === 0 ? 0 : guest.u32(teb + TEB.PROCESS_ID)),
                         parent: (host.processes?.()[0]?.parent ?? 0) >>> 0 });
                     return STATUS.SUCCESS;
@@ -1158,16 +1159,16 @@ export function createQueryFunctions(host){
                     // Without the debugger's record no debugger is known: the
                     // port is none, as it is for a process nothing debugs.
                     const size = wanted === PROCESS_DEBUG_PORT ? width : 4;
-                    writeU32If(returnLength, size);
-                    if (length < size || buffer === 0)
+                    writeU32If(wholeAddress(returnLength), size);
+                    if ((length >>> 0) < size || buffer === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.fill(buffer, 0, size);
+                    guest.fill(wholeAddress(buffer), 0, size);
                     // No debugger is attached, and that is the truth rather than
                     // an evasion: this is asked by code that means to behave
                     // differently under one, and it would find none.
-                    writeU32If(buffer,
+                    writeU32If(wholeAddress(buffer),
                         wanted === PROCESS_EXECUTE_FLAGS ? EXECUTE_FLAGS : 0);
                     return STATUS.SUCCESS;
                 }
@@ -1175,33 +1176,35 @@ export function createQueryFunctions(host){
                     ? host.imageInformation?.() ?? null : null;
                 if (information)
                 {
-                    if (length !== imageSize)
+                    if ((length >>> 0) !== imageSize)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    if (!buffer)
+                    const at = wholeAddress(buffer);
+                    const returned = wholeAddress(returnLength);
+                    if (!at)
                     {
                         return STATUS.ACCESS_VIOLATION;
                     }
-                    guest.assertRange?.(buffer, imageSize, 'write');
-                    if (returnLength)
+                    guest.assertRange?.(at, imageSize, 'write');
+                    if (returned)
                     {
                         // This API takes PULONG even in a 64-bit process.
-                        guest.assertRange?.(returnLength, 4, 'write');
+                        guest.assertRange?.(returned, 4, 'write');
                     }
-                    writeImageInformation(guest, buffer, information);
-                    writeU32If(returnLength, imageSize);
+                    writeImageInformation(guest, at, information);
+                    writeU32If(returned, imageSize);
                     return STATUS.SUCCESS;
                 }
                 if (IMAGE_NAME_CLASSES.has(wanted))
                 {
-                    return imageName(null, wanted, buffer, length,
-                        returnLength);
+                    return imageName(null, wanted, wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 if (wanted === PROCESS_PRIORITY_CLASS)
                 {
-                    return priorityClass(buffer, length,
-                        returnLength);
+                    return priorityClass(wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 return STATUS.INVALID_INFO_CLASS;
             },
@@ -1222,7 +1225,7 @@ export function createQueryFunctions(host){
             sig: 'NTSTATUS RtlSetThreadErrorMode(DWORD mode, LPDWORD oldmode)',
             /** @param {number[]} args */
             handler: ([mode, old])=>{
-                if ((mode & ~RTL_THREAD_ERROR_MODES) !== 0)
+                if (((mode >>> 0) & ~RTL_THREAD_ERROR_MODES) !== 0)
                 {
                     return STATUS_INVALID_PARAMETER_1;
                 }
@@ -1231,8 +1234,8 @@ export function createQueryFunctions(host){
                 {
                     return STATUS.UNSUCCESSFUL;
                 }
-                writeU32If(old, guest.u32(teb + TEB.HARD_ERROR_MODE));
-                writeU32If(teb + TEB.HARD_ERROR_MODE, mode);
+                writeU32If(wholeAddress(old), guest.u32(teb + TEB.HARD_ERROR_MODE));
+                writeU32If(teb + TEB.HARD_ERROR_MODE, mode >>> 0);
                 return STATUS.SUCCESS;
             },
         },
@@ -1274,41 +1277,42 @@ export function createQueryFunctions(host){
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 if ((infoClass >>> 0) === OBJECT_TYPES_INFORMATION)
                 {
-                    const types = objectTypes(buffer, width);
-                    writeU32If(returnLength, types.length);
-                    if (length < types.length || buffer === 0)
+                    const types = objectTypes(wholeAddress(buffer), width);
+                    writeU32If(wholeAddress(returnLength), types.length);
+                    if ((length >>> 0) < types.length || buffer === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.setBytes(buffer, types);
+                    guest.setBytes(wholeAddress(buffer), types);
                     return STATUS.SUCCESS;
                 }
+                const named = wholeAddress(handle);
                 if ((infoClass >>> 0) === OBJECT_HANDLE_FLAG_INFORMATION && host.handleFlags)
                 {
                     // A pseudo-handle has none, as GetHandleInformation answers.
-                    const flags = handle === CURRENT_PROCESS || handle === CURRENT_THREAD ? null
-                        : host.handleFlags(handle);
+                    const flags = named === CURRENT_PROCESS || named === CURRENT_THREAD ? null
+                        : host.handleFlags(named);
                     if (flags === null)
                     {
                         return STATUS.INVALID_HANDLE;
                     }
-                    writeU32If(returnLength, 2);
-                    if (length < 2 || buffer === 0)
+                    writeU32If(wholeAddress(returnLength), 2);
+                    if ((length >>> 0) < 2 || buffer === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.set16(buffer, (flags & 1) | (flags >>> 1 & 1) << 8);
+                    guest.set16(wholeAddress(buffer), (flags & 1) | (flags >>> 1 & 1) << 8);
                     return STATUS.SUCCESS;
                 }
-                if (handle !== CURRENT_PROCESS && handle !== CURRENT_THREAD
-                    && (host.handleType?.(handle) ?? null) === null)
+                if (named !== CURRENT_PROCESS && named !== CURRENT_THREAD
+                    && (host.handleType?.(named) ?? null) === null)
                 {
                     return STATUS.INVALID_HANDLE;
                 }
+                const kind = named === CURRENT_PROCESS ? 'process'
+                    : named === CURRENT_THREAD ? 'thread' : host.handleType?.(named) ?? '';
                 if ((infoClass >>> 0) === OBJECT_TYPE_INFORMATION)
                 {
-                    const kind = handle === CURRENT_PROCESS ? 'process'
-                        : handle === CURRENT_THREAD ? 'thread' : host.handleType?.(handle) ?? '';
                     const name = KERNEL_TYPE_OF[kind];
                     if (!name)
                     {
@@ -1317,19 +1321,19 @@ export function createQueryFunctions(host){
                         return STATUS.INVALID_HANDLE;
                     }
                     const struct = new Uint8Array(objectTypeSize(name, width));
-                    writeObjectType(bufferPort(struct, width), 0, name, buffer);
-                    writeU32If(returnLength, struct.length);
-                    if (length < struct.length || buffer === 0)
+                    writeObjectType(bufferPort(struct, width), 0, name, wholeAddress(buffer));
+                    writeU32If(wholeAddress(returnLength), struct.length);
+                    if ((length >>> 0) < struct.length || buffer === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.setBytes(buffer, struct);
+                    guest.setBytes(wholeAddress(buffer), struct);
                     return STATUS.SUCCESS;
                 }
                 if ((infoClass >>> 0) === OBJECT_NAME_INFORMATION && host.objectName)
                 {
-                    return objectNameOf(handle, buffer, length,
-                        returnLength);
+                    return objectNameOf(named, wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 if ((infoClass >>> 0) !== OBJECT_BASIC_INFORMATION)
                 {
@@ -1337,19 +1341,19 @@ export function createQueryFunctions(host){
                         `information class ${infoClass >>> 0} is refused`);
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                writeU32If(returnLength, OBJECT_BASIC.SIZE);
-                if (length < OBJECT_BASIC.SIZE || buffer === 0)
+                writeU32If(wholeAddress(returnLength), OBJECT_BASIC.SIZE);
+                if ((length >>> 0) < OBJECT_BASIC.SIZE || buffer === 0)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
                 const struct = new Uint8Array(OBJECT_BASIC.SIZE);
                 const view = new DataView(struct.buffer);
-                const granted = handle === CURRENT_PROCESS || handle === CURRENT_THREAD ? null
-                    : host.handleAccess?.(handle) ?? null;
-                view.setUint32(OBJECT_BASIC.GRANTED_ACCESS, granted ?? ALL_ACCESS, true);
+                const granted = named === CURRENT_PROCESS || named === CURRENT_THREAD ? null
+                    : host.handleAccess?.(named) ?? null;
+                view.setUint32(OBJECT_BASIC.GRANTED_ACCESS, granted ?? everyRight(kind), true);
                 view.setUint32(OBJECT_BASIC.HANDLE_COUNT, 1, true);
                 view.setUint32(OBJECT_BASIC.POINTER_COUNT, 1, true);
-                guest.setBytes(buffer, struct);
+                guest.setBytes(wholeAddress(buffer), struct);
                 host.divergence?.('NtQueryObject',
                     'handle and reference counts are not kept; one handle answered');
                 return STATUS.SUCCESS;

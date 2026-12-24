@@ -82,7 +82,8 @@ function translate(body, more = {}){
  * @param {ReturnType<typeof translate>} translated @returns {string}
  */
 const bodyOf = translated=>translated.body
-    .map(line=>(typeof line === 'string' ? line.trim() : 'RET'))
+    .flatMap(part=>(typeof part === 'string' ? part.split('\n') : ['RET']))
+    .map(line=>line.trim())
     .join('\n')
     .replace(/\nRET$/, '');
 
@@ -305,12 +306,12 @@ test('if, else and endif test the first component of the condition', ()=>{
 test('a loop breaks on a condition, and the nesting is indented', ()=>{
     const translated = translate([loop(), breakcNz(r(0, 'x')), iadd(r(0), r(0), lu(1)),
         endloop()]);
-    assert.deepEqual(translated.body.slice(0, 4), [
+    assert.equal(translated.body[0], [
         '    loop {',
         '        if (r0.xxxx.x != 0u) { break; }',
         `        r0 = ${U}((${I}(r0.xyzw) + ${I}(vec4<u32>(1u))));`,
         '    }',
-    ]);
+    ].join('\n'));
 });
 
 test('discard is a pixel shader instruction and is refused elsewhere', ()=>{

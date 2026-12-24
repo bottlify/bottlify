@@ -26,6 +26,7 @@
 
 import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { ZONE_KEYS, zoneForYear } from './timezones.js';
+import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /** Codes this surface reports. */
@@ -419,7 +420,7 @@ export function createFileTimeFunctions(host){
     const object = (handle, type)=>{
         try
         {
-            return host.resolveHandle(handle, type);
+            return host.resolveHandle(handle >>> 0, type);
         }
         catch (e){
             void e;
@@ -434,7 +435,7 @@ export function createFileTimeFunctions(host){
     };
 
     /** A DYNAMIC_TIME_ZONE_INFORMATION's key. @param {number} address */
-    const zoneKeyOf = address=>guest.text(address + DYNAMIC_TIME_ZONE.KeyName, true, 128 * 2);
+    const zoneKeyOf = address=>guest.text(address + DYNAMIC_TIME_ZONE.KeyName, true, 256);
 
     /**
      * A zone's TIME_ZONE_INFORMATION for a year, by its key; the machine's
@@ -635,7 +636,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                writeFileTime(to, readFileTime(from));
+                writeFileTime(wholeAddress(to), readFileTime(wholeAddress(from)));
                 return 1;
             },
         },
@@ -655,7 +656,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                writeFileTime(out, BigInt(ms) * FILETIME_PER_MS + FILETIME_EPOCH);
+                writeFileTime(wholeAddress(out), BigInt(ms) * FILETIME_PER_MS + FILETIME_EPOCH);
                 return 1;
             },
         },
@@ -668,7 +669,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const units = readFileTime(from);
+                const units = readFileTime(wholeAddress(from));
                 const packed = units < FILETIME_EPOCH
                     ? null
                     : msToDosDateTime(Number(units - FILETIME_EPOCH) / Number(FILETIME_PER_MS));
@@ -676,8 +677,8 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set16(outDate, packed.date);
-                guest.set16(outTime, packed.time);
+                guest.set16(wholeAddress(outDate), packed.date);
+                guest.set16(wholeAddress(outTime), packed.time);
                 return 1;
             },
         },
@@ -690,7 +691,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                writeFileTime(to, readFileTime(from));
+                writeFileTime(wholeAddress(to), readFileTime(wholeAddress(from)));
                 return 1;
             },
         },
@@ -711,9 +712,9 @@ export function createFileTimeFunctions(host){
                 }
                 const times = timesOf(file);
                 for (const [address, value] of /** @type {[number, bigint][]} */ ([
-                    [created, times.created],
-                    [accessed, times.accessed],
-                    [written, times.written],
+                    [wholeAddress(created), times.created],
+                    [wholeAddress(accessed), times.accessed],
+                    [wholeAddress(written), times.written],
                 ]))
                 {
                     if (address !== 0)
@@ -749,9 +750,9 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (written !== 0)
+                if (wholeAddress(written) !== 0)
                 {
-                    const ms = fileTimeToMs(readFileTime(written));
+                    const ms = fileTimeToMs(readFileTime(wholeAddress(written)));
                     if (ms !== null)
                     {
                         host.setModified?.(file.path, ms);
@@ -803,7 +804,7 @@ export function createFileTimeFunctions(host){
                 view.setUint32(BY_HANDLE_FILE_INFORMATION.nFileSizeLow, size >>> 0, true);
                 view.setUint32(BY_HANDLE_FILE_INFORMATION.nNumberOfLinks, entry?.links ?? 1, true);
                 view.setUint32(BY_HANDLE_FILE_INFORMATION.nFileIndexLow, index, true);
-                guest.setBytes(information, data);
+                guest.setBytes(wholeAddress(information), data);
                 return 1;
             },
         },
@@ -834,16 +835,18 @@ export function createFileTimeFunctions(host){
                 if (!file)
                 {
                     const end = object(handle, 'pipe');
-                    return end ? pipeInformation(end, kind >>> 0, buffer, size)
+                    return end ? pipeInformation(end, kind >>> 0, wholeAddress(buffer), size >>> 0)
                         : fail(ERROR_INVALID_HANDLE);
                 }
                 if ((kind >>> 0) === FILE_ID_BOTH_DIRECTORY_INFO
                     || (kind >>> 0) === FILE_ID_BOTH_DIRECTORY_RESTART_INFO)
                 {
                     return listDirectory(file, (kind >>> 0) === FILE_ID_BOTH_DIRECTORY_RESTART_INFO,
-                        buffer, size);
+                        wholeAddress(buffer), size >>> 0);
                 }
                 const entry = host.stat(file.path);
+                const room = size >>> 0;
+                const at = wholeAddress(buffer);
                 if ((kind >>> 0) === FILE_NAME_INFO)
                 {
                     const name = String(file.path).replace(/^[A-Za-z]:/, '');
@@ -852,19 +855,19 @@ export function createFileTimeFunctions(host){
                     view.setUint32(0, name.length * 2, true);
                     [...name].forEach((character, index)=>
                         view.setUint16(4 + index * 2, character.charCodeAt(0), true));
-                    if (size < 4 || buffer === 0)
+                    if (room < 4 || at === 0)
                     {
                         return fail(ERROR_BAD_LENGTH);
                     }
-                    guest.setBytes(buffer, bytes.subarray(0, Math.min(size, bytes.length)));
-                    return size < bytes.length ? fail(ERROR_MORE_DATA) : 1;
+                    guest.setBytes(at, bytes.subarray(0, Math.min(room, bytes.length)));
+                    return room < bytes.length ? fail(ERROR_MORE_DATA) : 1;
                 }
                 const layout = FILE_INFO_SIZES.get(kind >>> 0);
                 if (layout === undefined)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (size < layout || buffer === 0)
+                if (room < layout || at === 0)
                 {
                     return fail(ERROR_BAD_LENGTH);
                 }
@@ -892,7 +895,7 @@ export function createFileTimeFunctions(host){
                 {
                     view.setUint32(0, attributes, true);
                 }
-                guest.setBytes(buffer, bytes);
+                guest.setBytes(at, bytes);
                 return 1;
             },
         },
@@ -925,7 +928,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER, 0xffffffff);
                 }
-                guest.setBytes(information, currentZone());
+                guest.setBytes(wholeAddress(information), currentZone());
                 return TIME_ZONE_ID_UNKNOWN;
             },
         },
@@ -939,7 +942,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER, 0xffffffff);
                 }
-                writeDynamic(information, currentZone(), MACHINE_ZONE_KEY);
+                writeDynamic(wholeAddress(information), currentZone(), MACHINE_ZONE_KEY);
                 return TIME_ZONE_ID_UNKNOWN;
             },
         },
@@ -959,12 +962,12 @@ export function createFileTimeFunctions(host){
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const zone = dynamic === 0 ? currentZone()
-                    : zoneByKey(zoneKeyOf(dynamic), year & 0xffff);
+                    : zoneByKey(zoneKeyOf(wholeAddress(dynamic)), year & 0xffff);
                 if (zone === null)
                 {
                     return fail(ERROR_FILE_NOT_FOUND);
                 }
-                guest.setBytes(information, zone);
+                guest.setBytes(wholeAddress(information), zone);
                 return 1;
             },
         },
@@ -979,14 +982,14 @@ export function createFileTimeFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const key = ZONE_KEYS[index];
+                const key = ZONE_KEYS[index >>> 0];
                 const zone = key === undefined ? null
                     : zoneByKey(key, new Date().getUTCFullYear());
                 if (key === undefined || zone === null)
                 {
                     return ERROR_NO_MORE_ITEMS;
                 }
-                writeDynamic(information, zone, key);
+                writeDynamic(wholeAddress(information), zone, key);
                 return 0;
             },
         },
@@ -1004,7 +1007,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const utc = systemTimeToMs(guestFields(guest, universal,
+                const utc = systemTimeToMs(guestFields(guest, wholeAddress(universal),
                     SYSTEMTIME_SIZE));
                 if (utc === null)
                 {
@@ -1013,7 +1016,7 @@ export function createFileTimeFunctions(host){
                 /** @param {number} year */
                 const localBy = year=>{
                     const data = zone === 0 ? zoneFields(currentZone())
-                        : dynamicRules(zone, year);
+                        : dynamicRules(wholeAddress(zone), year);
                     return utc - biasAt(data, utc, year) * 60_000;
                 };
                 // Windows reads a time by the rules of its own year, except
@@ -1026,7 +1029,7 @@ export function createFileTimeFunctions(host){
                     - (moment.getUTCMonth() === 0 && moment.getUTCDate() === 1 ? 1 : 0);
                 const first = localBy(year);
                 const wall = new Date(first).getUTCFullYear() === year ? first : localBy(year + 1);
-                setSystemTime(guest, local, wall);
+                setSystemTime(guest, wholeAddress(local), wall);
                 return 1;
             },
         },
@@ -1040,16 +1043,16 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const wall = systemTimeToMs(guestFields(guest, local,
+                const wall = systemTimeToMs(guestFields(guest, wholeAddress(local),
                     SYSTEMTIME_SIZE));
                 if (wall === null)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const data = zone === 0 ? zoneFields(currentZone())
-                    : dynamicRules(zone, new Date(wall).getUTCFullYear());
+                    : dynamicRules(wholeAddress(zone), new Date(wall).getUTCFullYear());
                 const bias = biasOnLocalClock(data, wall);
-                setSystemTime(guest, universal, wall + bias * 60_000);
+                setSystemTime(guest, wholeAddress(universal), wall + bias * 60_000);
                 return 1;
             },
         },
@@ -1070,7 +1073,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const utc = systemTimeToMs(guestFields(guest, universal,
+                const utc = systemTimeToMs(guestFields(guest, wholeAddress(universal),
                     SYSTEMTIME_SIZE));
                 if (utc === null)
                 {
@@ -1078,9 +1081,9 @@ export function createFileTimeFunctions(host){
                 }
                 const data = zone === 0
                     ? zoneFields(currentZone())
-                    : guestFields(guest, zone, TIME_ZONE_INFORMATION.SIZE);
+                    : guestFields(guest, wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
                 const bias = biasAt(data, utc);
-                setSystemTime(guest, local, utc - bias * 60_000);
+                setSystemTime(guest, wholeAddress(local), utc - bias * 60_000);
                 return 1;
             },
         },
@@ -1103,7 +1106,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const wall = systemTimeToMs(guestFields(guest, local,
+                const wall = systemTimeToMs(guestFields(guest, wholeAddress(local),
                     SYSTEMTIME_SIZE));
                 if (wall === null)
                 {
@@ -1111,9 +1114,9 @@ export function createFileTimeFunctions(host){
                 }
                 const data = zone === 0
                     ? zoneFields(currentZone())
-                    : guestFields(guest, zone, TIME_ZONE_INFORMATION.SIZE);
+                    : guestFields(guest, wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
                 const bias = biasOnLocalClock(data, wall);
-                setSystemTime(guest, universal, wall + bias * 60_000);
+                setSystemTime(guest, wholeAddress(universal), wall + bias * 60_000);
                 return 1;
             },
         },

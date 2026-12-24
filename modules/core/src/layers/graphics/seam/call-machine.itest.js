@@ -154,7 +154,8 @@ export function callMachine({ bits = 32, space = null } = {}){
             given.flatMap(({ kind }, i)=>(kind === 'float' ? [i + 1] : [])),
             'a FLOAT is passed where the method declares one');
         const args = /** @type {any} */ (new Array(count).fill(0));
-        readLongArguments(argumentPlan(count, fn), atTrap, memory, rsp, args);
+        args.high = new Array(count).fill(0);
+        readLongArguments(argumentPlan(count, fn), atTrap, memory, rsp, args, args.high);
         return args;
     };
 

@@ -157,6 +157,11 @@ const OWN_CODE = {
     'IMM32.dll': {
         code: ()=>import('./imm32/functions.js'),
     },
+    'DNSAPI.dll': {
+        code: ()=>together(
+            import('./wsock32/names.js'),
+            import('./dnsapi/functions.js')),
+    },
     'IPHLPAPI.dll': {
         code: ()=>together(
             import('./wsock32/functions.js'),
@@ -202,6 +207,12 @@ const OWN_CODE = {
         code: ()=>together(
             import('./offline/functions.js'),
             import('./netapi32/workstation.js')),
+    },
+    'nvapi.dll': {
+        code: ()=>import('./nvapi/functions.js'),
+    },
+    'nvapi64.dll': {
+        code: ()=>import('./nvapi/functions.js'),
     },
     'ODBC32.dll': {
         code: ()=>import('./odbc32/functions.js'),

@@ -372,13 +372,13 @@ export function createAutomation(host){
                 invoke: (_object, [, names, count, , ids])=>{
                     // The names after the first are of arguments, which have none here.
                     const id = byName.get(foldName(guest.wstr(guest.ptr(names),
-                        MAX_NAME * 2)))?.id;
-                    for (let k = 0; k < count; k++)
+                        MAX_NAME)))?.id;
+                    for (let k = 0; k < count >>> 0; k++)
                     {
                         guest.set32(ids + k * 4,
                             k === 0 ? id ?? DISPID_UNKNOWN : DISPID_UNKNOWN);
                     }
-                    return id === undefined || count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
+                    return id === undefined || count >>> 0 > 1 ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
             { name: 'Invoke',
                 sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
@@ -464,26 +464,28 @@ export function createAutomation(host){
     const enumerator = { id: IID_IENUMVARIANT, methods: [
         { name: 'Next', sig: 'HRESULT Next(ULONG celt, VARIANT *rgVar, ULONG *pCeltFetched)',
             invoke: async({ state }, [count, out, fetched])=>{
-                if (out === 0 || fetched === 0 && count > 1)
+                const wanted = count >>> 0;
+                const at = out;
+                if (at === 0 || fetched === 0 && wanted > 1)
                 {
                     return E_POINTER;
                 }
-                const taken = state.items.slice(state.at, state.at + count);
+                const taken = state.items.slice(state.at, state.at + wanted);
                 for (const [k, make] of taken.entries())
                 {
-                    guest.fill(out + k * VARIANT_SIZE, 0, VARIANT_SIZE);
-                    guest.setPtr(out + k * VARIANT_SIZE + 8, make());
-                    guest.set16(out + k * VARIANT_SIZE, VT_DISPATCH);
+                    guest.fill(at + k * VARIANT_SIZE, 0, VARIANT_SIZE);
+                    guest.setPtr(at + k * VARIANT_SIZE + 8, make());
+                    guest.set16(at + k * VARIANT_SIZE, VT_DISPATCH);
                 }
                 state.at += taken.length;
                 if (fetched !== 0)
                 {
                     guest.set32(fetched, taken.length);
                 }
-                return taken.length === count ? S_OK : S_FALSE;
+                return taken.length === wanted ? S_OK : S_FALSE;
             } },
         { name: 'Skip', sig: 'HRESULT Skip(ULONG celt)', invoke: ({ state }, [count])=>{
-            const to = state.at + count;
+            const to = state.at + (count >>> 0);
             state.at = Math.min(to, state.items.length);
             return to <= state.items.length ? S_OK : S_FALSE;
         } },

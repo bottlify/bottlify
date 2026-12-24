@@ -27,6 +27,7 @@ import { BITMAPFILEHEADER, fieldsIn } from './structs.js';
 import { guestFields } from '../../../system/port.js';
 import { createImageListIcons } from './imagelist-icon.js';
 import { createImageLists } from './imagelist.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** ILHEAD's fields and its packed size. */
 const ILHEAD = Object.freeze({
@@ -265,11 +266,11 @@ function createImageListStreams(host, lists){
                 // Named before anything is awaited: past the first call into
                 // the stream the thread on the processor is somebody else.
                 const thread = host.callerThread?.();
-                if (stream === 0 || !ready('ImageList_Write'))
+                if (wholeAddress(stream) === 0 || !ready('ImageList_Write'))
                 {
                     return 0;
                 }
-                const saved = lists.save(handle, TILE_COLUMNS, scratch);
+                const saved = lists.save(handle >>> 0, TILE_COLUMNS, scratch);
                 if (!saved)
                 {
                     return 0;
@@ -277,7 +278,7 @@ function createImageListStreams(host, lists){
                 const dibs = saved.mask ? [saved.image, saved.mask] : [saved.image];
                 try
                 {
-                    if (!(await writeStream(stream, headerBytes(saved.fields),
+                    if (!(await writeStream(wholeAddress(stream), headerBytes(saved.fields),
                         thread)))
                     {
                         return 0;
@@ -289,7 +290,7 @@ function createImageListStreams(host, lists){
                         Object.entries({ bfType: BITMAP_MAGIC, bfReserved: 0,
                             bfSize: HEADERS.SIZE + dib.info, bfOffBits: HEADERS.SIZE + dib.info })
                             .forEach(([name, value])=>put(dib.at, HEADERS, name, value));
-                        if (await callMethod(stream, SLOT_STREAM_WRITE,
+                        if (await callMethod(wholeAddress(stream), SLOT_STREAM_WRITE,
                             [dib.at, dib.length, 0], thread) < 0)
                         {
                             return 0;
@@ -312,7 +313,7 @@ function createImageListStreams(host, lists){
             sig: 'HRESULT ImageList_WriteEx(HIMAGELIST himl, DWORD dwFlags, LPSTREAM pstm)',
             /** @param {number[]} args */
             handler: async([handle, , stream])=>{
-                if (stream === 0)
+                if (wholeAddress(stream) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -332,12 +333,12 @@ function createImageListStreams(host, lists){
             /** @param {number[]} args */
             handler: async([stream])=>{
                 const thread = host.callerThread?.();
-                if (stream === 0 || !ready('ImageList_Read'))
+                if (wholeAddress(stream) === 0 || !ready('ImageList_Read'))
                 {
                     return 0;
                 }
                 // The header read where it lies, its fields taken out at once.
-                const fields = await readStream(stream, ILHEAD.SIZE, thread, view=>{
+                const fields = await readStream(wholeAddress(stream), ILHEAD.SIZE, thread, view=>{
                     const headWord = (/** @type {number} */ at)=>view.getUint16(at, true);
                     const read = {
                         count: headWord(ILHEAD.cCurImage), max: headWord(ILHEAD.cMaxImage),
@@ -355,9 +356,9 @@ function createImageListStreams(host, lists){
                 {
                     return 0;
                 }
-                const image = await readDib(stream, thread);
+                const image = await readDib(wholeAddress(stream), thread);
                 const masked = (fields.flags & ILC_MASK) !== 0;
-                const mask = image && masked ? await readDib(stream, thread) : null;
+                const mask = image && masked ? await readDib(wholeAddress(stream), thread) : null;
                 try
                 {
                     return !image || (masked && !mask) ? 0 : lists.restore(fields, image, mask);

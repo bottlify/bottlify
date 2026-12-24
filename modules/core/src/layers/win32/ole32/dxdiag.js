@@ -21,8 +21,11 @@
 
 import { DIRECTX_RELEASES } from '../advapi32/registry.js';
 import { createComObject } from './objects.js';
-import { ADAPTER_NAME, ADAPTER_RAM } from './wbem.js';
-import { DISPLAY_DEVICE_NAME } from '../devices.js';
+import {
+    DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME, videoCard, videoHardwareId,
+} from '../devices.js';
+import { struct } from '../../../system/layout.js';
+import { VARIANT } from '../common/variant.js';
 
 export const CLSID_DXDIAG_PROVIDER = '{A65B8071-3BFE-4213-9A5B-491DA4461CA7}';
 export const IID_IDXDIAG_PROVIDER = '{9C6B4CB0-23F8-49CC-A3ED-45A55000A6D2}';
@@ -30,8 +33,8 @@ export const IID_IDXDIAG_CONTAINER = '{7D0F462F-4064-4862-BC7F-933E5058C10F}';
 
 /** The dxdiag.h an application was built with; Initialize takes this one. */
 export const DXDIAG_DX9_SDK_VERSION = 111;
-/** sizeof(DXDIAG_INIT_PARAMS): dwSize, the header version, bAllowWHQLChecks, pReserved. */
-const INIT_PARAMS_SIZE = 16;
+const INIT_PARAMS = struct([['dwSize', 'u32'], ['dwDxDiagHeaderVersion', 'u32'],
+    ['bAllowWHQLChecks', 'u32'], ['pReserved', 'ptr']]);
 
 const S_OK = 0;
 const E_POINTER = 0x80004003 | 0;
@@ -65,18 +68,20 @@ const text = value=>({ vt: VT_BSTR, value });
 const bool = value=>({ vt: VT_BOOL, value: value ? 0xffff : 0 });
 
 /**
- * DxDiag_DisplayDevices' one child, "0", with the properties dxdiagn gives an
- * adapter: its name and video memory as WMI and GetAvailableTextureMem give
- * them, the mode the desktop is in, the driver Direct3D names, and
- * acceleration present and enabled -- what a setup or configuration tool
- * reads to decide whether the card is enough.
+ * DxDiag_DisplayDevices' one child, "0", with the properties dxdiagn gives an adapter: the
+ * card, the mode the desktop is in, and acceleration present and enabled -- what a setup or
+ * configuration tool reads to decide whether the card is enough.
  *
  * @param {{ width: number, height: number, bitsPerPixel: number }} screen
+ * @param {import('../devices.js').VideoCard} card
  * @returns {Record<string, DxDiagProperty>}
  */
-function displayDevice(screen){
-    const memory = `${(ADAPTER_RAM / 1048576).toFixed(1)} MB`;
+function displayDevice(screen, card){
+    const memory = `${(card.memory / 1048576).toFixed(1)} MB`;
     const mode = `${screen.width} x ${screen.height} (${screen.bitsPerPixel} bit) (60Hz)`;
+    const [year, month, day] = card.driverDate;
+    /** @param {number} value @param {number} digits */
+    const hex = (value, digits)=>`0x${value.toString(16).toUpperCase().padStart(digits, '0')}`;
     /** @type {Record<string, DxDiagProperty>} */
     const both = {};
     /** @param {string} name @param {string} value  The Localized and English pair. */
@@ -87,7 +92,7 @@ function displayDevice(screen){
     pair('szDisplayMemory', memory);
     pair('szDisplayMode', mode);
     pair('szDriverLanguage', 'English');
-    pair('szDriverDate', '1/1/2026 12:00:00');
+    pair('szDriverDate', `${month}/${day}/${year} 12:00:00`);
     pair('szMiniVddDate', 'n/a');
     pair('szDDIVersion', '9');
     pair('szDDStatus', 'Enabled');
@@ -100,8 +105,8 @@ function displayDevice(screen){
     pair('szTestResultD3D9', 'Not run');
     return {
         szDeviceName: text(DISPLAY_DEVICE_NAME),
-        szDescription: text(ADAPTER_NAME),
-        szKeyDeviceID: text('Enum\\PCI\\VEN_0000&DEV_0000'),
+        szDescription: text(VIDEO_ADAPTER_NAME),
+        szKeyDeviceID: text(`Enum\\${videoHardwareId(card)}`),
         szKeyDeviceKey: text('System\\CurrentControlSet\\Control\\Video\\0000'),
         szManufacturer: text('Bottlify'),
         szChipType: text('WebGPU'),
@@ -114,8 +119,9 @@ function displayDevice(screen){
         szMonitorName: text('Default Monitor'),
         szMonitorMaxRes: text(`${screen.width},${screen.height}`),
         szDriverName: text('webgpu'),
-        // Direct3D's DriverVersion, as DxDiag spells one.
-        szDriverVersion: text('1.00.0000.0000'),
+        // Direct3D's DriverVersion, as DxDiag spells one: 6.14.0010.6693.
+        szDriverVersion: text(card.driverVersion.split('.')
+            .map((part, index)=>part.padStart([1, 2, 4, 4][index], '0')).join('.')),
         szDriverAttributes: text('Final Retail'),
         lDriverSize: variantI4(0),
         szMiniVdd: text('n/a'),
@@ -130,10 +136,10 @@ function displayDevice(screen){
         szDriverSignDate: text('n/a'),
         dwDDIVersion: variantU4(9),
         iAdapter: variantU4(0),
-        szVendorId: text('0x0000'),
-        szDeviceId: text('0x0000'),
-        szSubSysId: text('0x00000000'),
-        szRevisionId: text('0x0000'),
+        szVendorId: text(hex(card.vendorId, 4)),
+        szDeviceId: text(hex(card.deviceId, 4)),
+        szSubSysId: text(hex(card.subsystemId, 8)),
+        szRevisionId: text(hex(card.revision, 4)),
         dwWHQLLevel: variantU4(1),
         bNoHardware: bool(false),
         bDDAccelerationEnabled: bool(true),
@@ -157,9 +163,12 @@ function displayDevice(screen){
  * @param {{ width: number, height: number, bitsPerPixel: number }} screen
  * @param {import('../advapi32/registry.js').DirectXRelease} [directx]  Absent, 9.0c.
  * @param {number} [physicalMemory]  The bytes GlobalMemoryStatusEx calls physical.
+ * @param {import('../devices.js').VideoCard} [card]
  * @returns {DxDiagNode}
  */
-export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physicalMemory = 0){
+export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physicalMemory = 0,
+    card = videoCard())
+{
     const [major, minor, release, build] = directx.version.split('.');
     /** @type {Record<string, DxDiagProperty>} */
     const systemInfo = {
@@ -196,7 +205,7 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
     const root = node({});
     root.children.set('DxDiag_SystemInfo', node(systemInfo));
     const displays = node({});
-    displays.children.set('0', node(displayDevice(screen)));
+    displays.children.set('0', node(displayDevice(screen, card)));
     root.children.set('DxDiag_DisplayDevices', displays);
     return root;
 }
@@ -216,6 +225,7 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
  *           The desktop, as GDI and the drawing layer see it; read when a
  *           provider is initialised.
  * @property {number} [physicalMemory]  The bytes GlobalMemoryStatusEx calls physical.
+ * @property {import('../devices.js').VideoCard} [card]  The machine's; absent, one not known.
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -226,6 +236,8 @@ export function dxDiagTree(windows, screen, directx = DIRECTX_RELEASES[9], physi
  */
 export function registerDxDiagClasses(host){
     const { guest } = host;
+    const PV = VARIANT.at(guest.pointerSize);
+    const PARAMS = INIT_PARAMS.at(guest.pointerSize);
 
     /** @param {string} value @returns {number} a BSTR from the heap, or 0 */
     const allocateBstr = value=>{
@@ -253,18 +265,18 @@ export function registerDxDiagClasses(host){
      * @param {string[]} names @param {number} index @param {number} out @param {number} size
      */
     const enumerate = (names, index, out, size)=>{
-        if (out === 0 || size === 0)
+        if (out === 0 || (size >>> 0) === 0)
         {
             return E_INVALIDARG;
         }
-        const name = names[index];
+        const name = names[index >>> 0];
         if (name === undefined)
         {
             guest.writeWide(out, '');
             return E_INVALIDARG;
         }
-        guest.writeWide(out, name.slice(0, size - 1));
-        return name.length < size ? S_OK : DXDIAG_E_INSUFFICIENT_BUFFER;
+        guest.writeWide(out, name.slice(0, (size >>> 0) - 1));
+        return name.length < (size >>> 0) ? S_OK : DXDIAG_E_INSUFFICIENT_BUFFER;
     };
 
     /** @param {number} address @returns {string} */
@@ -295,7 +307,7 @@ export function registerDxDiagClasses(host){
             object.release();
             return E_OUTOFMEMORY;
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return S_OK;
     };
 
@@ -361,9 +373,6 @@ export function registerDxDiagClasses(host){
                         host.divergence?.('IDxDiagContainer::GetProp', `no property ${key}`);
                         return E_INVALIDARG;
                     }
-                    const variant = new Uint8Array(16);
-                    const view = new DataView(variant.buffer);
-                    view.setUint16(0, property.vt, true);
                     if (typeof property.value === 'string')
                     {
                         const bstr = allocateBstr(property.value);
@@ -371,13 +380,15 @@ export function registerDxDiagClasses(host){
                         {
                             return E_OUTOFMEMORY;
                         }
-                        view.setUint32(8, bstr, true);
+                        guest.fill(out, 0, PV.SIZE);
+                        guest.setPtr(out + PV.value, bstr);
                     }
                     else
                     {
-                        view.setUint32(8, property.value >>> 0, true);
+                        guest.fill(out, 0, PV.SIZE);
+                        guest.set32(out + PV.value, property.value);
                     }
-                    guest.setBytes(out, variant);
+                    guest.set16(out + PV.vt, property.vt);
                     return S_OK;
                 } },
         ],
@@ -401,14 +412,14 @@ export function registerDxDiagClasses(host){
                             {
                                 return E_POINTER;
                             }
-                            if (guest.u32(params) !== INIT_PARAMS_SIZE
+                            if (guest.u32(params) !== PARAMS.SIZE
                                 || guest.u32(params + 4) !== DXDIAG_DX9_SDK_VERSION)
                             {
                                 return E_INVALIDARG;
                             }
                             tree = dxDiagTree(host.windows,
                                 host.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
-                                host.directx, host.physicalMemory ?? 0);
+                                host.directx, host.physicalMemory ?? 0, host.card);
                             return S_OK;
                         } },
                     { sig: 'HRESULT GetRootContainer(IDxDiagContainer **ppInstance)',

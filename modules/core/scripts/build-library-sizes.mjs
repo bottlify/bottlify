@@ -33,8 +33,9 @@ const UNITS = /** @type {const} */ (['granules', 'pages', 'stubs']);
  *
  * @param {32 | 64} bits @param {any} windows  A name of `WINDOWS_VERSIONS`.
  * @param {(records: any[]) => any[]} [order]  In which they are made.
+ * @param {string} [gpuProfile]  The card the machine shows.
  */
-export async function measured(bits, windows, order = records=>records){
+export async function measured(bits, windows, order = records=>records, gpuProfile = undefined){
     /** @type {Map<string, Record<'granules' | 'pages' | 'stubs', number>>} */
     const took = new Map();
     /** @type {string[]} */
@@ -85,7 +86,7 @@ export async function measured(bits, windows, order = records=>records){
     const executable = new Uint8Array(await readFile(
         new URL(`../test/fixtures/${PROGRAMS[bits]}`, import.meta.url)));
     // With the code an option adds: a process that asks for it has the same places.
-    const app = await createApp(/** @type {any} */ ({ executable, windows,
+    const app = await createApp(/** @type {any} */ ({ executable, windows, gpuProfile,
         win32: { userWords: true }, libraryPlaces: places }));
     await app.dispose();
     return new Map(regions.map(region=>[region, took.get(region)]));
@@ -95,17 +96,22 @@ export async function measured(bits, windows, order = records=>records){
 export async function librarySizes(){
     /** @type {Map<string, number[][]>} */
     const most = new Map();
-    for (const [index, bits] of /** @type {[number, 32 | 64][]} */ ([[0, 32], [1, 64]]))
+    // The machine with an NVIDIA card last: the libraries its driver brings lie after every
+    // other, so that they leave no gap where there is none, and no address hangs on the card.
+    for (const gpuProfile of [undefined, 'sm4'])
     {
-        for (const windows of Object.keys(WINDOWS_VERSIONS))
+        for (const [index, bits] of /** @type {[number, 32 | 64][]} */ ([[0, 32], [1, 64]]))
         {
-            for (const [region, taken] of await measured(bits, windows))
+            for (const windows of Object.keys(WINDOWS_VERSIONS))
             {
-                const widths = most.get(region) ?? [[0, 0, 0], [0, 0, 0]];
-                most.set(region, widths);
-                UNITS.forEach((unit, i)=>{
-                    widths[index][i] = Math.max(widths[index][i], taken?.[unit] ?? 0);
-                });
+                for (const [region, taken] of await measured(bits, windows, undefined, gpuProfile))
+                {
+                    const widths = most.get(region) ?? [[0, 0, 0], [0, 0, 0]];
+                    most.set(region, widths);
+                    UNITS.forEach((unit, i)=>{
+                        widths[index][i] = Math.max(widths[index][i], taken?.[unit] ?? 0);
+                    });
+                }
             }
         }
     }

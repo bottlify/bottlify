@@ -9,7 +9,8 @@
 import { createVulkanSeam } from './vulkan.js';
 
 /** @param {import('./library-services.js').LibraryServices} services */
-export function createVulkanLibraries({ graphics, memory, divergence, resolution }){
-    const seam = createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution });
+export function createVulkanLibraries({ graphics, memory, divergence, resolution, shownIn }){
+    const seam = createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution,
+        shownIn });
     return { libraries: { 'vulkan-1.dll': ()=>seam.library }, diagnostics: seam.diagnostics };
 }

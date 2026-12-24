@@ -280,7 +280,7 @@ export function createDirectoryListFunctions({ host, call }){
             }
             files.setCurrentDirectory(target);
         }
-        if (pathSpec !== 0)
+        if (wholeAddress(pathSpec) !== 0)
         {
             form.write(wholeAddress(pathSpec), pattern, MAX_PATH);
         }

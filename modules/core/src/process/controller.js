@@ -24,6 +24,9 @@ import {
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
 export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
     { reason: 'stopped' });
+/** What it rejects with once its time is over. @param {number | null} timeoutMs */
+export const runLate = timeoutMs=>Object.assign(
+    new Error(`program did not finish within ${timeoutMs} ms`), { reason: 'runaway' });
 
 /**
  * A promise settled once, awaited for a microtask's turn: awaiting a value
@@ -84,6 +87,106 @@ export function processController(deps){
     const outside = fn=>(filesystem.unredirected ? filesystem.unredirected(fn) : fn());
     /** Whether `stop` was asked of the run under way. */
     const stopAsked = { value: false };
+    /**
+     * Every layer's table, or one layer's, and `whole` with what takes a walk (`core.js`). The
+     * zones' sums last (`memory-zones.js`), over what this thread holds.
+     *
+     * One layer asked for builds that table alone, the zones excepted, which sum every other: a
+     * launcher reading a layer's counters every second while a program loaded built every
+     * layer's, a twenty-fifth of the thread the program ran on.
+     *
+     * @param {string | undefined} layer @param {boolean} whole
+     */
+    const tablesOf = (layer, whole)=>{
+        const only = layer === undefined || layer === 'zones' ? null : layer;
+        const asked = (/** @type {string} */ name)=>only === null || only === name;
+        const tables = [
+            ...core.diagnostics(only, whole),
+            // The run's windows, where this thread keeps them (`manager.js`).
+            ...options.system?.windows?.manager && asked('windows') ? [{ name: 'windows',
+                status: 'ready', metrics: options.system.windows.manager.diagnostics() }]
+                : [],
+            ...asked('js') ? [{
+                name: 'js',
+                version: '0.1.0',
+                status: 'ready',
+                metrics: jsSampler?.snapshot()
+                ?? { measured: false, reason: 'off: the sampleJs option' },
+            }] : [],
+            ...asked('app') ? [{
+                name: 'app',
+                version: '0.1.0',
+                status: 'ready',
+                metrics: {
+                    ...events.diagnostics(),
+                    bundle: {
+                        ...bundleReads, distinct: blocksSeen.size,
+                        ahead: blocks()?.ahead() ?? 0,
+                        refetched: blocks()?.refetched().blocks ?? 0,
+                        refetchedBytes: blocks()?.refetched().bytes ?? 0,
+                        ranges: blocks()?.ranges().requests ?? 0,
+                        rangeBytes: blocks()?.ranges().bytes ?? 0,
+                        // zstd blocks decoded for guest reads, and the time it took:
+                        // a bundle mounted on this thread's; one a process in a
+                        // worker reads across its link decodes on the system's.
+                        decoded: blocks()?.decoded?.().blocks ?? 0,
+                        decodedBytes: blocks()?.decoded?.().bytes ?? 0,
+                        decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
+                        // What was read of the session laid under C:, where
+                        // there is one (`session-source.js`); the pieces it
+                        // keeps are the run's cache's (`spaces.session`).
+                        ...blocks()?.sessionReads ? { session: blocks().sessionReads() } : {},
+                    },
+                    film: { ...film },
+                    // Which of the program's own code the machine is spent on
+                    // is not here: the kernel publishes its page counts and the
+                    // memory layer its regions, and whoever reads them sums and
+                    // sorts on their own thread. A table computed on this one
+                    // is a reader's work done by the program.
+                    unimplementedCalls: Object.fromEntries(missingCalls),
+                    // What was said as a divergence, the first of them: a
+                    // consumer that listened for none has no other record of
+                    // what this build accepted and did not do, and the journal
+                    // has long since let go of a line said once.
+                    divergences: [...reportDivergence.divergences].slice(0, DIVERGENCES_KEPT),
+                    // And every loss -- a draw, a frame, data that did not
+                    // happen -- with how many times it came: an error the
+                    // journal let go of is still here.
+                    losses: Object.fromEntries([...reportDivergence.losses]
+                        .slice(0, DIVERGENCES_KEPT)),
+                    // The system exports a 64-bit process has no x86-64 of.
+                    leftOutAt64,
+                    // The guest-to-guest calls a watch was put in front of, by label.
+                    watches: [...watches.keys()],
+                    // How many calls a site kernel issued through `frame.gl`,
+                    // read beside the bridge's own per-hook rows: these calls
+                    // never cross the bridge, so they are not in `hooks` at all.
+                    kernelGlCalls: glCounters.calls,
+                    // How many processes run at once (`concurrency.js`).
+                    concurrency: options.concurrency ?? 1,
+                    // What a pacing that counts said of the run: in the workers
+                    // mode, the page's messages read between turns, the yields
+                    // to the event loop, and the sleeps on the doorbell.
+                    pacing: /** @type {any} */ (pacing).counts?.() ?? null,
+                    // What the program holds of its RAM, and the bundle's pools
+                    // where this process mounted it (a bundle the run's system
+                    // mounted is the system's to report). The run's cache is a
+                    // kind of the run's account, counted there once.
+                    bytesHeld: {
+                        guest: guestHeld(),
+                        heaps: mountedBlocks() ? blocks()?.held?.() ?? {} : {},
+                    },
+                },
+            }] : []];
+        // The buffers of a megabyte or more (`system/buffers.js`), this
+        // thread's and the graphics worker's, which its devices' answers carry.
+        if (asked('buffers'))
+        {
+            const graphics = tables.find(table=>table.name === 'graphics');
+            tables.push(buffersTable(graphics?.metrics?.worker?.buffers ?? undefined));
+        }
+        return only === null ? withZones(tables) : tables;
+    };
     return {
         /** Where the program was mapped and where it starts. */
         image,
@@ -656,9 +759,8 @@ export function processController(deps){
             {
                 throw runStopped();
             }
-            throw fail('runaway', new Error(worked < maxTurns
-                ? `program did not finish within ${timeoutMs} ms`
-                : `program did not finish within ${maxTurns} turns`));
+            throw fail('runaway', worked < maxTurns ? runLate(timeoutMs)
+                : new Error(`program did not finish within ${maxTurns} turns`));
         },
 
         /** The program's first thread. */
@@ -912,6 +1014,14 @@ export function processController(deps){
          * already an event or a diagnostics counter.
          */
         debug: {
+            /**
+             * Every layer's table, or one layer's, with all of it (`diagnostics` has the counts
+             * alone): for a tool that takes what it costs, tens of milliseconds of the
+             * program's thread in a game.
+             *
+             * @param {string} [layer]
+             */
+            tables: layer=>tablesOf(layer, true),
             /**
              * A copy: the tool keeps what it read after the program runs on.
              *
@@ -1365,102 +1475,9 @@ export function processController(deps){
         readImage: (path, worker = false)=>outside(()=>readProgramImage(filesystem, blocks(),
             path, machine, worker, options.cache?.reader, options.run)),
 
-        // The zones' sums last (`memory-zones.js`), over what this thread holds.
-        // One layer asked for builds that table alone, the zones excepted, which
-        // sum every other: a launcher reading a layer's counters every second
-        // while a program loaded built every layer's, a twenty-fifth of the
-        // thread the program ran on.
-        diagnostics: (/** @type {string | undefined} */ layer)=>{
-            const only = layer === undefined || layer === 'zones' ? null : layer;
-            const asked = (/** @type {string} */ name)=>only === null || only === name;
-            const tables = [
-                ...core.diagnostics(only),
-                // The run's windows, where this thread keeps them (`manager.js`).
-                ...options.system?.windows?.manager && asked('windows') ? [{ name: 'windows',
-                    status: 'ready', metrics: options.system.windows.manager.diagnostics() }]
-                    : [],
-                ...asked('js') ? [{
-                    name: 'js',
-                    version: '0.1.0',
-                    status: 'ready',
-                    metrics: jsSampler?.snapshot()
-                    ?? { measured: false, reason: 'off: the sampleJs option' },
-                }] : [],
-                ...asked('app') ? [{
-                    name: 'app',
-                    version: '0.1.0',
-                    status: 'ready',
-                    metrics: {
-                        ...events.diagnostics(),
-                        bundle: {
-                            ...bundleReads, distinct: blocksSeen.size,
-                            ahead: blocks()?.ahead() ?? 0,
-                            refetched: blocks()?.refetched().blocks ?? 0,
-                            refetchedBytes: blocks()?.refetched().bytes ?? 0,
-                            ranges: blocks()?.ranges().requests ?? 0,
-                            rangeBytes: blocks()?.ranges().bytes ?? 0,
-                            // zstd blocks decoded for guest reads, and the time it took:
-                            // a bundle mounted on this thread's; one a process in a
-                            // worker reads across its link decodes on the system's.
-                            decoded: blocks()?.decoded?.().blocks ?? 0,
-                            decodedBytes: blocks()?.decoded?.().bytes ?? 0,
-                            decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
-                            // What was read of the session laid under C:, where
-                            // there is one (`session-source.js`); the pieces it
-                            // keeps are the run's cache's (`spaces.session`).
-                            ...blocks()?.sessionReads ? { session: blocks().sessionReads() } : {},
-                        },
-                        film: { ...film },
-                        // Which of the program's own code the machine is spent on
-                        // is not here: the kernel publishes its page counts and the
-                        // memory layer its regions, and whoever reads them sums and
-                        // sorts on their own thread. A table computed on this one
-                        // is a reader's work done by the program.
-                        unimplementedCalls: Object.fromEntries(missingCalls),
-                        // What was said as a divergence, the first of them: a
-                        // consumer that listened for none has no other record of
-                        // what this build accepted and did not do, and the journal
-                        // has long since let go of a line said once.
-                        divergences: [...reportDivergence.divergences].slice(0, DIVERGENCES_KEPT),
-                        // And every loss -- a draw, a frame, data that did not
-                        // happen -- with how many times it came: an error the
-                        // journal let go of is still here.
-                        losses: Object.fromEntries([...reportDivergence.losses]
-                            .slice(0, DIVERGENCES_KEPT)),
-                        // The system exports a 64-bit process has no x86-64 of.
-                        leftOutAt64,
-                        // The guest-to-guest calls a watch was put in front of, by label.
-                        watches: [...watches.keys()],
-                        // How many calls a site kernel issued through `frame.gl`,
-                        // read beside the bridge's own per-hook rows: these calls
-                        // never cross the bridge, so they are not in `hooks` at all.
-                        kernelGlCalls: glCounters.calls,
-                        // How many processes run at once (`concurrency.js`).
-                        concurrency: options.concurrency ?? 1,
-                        // What a pacing that counts said of the run: in the workers
-                        // mode, the page's messages read between turns, the yields
-                        // to the event loop, and the sleeps on the doorbell.
-                        pacing: /** @type {any} */ (pacing).counts?.() ?? null,
-                        // What the program holds of its RAM, and the bundle's pools
-                        // where this process mounted it (a bundle the run's system
-                        // mounted is the system's to report). The run's cache is a
-                        // kind of the run's account, counted there once.
-                        bytesHeld: {
-                            guest: guestHeld(),
-                            heaps: mountedBlocks() ? blocks()?.held?.() ?? {} : {},
-                        },
-                    },
-                }] : []];
-            // The buffers of a megabyte or more (`system/buffers.js`), this
-            // thread's and the graphics worker's, which its devices' answers carry.
-            if (asked('buffers'))
-            {
-                const graphics = tables.find(table=>table.name === 'graphics');
-                const across = graphics?.metrics?.worker?.buffers;
-                tables.push(buffersTable(Array.isArray(across) ? across : []));
-            }
-            return only === null ? withZones(tables) : tables;
-        },
+        // What the layers count: asked while a program plays, so nothing that grows is walked
+        // for it (`ModuleDiagnostics`); a report has the rest.
+        diagnostics: (/** @type {string | undefined} */ layer)=>tablesOf(layer, false),
 
         /**
          * Where the machine is standing, right now, asked from outside.
@@ -1492,7 +1509,8 @@ export function processController(deps){
          * at once, the first report of a run would say nothing of them.
          */
         async report(){
-            this.diagnostics();
+            // Whole, as the look asks the devices drawing in the worker.
+            tablesOf(undefined, true);
             // A sender owns its deadline so it can also retire the waiter on
             // timeout. Racing its promise here left that waiter on a silent ring.
             if (core.modules.some((/** @type {{ name: string }} */ module)=>
@@ -1500,7 +1518,7 @@ export function processController(deps){
             {
                 await core.api('graphics').answered(deadlineOf(REPORT_WAIT_MS));
             }
-            const diagnostics = this.diagnostics();
+            const diagnostics = tablesOf(undefined, true);
             const cpuTable = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
             /** @type {{ address: number, instructions: number }[]} */
             const top = cpuTable?.metrics?.samples?.top ?? [];

@@ -19,7 +19,7 @@
  *
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
- *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file> [--capture-memory]]
+ *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -37,7 +37,7 @@
  * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
- * for `tools/read/graphics-replay.mjs`; with `--capture-memory`, the memory they read too.
+ * for `tools/read/graphics-replay.mjs`.
  */
 
 import { createHash } from 'node:crypto';
@@ -58,7 +58,7 @@ const { indexedBytes } = await import(inGraphics('d3d8/commands.js'));
 const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
-const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
 const { FVF } = await import(inGraphics('webgpu/internal/vertexformat.js'));
 const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
@@ -709,8 +709,7 @@ if (digest)
 }
 if (captureOut !== '')
 {
-    const capture = createCapture({ out: pieceFile(captureOut), commit: commitHere(),
-        memory: process.argv.includes('--capture-memory') });
+    const capture = createCapture({ out: pieceFile(captureOut), commit: commitHere() });
     capture.open('count');
     await run(null, capture);
     capture.finish();

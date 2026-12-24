@@ -7,11 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+    describeShare,
     describeLinks,
-    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeDrops, describeStart, describeCodeMarks,
-    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint,
-    describeMappings, describeTabMemory,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
+    describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
+    describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
@@ -124,13 +125,16 @@ test('describeBuffers: the sum, then the buffers by owner and site, counted, lar
         metrics: { reason: 'off: the watchBuffers option' } }),
     ['buffers: off (off: the watchBuffers option)']);
     assert.deepEqual(describeBuffers({ status: 'ready', metrics: { bytes: 3 * 1048576,
-        unnamedBytes: 1048576, listed: [
+        unnamedBytes: 1048576, platform: [{ realm: 'thread of process 1', made: 40,
+            bytes: 8 * 1048576, held: 1048576, peak: 3 * 1048576 }], listed: [
             { realm: 'thread of process 1', layer: 'cpu', purpose: 'guest memory', kind: 'guest',
                 bytes: 2 * 1048576, shared: true, named: true },
             { realm: 'graphics worker', layer: 'graphics', purpose: 'unnamed', kind: null,
                 bytes: 1048576, shared: false, named: false, site: 'make (x.js:1:2)' },
         ] } }), [
         'buffers listed: 2, 3.0 MiB, unnamed 1.0 MiB',
+        '  the platform made thread of process 1 40, 8.0 MiB in all; the most not collected at'
+            + ' once 3.0 MiB, now 1.0 MiB',
         '       2.0 MiB      1 x  thread of process 1  cpu: guest memory [guest] shared',
         '       1.0 MiB      1 x  graphics worker  graphics: unnamed  at make (x.js:1:2)',
     ]);
@@ -206,6 +210,46 @@ test('the relinked functions line says whence each came, and the batch rooms lin
     'batch rooms: 5 batches lent, 1 of'
         + ' them nothing; 9 ranges, 3.0 MiB; 0.5 MiB in arrays of their own; takes 1.3 ms, longest'
         + ' 0.50 ms');
+});
+
+test('the share line is of what its own executor retired, no share of more than there was', ()=>{
+    assert.equal(describeShare({ translatedShare: 0.934, retired: 934, allRetired: 1000 }),
+        'share 93.4% (retired 934)');
+    assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 1000 }),
+        'share 0.0% (retired 0)');
+    assert.equal(describeShare({ translatedShare: 113.392, retired: 486e9, allRetired: 4286e6 }),
+        'share not measured (retired 486000000000 of 4286000000)');
+    assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 0 }),
+        'share not measured (retired 0 of 0)');
+    assert.equal(describeShare({}), 'share not measured (retired 0 of not measured)');
+});
+
+test('what two executors hold alike is told by module and by region', ()=>{
+    const MB = 1048576;
+    /** @typedef {[string, number][]} Named */
+    const first = { heldDigests: /** @type {{ modules: Named, regions: Named }} */ ({ modules: [['a', 4 * MB], ['b', 2 * MB], ['', MB], ['', MB]],
+        regions: [['1/x/8', 3 * MB], ['2/x/8', 2 * MB], ['3/x/8', 2 * MB]] }) };
+    const second = { heldDigests: /** @type {{ modules: Named, regions: Named }} */ ({ modules: [['b', 2 * MB], ['c', 3 * MB], ['', MB]],
+        regions: [['1/x/8', 2 * MB], ['2/y/8', MB], ['3/x/8', 3 * MB]] }) };
+    assert.equal(describeHeldTwice([first, second]), 'held alike by 2 executors: the same bytes'
+        + ' 1 modules again, 2.0 MB of 14.0; the same regions, whatever module they lie in:'
+        + ' 2 regions again, 4.0 MB of 13.0');
+    assert.match(describeHeldTwice([first]), /not measured/);
+    assert.match(describeHeldTwice([first, {}]), /not measured/);
+});
+
+test('the regions brought back are told by how long they were gone', ()=>{
+    assert.equal(describeReturns(undefined), 'not measured');
+    const none = { regions: 0, afterSeconds: { 10: 0, 30: 0, more: 0 },
+        byTime: { 1: 0, 2: 0, 3: 0, more: 0 },
+        from: { instance: 0, module: 0, cut: 0, formed: 0 } };
+    assert.equal(describeReturns(none), '0');
+    assert.equal(describeReturns({ regions: 7, afterSeconds: { 10: 1, 30: 4, more: 2 },
+        byTime: { 1: 5, 2: 2, 3: 0, more: 0 },
+        from: { instance: 1, module: 0, cut: 4, formed: 2 } }),
+    '7 regions (gone up to 10 s 1, up to 30 s 4,'
+        + ' longer 2; for the first time 5, the second 2, the third 0, later 0; cut out of'
+        + ' their stored module 4, in it whole 0, in an instance still here 1, formed again 2)');
 });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{
@@ -332,6 +376,23 @@ test('a full disk is answered with the option that gives room, by its code alone
     assert.equal(describeNoRoom(/** @type {any} */ ({ detail: 'no room to hold 1 bytes' }),
         { memory: 0, machine: 0 }), null);
     assert.equal(describeNoRoom(undefined, { memory: 0, machine: 0 }), null);
+});
+
+test('the page file is said with its holds, their peak and its refusals, or as not measured', ()=>{
+    const pageFile = { workingBytes: 2 ** 20, workingPieces: 1, workingPeak: 8 * 2 ** 20,
+        workingLimit: 8 * 2 ** 20, holds: 40, keptBytes: 39 * 2 ** 20, keptPieces: 39, put: 41,
+        putBytes: 41 * 2 ** 20, loaded: 2, copied: 1, diskFull: 0, outstanding: 0 };
+    const said = (/** @type {any} */ metrics)=>describePageFile([{ name: 'filesystem', metrics }]);
+    assert.equal(said({ pageFile }), 'page file: 1.0 MiB held for 1 pieces being written (at most'
+        + ' 8.0 MiB, put past 8.0 MiB), 40 holds taken; 39.0 MiB in 39 pieces in the cache, 41 put'
+        + ' (41.0 MiB), 2 brought into memory to be written, 1 copied as another held them;'
+        + ' 0 writes refused, 0 contents handed out');
+    assert.match(said({ pageFile: { ...pageFile, full: 'no room', diskFull: 3 } }),
+        /3 writes refused, 0 contents handed out; full: no room$/);
+    assert.match(said({ pageFile: { ...pageFile, workingPeak: undefined } }),
+        /at most not measured/);
+    assert.match(said({}), /none/);
+    assert.equal(describePageFile(undefined), 'page file: not measured');
 });
 
 test('the mappings line says what mapping files held the thread for, and its waits for pages', ()=>{

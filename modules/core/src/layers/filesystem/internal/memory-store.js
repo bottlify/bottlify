@@ -124,10 +124,10 @@ import { grainsOf } from '@bottlify/cellar';
  * @typedef {Object} PagedContents
  * @property {unknown} owner  The page file the pieces are kept in.
  * @property {number} [pieceCount]  Slots up to the last piece, excluding trailing holes.
- * @property {(index: number) => Uint8Array | undefined} piece  A piece's bytes,
- *           a copy, or undefined for one never written (zeroes).
+ * @property {(index: number) => Uint8Array | undefined} piece  A copy; none for zeroes.
  * @property {(offset: number, length: number) => Uint8Array} read
  * @property {() => void} release
+ * @property {() => FilePlace | null} [place]  For a view's frames, until the release.
  * @property {boolean} [sourced]  A piece is a source's still: a read may throw its miss.
  */
 

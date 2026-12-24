@@ -19,7 +19,7 @@ import {
     DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,
 } from '../ddraw/constants.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D7, recordedDirect3D7 } from './d3d7.js';

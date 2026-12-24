@@ -33,6 +33,7 @@ function machine(returns, more = {}){
             lookup: ()=>null,
             resolve: async()=>null,
             known: (/** @type {number} */ rip)=>rip >= 0x400000 && rip < 0x500000,
+            unwindRoutine: ()=>false,
             /** A leaf: the return address off the top of its stack. @param {any} context */
             unwindLeaf: context=>{
                 const rsp = Number(context.gpr[4]);
@@ -80,7 +81,7 @@ test('what a guarded routine raises ends it, and an unwind past it takes its gua
             callGuest: ()=>new Promise(()=>{}),
             continueAt: (/** @type {any} */ where)=>(log.push(where), 'continued'),
             terminate: (/** @type {any} */ what)=>log.push(what),
-            isMapped: ()=>true,
+            writable: ()=>true,
         });
         const at = { rip: 0x401000, gpr: seh.captureContext().gpr, xmm: new Uint8Array(256),
             mxcsr: 0x1f80, eflags: 0x202 };

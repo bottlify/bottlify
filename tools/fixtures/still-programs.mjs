@@ -13,6 +13,7 @@ import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
 } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { callProgram, le } from './call-program.mjs';
+import { vulkanProgram } from './vulkan-program.mjs';
 
 const WIDTH = 640;
 const HEIGHT = 480;
@@ -107,11 +108,15 @@ const direct3d8 = ({ after, imports = {}, data = {}, variables = [] })=>callProg
 const DRAWN = [{ x: 5, y: 5, rgb: LAST }, { x: 630, y: 200, rgb: LAST },
     { x: 500, y: 90, rgb: PATCH }];
 
-const openGl = ()=>callProgram({
+/** A program that ends stays so long: at once, it is gone before a busy machine drew it. */
+const BRIEFLY = 3000;
+
+/** @param {number} asleep  the milliseconds it stays once drawn */
+const openGl = asleep=>callProgram({
     bits: 32,
     imports: {
         'KERNEL32.dll': ['Sleep'],
-        'USER32.dll': window.imports,
+        'USER32.dll': [...window.imports, 'InvalidateRect'],
         'GDI32.dll': ['ChoosePixelFormat', 'SetPixelFormat', 'SwapBuffers'],
         'OPENGL32.dll': ['wglCreateContext', 'wglMakeCurrent', 'glClearColor', 'glClear',
             'glEnable', 'glDisable', 'glScissor', 'glBegin', 'glColor3ub', 'glVertex2f', 'glEnd'],
@@ -158,46 +163,80 @@ const openGl = ()=>callProgram({
             p.call('glEnd');
             p.call('SwapBuffers', { of: 'dc' });
         }
-        p.call('Sleep', FOREVER);
+        // Painted once more: its picture is OpenGL's, whatever GDI has of the window.
+        p.call('InvalidateRect', { of: 'window' }, 0, 1);
+        p.call('UpdateWindow', { of: 'window' });
+        p.call('Sleep', asleep);
     },
 });
 
 /** @param {import('./call-program.mjs').Writer} p */
 const stay = p=>p.call('Sleep', FOREVER);
 
+/** A window as large as the screen, filled. */
+const gdiWindow = ()=>callProgram({
+    bits: 32,
+    imports: { 'KERNEL32.dll': ['Sleep'], 'USER32.dll': [...window.imports, 'FillRect'],
+        'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
+    cells: [],
+    variables: ['window', 'dc', 'brush'],
+    data: { ...window.data, all: [0, 0, WIDTH, HEIGHT].flatMap(word=>le(word, 4)) },
+    routines: {},
+    main: p=>{
+        window.make(p);
+        p.call('GetDC', { of: 'window' });
+        p.keep('dc');
+        p.call('CreateSolidBrush', colorref(LAST));
+        p.keep('brush');
+        p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
+        p.call('GdiFlush');
+        stay(p);
+    },
+});
+
+/** A window GDI draws, over the picture a device has the screen with. */
+const WINDOW_OVER = {
+    program: ()=>direct3d8({
+        imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
+        variables: ['over', 'dc', 'brush'],
+        data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
+        after: p=>{
+            p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
+                WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
+            p.keep('over');
+            p.call('UpdateWindow', { of: 'over' });
+            p.call('GetDC', { of: 'over' });
+            p.keep('dc');
+            p.call('CreateSolidBrush', colorref(OVER));
+            p.keep('brush');
+            p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
+            p.call('GdiFlush');
+            stay(p);
+        },
+    }),
+    // Its corners, and the pixels just outside them.
+    samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
+        { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
+};
+
 /**
- * `ends`: the program is over with its last frame, which stays on the screen.
+ * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
+ * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's.
  *
- * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean }>}
+ * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean,
+ *     ownDevice?: boolean, concurrency?: number }>}
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
-    gl: { program: openGl, samples: DRAWN },
-    // A window GDI draws, over the picture a device has the screen with.
-    'window-over': {
-        program: ()=>direct3d8({
-            imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
-            variables: ['over', 'dc', 'brush'],
-            data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
-            after: p=>{
-                p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
-                    WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
-                p.keep('over');
-                p.call('UpdateWindow', { of: 'over' });
-                p.call('GetDC', { of: 'over' });
-                p.keep('dc');
-                p.call('CreateSolidBrush', colorref(OVER));
-                p.keep('brush');
-                p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
-                p.call('GdiFlush');
-                stay(p);
-            },
-        }),
-        // Its corners, and the pixels just outside them.
-        samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
-            { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
-    },
-    // At once, it would be gone before its frames are played.
-    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', 1000) }), samples: DRAWN,
+    gl: { program: ()=>openGl(FOREVER), samples: DRAWN },
+    vulkan: { program: ()=>vulkanProgram({ width: WIDTH, height: HEIGHT,
+        colours: [...EARLIER, LAST] }), samples: DRAWN.filter(({ rgb })=>rgb === LAST),
+    ownDevice: true },
+    // Its surface comes to the screen from a worker of the program's own.
+    apart: { program: gdiWindow, samples: DRAWN.filter(({ rgb })=>rgb === LAST), concurrency: 2 },
+    'window-over': WINDOW_OVER,
+    'window-over-apart': { ...WINDOW_OVER, concurrency: 2 },
+    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', BRIEFLY) }), samples: DRAWN,
         ends: true },
+    'gl-ends': { program: ()=>openGl(BRIEFLY), samples: DRAWN, ends: true },
 };

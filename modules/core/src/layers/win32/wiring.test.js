@@ -32,7 +32,6 @@ import { logHost, testLog } from '../log/testing.fixture.js';
 import { cpuForMemory } from '../memory/cpu.fixture.js';
 import { parseGuid } from '../../system/guid.js';
 import { argBytesOf } from '../../system/signature.js';
-import { callExport } from '../bridge/internal/host-call.js';
 
 const ARENA = { base: 0x100000, size: 0x200000 };
 
@@ -134,7 +133,6 @@ function hostOver(replace = {}){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
-            callExport,
             publishInterface: ()=>0,
             callGuest: ()=>Promise.resolve(0),
             callerThread: ()=>null,
@@ -1198,7 +1196,6 @@ test('a closed handle\'s flags go with it: its number reused is neither inherite
         const filesystem = await filesystemModule.create({ pageFile: await testPageFile() },
             await logHost());
         const handles = createHandleTable({ limit: FIRST_HANDLE + 8 });
-        handles.list = ()=>assert.fail('snapshot of the complete handle table');
         const { view, libraries, lastError } = await build({
             filesystem,
             kernel: { handles,

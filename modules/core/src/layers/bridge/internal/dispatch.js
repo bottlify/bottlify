@@ -76,8 +76,9 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  *     dword answer is sign-extended there, as a HANDLE of -1 is
  *     INVALID_HANDLE_VALUE whole; the callers of a function that answers a
  *     dword read EAX alone, and its high half is no one's.
- *     A signature says it (`shapeOf`); a function with guest code takes
- *     it from the type its source declares (`guestExport`).
+ *     `tools/checks/check-wide-arguments.mjs` holds each spec to the return
+ *     type its signature comment writes; a function with guest code takes
+ *     its `returns` from the type its source declares (`guestExport`).
  * @property {Record<number, number>} [structs]  The structures wider than eight
  *     bytes passed by value -- a GUID, a VARIANT -- by their first dword's index,
  *     and how many dwords each is: the 32-bit signature has them inline, an
@@ -144,7 +145,7 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  * @property {{ calls: number, handled: number, fellThrough: number,
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
- * @property {number[]} args
+ * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -160,7 +161,6 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  * @property {number[] | null} quadwords  Of `fn`, checked; null for none.
  * @property {number[] | null} addresses  Of `fn`, checked; null for none.
  * @property {number[] | null} sizes  Of `fn`, checked; null for none.
- * @property {boolean} list  Whether its last argument is the list a variadic's caller pushed.
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
  * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
  *     dwords of `args` it fills (`argumentPlan`).
@@ -479,14 +479,14 @@ function declare(fn){
     {
         return;
     }
-    // `library!export`: a C++ export's decorated name is a declaration.
     const { spec, name } = fn;
+    // `library!export`: a C++ export's decorated name is a declaration.
     const form = { thiscall: fn.convention === Convention.THISCALL,
         name: name.slice(name.indexOf('!') + 1) };
-    Object.assign(fn, shapeOf(spec, form), {
-        // The engine's own traps, which no program's name reaches, aside.
-        undeclared: spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form)),
-        spec: undefined });
+    Object.assign(fn, shapeOf(spec, form));
+    // The engine's own traps, which no program's name reaches, aside.
+    fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
+    fn.spec = undefined;
 }
 
 /**
@@ -1064,8 +1064,9 @@ class Dispatcher {
                     this.memory.readU32sInto(esp + 4, count - 1, args, at);
                 }
                 catch (e){
-                    // A call made near the top of its thread's stack with fewer
-                    // arguments than declared: past the stack is nothing the
+                    // A variadic entry reads a fixed number of slots, and a
+                    // call made near the top of its thread's stack has fewer
+                    // words above it than that: past the stack is nothing the
                     // caller passed, so it reads as zero rather than stopping
                     // the machine.
                     this.readWithinStack(esp + 4, count - 1, args, at, e);
@@ -1104,8 +1105,12 @@ class Dispatcher {
      * An x86-64 call's arguments, as the x64 convention passes them: the first
      * four in RCX, RDX, R8 and R9 -- RDX as the stub kept it, in R11, before
      * the trap spent DX -- and the rest on the stack past the return address
-     * and the 32 bytes of home space the caller leaves for the four; each the
-     * value its kind says (`readLongArguments`).
+     * and the 32 bytes of home space the caller leaves for the four. Each
+     * argument is its slot's low dword: a handler takes dwords. Its high dword
+     * goes into `args.high` beside it, for a handler that takes a pointer past
+     * 4 GiB whole (`pointerArg`): a space's image and its data lie
+     * there. A quadword or a float the function declares (`quadwords`,
+     * `floats`) is read whole into the dwords the 32-bit signature has it in.
      *
      * @param {Entry} entry @param {number} rsp
      * @returns {number} the return address at RSP, whole: a caller in an image
@@ -1118,7 +1123,9 @@ class Dispatcher {
             this.divergence?.(entry.name, 'has no signature: a 64-bit caller\'s arguments are'
                 + ' taken as dwords, an address past 4 GiB as its low one');
         }
-        readLongArguments(entry.plan, this.cpu, this.memory, rsp, entry.args);
+        const args = entry.args;
+        const high = args.high ??= argumentArray(entry.plan.count);
+        readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
         return this.longReturn(rsp);
     }
 
@@ -1154,7 +1161,7 @@ class Dispatcher {
         journal.write(journal.Level.TRACE, HOOK_AREA, '{0} {1} eip={2} esp={3}',
             entry.name, kind,
             `0x${(this.cpu.readReg32('eip') >>> 0).toString(16)}`,
-            `0x${(this.cpu.readReg32('esp') >>> 0).toString(16)}`);
+            `0x${this.cpu.stackPointer().toString(16)}`);
     }
 
     /**
@@ -1185,7 +1192,7 @@ class Dispatcher {
                 cpu.writeReg32('ebp', r.ebp >>> 0);
                 cpu.writeReg32('esi', r.esi >>> 0);
                 cpu.writeReg32('edi', r.edi >>> 0);
-                cpu.writeReg32('esp', (r.esp + entry.stackAdjust) >>> 0);
+                cpu.setStackPointer((r.esp + entry.stackAdjust) >>> 0);
                 cpu.writeReg32('eip', entry.resume);
             }
             else
@@ -1204,7 +1211,7 @@ class Dispatcher {
                 cpu.writeReg32('ebp', args[5] >>> 0);
                 cpu.writeReg32('esi', args[6] >>> 0);
                 cpu.writeReg32('edi', args[7] >>> 0);
-                cpu.writeReg32('esp', esp);
+                cpu.setStackPointer(esp);
                 cpu.writeReg32('eip', entry.trampoline);
             }
             return;
@@ -1222,7 +1229,7 @@ class Dispatcher {
             // the CPU to run on its own.
             const returnTo = this.memory.readU32(esp);
             cpu.writeReg32('eax', 0);
-            cpu.writeReg32('esp', esp + 4 + entry.cleanup);
+            cpu.setStackPointer(esp + 4 + entry.cleanup);
             cpu.writeReg32('eip', returnTo);
         }
         else
@@ -1231,7 +1238,7 @@ class Dispatcher {
             // the guest's own function exactly as its caller made it
             // -- the return address and stack arguments untouched,
             // now that ECX/EDX are restored.
-            cpu.writeReg32('esp', esp);
+            cpu.setStackPointer(esp);
             cpu.writeReg32('eip', entry.target);
         }
     }
@@ -1347,7 +1354,7 @@ class Dispatcher {
         // here) and its calls follow the x64 convention (`readLongCall`).
         const long = this.cpu.bits() === 64;
         const regs = long ? null : this.registers();
-        const pushed = regs === null ? this.cpu.readReg32('esp') : regs[ESP] >>> 0;
+        const pushed = regs === null ? this.cpu.stackPointer() : regs[ESP] >>> 0;
         const esp = pushed + entry.saved;
         const args = entry.args;
         if (long && (entry.site || entry.saved !== 0 || entry.hook))
@@ -1361,10 +1368,6 @@ class Dispatcher {
                 : this.readCall(entry, regs, pushed, esp);
         if (!long)
         {
-            if (entry.list)
-            {
-                args[args.length - 1] = esp + 4 + entry.stackWords * 4;
-            }
             typedArguments(entry.plan, args);
         }
 
@@ -1687,7 +1690,7 @@ class Dispatcher {
             // the registers exactly as its caller set them.
             this.cpu.writeReg32('eax', this.memory.readU32(pushed + 28));
             this.cpu.writeReg32('edx', this.memory.readU32(pushed + 20));
-            this.cpu.writeReg32('esp', esp);
+            this.cpu.setStackPointer(esp);
             return;
         }
         if (long)
@@ -1768,8 +1771,7 @@ class Dispatcher {
         this.pending[id] = undefined;
         declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, dwords, words, list } = this.shape(fn);
-        const count = site ? 8 : words + (list ? 1 : 0);
+            addresses, sizes, numbers, dwords, words } = this.shape(fn);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1797,10 +1799,9 @@ class Dispatcher {
             sizes,
             zeroExtends: zeroExtendsOf(fn),
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
-                numbers, dwords, list }),
-            list,
-            args: argumentArray(count),
-            kept: Math.min(count, KEPT_ARGS),
+                numbers, dwords }),
+            args: argumentArray(site ? 8 : stackWords + registerArgs),
+            kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
             writer: this.memory.writer(fn.name),
@@ -1867,7 +1868,7 @@ class Dispatcher {
         for (const [at, size] of Object.entries(structs ?? {}))
         {
             const word = Number(at);
-            if (!Number.isInteger(word) || word < 0 || !Number.isInteger(size) || size < 2
+            if (!Number.isInteger(word) || word < 0 || !Number.isInteger(size) || size < 3
                 || word + size > words || quadwords?.includes(word) || floats?.[word])
             {
                 throw new Error(`bridge: ${fn.name}'s structure of ${size} dwords at dword ${at}`
@@ -1905,7 +1906,7 @@ class Dispatcher {
             }
         }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, dwords: fn.dwords ?? null, words, list: fn.list === true };
+            addresses, sizes, numbers, dwords: fn.dwords ?? null, words };
     }
 
     /** @param {number} id */
@@ -2131,14 +2132,25 @@ class Dispatcher {
         }
     }
 
-    diagnostics(){
-        this.measureRates();
-        const entries = /** @type {Entry[]} */ (this.functions.filter(Boolean));
+    /** What is counted as calls come, no function looked at. */
+    figures(){
         return {
             implemented: this.implemented,
             calls: this.callCount,
             lastCall: this.ringCount === 0 ? null
                 : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
+            // The functions going to the host too often or for too long a
+            // second, over the last whole second measured (`measureRates`).
+            chatty: this.chatty,
+        };
+    }
+
+    /** And what every function is walked for, for a report. */
+    diagnostics(){
+        this.measureRates();
+        const entries = /** @type {Entry[]} */ (this.functions.filter(Boolean));
+        return {
+            ...this.figures(),
             // What the guest has been doing, rather than the one thing it did
             // last. A program stuck in a loop says so here in a line; a stack
             // trace only shows where the loop was when it was interrupted.
@@ -2146,9 +2158,6 @@ class Dispatcher {
             // Where the host's time went, by function, since the start: the
             // calls made and the ms the timed ones stand for, the heaviest
             // first.
-            // The functions going to the host too often or for too long a
-            // second, over the last whole second measured (`measureRates`).
-            chatty: this.chatty,
             hostMs: Math.round(entries.reduce((sum, entry)=>sum + entry.sampledMs, 0)
                 * TRAP_SAMPLE),
             byFunction: entries

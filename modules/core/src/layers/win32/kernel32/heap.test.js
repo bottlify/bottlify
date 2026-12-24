@@ -13,9 +13,10 @@ import { accessorsOver } from '../common/guest.fixture.js';
 import { testRun } from '../../cpu/testing.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
-    GUARD_PAGES, IMAGE_MAPPED, PROCESS_ALLOCATE, RELEASE_PART, TABLES, arenaRegion,
-    createAddressIndex, createHeapAllocator, createHeapFunctions,
+    GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
+    createAddressIndex, createHeapAllocator, createHeapFunctions, freeRunEnd, heapRunEnd,
 } from './heap.js';
+import { createPageRun } from './process-memory.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { GUEST_HEAP, createGuestHeap } from './guest-heap.js';
 
@@ -1219,12 +1220,14 @@ test('a 64-bit PrefetchVirtualMemory reads 16-byte entries whole, from an array 
     const entries = [['pageIn', 0x1_4000_0000, 0x1_4000_0000 + 3 * PAGE_SIZE],
         ['pageIn', 0x2_0000_1000, 0x2_0000_1000 + 0x1_0000_2000]];
 
-    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 2, array, 0]), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
+        { high: [0xffffffff, 0, 0, 0] })), 1);
     assert.deepEqual(said, entries);
     said.length = 0;
     wide.bytes.copyWithin(0x1000 + array, array, array + 32);
     wide.bytes.fill(0, array, array + 32);
-    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 2, 2 ** 32 + array, 0]), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
+        { high: [0xffffffff, 0, 1, 0] })), 1);
     assert.deepEqual(said, entries, 'the array\'s address whole');
 });
 
@@ -1919,9 +1922,10 @@ test('a 64-bit VirtualQuery past 4 GiB answers whole addresses, its walk reachin
         assert.ok(host.bytes.length < 0x20000, 'the high image does not back the gap');
         const quad = (/** @type {number} */ at)=>Number(view.getBigUint64(buffer + at, true));
         /** @param {number} address */
-        const query = address=>fns.VirtualQuery.handler([address, buffer, 48]);
+        const query = address=>fns.VirtualQuery.handler(Object.assign(
+            [address >>> 0, buffer, 48], { high: [Math.floor(address / 2 ** 32), 0, 0] }));
 
-        assert.equal(fns.VirtualQueryEx.handler([0xffffffff, 0x140001234, buffer, 48]), 48);
+        assert.equal(fns.VirtualQueryEx.handler([-1, 0x140001234, buffer, 48]), 48);
         assert.equal(quad(0), 0x140001000, 'a whole argument stays whole through the Ex call');
         assert.equal(query(0x140001234), 48);
         assert.equal(quad(0), 0x140001000, 'BaseAddress whole');
@@ -2354,6 +2358,13 @@ test('VirtualQuery of a copy-on-write view looks at the writes of the run it ans
     assert.ok(looked <= 2 * 10 + 1, `${looked} pages looked at for a run of ten`);
     assert.deepEqual(query((written + 1) * PAGE_SIZE), [(PAGES - 11) * PAGE_SIZE, 0x08],
         'the rest of the view, still copy-on-write');
+    // Who asks of a buffer is told to its end, and no page past it is looked at.
+    looked = 0;
+    const from = (written + 1) * PAGE_SIZE;
+    const run = createPageRun();
+    /** @type {any} */ (fns)[PAGE_STATE](from, from + 2 * PAGE_SIZE, run);
+    assert.deepEqual([...run], [0x1000, 0x08, from + 2 * PAGE_SIZE]);
+    assert.ok(looked <= 3, `${looked} pages looked at for a buffer of two`);
 });
 
 test('an image\'s view answers its sections and takes any protection, writes as copies', ()=>{
@@ -3048,9 +3059,18 @@ test('the VirtualQuery answer for an arena page outside every reservation is the
             {
                 continue;
             }
-            assert.deepEqual(arenaRegion(allocator, page, base, base + size,
-                one=>one.owner === reserve), walked(allocator, page, base + size, reservations),
-            `seed ${seed}, step ${step}, page 0x${page.toString(16)}`);
+            const at = `seed ${seed}, step ${step}, page 0x${page.toString(16)}`;
+            const whole = walked(allocator, page, base + size, reservations);
+            const free = freeRunEnd(allocator, page, base, base + size);
+            /** @param {number} [until] */
+            const used = until=>heapRunEnd(allocator, page, base, base + size,
+                one=>one.owner === reserve, until);
+            assert.deepEqual(free !== 0 ? { free: true, end: free } : { free: false, end: used() },
+                whole, at);
+            // Told to a bound: to it at least where the run goes on, and never past the run.
+            const until = page + 1 + next(0x8000);
+            const told = used(until);
+            assert.ok(free !== 0 || told <= whole.end && told >= Math.min(until, whole.end), at);
         }
     }
 });
@@ -3096,7 +3116,12 @@ test('the address index answers what one sorted array answers, across splits and
         assert.equal(index.atOrBefore(probe), modelAtOrBefore(probe), `step ${step} at ${probe}`);
         if (step % 500 === 0)
         {
-            assert.deepEqual([...index.above(probe)], model.filter(block=>block.address > probe),
+            const above = [];
+            for (let one = index.above(probe); one; one = index.next())
+            {
+                above.push(one);
+            }
+            assert.deepEqual(above, model.filter(block=>block.address > probe),
                 `step ${step} above ${probe}`);
         }
     }
@@ -3508,8 +3533,8 @@ test('a wide working set query keeps both halves of each address and attribute',
     host.guest.setPtr(at, base);
     host.guest.setPtr(at + 16, base + 0x20000);
     const query = fns.K32QueryWorkingSetEx.handler;
-    assert.equal(query([0xffffffff, at, 8]), 0);
-    assert.equal(query([0xffffffff, at, 32]), 1);
+    assert.equal(query([-1, at, 8]), 0);
+    assert.equal(query([-1, at, 32]), 1);
     assert.equal(host.guest.ptr(at), base);
     assert.equal(host.guest.ptr(at + 8), 1 | 0x40 << 4);
     assert.equal(host.guest.ptr(at + 16), base + 0x20000);

@@ -58,6 +58,7 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
 
 await bringDrawingApis();
@@ -228,8 +229,7 @@ function seamed(build = {}){
             return root;
         },
         available: ()=>false,
-        adapter: ()=>build.adapter ?? null,
-        videoMemory: ()=>null,
+        card: ()=>videoCard({ vendor: build.adapter?.vendor }),
     };
     // The display, as the app keeps it: a mode set is its size from then on.
     const display = { ...SCREEN };
@@ -1737,7 +1737,7 @@ test('DirectDrawEnumerate names the primary display driver to its callback, the 
         };
         const libraries = createGraphicsLibraries({
             scratches: testScratch,
-            graphics: { create: ()=>null, available: ()=>false },
+            graphics: { create: ()=>null, available: ()=>false, card: ()=>videoCard() },
             memory: box.services,
             publishInterface: box.publishInterface,
             screen: ()=>SCREEN,

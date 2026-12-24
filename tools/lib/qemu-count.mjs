@@ -71,6 +71,13 @@ export function kindOfName(name){
             ? 'js' : null;
 }
 
+/** A helper's name as told, less what V8 puts round it: its place in the module, its compiler.
+ * @param {string} name */
+const helperName = name=>name.replace(/^\w+:/, '').replace(/-\d+-(liftoff|turbofan)$/, '');
+
+/** Code V8 lists nowhere. */
+const NOWHERE = Object.freeze({ kind: /** @type {const} */ ('other'), name: '' });
+
 /** How far past the last wasm function listed one that is not may lie. */
 const WASM_PAST = 1 << 24;
 
@@ -107,34 +114,26 @@ export function* linesOf(path){
 }
 
 /**
- * The plugin's counts by address, told by V8's list of what it put where, mark by mark.
+ * V8's list of what it put where, and what of it lies at an address.
  *
- * @param {Iterable<string>} counted  the plugin's file's lines: a mark, a block's address, its
- *     instructions since the mark before and how many it has; `end` and the mark after each
- *     mark's blocks
- * @param {Iterable<string>} listed   V8's (`perf-PID.map`): an address, a size, a name
- * @param {number} marks
- * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
- *     without symbols; `unlisted` what of it lies among the wasm code, which V8 never listed
+ * @param {Iterable<string>} list  V8's (`perf-PID.map`): an address, a size, a name
  */
-export function namedCounts(counted, listed, marks){
-    /** @type {{ at: number, end: number, kind: keyof Kinds }[]} */
+function codeListed(list){
+    /** @type {{ at: number, end: number, kind: keyof Kinds, name: string }[]} */
     const code = [];
-    for (const line of listed)
+    for (const line of list)
     {
         const [, at, size, name] = /^(\w+) (\w+) (.*)$/.exec(line) ?? [];
         const kind = name === undefined ? null : kindOfName(name);
         if (kind !== null)
         {
-            code.push({ at: parseInt(at, 16), end: parseInt(at, 16) + parseInt(size, 16), kind });
+            code.push({ at: parseInt(at, 16), end: parseInt(at, 16) + parseInt(size, 16), kind,
+                name: kind === 'helpers' ? helperName(name) : '' });
         }
     }
     code.sort((a, b)=>a.at - b.at);
-    const wasm = code.filter(({ kind })=>kind === 'baseline' || kind === 'helpers');
-    const sums = Array.from({ length: marks }, ()=>/** @type {Kinds & { unlisted: number }} */ (
-        Object.fromEntries([...KINDS, 'unlisted'].map(kind=>[kind, 0]))));
-    /** @param {number} at @returns {keyof Kinds} */
-    const kindAt = at=>{
+    /** @param {number} at @returns {{ kind: keyof Kinds, name: string }} */
+    const listedAt = at=>{
         let lo = 0;
         for (let hi = code.length; lo < hi;)
         {
@@ -146,12 +145,34 @@ export function namedCounts(counted, listed, marks){
         {
             if (at < code[k].end)
             {
-                return code[k].kind;
+                return code[k];
             }
         }
-        return 'other';
+        return NOWHERE;
     };
-    /** @type {Map<number, keyof Kinds>} */
+    return { code, listedAt };
+}
+
+/**
+ * The plugin's counts by address, told by V8's list of what it put where, mark by mark.
+ *
+ * @param {Iterable<string>} counted  the plugin's file's lines: a mark, a block's address, its
+ *     instructions since the mark before and how many it has; `end` and the mark after each
+ *     mark's blocks
+ * @param {Iterable<string>} list   V8's (`perf-PID.map`): an address, a size, a name
+ * @param {number} marks
+ * @param {Map<string, number[]>} [helpers]  filled with the `helpers` by the name of each, their
+ *     instructions up to each mark; a module's own functions have none but their place in it,
+ *     the same in every module made alike
+ * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
+ *     without symbols; `unlisted` what of it lies among the wasm code, which V8 never listed
+ */
+export function namedCounts(counted, list, marks, helpers = new Map()){
+    const { code, listedAt } = codeListed(list);
+    const wasm = code.filter(({ kind })=>kind === 'baseline' || kind === 'helpers');
+    const sums = Array.from({ length: marks }, ()=>/** @type {Kinds & { unlisted: number }} */ (
+        Object.fromEntries([...KINDS, 'unlisted'].map(kind=>[kind, 0]))));
+    /** @type {Map<number, { kind: keyof Kinds, name: string }>} */
     const known = new Map();
     let ended = 0;
     for (const line of counted)
@@ -168,13 +189,24 @@ export function namedCounts(counted, listed, marks){
                 ended}`);
         }
         const place = parseInt(at, 16);
-        const listedAs = known.get(place) ?? kindAt(place);
-        known.set(place, listedAs);
+        const listed = known.get(place) ?? listedAt(place);
+        known.set(place, listed);
+        const { kind: listedAs } = listed;
         const lost = listedAs === 'other' && wasm.length > 0 && place >= wasm[0].at
             && place < /** @type {{ end: number }} */ (wasm.at(-1)).end + WASM_PAST;
         // A jump alone is a slot of a module's jump table, which V8 lists nowhere.
         const slot = lost && size === '1';
         sums[Number(mark)][slot ? 'helpers' : listedAs] += Number(count);
+        if (slot || listedAs === 'helpers')
+        {
+            const name = slot ? 'jump table' : listed.name;
+            const counts = helpers.get(name) ?? new Array(marks).fill(0);
+            helpers.set(name, counts);
+            for (let k = Number(mark); k < marks; k++)
+            {
+                counts[k] += Number(count);
+            }
+        }
         sums[Number(mark)].unlisted += lost && !slot ? Number(count) : 0;
     }
     if (ended !== marks)
@@ -263,6 +295,89 @@ export function guestCode({ optimised, baseline, unlisted = 0 }){
 /** The share of the guest's code that may be missing from V8's list. */
 const UNLISTED = 0.001;
 
+/** What a block of the plugin's cache model missed, in the order it writes them. */
+export const MISSES = /** @type {const} */ (['code1', 'code2', 'codePage', 'target', 'data1',
+    'data2', 'dataPage']);
+
+/** A line of the caches modelled. */
+const LINE = 64;
+
+/** What of the lines' fetches is the code that is hot. */
+const HOT_SHARE = 0.9;
+
+/**
+ * One stretch between two marks of the plugin's cache model, by kind of code.
+ *
+ * @typedef {Record<typeof MISSES[number] | 'whole' | 'touched' | 'hot', number>} Missed
+ *     whole: bytes of the functions V8 lists that any of ran; touched: of the lines that ran;
+ *     hot: of the fewest that hold `HOT_SHARE` of the lines fetched
+ */
+
+/**
+ * @param {{ sums: number[], lines: Map<number, number>,
+ *     functions: Set<{ at: number, end: number }> }} of  the misses in the order of `MISSES`, how
+ *     often each line was fetched, and what V8 lists there
+ * @returns {Missed}
+ */
+function missedBy({ sums, lines, functions }){
+    const fetches = [...lines.values()].sort((a, b)=>b - a);
+    let left = HOT_SHARE * fetches.reduce((sum, count)=>sum + count, 0);
+    const hot = fetches.findIndex(count=>(left -= count) <= 0) + 1;
+    const whole = [...functions].reduce((sum, { at, end })=>sum + end - at, 0);
+    return /** @type {Missed} */ ({ whole, touched: fetches.length * LINE, hot: hot * LINE,
+        ...Object.fromEntries(MISSES.map((name, k)=>[name, sums[k]])) });
+}
+
+/**
+ * @param {Iterable<string>} modelled  the plugin's `COUNT_CACHES` lines
+ * @param {Iterable<string>} list  V8's, as `namedCounts`'
+ * @param {number} marks
+ * @returns {Record<keyof Kinds, Missed>[]}  what ran before each mark, since the one before it
+ */
+export function namedMisses(modelled, list, marks){
+    const { listedAt } = codeListed(list);
+    /** @type {Record<keyof Kinds, Missed>[]} */
+    const told = [];
+    const fresh = ()=>/** @type {Record<keyof Kinds, { sums: number[],
+     *     lines: Map<number, number>, functions: Set<any> }>} */ (Object.fromEntries(KINDS.map(
+            kind=>[kind, { sums: new Array(MISSES.length).fill(0), lines: new Map(),
+                functions: new Set() }])));
+    let kinds = fresh();
+    for (const line of modelled)
+    {
+        const [of, at, bytes, runs, symbol, ...missed] = line.split(' ');
+        if (of === 'end' && Number(at) === told.length)
+        {
+            told.push(/** @type {Record<keyof Kinds, Missed>} */ (Object.fromEntries(
+                KINDS.map(kind=>[kind, missedBy(kinds[kind])]))));
+            kinds = fresh();
+            continue;
+        }
+        if (missed.length !== MISSES.length || Number(of) !== told.length)
+        {
+            throw new Error(`not measured: the plugin wrote '${line}' for a block of mark ${
+                told.length}`);
+        }
+        const place = parseInt(at, 16);
+        const listed = symbol === '-' ? listedAt(place) : NOWHERE;
+        const { sums, lines, functions } = kinds[symbol === '-' ? listed.kind
+            : /** @type {keyof Kinds} */ (symbol)];
+        listed !== NOWHERE && functions.add(listed);
+        missed.forEach((count, k)=>{
+            sums[k] += Number(count);
+        });
+        for (let k = Math.floor(place / LINE); k * LINE < place + Number(bytes); k++)
+        {
+            lines.set(k, (lines.get(k) ?? 0) + Number(runs));
+        }
+    }
+    if (told.length !== marks)
+    {
+        throw new Error(`not measured: the model wrote ${told.length} marks of ${marks}`);
+    }
+    return told;
+}
+
 /**
  * The machine a count is taken on: this node's own (x86-64) unless an arm64 node is named -
  * then that node runs under `qemu-aarch64`, and the count is of the code V8 makes for arm64.
@@ -339,11 +454,14 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {string[]} args  the script and its arguments
  * @param {Record<string, string>} [env]
  * @param {Target} [target]  the counted machine, this node's own unless given
- * @param {{ named?: boolean }} [how]  named: code V8 made is told by its names, else all of it
- *     counts as `other`: a run of hundreds of marks would write every block at each
- * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string }>}
+ * @param {{ named?: boolean, second?: number }} [how]  named: code V8 made is told by its
+ *     names, else all of it counts as `other`: a run of hundreds of marks would write every
+ *     block at each; second: the caches are modelled too, the second level of so many KB
+ * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string,
+ *     helpers: Map<string, number[]>, missed: ReturnType<typeof namedMisses> }>}  helpers:
+ *     `namedCounts`'; missed: `namedMisses`', empty where no caches were modelled
  */
-export function runCounted(dir, args, env = {}, target = {}, { named = false } = {}){
+export function runCounted(dir, args, env = {}, target = {}, { named = false, second = 0 } = {}){
     const machine = target.arm64 === undefined ? 'x86_64' : 'aarch64';
     const plugin = countPlugin(dir, machine);
     if (target.arm64 !== undefined && !existsSync(target.arm64))
@@ -355,6 +473,7 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
             ...target.lib === undefined ? [] : ['-E', `LD_LIBRARY_PATH=${target.lib}`]];
     const dirOfRun = mkdtempSync(join(tmpdir(), 'qemu-count-'));
     const blocks = join(dirOfRun, 'blocks');
+    const caches = join(dirOfRun, 'caches');
     /** @type {Promise<{ told: number[][], out: string }>} */
     const counted = new Promise((resolve, reject)=>{
         const run = spawn(`${dir}/qemu-${machine}`, [...emulated, '-plugin', plugin,
@@ -362,7 +481,8 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
                 ? ['--perf-basic-prof', `--perf-basic-prof-path=${dirOfRun}`] : [],
             ...target.flags ?? [], ...args],
         { stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, ...env, ...named ? { COUNT_BLOCKS: blocks } : {} } });
+            env: { ...process.env, ...env, ...named ? { COUNT_BLOCKS: blocks } : {},
+                ...second > 0 ? { COUNT_CACHES: caches, COUNT_SECOND_KB: String(second) } : {} } });
         let out = '';
         let err = '';
         run.stdout.on('data', chunk=>{
@@ -386,6 +506,8 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
         });
     });
     const counting = counted.then(({ told, out })=>{
+        /** @type {Map<string, number[]>} */
+        const helpers = new Map();
         const list = readdirSync(dirOfRun).find(name=>/^perf-\d+\.map$/.test(name));
         if (named && list === undefined)
         {
@@ -394,11 +516,13 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
         const marks = list === undefined
             ? told.map(counts=>/** @type {Kinds & { unlisted: number }} */ (Object.fromEntries(
                 [...KINDS, 'unlisted'].map(kind=>[kind, kind === 'other' ? counts[4] : 0]))))
-            : namedCounts(linesOf(blocks), linesOf(join(dirOfRun, list)), told.length);
+            : namedCounts(linesOf(blocks), linesOf(join(dirOfRun, list)), told.length, helpers);
         told.forEach((counts, at)=>SYMBOLS.forEach((kind, k)=>{
             marks[at][kind] += counts[k];
         }));
-        return { marks, out };
+        const missed = second > 0 && list !== undefined
+            ? namedMisses(linesOf(caches), linesOf(join(dirOfRun, list)), told.length) : [];
+        return { marks, out, helpers, missed };
     });
     return counting.finally(()=>rmSync(dirOfRun, { recursive: true, force: true }));
 }

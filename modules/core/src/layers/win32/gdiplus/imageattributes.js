@@ -276,7 +276,7 @@ export function createImageAttributesFunctions(kit){
                 return InvalidParameter;
             }
             attributes.wrap = wrap >>> 0;
-            attributes.colour = colour;
+            attributes.colour = colour >>> 0;
             attributes.clamp = clamp !== 0;
             return Ok;
         }),

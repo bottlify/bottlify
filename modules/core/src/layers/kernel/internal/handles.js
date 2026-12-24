@@ -6,7 +6,7 @@
 
 import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
-import { SlotRecord, SlotRows } from '../../../system/slot-rows.js';
+import { KeyedRows } from '../../../system/keyed-rows.js';
 
 /**
  * The handle table: the guest's name for a kernel object.
@@ -220,47 +220,13 @@ class ClosedHandles {
     }
 }
 
-// Outside a DWORD, including its signed spelling.
+/** The access column of a handle with every right: outside a DWORD, signed or not. */
 const UNRESTRICTED = -(2 ** 32);
 
-/** Win32 values are chosen separately from their backing rows. A sparse
- * inherited number may be anywhere in the guest range. The JS index ties a
- * number to the actual object, with no second copy of its rights or flags. */
-class Entry extends SlotRecord {
-    /** @param {SlotRows} rows @param {number} kind @param {number} handle
-     * @param {any} object @param {number | null} access @param {number} flags */
-    constructor(rows, kind, handle, object, access, flags){
-        super(rows, kind, handle);
-        this.object = object;
-        try
-        {
-            this.access = access;
-            this.flags = flags;
-        }
-        catch (e){
-            this.releaseRow();
-            throw e;
-        }
-    }
-
-    get access(){
-        const access = this.read(2);
-        return access === UNRESTRICTED ? null : access;
-    }
-
-    /** @param {number | null} value */
-    set access(value){
-        this.write(2, value ?? UNRESTRICTED);
-    }
-
-    get flags(){
-        return this.read(3);
-    }
-
-    set flags(value){
-        this.write(3, value);
-    }
-}
+/** A handle's columns after its number (`KeyedRows`). */
+const TYPE = 1;
+const ACCESS = 2;
+const FLAGS = 3;
 
 /**
  * Issue a fresh number first. Reuse closed numbers in close order only
@@ -273,7 +239,8 @@ class Entry extends SlotRecord {
  *         access: number | null) => void }} [options.watch]  told of every open and close
  */
 export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
-    const rows = new SlotRows(run, ['access', 'flags'], 128);
+    // The numbers of every open handle, its object beside them.
+    const entries = new KeyedRows(run, ['type', 'access', 'flags'], 128);
     /** @type {string[]} */
     const kinds = [];
     /** @param {string} type */
@@ -281,14 +248,43 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
         const found = kinds.indexOf(type);
         return found >= 0 ? found : kinds.push(type) - 1;
     };
-    /** @param {Entry} entry */
-    const typeOf = entry=>kinds[entry.read(0)];
-    /** @type {Map<number, Entry>} */
-    const entries = new Map();
+    /** @param {number} row */
+    const typeAt = row=>kinds[entries.get(row, TYPE)];
+    /** @param {number} row */
+    const accessAt = row=>{
+        const access = entries.get(row, ACCESS);
+        return access === UNRESTRICTED ? null : access;
+    };
+    /** @param {number} row */
+    const flagsAt = row=>entries.get(row, FLAGS);
     const free = new ClosedHandles(run);
     let next = FIRST_HANDLE;
     let opened = 0;
     let closed = 0;
+
+    /** @param {number} row @param {number | null} access @param {number} flags */
+    const grant = (row, access, flags)=>{
+        entries.set(row, ACCESS, access ?? UNRESTRICTED);
+        entries.set(row, FLAGS, flags);
+    };
+    /**
+     * @param {number} handle @param {string} type @param {any} object
+     * @param {number | null} access @param {number} flags
+     */
+    const enter = (handle, type, object, access, flags)=>{
+        const row = entries.add(handle, object);
+        entries.set(row, TYPE, kindOf(type));
+        grant(row, access, flags);
+    };
+    /**
+     * @param {number} handle @param {string} type @param {any} object
+     * @param {number | null} access
+     */
+    const entered = (handle, type, object, access)=>{
+        opened++;
+        object?.[HANDLE_CHANGE]?.(object, 1);
+        watch?.opened(handle, type, object, access);
+    };
 
     return {
         /**
@@ -301,7 +297,7 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
          */
         open(type, object, access = null, flags = 0){
             // Past the numbers a handle was adopted at.
-            while (next <= limit && (entries.has(next) || free.indexOf(next) >= 0))
+            while (next <= limit && (entries.find(next) >= 0 || free.indexOf(next) >= 0))
             {
                 next += HANDLE_STRIDE;
             }
@@ -311,7 +307,7 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
                 throw new Error('Handle table exhausted');
             }
             const handle = fresh ? next : free.get(0, 0);
-            const entry = new Entry(rows, kindOf(type), handle, object, access, flags);
+            enter(handle, type, object, access, flags);
             if (fresh)
             {
                 next += HANDLE_STRIDE;
@@ -320,10 +316,7 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             {
                 free.remove(0, handle);
             }
-            entries.set(handle, entry);
-            opened++;
-            object?.[HANDLE_CHANGE]?.(object, 1);
-            watch?.opened(handle, type, object, access);
+            entered(handle, type, object, access);
             return handle;
         },
 
@@ -339,12 +332,12 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
          * @returns {boolean}
          */
         adopt(handle, type, object, access = null, flags = 0){
-            if (entries.has(handle) || handle < FIRST_HANDLE || handle % HANDLE_STRIDE !== 0
-                || handle > limit)
+            if (handle < FIRST_HANDLE || handle % HANDLE_STRIDE !== 0 || handle > limit
+                || entries.find(handle) >= 0)
             {
                 return false;
             }
-            const entry = new Entry(rows, kindOf(type), handle, object, access, flags);
+            enter(handle, type, object, access, flags);
             try
             {
                 // Splitting a closed range may itself need room.
@@ -355,33 +348,31 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
                 }
             }
             catch (e){
-                entry.releaseRow();
+                entries.remove(handle);
                 throw e;
             }
-            entries.set(handle, entry);
-            opened++;
-            object?.[HANDLE_CHANGE]?.(object, 1);
-            watch?.opened(handle, type, object, access);
+            entered(handle, type, object, access);
             return true;
         },
 
         /**
          * A duplicate replacing its source never loses its reference. Only
-         * its rights, flags and therefore its guest mirror can change.
+         * its rights, flags and therefore its guest word can change.
          * @param {number} handle @param {number | null} access @param {number} flags
          */
         replace(handle, access, flags){
-            const entry = entries.get(handle);
-            if (!entry || (entry.flags & PROTECT_FROM_CLOSE) !== 0)
+            const row = entries.find(handle);
+            if (row < 0 || (flagsAt(row) & PROTECT_FROM_CLOSE) !== 0)
             {
                 return false;
             }
-            watch?.closed(handle, typeOf(entry), entry.object, entry.access);
-            entry.access = access;
-            entry.flags = flags;
+            const type = typeAt(row);
+            const object = entries.objects[row];
+            watch?.closed(handle, type, object, accessAt(row));
+            grant(row, access, flags);
             closed++;
             opened++;
-            watch?.opened(handle, typeOf(entry), entry.object, access);
+            watch?.opened(handle, type, object, access);
             return true;
         },
 
@@ -393,44 +384,32 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
          * @returns {any}
          */
         resolve(handle, type){
-            const entry = entries.get(handle);
-            if (!entry)
+            const row = entries.find(handle);
+            if (row < 0)
             {
                 throw new Error(`Invalid handle 0x${(handle >>> 0).toString(16)}`);
             }
-            if (type && typeOf(entry) !== type)
+            if (type && typeAt(row) !== type)
             {
                 throw new Error(
-                    `Handle 0x${(handle >>> 0).toString(16)} is a ${typeOf(entry)}, not a ${type}`);
+                    `Handle 0x${(handle >>> 0).toString(16)} is a ${typeAt(row)}, not a ${type}`);
             }
-            return entry.object;
+            return entries.objects[row];
         },
 
         /**
-         * Whether anything still holds a handle to this object.
-         *
-         * A scan, because handles are looked up by number and this asks the
-         * question the other way round. Affordable: the only caller is the
-         * name registry, which asks once per named create, and a program makes
-         * a handful of those in its whole life.
+         * Whether anything still holds a handle to this object. A scan,
+         * because handles are looked up by number and this asks the question
+         * the other way round.
          *
          * @param {any} object @returns {boolean}
          */
-        holds(object){
-            for (const entry of entries.values())
-            {
-                if (entry.object === object)
-                {
-                    return true;
-                }
-            }
-            return false;
-        },
+        holds: object=>entries.objects.includes(object),
 
         /** @param {number} handle @returns {string | null} */
         typeOf(handle){
-            const entry = entries.get(handle);
-            return entry ? typeOf(entry) : null;
+            const row = entries.find(handle);
+            return row < 0 ? null : typeAt(row);
         },
 
         /**
@@ -440,12 +419,14 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
          * @param {number} handle @returns {number | null}
          */
         access(handle){
-            return entries.get(handle)?.access ?? null;
+            const row = entries.find(handle);
+            return row < 0 ? null : accessAt(row);
         },
 
         /** A handle's HANDLE_FLAG_* flags, null for no handle. @param {number} handle */
         flags(handle){
-            return entries.get(handle)?.flags ?? null;
+            const row = entries.find(handle);
+            return row < 0 ? null : flagsAt(row);
         },
 
         /**
@@ -453,12 +434,12 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
          * False for no handle. @param {number} handle @param {number} mask @param {number} flags
          */
         setFlags(handle, mask, flags){
-            const entry = entries.get(handle);
-            if (!entry)
+            const row = entries.find(handle);
+            if (row < 0)
             {
                 return false;
             }
-            entry.flags = (entry.flags & ~mask) | (flags & mask);
+            entries.set(row, FLAGS, (flagsAt(row) & ~mask) | (flags & mask));
             return true;
         },
 
@@ -473,70 +454,64 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
          * @returns {any} the object the handle named
          */
         close(handle, ending = false){
-            const entry = entries.get(handle);
-            if (!entry)
+            const row = entries.find(handle);
+            if (row < 0)
             {
                 throw new Error(`Cannot close invalid handle 0x${(handle >>> 0).toString(16)}`);
             }
-            if ((entry.flags & PROTECT_FROM_CLOSE) !== 0 && !ending)
+            if ((flagsAt(row) & PROTECT_FROM_CLOSE) !== 0 && !ending)
             {
                 throw new Error(`Handle 0x${(handle >>> 0).toString(16)} is protected from close`);
             }
+            const type = typeAt(row);
+            const access = accessAt(row);
             // No later open will consume numbers closed at process exit.
             if (!ending)
             {
                 free.push(handle);
             }
-            const type = typeOf(entry);
-            const access = entry.access;
-            entries.delete(handle);
-            entry.releaseRow();
+            const object = entries.remove(handle);
             closed++;
-            watch?.closed(handle, type, entry.object, access);
-            entry.object?.[HANDLE_CHANGE]?.(entry.object, -1);
-            return entry.object;
+            watch?.closed(handle, type, object, access);
+            object?.[HANDLE_CHANGE]?.(object, -1);
+            return object;
         },
 
         /**
-         * A synchronous walk of the live table. The guest mirror can be
-         * moved or switched off without copying all the open handles.
+         * A synchronous walk of the live table, in no order; `visit` opens
+         * and closes nothing.
          *
          * @param {(handle: number, type: string, object: any,
          *     access: number | null, flags: number) => void} visit
          */
         visit(visit){
-            entries.forEach((entry, handle)=>
-                visit(handle, typeOf(entry), entry.object, entry.access, entry.flags));
+            entries.forEach(row=>visit(entries.get(row, 0), typeAt(row),
+                entries.objects[row], accessAt(row), flagsAt(row)));
         },
 
         size: ()=>entries.size,
 
-        list(){
-            return Array.from(entries, ([handle, entry])=>({ handle, type: typeOf(entry),
-                object: entry.object, access: entry.access, flags: entry.flags }));
-        },
-
         dispose(){
-            for (const entry of entries.values())
-            {
-                entry.object?.[HANDLE_CHANGE]?.(entry.object, -1);
-                entry.releaseRow();
-            }
-            entries.clear();
-            rows.dispose();
+            entries.forEach(row=>{
+                const object = entries.objects[row];
+                object?.[HANDLE_CHANGE]?.(object, -1);
+            });
+            entries.dispose();
             free.dispose();
         },
 
+        /** How many are open and how the numbers go, no handle looked at. */
+        figures: ()=>({ open: entries.size, opened, closed, pendingReuse: free.count,
+            reuseRanges: free.ranges }),
+
+        /** And by type, every handle asked for its own. */
         diagnostics(){
             /** @type {Record<string, number>} */
             const byType = {};
-            for (const entry of entries.values())
-            {
-                const type = typeOf(entry);
-                byType[type] = (byType[type] ?? 0) + 1;
-            }
-            return { open: entries.size, opened, closed, pendingReuse: free.count,
-                reuseRanges: free.ranges, byType };
+            entries.forEach(row=>{
+                byType[typeAt(row)] = (byType[typeAt(row)] ?? 0) + 1;
+            });
+            return { ...this.figures(), byType };
         },
     };
 }

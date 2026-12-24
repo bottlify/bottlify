@@ -12,6 +12,7 @@
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -50,7 +51,7 @@ export function createTranslators(state){
     const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
-    const { counts, inFlight, noteStall, noteWay, refused } = rt;
+    const { counts, inFlight, noteHeld, noteWay, refused } = rt;
 
     // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
@@ -216,6 +217,7 @@ export function createTranslators(state){
         linkedCalls: settings.linkedCalls !== false,
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
+        firstCallBytes: settings.firstCallBytes,
         precise: settings.precise === true,
         atomic: settings.atomic === true,
         leaveOut,
@@ -260,9 +262,14 @@ export function createTranslators(state){
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
-     * @param {{ compiledAhead?: number, aheadError?: string }} said */
-    const noteAhead = ({ compiledAhead: compiled = 0, aheadError })=>{
+     * @param {{ compiledAhead?: number, aheadError?: string,
+     *     firstCalls?: import('./compiled-ahead.js').FirstCalls }} said */
+    const noteAhead = ({ compiledAhead: compiled = 0, aheadError, firstCalls })=>{
         counts.compiledAhead += compiled;
+        if (firstCalls !== undefined)
+        {
+            addFirstCalls(counts.firstCalls, firstCalls);
+        }
         if (aheadError !== undefined)
         {
             refused[`worker functions: ${aheadError}`] = 1;
@@ -275,6 +282,7 @@ export function createTranslators(state){
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
+     *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
      *     busyMs?: number, made?: { needed: number, own: number },
      *     compileMs?: number, packMs?: number, formed?: import('./first-batch.js').Formed }} data
      */
@@ -342,14 +350,14 @@ export function createTranslators(state){
         {
             uncoverKeys(covers);
             rt.applyRelink(pending.relink, data.batch, data.compiled ?? null, pending.store,
-                rt.holding());
+                rt.holding(), data.large);
         }
         else
         {
             rt.publishBatch(metas, batch, data.compiled ?? null, pending.store,
-                rt.holding(), covers);
+                rt.holding(), covers, data.large);
         }
-        noteStall(pending.relink ? 'relink' : 'publish', publishedAt);
+        noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
         if (coveredOut.size === 0 && !batchesOut())
         {
             rt.unclaimAll();
@@ -403,11 +411,21 @@ export function createTranslators(state){
             ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
         if (!translator || translator.workspace === null)
         {
+            counts.leftToCall += ahead.length;
             resolve(module);
             return;
         }
         const id = ++rt.workerRequest;
-        translator.asked.set(id, ()=>resolve(module));
+        // One that goes silent keeps no code from running: its first call compiles it.
+        const silent = setTimeout(()=>{
+            counts.leftToCall += ahead.length;
+            translator.asked.delete(id);
+            resolve(module);
+        }, settings.inFlightMs);
+        translator.asked.set(id, ()=>{
+            clearTimeout(silent);
+            resolve(module);
+        });
         translator.adapter.post({ compile: id, module, ahead }, []);
     });
     /** A translator that reads `store` itself, or none. @param {any} store */

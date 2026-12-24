@@ -127,7 +127,7 @@ import { createMemoryDirectory }
     from '../../modules/core/src/layers/cpu/internal/translation-store.js';
 import { createDirectoryTranslationStore }
     from '../../modules/core/src/process/directory-translation-store.js';
-import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { archiveDisc, collectFrom, collectLayer, discOptions, placementOf, prefixOptions,
     readZip } from '../../modules/installer/src/index.js';
 import { bundleDir, hostFiles, number as numberOf, option, options } from '../lib/common.mjs';

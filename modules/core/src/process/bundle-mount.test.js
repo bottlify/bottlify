@@ -783,7 +783,7 @@ test('device ReadFile writes guest frames directly and falls back at protected p
             charged += size;
         } });
     /** @type {import('../layers/win32/kernel32/process-memory.js').PageState} */
-    const pageState = address=>heap[PAGE_STATE](address);
+    const pageState = (address, until, into)=>heap[PAGE_STATE](address, until, into);
     const guest = createGuest(accessors, 4,
         (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
     const clock = createWriteClock({ take: cpu.takeWrites, epochs: ()=>[] }, testRun);

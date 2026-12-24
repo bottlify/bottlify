@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /**
  * Asynchronous procedure calls: routines queued to a thread, run by that thread
@@ -176,7 +176,7 @@ export function createApcs(host){
         // The wait's return address goes back where the call's own `ret`
         // would have popped it from, and the thread resumes in the stub with
         // the stack standing on it.
-        const at = (resting >>> 0) - guest.pointerSize;
+        const at = wholeAddress(resting) - guest.pointerSize;
         guest.setPtr(at, returnTo);
         thread.parkedReturn = deliveryStub();
         thread.resumeStack = at;
@@ -239,7 +239,7 @@ export function createApcs(host){
     const queueUser = args=>{
         const [routine, handle] = args;
         const thread = threadOf(handle);
-        if (!thread || routine === 0)
+        if (!thread || (routine >>> 0) === 0)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
@@ -252,7 +252,7 @@ export function createApcs(host){
             return 0;
         }
         // The parameter is the program's alone: whole to its routine.
-        queue(thread, routine, [args[2]]);
+        queue(thread, routine, [forwarded(args, 2)]);
         return 1;
     };
 
@@ -274,7 +274,7 @@ export function createApcs(host){
         {
             return STATUS_UNSUCCESSFUL;
         }
-        if (routine !== 0)
+        if ((routine >>> 0) !== 0)
         {
             if (reserve)
             {
@@ -353,7 +353,7 @@ export function createApcs(host){
                             + 'ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
                         handler: args=>queueNative(args[0], args[1],
-                            [2, 3, 4].map(at=>args[at])),
+                            [2, 3, 4].map(at=>forwarded(args, at))),
                     },
 
                     /**
@@ -375,7 +375,7 @@ export function createApcs(host){
                                 : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
                                 : queueNative(handle, routine,
-                                    [3, 4, 5].map(at=>args[at]), taken);
+                                    [3, 4, 5].map(at=>forwarded(args, at)), taken);
                         },
                     },
 
@@ -395,11 +395,11 @@ export function createApcs(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (out === 0)
+                            if (wholeAddress(out) === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.setPtr(out, kernel.handles.open('reserve',
+                            guest.setPtr(wholeAddress(out), kernel.handles.open('reserve',
                                 { type: type >>> 0, busy: false }));
                             return STATUS_SUCCESS;
                         },
@@ -480,7 +480,7 @@ export function createApcs(host){
                     + 'DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
-                    const kind = kernel.handles.typeOf(signal);
+                    const kind = kernel.handles.typeOf(signal >>> 0);
                     const signalled = kind === 'event'
                         ? host.call('SetEvent')([signal])
                         : kind === 'mutex'

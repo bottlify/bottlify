@@ -169,7 +169,7 @@ export function createRestartableFunctions(host){
 
     return {
         /** The byte's character, its low eight bits; WEOF for EOF. */
-        btowc: cdecl('wint_t btowc(int c)', ([c])=>(c === EOF ? WEOF : c & 0xff)),
+        btowc: cdecl('wint_t btowc(int c)', ([c])=>((c | 0) === EOF ? WEOF : c & 0xff)),
 
         /** The character's byte, sign-extended; EOF past U+00FF. */
         wctob: cdecl('int wctob(wint_t c)', ([c])=>((c & 0xffff) > 0xff ? EOF : (c << 24 >> 24))),
@@ -182,11 +182,11 @@ export function createRestartableFunctions(host){
             'size_t mbrlen(const char *s, size_t count, mbstate_t *state)',
             ([string, count, state])=>{
                 clear(state);
-                if (string === 0)
+                if ((string >>> 0) === 0)
                 {
                     return 0;
                 }
-                if (count === 0)
+                if ((count >>> 0) === 0)
                 {
                     return INCOMPLETE;
                 }
@@ -198,16 +198,16 @@ export function createRestartableFunctions(host){
             'size_t mbrtowc(wchar_t *dest, const char *s, size_t count, mbstate_t *state)',
             ([destination, string, count, state])=>{
                 clear(state);
-                if (string === 0)
+                if ((string >>> 0) === 0)
                 {
                     return 0;
                 }
-                if (count === 0)
+                if ((count >>> 0) === 0)
                 {
                     return INCOMPLETE;
                 }
                 const byte = guest.u8(string);
-                if (destination !== 0)
+                if ((destination >>> 0) !== 0)
                 {
                     writeUnits(destination, [byte]);
                 }
@@ -223,7 +223,7 @@ export function createRestartableFunctions(host){
             'size_t wcrtomb(char *dest, wchar_t c, mbstate_t *state)',
             ([destination, c, state])=>{
                 clear(state);
-                if (destination === 0)
+                if ((destination >>> 0) === 0)
                 {
                     return 1;
                 }
@@ -246,9 +246,9 @@ export function createRestartableFunctions(host){
                     setCount(length, FAILED);
                     return fail(EILSEQ);
                 }
-                if (destination !== 0)
+                if ((destination >>> 0) !== 0)
                 {
-                    if (size === 0)
+                    if ((size >>> 0) === 0)
                     {
                         setCount(length, FAILED);
                         return fail(EINVAL);
@@ -268,7 +268,7 @@ export function createRestartableFunctions(host){
             'size_t mbsrtowcs(wchar_t *dest, const char **src, size_t count, mbstate_t *state)',
             ([destination, source, count, state])=>{
                 clear(state);
-                if (source === 0)
+                if ((source >>> 0) === 0)
                 {
                     host.errno?.(EINVAL);
                     return FAILED;
@@ -285,13 +285,13 @@ export function createRestartableFunctions(host){
             'size_t wcsrtombs(char *dest, const wchar_t **src, size_t count, mbstate_t *state)',
             ([destination, source, count, state])=>{
                 clear(state);
-                if (source === 0)
+                if ((source >>> 0) === 0)
                 {
                     host.errno?.(EINVAL);
                     return FAILED;
                 }
                 const units = wideUnits(guest.ptr(source));
-                const limit = destination === 0 ? units.length : count;
+                const limit = (destination >>> 0) === 0 ? units.length : count >>> 0;
                 if (units.slice(0, limit).some(unit=>unit > 0xff))
                 {
                     host.errno?.(EILSEQ);
@@ -311,25 +311,26 @@ export function createRestartableFunctions(host){
                 + 'size_t count, mbstate_t *state)',
             ([converted, destination, size, source, count, state])=>{
                 clear(state);
-                if (source === 0 || (destination === 0 && size !== 0)
-                || (destination !== 0 && size === 0))
+                const room = size >>> 0;
+                if ((source >>> 0) === 0 || ((destination >>> 0) === 0 && room !== 0)
+                || ((destination >>> 0) !== 0 && room === 0))
                 {
                     setCount(converted, FAILED);
                     return fail(EINVAL);
                 }
                 const start = guest.ptr(source);
-                const units = narrowUnits(start).slice(0, count);
-                if (destination === 0)
+                const units = narrowUnits(start).slice(0, count >>> 0);
+                if ((destination >>> 0) === 0)
                 {
                     setCount(converted, units.length + 1);
                     return 0;
                 }
-                if (units.length + 1 > size)
+                if (units.length + 1 > room)
                 {
-                    const kept = units.slice(0, size - 1);
+                    const kept = units.slice(0, room - 1);
                     writeUnits(destination, [...kept, 0]);
                     guest.setPtr(source, start + kept.length);
-                    setCount(converted, size);
+                    setCount(converted, room);
                     return 0;
                 }
                 writeUnits(destination, [...units, 0]);
@@ -347,7 +348,7 @@ export function createRestartableFunctions(host){
             'errno_t mbstowcs_s(size_t *converted, wchar_t *dest, size_t size, const char *src, '
                 + 'size_t count)',
             ([converted, destination, size, source, count])=>{
-                if (source === 0)
+                if ((source >>> 0) === 0)
                 {
                     setCount(converted, 0);
                     return fail(EINVAL);

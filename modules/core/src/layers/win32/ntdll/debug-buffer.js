@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The process debug buffer: RtlCreateQueryDebugBuffer, RtlQueryProcessDebugInformation
@@ -153,13 +154,14 @@ export function createDebugBufferFunctions(host){
             sig: 'NTSTATUS RtlDestroyQueryDebugBuffer(PRTL_DEBUG_INFORMATION Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
-                if (!blocks.has(buffer))
+                const at = wholeAddress(buffer);
+                if (!blocks.has(at))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                release(buffer);
-                blocks.delete(buffer);
-                host.free(buffer);
+                release(at);
+                blocks.delete(at);
+                host.free(at);
                 return STATUS_SUCCESS;
             },
         },
@@ -175,13 +177,14 @@ export function createDebugBufferFunctions(host){
                 + 'PRTL_DEBUG_INFORMATION Buffer)',
             /** @param {number[]} args */
             handler: ([id, flags, buffer])=>{
-                if (!blocks.has(buffer))
+                const at = wholeAddress(buffer);
+                if (!blocks.has(at))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                if (id !== host.processId)
+                if ((id >>> 0) !== host.processId)
                 {
-                    if (!host.otherProcess?.(id))
+                    if (!host.otherProcess?.(id >>> 0))
                     {
                         return STATUS_INVALID_CID;
                     }
@@ -195,7 +198,8 @@ export function createDebugBufferFunctions(host){
                         'the 64-bit layout is not written; refused');
                     return STATUS_NOT_IMPLEMENTED;
                 }
-                release(buffer);
+                release(at);
+                const asked = flags >>> 0;
                 let size = 0;
                 /** @param {Uint8Array} data @param {number} field */
                 const place = (data, field)=>{
@@ -205,22 +209,22 @@ export function createDebugBufferFunctions(host){
                         return false;
                     }
                     guest.setBytes(block, data);
-                    /** @type {number[]} */ (blocks.get(buffer)).push(block);
-                    guest.set32(buffer + field, block);
+                    /** @type {number[]} */ (blocks.get(at)).push(block);
+                    guest.set32(at + field, block);
                     size += data.length;
                     return true;
                 };
-                if ((flags & PDI.MODULES) !== 0
+                if ((asked & PDI.MODULES) !== 0
                     && !place(moduleBlock(host.modules()), DEBUG_BUFFER.MODULE_INFORMATION))
                 {
                     return STATUS_NO_MEMORY;
                 }
-                if ((flags & (PDI.HEAPS | PDI.HEAP_BLOCKS | PDI.HEAP_TAGS)) !== 0
+                if ((asked & (PDI.HEAPS | PDI.HEAP_BLOCKS | PDI.HEAP_TAGS)) !== 0
                     && !place(heapBlock(host.heaps()), DEBUG_BUFFER.HEAP_INFORMATION))
                 {
                     return STATUS_NO_MEMORY;
                 }
-                const unkept = flags & (PDI.HEAP_BLOCKS | PDI.HEAP_TAGS | PDI.BACKTRACE
+                const unkept = asked & (PDI.HEAP_BLOCKS | PDI.HEAP_TAGS | PDI.BACKTRACE
                     | PDI.LOCKS | PDI.HEAPS);
                 if (unkept !== 0)
                 {
@@ -228,8 +232,8 @@ export function createDebugBufferFunctions(host){
                         'heap figures, blocks and tags, back traces and locks are not kept; '
                         + 'the heaps are listed with none');
                 }
-                guest.set32(buffer + DEBUG_BUFFER.INFO_CLASS_MASK, flags);
-                guest.set32(buffer + DEBUG_BUFFER.SIZE_OF_INFO, size);
+                guest.set32(at + DEBUG_BUFFER.INFO_CLASS_MASK, asked);
+                guest.set32(at + DEBUG_BUFFER.SIZE_OF_INFO, size);
                 return STATUS_SUCCESS;
             },
         },

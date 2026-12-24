@@ -33,8 +33,9 @@
  * is there to copy, move, rename and delete on (`fileop.js`).
  */
 
+import { folderByCsidl } from '../common/known-folders.js';
 import {
-    CONTROL_PANEL, MY_COMPUTER, createShellNamespace, itemsOf, listBytes, pathOfList,
+    createShellNamespace, itemsOf, listBytes, pathOfList,
 } from './namespace.js';
 import { createDirectoryPath, runFileOperation } from './fileop.js';
 import { readFileIcons } from './icons.js';
@@ -169,9 +170,6 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 /** E_FAIL, for a namespace call in a build with no volume behind it. */
 const E_FAIL = 0x80004005 | 0;
 
-/** The computer: a folder with no path, whose children are the drives. */
-const CSIDL_DRIVES = 0x11;
-const CSIDL_CONTROLS = 0x03;
 const CLSID_SHELL_DESKTOP = '{00021400-0000-0000-C000-000000000046}';
 const CSIDL_DESKTOP = 0x00;
 const CSIDL_DESKTOPDIRECTORY = 0x10;
@@ -189,40 +187,6 @@ const CSIDL_FLAG_MASK = 0xff00;
 const MAX_PATH = 260;
 
 /**
- * The folders a CSIDL names, by the registry's name for each. The desktop and
- * its directory are one folder here, as they are on disk.
- *
- * @type {Readonly<Record<number, string>>}
- */
-const CSIDL_FOLDERS = Object.freeze({
-    0x00: 'Desktop',
-    0x02: 'Programs',
-    0x05: 'Personal',
-    0x07: 'Startup',
-    0x0b: 'Start Menu',
-    0x10: 'Desktop',
-    0x14: 'Fonts',
-    0x16: 'Common Start Menu',
-    0x17: 'Common Programs',
-    0x18: 'Common Startup',
-    0x19: 'Common Desktop',
-    0x1a: 'AppData',
-    0x1c: 'Local AppData',
-    0x23: 'Common AppData',
-    0x24: 'Windows',
-    0x25: 'System',
-    0x26: 'ProgramFiles',
-    0x28: 'Profile',
-    // CSIDL_SYSTEMX86, CSIDL_PROGRAM_FILESX86, CSIDL_PROGRAM_FILES_COMMONX86:
-    // the 32-bit ones, SysWOW64 and Program Files (x86) on a 64-bit Windows.
-    0x29: 'SystemX86',
-    0x2a: 'ProgramFilesX86',
-    0x2b: 'CommonFiles',
-    0x2c: 'CommonFilesX86',
-    0x2e: 'Common Documents',
-});
-
-/**
  * @typedef {Object} ShellHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number) => void} [free]
@@ -230,8 +194,6 @@ const CSIDL_FOLDERS = Object.freeze({
  * @property {(steps: Generator<{ entry: number, args: number[] }, any, number>) => any} [drive]
  *           Runs a handler's calls into the guest: SHBindToObject on a folder
  *           of the program's own.
- * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
- *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  *           Another library's exports, read when a call is made: what the
@@ -321,8 +283,10 @@ const SHDID_COMPUTER_FIXED = 8;
 export function createShellFunctions(host){
     const { guest } = host;
 
+    /** @param {number} csidl */
+    const rowOf = csidl=>folderByCsidl(csidl & ~CSIDL_FLAG_MASK);
     /** @param {number} csidl @returns {string | null} */
-    const folderOf = csidl=>host.folders?.[CSIDL_FOLDERS[csidl & ~CSIDL_FLAG_MASK]] ?? null;
+    const folderOf = csidl=>host.folders?.[rowOf(csidl)?.name ?? ''] ?? null;
 
     /**
      * A path into a buffer that MAX_PATH was sized for: written whole or, when
@@ -573,7 +537,7 @@ export function createShellFunctions(host){
             const { hWnd, uID } = NOTIFYICONDATA.at(guest.pointerSize);
             const icon = `${guest.u32(at + hWnd)}:${guest.u32(at + uID)}`;
             const known = trayIcons.has(icon);
-            switch (message)
+            switch (message >>> 0)
             {
                 case NIM_ADD:
                     if (known)
@@ -797,7 +761,7 @@ export function createShellFunctions(host){
     const environment = ()=>{
         const kernel32 = host.library?.('KERNEL32.dll');
         const block = kernel32
-            ? /** @type {number} */ wholeAddress(kernel32.GetEnvironmentStringsW?.handler([])) : 0;
+            ? /** @type {number} */ (kernel32.GetEnvironmentStringsW?.handler([])) >>> 0 : 0;
         if (!block || !kernel32)
         {
             return null;
@@ -1199,8 +1163,8 @@ export function createShellFunctions(host){
                 host.setLastError?.(code);
                 return 0;
             };
-            const text = guest.W.optional(line, MAX_COMMAND_LINE);
-            if (text === null || count === 0)
+            const text = guest.W.optional(wholeAddress(line), MAX_COMMAND_LINE);
+            if (text === null || (count >>> 0) === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -1475,7 +1439,7 @@ export function createShellFunctions(host){
                 {
                     return 0;
                 }
-                const wanted = accept !== 0 ? style | WS_EX_ACCEPTFILES
+                const wanted = (accept | 0) !== 0 ? style | WS_EX_ACCEPTFILES
                     : style & ~WS_EX_ACCEPTFILES;
                 return wanted === style ? 0
                     : after(user32?.SetWindowLongA?.handler([window, GWL_EXSTYLE, wanted]), ()=>0);
@@ -1518,7 +1482,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (info === 0)
+                if (wholeAddress(info) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1582,7 +1546,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetMalloc(IMalloc **ppMalloc)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1726,16 +1690,15 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *ppidl)',
             /** @param {number[]} args */
             handler: ([, csidl, out])=>{
-                const virtual = (csidl & ~CSIDL_FLAG_MASK);
-                const folder = virtual === CSIDL_DRIVES ? MY_COMPUTER
-                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl);
+                const folder = rowOf(csidl)?.parsing ?? folderOf(csidl);
                 if (folder === null)
                 {
                     guest.setPtr(out, 0);
                     return E_INVALIDARG;
                 }
                 // The desktop is the namespace's root: the empty list.
-                const list = virtual === CSIDL_DESKTOP ? emptyList() : listFor(folder);
+                const list = (csidl & ~CSIDL_FLAG_MASK) === CSIDL_DESKTOP ? emptyList()
+                    : listFor(folder);
                 guest.setPtr(out, list);
                 return list === 0 ? E_OUTOFMEMORY : S_OK;
             },
@@ -1752,13 +1715,13 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetDesktopFolder(IShellFolder **ppshf)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 if (namespace)
                 {
-                    return namespace.desktop(out);
+                    return namespace.desktop(wholeAddress(out));
                 }
                 guest.setPtr(out, 0);
                 host.divergence?.('SHGetDesktopFolder',
@@ -1799,7 +1762,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHDefExtractIcon(LPCTSTR pszIconFile, int iIndex, UINT uFlags, HICON '
                 + '*phiconLarge, HICON *phiconSmall, UINT nIconSize)',
             handler: ([file, index, , large, small], text)=>{
-                if (large === 0 && small === 0)
+                if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
                 {
                     return S_OK;
                 }
@@ -1817,11 +1780,11 @@ export function createShellFunctions(host){
                 + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([folder, list, , riid, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (folder === 0)
+                if (wholeAddress(folder) === 0)
                 {
                     return namespace ? namespace.bind(list, riid, out) : E_FAIL;
                 }
@@ -1834,8 +1797,8 @@ export function createShellFunctions(host){
                 const entry = guest.method(folder, 5);
                 return host.drive((function* (){
                     return yield { entry,
-                        args: [folder, list, 0, riid,
-                            out] };
+                        args: [wholeAddress(folder), wholeAddress(list), 0, wholeAddress(riid),
+                            wholeAddress(out)] };
                 })());
             },
         },
@@ -1853,16 +1816,16 @@ export function createShellFunctions(host){
                 + 'PCUITEMID_CHILD *ppidlLast)',
             /** @param {number[]} args */
             handler: ([list, riid, out, last])=>{
-                if (last !== 0)
+                if (wholeAddress(last) !== 0)
                 {
                     guest.setPtr(last, 0);
                 }
-                if (out === 0 || riid === 0)
+                if (wholeAddress(out) === 0 || (riid >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (list === 0)
+                if (wholeAddress(list) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1871,9 +1834,9 @@ export function createShellFunctions(host){
                     host.divergence?.('SHBindToParent', 'no shell namespace: E_FAIL');
                     return E_FAIL;
                 }
-                const bound = namespace.parent(list, riid,
-                    out);
-                if (bound.hr === S_OK && last !== 0)
+                const bound = namespace.parent(wholeAddress(list), wholeAddress(riid),
+                    wholeAddress(out));
+                if (bound.hr === S_OK && wholeAddress(last) !== 0)
                 {
                     guest.setPtr(last, bound.last);
                 }
@@ -1902,11 +1865,11 @@ export function createShellFunctions(host){
                 + 'DWORD dwReserved, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([window, csidl, , reserved, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (reserved !== 0)
+                if ((reserved >>> 0) !== 0)
                 {
                     guest.setPtr(out, 0);
                     return E_INVALIDARG;
@@ -1923,10 +1886,10 @@ export function createShellFunctions(host){
         }, namespace) : {}),
 
         ...createIdListFunctions({ guest, allocate: host.allocate, free: host.free }),
-        ...createDropFunctions({ guest, library: host.library, callExport: host.callExport }),
+        ...createDropFunctions({ guest, library: host.library }),
         ...createShellExtras({
             guest, allocate: host.allocate, free: host.free, library: host.library,
-            callExport: host.callExport, publish: host.publish, divergence: host.divergence,
+            publish: host.publish, divergence: host.divergence,
         }, {
             /** @returns {Record<string, { handler: (args: number[]) => any }>} */
             get table(){
@@ -1934,6 +1897,8 @@ export function createShellFunctions(host){
             },
             listFor,
             exists: path=>namespace?.parse(path) !== null && namespace !== null,
+            volume: namespace !== null,
+            folderPath: name=>host.folders?.[name] ?? null,
             parse: name=>namespace?.parse(name) ?? null,
         }),
     });

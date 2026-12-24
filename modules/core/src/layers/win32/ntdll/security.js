@@ -4,8 +4,10 @@
  * See LICENSE for details
  */
 
+import { descriptorReader } from '../advapi32/descriptors.js';
+import { wholeAddress } from '../common/pointers.js';
+import { blockLayouts } from '../kernel32/teb.js';
 import { partsOf } from '../../../system/signature.js';
-import { SD, descriptorPart } from '../advapi32/descriptors.js';
 
 /**
  * The Rtl forms of the SID, ACL and security descriptor calls, over advapi32's.
@@ -23,7 +25,6 @@ const STATUS_UNSUCCESSFUL = 0xc0000001;
 const STATUS_INVALID_SID = 0xc0000078;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_UNKNOWN_REVISION = 0xc0000058;
-const SECURITY_DESCRIPTOR_REVISION = 1;
 /** SECURITY_DESCRIPTOR_CONTROL's bits these read. */
 const SE_OWNER_DEFAULTED = 0x0001;
 const SE_GROUP_DEFAULTED = 0x0002;
@@ -42,9 +43,6 @@ const STATUS_OF_ERROR = new Map([
     [1338, 0xc0000079], // ERROR_INVALID_SECURITY_DESCR: STATUS_INVALID_SECURITY_DESCR
     [1344, 0xc0000099], // ERROR_ALLOTTED_SPACE_EXCEEDED: STATUS_ALLOTTED_SPACE_EXCEEDED
 ]);
-
-/** The TEB's LastErrorValue, 32-bit. */
-const LAST_ERROR = 0x34;
 
 /** The Rtl names that answer exactly what advapi32's do. */
 const SAME = {
@@ -99,6 +97,8 @@ const AS_STATUS = {
  */
 export function createSecurityFunctions(host){
     const { advapi32, guest } = host;
+    const heldAt = descriptorReader(guest);
+    const { LAST_ERROR } = blockLayouts(guest.pointerSize).teb;
     /** @type {Record<string, Entry>} */
     const table = {};
     for (const [rtl, name] of Object.entries(SAME))
@@ -116,7 +116,7 @@ export function createSecurityFunctions(host){
      * @param {Entry} entry @param {number[]} args
      */
     const status = (entry, args)=>{
-        const slot = (host.teb() + LAST_ERROR) >>> 0;
+        const slot = host.teb() + LAST_ERROR;
         const kept = guest.u32(slot);
         try
         {
@@ -169,15 +169,15 @@ export function createSecurityFunctions(host){
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            if ((guest.u32(descriptor) & 0xff) !== SECURITY_DESCRIPTOR_REVISION)
+            const held = heldAt(descriptor);
+            if (held === null)
             {
                 return STATUS_UNKNOWN_REVISION;
             }
-            const control = guest.u16(descriptor + SD.CONTROL);
-            const sid = descriptorPart(guest, descriptor, name);
+            const sid = held.part(name);
             guest.setPtr(out, sid);
-            guest.set8(defaulted,
-                sid !== 0 && (control & defaultedBit) !== 0 ? 1 : 0);
+            guest.set8(wholeAddress(defaulted),
+                sid !== 0 && (held.control & defaultedBit) !== 0 ? 1 : 0);
             return STATUS_SUCCESS;
         },
     });
@@ -203,9 +203,9 @@ export function createSecurityFunctions(host){
             {
                 return 0;
             }
-            const end = acl + guest.u16(acl + 2);
+            const end = wholeAddress(acl) + guest.u16(acl + 2);
             const count = guest.u16(acl + 4);
-            let at = acl + ACL_HEADER;
+            let at = wholeAddress(acl) + ACL_HEADER;
             for (let index = 0; index < count; index++)
             {
                 if (at >= end)

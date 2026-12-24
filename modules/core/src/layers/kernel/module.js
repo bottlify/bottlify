@@ -5,8 +5,8 @@
  */
 
 import { roomDenied } from '../../system/byte-range.js';
-import { EVENT_TAG, MIRROR, MUTEX_TAG, SEMAPHORE_TAG, createEventMirror }
-    from './internal/event-mirror.js';
+import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
+    from './internal/handle-words.js';
 import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
@@ -167,7 +167,8 @@ function describeEvents(instance){
         }
         const word = typeof object.word === 'number'
             ? `${hex(object.word)}=${read(object.word)}` : 'none';
-        text += `${text ? '; ' : ''}#${hex(handle)} table ${read(instance.mirror?.wordOf(handle))}`
+        text += `${text ? '; ' : ''}#${hex(handle)}`
+            + ` table ${read(instance.handleWords?.wordOf(handle))}`
             + ` word ${word} host ${object.hostKeeps ? 'keeps' : 'gave'}`
             + ` local ${object.word === undefined ? object.signalled : '-'}`
             + ` manual ${object.manualReset === true} waiters `;
@@ -244,7 +245,7 @@ export function createKernelModule(){
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
-             *          words: any, mirror: any,
+             *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
              *          unwake: (() => void) | null }}
              */
@@ -266,7 +267,7 @@ export function createKernelModule(){
                 readyWord: 0,
                 // The words of the process's events, mutexes and semaphores (`sync-words.js`).
                 words: null,
-                mirror: null,
+                handleWords: null,
                 readWord: null,
                 // The last parks, holds and scheduled resumes: what a thread that sits
                 // in the park loop is read by.
@@ -299,7 +300,7 @@ export function createKernelModule(){
                 const detail = `${thread.name} parked in a call made with the registers of`
                     + ` ${owner?.name ?? `the thread whose TEB is 0x${teb.toString(16)}`}`
                     + ` (eip 0x${(cpu.eip() >>> 0).toString(16)},`
-                    + ` esp 0x${(cpu.readReg32('esp') >>> 0).toString(16)});`
+                    + ` esp 0x${(cpu.stackPointer()).toString(16)});`
                     + ` ${thread.name}: ${state.scheduler.whereNow?.(thread)}`
                     + (owner ? `, ${owner.name}: ${state.scheduler.whereNow?.(owner)}` : '');
                 state.mixedParks.push(detail);
@@ -406,32 +407,33 @@ export function createKernelModule(){
                 // Where a stack pointer that left its stack lies: an overflow
                 // stops the process before it reaches the engine's tables.
                 regionAt: (/** @type {number} */ address)=>memory.find(address),
+                backed: (/** @type {number} */ address)=>cpu.backed(address),
                 hostAnswering: ()=>state.hostAnswering?.() === true,
                 ...published(cpu, log),
             });
             log.metrics.onFrame(()=>state.scheduler.publish());
-            // The words the guest reads its events by, once kernel32 places
-            // the table (`mirrorEvents`); until then nothing is written.
-            const mirror = createEventMirror((address, value)=>memory.writeU32(address, value),
+            // Where the guest finds each handle's object, once kernel32 places
+            // the table (`placeWords`); until then nothing is written.
+            const handleWords = createHandleWords(
+                (address, value)=>memory.writeU32(address, value),
                 object=>state.sync?.owns(object) === true);
             // The words the guest answers events, mutexes and semaphores by, once
-            // kernel32 places them (`mirrorEvents`): a mutex's owner is the id
+            // kernel32 places them (`placeWords`): a mutex's owner is the id
             // FS:[0x24] holds.
             const words = createSyncWords(/** @type {any} */ (memory),
                 state.scheduler.liveThread, config?.run);
             state.words = words;
             state.sync = createSyncObjects({ scheduler: state.scheduler,
                 ...hostClock.virtual ? { wall: hostClock.now } : {},
-                remote: config?.remoteObjects ?? null,
-                eventChanged: event=>mirror.changed(event), words });
+                remote: config?.remoteObjects ?? null, words });
             // A wait of this process on another's object, across a link,
             // ends there; the word comes back here. Every machine of a
             // worker hears every word on the link and takes its own: a child
             // started beside its parent there shares the link.
-            state.unwake = config?.remoteObjects?.onWake?.((/** @type {number} */ token,
-                /** @type {number} */ result)=>state.sync?.wakeRemote(token, result)) ?? null;
-            state.handles = createHandleTable({ watch: mirror, run: config?.run });
-            state.mirror = mirror;
+            state.unwake = config?.remoteObjects?.onWake?.((/** @type {number} */ threadId,
+                /** @type {number} */ token)=>state.sync?.wakeRemote(threadId, token)) ?? null;
+            state.handles = createHandleTable({ watch: handleWords, run: config?.run });
+            state.handleWords = handleWords;
             state.readWord = (/** @type {number} */ address)=>memory.readU32(address);
             state.processes = createProcessTable(config?.ids, config?.run,
                 config?.processDirectory);
@@ -476,8 +478,8 @@ export function createKernelModule(){
             return {
                 ThreadState,
                 WaitResult,
-                // What a handle's word says (`mirrorEvents`).
-                EventMirror: MIRROR,
+                // What a handle's word says (`placeWords`).
+                HANDLE_WORD,
                 MUTEX_TAG,
                 EVENT_TAG,
                 SEMAPHORE_TAG,
@@ -702,7 +704,7 @@ export function createKernelModule(){
                  * @returns {number} the address the stub was going to return to
                  */
                 holdThread(){
-                    const esp = cpu.readReg32('esp');
+                    const esp = cpu.stackPointer();
                     const returnAddress = readReturn(esp);
                     writeReturn(esp, cpu.parkAddress());
                     state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
@@ -724,7 +726,7 @@ export function createKernelModule(){
                  */
                 parkThread(thread, restingStack){
                     checkRegistersOwner(thread);
-                    const esp = cpu.readReg32('esp');
+                    const esp = cpu.stackPointer();
                     thread.parkedReturn = readReturn(esp);
                     state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;
@@ -1344,20 +1346,18 @@ export function createKernelModule(){
 
                 /**
                  * Keeps a word for each handle below `count` at `table` in guest
-                 * memory saying whether the event it names is signalled
-                 * (`event-mirror.js`), from the events already open on; and,
-                 * with room for them, each mutex's own word, `mutexCount` of
-                 * them at `mutexTable`, its handles' words pointing there
-                 * (`sync-words.js`), and each event's, `eventCount` of them at
-                 * `eventTable`, and each semaphore's two, `semaphoreCount` of
-                 * them at `semaphoreTable`.
+                 * memory saying where its object's own word is
+                 * (`handle-words.js`), from the handles already open on; and
+                 * the objects' words (`sync-words.js`): `mutexCount` mutexes'
+                 * at `mutexTable`, `eventCount` events' at `eventTable`, and
+                 * `semaphoreCount` semaphores', two each, at `semaphoreTable`.
                  *
                  * @param {number} table @param {number} count
                  * @param {number} [mutexTable] @param {number} [mutexCount]
                  * @param {number} [eventTable] @param {number} [eventCount]
                  * @param {number} [semaphoreTable] @param {number} [semaphoreCount]
                  */
-                mirrorEvents: (table, count, mutexTable = 0, mutexCount = 0, eventTable = 0,
+                placeWords: (table, count, mutexTable = 0, mutexCount = 0, eventTable = 0,
                     eventCount = 0, semaphoreTable = 0, semaphoreCount = 0)=>
                 {
                     if (live())
@@ -1370,19 +1370,19 @@ export function createKernelModule(){
                         {
                             state.words.attach(SyncKind.SEMAPHORE, semaphoreTable, semaphoreCount);
                         }
-                        // Before the handles' words: an event open already
+                        // Before the handles' words: an object open already
                         // gets its word, and its handles point there.
                         if (eventTable !== 0 && eventCount > 0)
                         {
                             state.words.attach(SyncKind.EVENT, eventTable, eventCount);
                         }
-                        mirror.attach(table, count, state.handles.visit);
+                        handleWords.attach(table, count, state.handles.visit);
                     }
                 },
 
                 /**
                  * Whether the guest answers its events, mutexes and semaphores
-                 * by itself (`mirrorEvents`), switched as the program runs: off,
+                 * by itself (`placeWords`), switched as the program runs: off,
                  * every word of the table says nothing and the host keeps every
                  * object's word, so each wait, SetEvent, ResetEvent, ReleaseMutex
                  * and ReleaseSemaphore crosses into the host, as with
@@ -1401,14 +1401,14 @@ export function createKernelModule(){
                     if (on)
                     {
                         words.reattach();
-                        mirror.reattach(state.handles.visit);
+                        handleWords.reattach(state.handles.visit);
                     }
                     else
                     {
-                        mirror.detach(state.handles.visit);
+                        handleWords.detach(state.handles.visit);
                         words.detach();
                     }
-                    return mirror.attached();
+                    return handleWords.attached();
                 },
 
                 /** How many ready threads a Sleep(0) could give its turn to. */
@@ -1491,7 +1491,6 @@ export function createKernelModule(){
                             state.handles.visit(each);
                         }
                     },
-                    list: ()=>(live() ? state.handles.list() : []),
                 },
 
                 /**
@@ -1610,7 +1609,7 @@ export function createKernelModule(){
                         /** @type {string} */ name, /** @type {number} */ at)=>
                         `${what} ${name}@0x${(at >= 0 ? at : at >>> 0).toString(16)}`),
                     mixedParks: instance.mixedParks.slice(),
-                    handles: instance.handles.diagnostics(),
+                    handles: instance.handles.figures(),
                     sync: instance.sync.summary(),
                     contended: instance.sync.contended(),
                     // The events the guest sets, resets and takes by itself:
@@ -1618,12 +1617,15 @@ export function createKernelModule(){
                     // A string: a report keeps the flat metrics only.
                     eventWords: JSON.stringify(instance.words?.diagnostics().event ?? {}),
                     semaphoreWords: JSON.stringify(instance.words?.diagnostics().semaphore ?? {}),
-                    // Each event as the guest and the host see it: the handle's word in
-                    // the table, the event's own word and any unplaced state.
-                    events: describeEvents(instance),
                     processes: instance.processes.diagnostics(),
                     time: instance.clock.diagnostics(),
                 },
+                whole: ()=>({
+                    handles: instance.handles.diagnostics(),
+                    // Each event as the guest and the host see it: the handle's word in
+                    // the table, the event's own word and any unplaced state.
+                    events: describeEvents(instance),
+                }),
             };
         },
 

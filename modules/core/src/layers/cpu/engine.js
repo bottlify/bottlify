@@ -144,7 +144,7 @@ export function engineContractProblem(engineModule, url){
  * @property {string} id           A hash of every field above.
  */
 
-/** @typedef {(why: 'stackCode' | 'stackFar', said: string) => void} CheckStackStores
+/** @typedef {(why: 'stackCode' | 'stackFar' | 'stackLeft', said: string) => void} CheckStackStores
  *  `said`: the reason in words, for the diagnostics. */
 
 /**
@@ -167,9 +167,6 @@ export function engineContractProblem(engineModule, url){
  *     bytes on all of them, each instance given this executor's bases.
  * @property {EngineConfig} config
  * @property {(address: number) => number} read   One byte of guest memory.
- * @property {(start: number, end: number) => Uint8Array} [readBytes]  The bytes `read`
- *     answers for `[start, end)`, copied at once: what the engine keeps of a region's code
- *     to find it rewritten, taken a byte at a time through `read` where this is absent.
  * @property {EngineImports} imports
  * @property {() => number} [now]  Cork's own: the clock, in milliseconds, a page's rewrites
  *     are timed by (`volatileWindowMs`, `volatileHoldMs`): the host's by default. A host whose
@@ -230,9 +227,9 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [tablesZeroed]    The host made the tables zero itself: a memory just
  *     made, or one it zeroed where they lie. The entry hash is then not cleared at the start,
  *     which wrote every page of it. The cpu layer sets it. Default false.
- * @property {((detail: string) => void) | null} [onLoss]  Told once of hot code left to the
- *     interpreter because the copy the host hands of its bytes is not the code there. The cpu layer
- *     sets it.
+ * @property {((detail: string) => void) | null} [onLoss]  Told once of code left to the
+ *     interpreter for a fault of the translator's own: a region its own record forms otherwise.
+ *     The cpu layer sets it.
  * @property {boolean} [atomic]          Locked instructions (`lock`-prefixed read-modify-writes,
  *     `xchg` with memory) as wasm atomics, each indivisible on the shared memory: for a process
  *     whose threads run on more than one executor. Default false.
@@ -241,6 +238,11 @@ export function engineContractProblem(engineModule, url){
  *           counts start over.
  * @property {boolean} [copyCauses]  A diagnostic: the guest code held more than once, by what
  *     brought each copy (`copies` in the figures).
+ * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
+ *     its wasm bytes (`heldDigests` in the figures).
+ * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
+ *     translator to compile it, rather than its first call on the engine's thread; the rest of
+ *     its batch does not wait. Default 16384.
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
@@ -545,6 +547,7 @@ export function engineContractProblem(engineModule, url){
  *     store's from the call on, as `put`'s are. Optional.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
+ * @property {() => any} [heldModules]  The compiled modules it keeps alive (`withHeldModules`).
  * @property {() => any} [stats]  What the store holds and what its opening kept, for the
  *     report. Optional.
  * @property {(key: string, module: WebAssembly.Module, bytes: number) => void} [hold]  Keeps a
@@ -671,6 +674,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [transfers]      Transfers between regions, when counted (`countTransfers`).
  * @property {number} translatedShare  Instructions retired in the engine / retired, 0..1.
  * @property {number} retired          Instructions retired in the engine, for a frame's share.
+ * @property {number} allRetired       All its executor retired, the interpreter's too.
  * @property {number} cacheHits        Regions taken from the store.
  * @property {number} [forgotten]      Regions taken from the store and never entered.
  * @property {number} cacheMisses
@@ -844,6 +848,10 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
+ * @property {{ regions: number, afterSeconds: Record<string, number>,
+ *     byTime: Record<string, number>, from: Record<string, number> }} [returns]  Those by the
+ *     seconds they were gone, up to each, by the time it was that they had been let go, and by
+ *     what they came back in.
  * @property {string} [emitLayout]  The id of the layout translations are made for: the
  *     process's shared one on every executor of a process of several.
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,
@@ -963,6 +971,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
+ *     walk of what it holds, so it may be asked while the program plays.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean }} counters

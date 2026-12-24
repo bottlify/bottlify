@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createShellExtras } from './extras.js';
 import { guestOver } from '../common/guest.fixture.js';
-import { callExport } from '../../bridge/internal/host-call.js';
+import { KNOWN_FOLDERS, shellFolders } from '../common/known-folders.js';
+import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 
 /**
  * The extras over guest memory, a kernel32 that expands `%X%` to `y`, a
@@ -16,8 +17,9 @@ import { callExport } from '../../bridge/internal/host-call.js';
  *
  * @param {string[]} [paths]
  * @param {Record<string, { handler: (args: number[]) => any }>} [table]
+ * @param {number} [pointerSize] @param {Record<string, any>} [parts]  over the ones here
  */
-function machine(paths = [], table = {}, pointerSize = 4){
+function machine(paths = [], table = {}, pointerSize = 4, parts = {}){
     const memory = new Uint8Array(0x100000);
     let heap = 0x10000;
     const narrow = (/** @type {number} */ at)=>{
@@ -79,7 +81,6 @@ function machine(paths = [], table = {}, pointerSize = 4){
             return at;
         },
         free: at=>void live.delete(at),
-        callExport,
         library: name=>(name === 'KERNEL32.dll' ? kernel32 : name === 'ole32.dll' ? {
             CoTaskMemAlloc: { handler: (/** @type {number[]} */ [bytes])=>{
                 const at = heap;
@@ -96,6 +97,9 @@ function machine(paths = [], table = {}, pointerSize = 4){
         listFor: ()=>0x9000,
         exists: path=>paths.includes(path),
         parse: name=>(paths.includes(name) ? { text: name, attributes: 0x40000000 } : null),
+        volume: true,
+        folderPath: ()=>null,
+        ...parts,
     });
     const u32 = (/** @type {number} */ at)=>new DataView(memory.buffer).getUint32(at, true);
     return { extras, memory, put, narrow, wide, u32, published, live };
@@ -300,24 +304,97 @@ test('the process\'s app id is the one set, and a window\'s property store keeps
     assert.equal(m.live.has(blocks[0][0]), false, 'gone with the store');
 });
 
-test('a known folder\'s path is in task memory, and an unknown folder has none', async()=>{
-    /** @type {number[][]} */
-    const asked = [];
-    const m = machine([], { SHGetFolderPathW: { handler: (/** @type {number[]} */ args)=>{
-        asked.push(args);
-        m.put('C:\\Documents and Settings\\user\\Desktop', true, args[4]);
-        return 0;
-    } } });
-    const id = m.put('', false, 0x1000);
-    // FOLDERID_Desktop {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
-    m.memory.set([0x3a, 0xcc, 0xbf, 0xb4, 0x2c, 0xdb, 0x4c, 0x42, 0xb0, 0x29, 0x7f, 0xe9,
-        0x9a, 0x87, 0xc6, 0x41], id);
-    assert.equal(await m.extras.SHGetKnownFolderPath.handler([id, 0x8000, 0, 0x3000]), 0);
-    assert.equal(m.wide(m.u32(0x3000)), 'C:\\Documents and Settings\\user\\Desktop');
-    assert.equal(asked[0][1], 0x8000, 'KF_FLAG_CREATE is CSIDL_FLAG_CREATE');
-    m.memory[id] = 0x3b;
-    assert.equal(await m.extras.SHGetKnownFolderPath.handler([id, 0, 0, 0x3000]),
-        0x80070057 | 0);
-    assert.equal(m.u32(0x3000), 0);
+/** @param {string} guid  in braces @returns {number[]} its bytes in memory */
+const guidOf = guid=>{
+    const [a, b, c, d] = [[7, 5, 3, 1], [12, 10], [17, 15], [20, 22, 25, 27, 29, 31, 33, 35]]
+        .map(places=>places.map(at=>parseInt(guid.slice(at, at + 2), 16)));
+    return [...a, ...b, ...c, ...d];
+};
+
+/**
+ * A machine with a Windows' folders, those of `there` on its volume.
+ *
+ * @param {Readonly<Record<string, string>>} folders @param {string[]} there @param {4 | 8} width
+ */
+function withFolders(folders, there, width = 4){
+    const volume = new Set(there);
+    /** @type {string[]} */
+    const lists = [];
+    const m = machine([], {
+        SHCreateDirectoryExW: { handler: (/** @type {number[]} */ [, at])=>{
+            volume.add(m.wide(at));
+            return 0;
+        } },
+        SHGetFolderLocation: { handler: (/** @type {number[]} */ [, csidl])=>{
+            lists.push(`csidl ${csidl}`);
+            return 0;
+        } },
+    }, width, { folderPath: (/** @type {string} */ name)=>folders[name] ?? null,
+        volume: true, exists: (/** @type {string} */ path)=>volume.has(path),
+        listFor: (/** @type {string} */ name)=>{
+            lists.push(name);
+            return 0x2000;
+        } });
+    /** @param {string} guid @param {number} [flags] */
+    const path = async(guid, flags = 0)=>{
+        m.memory.set(guidOf(guid), 0x1000);
+        m.memory.fill(0xee, 0x3000, 0x3008);
+        const status = await m.extras.SHGetKnownFolderPath.handler([0x1000, flags, 0, 0x3000]);
+        return [status >>> 0, m.u32(0x3000) === 0 ? null : m.wide(m.u32(0x3000))];
+    };
+    /** @param {string} guid */
+    const list = async guid=>{
+        m.memory.set(guidOf(guid), 0x1000);
+        return (await m.extras.SHGetKnownFolderIDList.handler([0x1000, 0, 0, 0x3000])) >>> 0;
+    };
+    return { m, path, list, lists, volume };
+}
+
+const LOW = '{A520A1A4-1780-4FF6-BD18-167343C5AF16}';
+const [NOT_FOUND, E_FAIL, INVALID] = [0x80070002, 0x80004005, 0x80070057];
+
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    test(`every known folder answers the path its Windows has it at, ${width * 8}-bit`, async()=>{
+        for (const windows of [WINDOWS_VERSIONS.winxp, WINDOWS_VERSIONS.win7,
+            WINDOWS_VERSIONS.win10])
+        {
+            const folders = shellFolders(windows, { machine64: width === 8, long: width === 8 });
+            const { path } = withFolders(folders, Object.values(folders), width);
+            for (const { guid, id, name, parsing } of KNOWN_FOLDERS)
+            {
+                const answer = parsing ? [E_FAIL, null]
+                    : folders[name] === undefined || (id.endsWith('X64') && width === 4)
+                        ? [NOT_FOUND, null] : [0, folders[name]];
+                assert.deepEqual(await path(`{${guid}}`), answer, `${windows.name}: ${id}`);
+            }
+        }
+    });
+}
+
+test('a known folder that is not on the volume is refused, made or not looked for', async()=>{
+    const folders = shellFolders(WINDOWS_VERSIONS.win7);
+    const { m, path, volume } = withFolders(folders, []);
+    assert.deepEqual(await path(LOW), [NOT_FOUND, null]);
+    assert.deepEqual(await path(LOW, 0x4000), [0, folders.LocalAppDataLow], 'DONT_VERIFY');
+    assert.equal(volume.size, 0);
+    assert.deepEqual(await path(LOW, 0x8000), [0, folders.LocalAppDataLow], 'CREATE');
+    assert.deepEqual([...volume], [folders.LocalAppDataLow]);
+    assert.deepEqual(await path(LOW), [0, folders.LocalAppDataLow]);
+    assert.deepEqual(await path(LOW, 0x200), [INVALID, null],
+        'NOT_PARENT_RELATIVE is of the default path alone');
+    assert.deepEqual(await path(LOW, 0x600), [0, folders.LocalAppDataLow]);
+    assert.deepEqual(await path('{00000000-0000-0000-0000-000000000001}'), [NOT_FOUND, null]);
+    assert.equal(await m.extras.SHGetKnownFolderPath.handler([0, 0, 0, 0x3000]) >>> 0, INVALID);
     assert.equal(m.extras.ILCreateFromPath, m.extras.ILCreateFromPathW);
+});
+
+test('a folder with no path has a list all the same', async()=>{
+    const { list, lists } = withFolders(shellFolders(WINDOWS_VERSIONS.win7), []);
+    assert.equal(await list(LOW), 0);
+    assert.equal(await list('{B7534046-3ECB-4C18-BE4E-64CD4CB7D6AC}'), 0, 'RecycleBinFolder');
+    assert.equal(await list('{CAC52C1A-B53D-4EDC-92D7-6B2E8AC19434}'), 0, 'Games');
+    assert.deepEqual(lists, ['C:\\Users\\User\\AppData\\LocalLow', 'csidl 10',
+        '::{ED228FDF-9EA8-4870-83b1-96b02CFE0D52}']);
+    assert.equal(await list('{00000000-0000-0000-0000-000000000001}'), NOT_FOUND);
 });

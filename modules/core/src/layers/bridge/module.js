@@ -8,7 +8,6 @@ import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
 import { createDispatcher } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
-import { callExport } from './internal/host-call.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';
@@ -1162,19 +1161,6 @@ export function createBridgeModule(){
                     }
                 },
 
-                /**
-                 * Another library's export called by the host, its arguments and answer
-                 * read by its signature (`internal/host-call.js`): on behalf of `thread`
-                 * where a call that awaited names it.
-                 *
-                 * @param {import('./internal/host-call.js').Callable} spec
-                 * @param {(number | bigint)[]} args @param {any} [thread]
-                 */
-                callExport(spec, args, thread){
-                    return thread ? this.answering(thread, ()=>callExport(spec, args))
-                        : callExport(spec, args);
-                },
-
                 /** Where the guest was last sent by us, newest last. */
                 recentlyStarted: ()=>live() ? state.callbacks.recentlyStarted() : [],
 
@@ -1190,6 +1176,14 @@ export function createBridgeModule(){
                  */
                 callbackCaller: (thread, stack)=>(live() && thread
                     ? state.callbacks.callerOf(thread, stack >>> 0) : null),
+
+                /** Where a thread in a call the host has not answered goes on (`callback.js`). */
+                goesOnAt: (/** @type {any} */ thread)=>(live() && thread
+                    ? state.callbacks.goesOnAt(thread) : null),
+                /** @param {any} thread @param {any} where */
+                sendOn(thread, where){
+                    state.callbacks.sendOn(thread, where);
+                },
 
                 /**
                  * The recorded session: every event at this seam, in order.
@@ -1311,14 +1305,7 @@ export function createBridgeModule(){
                 version: '0.1.0',
                 status: 'ready',
                 metrics: {
-                    ...instance.dispatcher.diagnostics(),
-                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
-                    // The order calls arrived in, not just how many of each.
-                    // A program stuck between two functions, or one that took
-                    // a branch nobody expected, is legible here and nowhere
-                    // else: the histogram below says what it did, this says
-                    // what it was doing.
-                    sequence: instance.dispatcher.recent(80),
+                    ...instance.dispatcher.figures(),
                     // Per-hook, not folded into `hot`: a hook's own share of the
                     // trace is one line among thousands, and whether it is
                     // answering the call or falling through to the guest is
@@ -1344,6 +1331,16 @@ export function createBridgeModule(){
                     driveWorstCall: instance.drive.worstCall,
                     failure: instance.failure ? instance.failure.message : null,
                 },
+                whole: ()=>({
+                    ...instance.dispatcher.diagnostics(),
+                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
+                    // The order calls arrived in, not just how many of each.
+                    // A program stuck between two functions, or one that took
+                    // a branch nobody expected, is legible here and nowhere
+                    // else: the histogram says what it did, this says what it
+                    // was doing.
+                    sequence: instance.dispatcher.recent(80),
+                }),
             };
         },
 

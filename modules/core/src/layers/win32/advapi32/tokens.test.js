@@ -353,6 +353,8 @@ test('the native security calls set, query and check a kernel object, as NTSTATU
     assert.equal(dword(GRANTED), 0x1);
     assert.equal(natives.NtAccessCheck.handler([sd, token, 0x1, MAPPING, PRIV, PRIVLEN,
         GRANTED, 0]), 0xc0000005, 'nowhere for the status: STATUS_ACCESS_VIOLATION');
+    assert.equal(natives.NtAccessCheck.handler([sd, token, 0x80000000, MAPPING, PRIV, PRIVLEN,
+        GRANTED, STATUS]), 0xc00000e6, 'STATUS_GENERIC_NOT_MAPPED');
 });
 
 test('a registry key\'s security by its handle is the registry\'s to answer and keep', ()=>{
@@ -667,6 +669,12 @@ test('a denied ACE ahead of an allowed one keeps its rights from the account', (
     assert.equal(errors.at(-1), 5);
     assert.equal(check(0x1), 1);
     assert.equal(dword(STATUS), 1, 'an allowed one the denial does not name is granted');
+    // security.c test_AccessCheck and test_default_handle_security: a generic right is the
+    // caller's to map before, and nothing asked for is nothing granted.
+    assert.equal(check(0x80000001), 0);
+    assert.equal(errors.at(-1), 1360, 'ERROR_GENERIC_NOT_MAPPED');
+    assert.equal(check(0), 1);
+    assert.deepEqual([dword(STATUS), dword(GRANTED)], [0, 0]);
 
     assert.equal(fns.AddAccessDeniedAce.handler([ACL_AT, 2, 1, SID]), 0);
     assert.equal(errors.at(-1), 1344, 'ERROR_ALLOTTED_SPACE_EXCEEDED');

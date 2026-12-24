@@ -24,6 +24,10 @@
  * current block first, so a tail written since the last look -- the lines a
  * crash popup is built from -- is answered at once.
  *
+ * Where processes run in workers of their own, each hands over its own tables
+ * (`process`) and takes them back before it goes; the block is then the run's
+ * journal alone, and the derived views are of the process that presents.
+ *
  * It is deliberately not a transport for the writer: a record never crosses as
  * a message on the way in. `attach` hands over memory, and the keeper reads it
  * where the engine wrote it. The page's reads come on a Cellar link the engine
@@ -31,10 +35,10 @@
  * follows on that link in order with reads, including the first one.
  */
 
-import { bufferNow } from '../system/buffer-now.js';
-import { openLink } from '@bottlify/cellar';
+import { WrongLayout, openLink } from '@bottlify/cellar';
 import { linkSide } from '../system/run-link.js';
-import { createLogReader } from '../layers/log/reader.js';
+import { createLogReader, sumZones } from '../layers/log/reader.js';
+import { journalPlaces } from './journal-places.js';
 import { linkable } from './page-link.js';
 
 /**
@@ -48,47 +52,6 @@ export const MIRROR_LIMIT = 4000;
 export const MIRROR_CAPACITY = 4096;
 /** Most rounds one poll may take before it waits again. */
 const POLL_ROUNDS = 16;
-
-/**
- * The journal, dictionary and counters are already in the run. Send each
- * place by offset and restore its backing from the receiving end of the link.
- * Keep a dictionary's WebAssembly.Memory so it still works after growth.
- *
- * @param {any} value
- * @param {import('@bottlify/cellar').LinkEnd['memory']} [memory] omitted when sending
- * @returns {any}
- */
-export function journalPlaces(value, memory){
-    if (Array.isArray(value))
-    {
-        return value.map(item=>journalPlaces(item, memory));
-    }
-    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value))
-    {
-        return value;
-    }
-    /** @type {Record<string, unknown>} */
-    const out = {};
-    for (const [key, item] of Object.entries(value))
-    {
-        if ((key === 'buffer' || key === 'memory') && typeof value.at === 'number')
-        {
-            if (!memory)
-            {
-                out[key] = item instanceof WebAssembly.Memory ? 'wasm' : 'shared';
-            }
-            else
-            {
-                out[key] = item === 'shared' ? bufferNow(memory) : memory;
-            }
-        }
-        else
-        {
-            out[key] = journalPlaces(item, memory);
-        }
-    }
-    return out;
-}
 
 /**
  * @typedef {Object} KeeperPort
@@ -120,6 +83,11 @@ export function serveKeeper(port, options = {}){
     /** The reader over the current block, or null before one is attached. */
     /** @type {ReturnType<typeof createLogReader> | null} */
     let reader = null;
+    /** Whether the block above holds no program: the run's processes are in workers. */
+    let across = false;
+    /** Each such process's tables, by its id, the last started last. @type {Map<number,
+     *     ReturnType<typeof createLogReader>>} */
+    const processes = new Map();
     /** The next sequence the poll cursor reads from. */
     let cursor = 0;
     /** Records the engine lapped before a poll reached them, in total. */
@@ -183,6 +151,26 @@ export function serveKeeper(port, options = {}){
     };
 
     /**
+     * The tables of the run's program: of the processes in workers the one
+     * that presents - the most frames in its table, the later of two alike -
+     * or the block's, where they run on the engine's thread.
+     */
+    const program = ()=>{
+        let presenting = across ? null : reader;
+        let most = 0;
+        for (const each of processes.values())
+        {
+            const frames = each.table('log', 'frames')?.used() ?? 0;
+            if (frames >= most)
+            {
+                most = frames;
+                presenting = each;
+            }
+        }
+        return presenting;
+    };
+
+    /**
      * A read the page asked for, answered from the keeper's history for the
      * journal and from the current block for the derived views. `recent` and
      * `drain` poll first: a read is often the last look (a crash tail), so it
@@ -214,19 +202,22 @@ export function serveKeeper(port, options = {}){
             case 'lost':
                 return lost;
             case 'frames':
-                return reader ? reader.frames(Number(args[0] ?? 240)) : [];
+                return program()?.frames(Number(args[0] ?? 240)) ?? [];
             case 'profile':
-                return reader ? reader.profile(Number(args[0] ?? 5)) : {
+                return program()?.profile(Number(args[0] ?? 5)) ?? {
                     frames: 0, hostShare: 0, averageFrameMs: 0,
                     phases: [], worstFrames: [], recentFrames: [],
                 };
             case 'counters':
-                return reader ? reader.counters(/** @type {string} */ (args[0])) : {};
+                return program()?.counters(/** @type {string} */ (args[0])) ?? {};
+            case 'rejected':
+                return reader?.counters('log').rejected ?? 0;
             case 'zones':
-                return reader ? reader.zones() : null;
+                return reader ? sumZones([reader, ...processes.values()]
+                    .map(each=>each.zones())) : null;
             case 'table':
             {
-                const table = reader?.table(/** @type {string} */ (args[0]),
+                const table = program()?.table(/** @type {string} */ (args[0]),
                     /** @type {string} */ (args[1]));
                 return table
                     ? { columns: table.columns, rows: table.all(),
@@ -234,16 +225,55 @@ export function serveKeeper(port, options = {}){
                     : null;
             }
             case 'word':
-                return reader ? reader.word(Number(args[0])) : `#${args[0]}`;
+                return program()?.word(Number(args[0])) ?? `#${args[0]}`;
             case 'threads':
-                return reader ? reader.threads() : [];
+                return program()?.threads() ?? [];
             case 'guestByModule':
-                return reader ? reader.guestByModule() : {};
+                return program()?.guestByModule() ?? {};
             case 'live':
-                return reader ? reader.live() : null;
+                return program()?.live() ?? null;
             default:
                 throw new Error(`no such read: ${name}`);
         }
+    };
+
+    /**
+     * The same, where a process may go as its tables are read: its memory is
+     * another's then, its tables' heads say so, and the read is made again
+     * without it.
+     *
+     * @param {string} name @param {unknown[]} args @returns {unknown}
+     */
+    const answerStanding = (name, args)=>{
+        for (;;)
+        {
+            try
+            {
+                return answer(name, args);
+            }
+            catch (e){
+                if (!(e instanceof WrongLayout) || !dropGone())
+                {
+                    throw e;
+                }
+            }
+        }
+    };
+    /** Lets go of each process whose tables are no longer there: whether one was. */
+    const dropGone = ()=>{
+        const before = processes.size;
+        for (const [id, each] of processes)
+        {
+            try
+            {
+                each.live();
+                each.zones();
+            }
+            catch {
+                processes.delete(id);
+            }
+        }
+        return processes.size < before;
     };
 
     /**
@@ -276,12 +306,30 @@ export function serveKeeper(port, options = {}){
     /** @param {import('@bottlify/cellar').LinkEnd} end */
     const join = end=>{
         link?.close();
+        processes.clear();
         const handlers = { keeper: {
             /** @param {string} name @param {unknown[]} args */
-            request: (name, args)=>linkable(answer(name, args ?? [])),
+            request: (name, args)=>linkable(answerStanding(name, args ?? [])),
             poll,
-            /** @param {unknown} places @param {number} sequenceBase */
-            attach(places, sequenceBase){
+            /**
+             * The tables of a process in a worker of its own, null as it goes.
+             *
+             * @param {number} id @param {unknown} places
+             */
+            process(id, places){
+                processes.delete(id);
+                if (places)
+                {
+                    processes.set(id, createLogReader({
+                        memory: journalPlaces(places, end.memory) }));
+                }
+            },
+            /**
+             * @param {unknown} places @param {number} sequenceBase
+             * @param {boolean} [alone]  the run's journal alone, its processes in workers
+             */
+            attach(places, sequenceBase, alone = false){
+                across = alone;
                 // Drain the old journal once more before switching readers.
                 poll();
                 reader = createLogReader({ memory: journalPlaces(places, end.memory) });
@@ -344,6 +392,10 @@ export function serveKeeper(port, options = {}){
                 port.onmessage = null;
             }
             link?.close();
+            // Of the run's memory, both: a keeper on the page's own thread is held as long
+            // as the page holds its app, and the run's memory would be with it.
+            link = null;
+            reader = null;
         },
         poll,
     };

@@ -32,8 +32,12 @@ import { createDeviceCommands } from './device.js';
  * @property {import('../../../system/port.js').Port} guest  the guest's memory
  * @property {() => import('./physical.js').Backend} backend
  *           The GPU, reached when a program first needs one.
+ * @property {() => Promise<void> | null} [openDevice]
+ *           Has the GPU device made, where none is yet; null, it is there.
  * @property {() => { width: number, height: number }} screen
  * @property {(width: number, height: number) => void} [resolution]
+ * @property {(window: number, fullscreen: boolean) => void} [shownIn]
+ *           Hears each picture presented, with its window.
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {boolean} [compressedTextures]
  * @property {() => { vendor?: string, description?: string } | null} [adapter]
@@ -62,8 +66,10 @@ export function createVulkan(services){
             services.divergence?.('Vulkan', detail);
         },
         backend: services.backend,
+        openDevice: services.openDevice ?? (()=>null),
         screen: services.screen,
         resolution: services.resolution,
+        shownIn: services.shownIn,
         compressedTextures: services.compressedTextures === true,
         adapter: services.adapter ?? (()=>null),
     };
@@ -71,7 +77,8 @@ export function createVulkan(services){
     const instance = createInstanceCommands(context);
     const device = createDeviceCommands(context);
 
-    /** @type {Record<string, (args: number[]) => number>} */
+    /** A promise where the call waits: for the GPU device a program is the first to ask for.
+     * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const handlers = {};
     for (const name of Object.keys(COMMANDS))
     {

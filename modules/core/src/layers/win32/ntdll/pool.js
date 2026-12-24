@@ -21,6 +21,7 @@
  */
 
 import { STATUS } from './status.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** The kernel32 calls these are made of. */
 export const POOL_ENTRIES = ['QueueUserWorkItem', 'RegisterWaitForSingleObject',
@@ -182,20 +183,20 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
                 (objects.mayRunLong(instance) ? STATUS.SUCCESS : STATUS_TOO_MANY_THREADS)),
         TpCallbackReleaseSemaphoreOnCompletion: act('VOID TpCallbackReleaseSemaphoreOnCompletion('
             + 'TP_CALLBACK_INSTANCE *, HANDLE, DWORD)', ([instance, semaphore, count])=>
-            onCompletion(instance, 'ReleaseSemaphore', [semaphore, count, 0])),
+            onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0, 0])),
         TpCallbackSetEventOnCompletion: act('VOID TpCallbackSetEventOnCompletion('
             + 'TP_CALLBACK_INSTANCE *, HANDLE)', ([instance, event])=>
-            onCompletion(instance, 'SetEvent', [event])),
+            onCompletion(instance, 'SetEvent', [event >>> 0])),
         TpCallbackReleaseMutexOnCompletion: act('VOID TpCallbackReleaseMutexOnCompletion('
             + 'TP_CALLBACK_INSTANCE *, HANDLE)', ([instance, mutex])=>
-            onCompletion(instance, 'ReleaseMutex', [mutex])),
+            onCompletion(instance, 'ReleaseMutex', [mutex >>> 0])),
         TpCallbackLeaveCriticalSectionOnCompletion: act('VOID '
             + 'TpCallbackLeaveCriticalSectionOnCompletion(TP_CALLBACK_INSTANCE *, '
             + 'RTL_CRITICAL_SECTION *)', ([instance, section])=>
-            onCompletion(instance, 'LeaveCriticalSection', [section])),
+            onCompletion(instance, 'LeaveCriticalSection', [wholeAddress(section)])),
         TpCallbackUnloadDllOnCompletion: act('VOID TpCallbackUnloadDllOnCompletion('
             + 'TP_CALLBACK_INSTANCE *, HMODULE)', ([instance, module])=>
-            onCompletion(instance, 'FreeLibrary', [module])),
+            onCompletion(instance, 'FreeLibrary', [wholeAddress(module)])),
         TpDisassociateCallback: act('VOID TpDisassociateCallback(TP_CALLBACK_INSTANCE *)',
             ([instance])=>objects.disassociate(instance)),
     };
@@ -255,7 +256,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.setPtr(out, queue);
+                guest.setPtr(wholeAddress(out), queue);
                 return STATUS.SUCCESS;
             },
         },

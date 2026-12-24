@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { MULDIV_CODE, MULDIV_LONG_CODE, createSystemFunctions, imageBits, mulDiv }
     from './system.js';
+import { pagesBy } from './page-state.fixture.js';
 import { createActivationContexts } from './actctx.js';
 import { testProcessors } from '../kernel.fixture.js';
 import { childThread } from './cross-process.js';
@@ -544,7 +545,7 @@ test('a write pointer is bad on a page VirtualQuery answers without write access
         0x4000: { state: 0x2000, protect: 0 }, // reserved
     };
     const fns = createSystemFunctions({ ...host,
-        pageState: (/** @type {number} */ address)=>pages[address - address % 0x1000] });
+        pageState: pagesBy(page=>pages[page]) });
     assert.equal(fns.IsBadWritePtr.handler([0x100, 16]), 0, 'read-write');
     assert.equal(fns.IsBadWritePtr.handler([0x1010, 256]), 1, 'read-only');
     assert.equal(fns.IsBadWritePtr.handler([0x0ff0, 0x20]), 1, 'runs into read-only');
@@ -859,7 +860,7 @@ test('a thread priority set is the one read back, for every value a normal proce
 
     for (const priority of [-15, -2, -1, 0, 1, 2, 15])
     {
-        assert.equal(fns.SetThreadPriority.handler([0x40, priority]), 1, `set ${priority}`);
+        assert.equal(fns.SetThreadPriority.handler([0x40, priority >>> 0]), 1, `set ${priority}`);
         assert.equal(worker.priority, priority, 'the kernel record is where it lives');
         assert.equal(fns.GetThreadPriority.handler([0x40]), priority, `read back ${priority}`);
     }
@@ -883,7 +884,7 @@ test('a priority outside the normal class is refused as a parameter', ()=>{
 
     for (const priority of [3, -3, 6, -7, 14, 0x10000])
     {
-        assert.equal(fns.SetThreadPriority.handler([0x40, priority]), 0,
+        assert.equal(fns.SetThreadPriority.handler([0x40, priority >>> 0]), 0,
             `refused ${priority}`);
     }
     assert.equal(worker.priority, 1, 'and the thread keeps the priority it had');

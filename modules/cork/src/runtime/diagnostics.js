@@ -146,13 +146,22 @@ function nanFirst(view, layout){
     return out;
 }
 
+/** The most a turn of the engine's thread is to spend on translation: a fifth of a frame. */
+const HELD_MS = 3;
+
+/** The top a region was compiled for and how, for `copiesOf`.
+ * @param {import('./state.js').RegionRecord} record */
+const formOf = record=>({ top: record.entryTop,
+    form: /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat', 'checked',
+        'copies', 'ownWindows']).filter(name=>record[name]).join('+') });
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, counterWord, emitLayout, entries, formHere, found, layout, memory, pages,
+    const { codePages, emitLayout, entries, formHere, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
@@ -208,7 +217,7 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, askedAgain: 0,
+        formedApart: 0, formedOther: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
@@ -230,6 +239,7 @@ export function createDiagnostics(state){
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
         stackFar: 0,
+        stackLeft: 0,
         // Inner entries that left held at their start, nothing run (`heldOnEntry`).
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
@@ -240,6 +250,9 @@ export function createDiagnostics(state){
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
         formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
+        // no translator was there to compile; regions that waited for theirs to be compiled.
+        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -263,7 +276,7 @@ export function createDiagnostics(state){
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
-        evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
+        evictedRegions: 0, crossingsGone: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -288,6 +301,9 @@ export function createDiagnostics(state){
      * @type {{ at: number, ms: number, what: string }[]}
      */
     const stalls = [];
+    /** Of translation alone, and from `HELD_MS` on: by what it was, how often and the longest.
+     * @type {Record<string, { times: number, longestMs: number }>} */
+    const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
      * @param {number} address */
     const standingOf = address=>{
@@ -320,6 +336,18 @@ export function createDiagnostics(state){
         }
         stalls.push({ at: Math.round(since), ms: Math.round(ms), what });
     };
+    /** The translator had the engine's thread since then. @param {string} what
+     * @param {number} since */
+    const noteHeld = (what, since)=>{
+        noteStall(what, since);
+        const ms = settings.timings === true ? performance.now() - since : 0;
+        if (ms >= HELD_MS)
+        {
+            const of = heldBy[what] ??= { times: 0, longestMs: 0 };
+            of.times++;
+            of.longestMs = Math.max(of.longestMs, ms);
+        }
+    };
     /** @type {Record<ExitKind, number>} */
     const exits = { untranslated: 0, budget: 0, trap: 0, halt: 0, fault: 0, stale: 0,
         interpreted: 0, watch: 0 };
@@ -344,17 +372,11 @@ export function createDiagnostics(state){
     /** Forced steps by address, for the first `FORCED_KEPT` addresses met.
      * @type {Map<number, { count: number, top: number, why: string, registers: string }>} */
     const forcedAt = new Map();
-    // The counter word folded the way the layer folds it: exact as long as
-    // reads come less than 2^32 instructions apart.
-    // In an array: a variable a closure moves is a number boxed at every slice.
-    const folded = new Float64Array(2);
-    const [COUNTED, LAST_WORD] = [0, 1];
-    const fold = ()=>{
-        const word = counterWord();
-        folded[COUNTED] += (word - folded[LAST_WORD]) >>> 0;
-        folded[LAST_WORD] = word;
+    /** Of all instructions retired here, the part translated code did; 0 before any. */
+    const translatedShare = ()=>{
+        const all = rt.allRetired();
+        return all > 0 ? rt.corkRetired / all : 0;
     };
-    folded[LAST_WORD] = counterWord();
 
     /**
      * Why the translator has no entry at an untranslated exit's target, the
@@ -571,9 +593,7 @@ export function createDiagnostics(state){
         get regions(){ return rt.regions.size; },
         get modules(){ return counts.modules; },
         get invalidations(){ return counts.invalidations; },
-        get translatedShare(){
-            return folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0;
-        },
+        get translatedShare(){ return translatedShare(); },
         get retired(){ return rt.corkRetired; },
         // Whether the milliseconds below were measured (`timings`): 0 otherwise.
         get timed(){
@@ -586,35 +606,13 @@ export function createDiagnostics(state){
         exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
-    const counters = ()=>{
-        fold();
-        return sliceCounters;
-    };
-    /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
-    const diagnostics = kindOf=>{
-        fold();
-        // None once the runtime ended, its regions' facts gone.
-        const spanned = rt.facts.ended() ? null : [...rt.regions].map(({ entry, facts })=>
-            ({ entry, spans: rt.facts.spans(facts) }));
-        const profiled = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling ? spanned : null;
-        const blocks = profiled && blockCounts(view(), layout, profiled);
+    const counters = ()=>sliceCounters;
+    /**
+     * What the runtime counts, as it stands: no region, module or entry is looked at, so a reader
+     * may ask while the program plays (`diagnostics` has the rest).
+     */
+    const figures = ()=>{
         return {
-            ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
-                ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
-                    // Each region's guest bytes, blocks and whether it was batched as a
-                    // callee, so the counts above say how much of the translated code ran
-                    // how often and why it was made (what a store keeps for what use).
-                    regionBytes: profiled.map(({ entry, spans })=>[entry,
-                        spans.reduce((sum, [start, end])=>sum + end - start, 0), spans,
-                        rt.calleesBatched.has(entry)]),
-                    mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
-                    transferTargets: transferTargets(view(), layout),
-                    ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
-                        new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
-                    formedPast: rt.formedPast,
-                    stopRows: stopRows(rt.unrunHulls,
-                        new Map(blocks.map(([address, count])=>[address, count]))) } }
-                : {}),
             regions: rt.regions.size,
             crtFormed: { ...rt.crtFormed },
             // Counted only by a run that asked (`countTransfers`); absent otherwise,
@@ -644,12 +642,6 @@ export function createDiagnostics(state){
             merged: counts.merged,
             reforms: counts.reforms,
             copied: counts.copied,
-            // Transfers that left a placed module through the table, as it
-            // counts them (running modules only).
-            crossings: [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
-            // And all of them since the start, those of modules gone included.
-            crossingsAll: counts.crossingsGone
-                + [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
             // The wasm bytes of the modules some running region's function is
             // in, and how many: what the translated code holds now, against
             // `moduleBytes`, all made in the run. Modules let go (`evictions`):
@@ -662,13 +654,6 @@ export function createDiagnostics(state){
             // holds them too; the rest it made and holds itself.
             adoptedBytes: rt.takenBytes,
             heldModules: rt.heldModules.size,
-            // The instances and compiled modules made and collected (`moduleLives`): alive
-            // past `heldModules` are modules something keeps after their regions went.
-            moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
-            heldKinds: heldKinds(rt.heldModules.values()),
-            ...spanned ? heldWeight(rt.heldModules.values(),
-                record=>rt.facts.spans(record.facts)) : {},
-            entered: rt.entered.report(),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
             // Of them, those not entered for `coldMs` (0: none let go so), with their
@@ -682,7 +667,9 @@ export function createDiagnostics(state){
             // to let go (`overdraw`).
             chargeRefused: counts.chargeRefused,
             overdrawnBytes: counts.overdrawnBytes,
-            broughtBack: counts.broughtBack,
+            broughtBack: rt.goneRegions.report().regions,
+            // Those by the seconds they were gone, up to each, and by the time it was.
+            returns: rt.goneRegions.report(),
             // The id of the layout translations are made for: the process's shared one
             // on every executor of a process of several.
             emitLayout: emitLayout.id,
@@ -716,9 +703,10 @@ export function createDiagnostics(state){
             // still reachable.
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
-            batchModulesHeld: rt.batchInstances.live(),
-            translatedShare: folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0,
+            translatedShare: translatedShare(),
             retired: rt.corkRetired,
+            // All there were here, the interpreter's too.
+            allRetired: rt.allRetired(),
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,
             missNoRecord: counts.missNoRecord,
@@ -741,11 +729,6 @@ export function createDiagnostics(state){
             // Store hits whose batch module a runtime sharing the store had
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,
-            sharedHeld: rt.sharedModules?.stats() ?? null,
-            // Regions taken as a runtime sharing the store formed them, and
-            // what the shared regions hold.
-            // What the store holds and what its opening kept, where it says.
-            store: settings.store?.stats?.() ?? null,
             lookedUpNow: counts.lookedUpNow,
             lookedUpLater: counts.lookedUpLater,
             lookedUpInPart: counts.lookedUpInPart,
@@ -755,10 +738,10 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
-            // How long hot code waited for its translation, by the milliseconds.
-            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
+            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
+            waitedCompiled: counts.waitedCompiled,
             // Stored modules a translator read, cut and compiled (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
@@ -775,8 +758,6 @@ export function createDiagnostics(state){
             framesMapped: rt.mapped,
             // The first frame flat addressing did not find, and the instructions retired then.
             framesMappedAt: rt.mappedAt,
-            // How the table lays the guest out: runs of frames with one delta (`frameRuns`).
-            frameRuns: frameRuns(memory, layout, kindOf),
             // Whether stores through esp go untested (`looseStacks`), and how
             // often code on a stack switched that off (once at most).
             looseStacks: rt.loose,
@@ -784,6 +765,7 @@ export function createDiagnostics(state){
             stacksTestedFor: rt.stacksTestedFor,
             stackCode: counts.stackCode,
             stackFar: counts.stackFar,
+            stackLeft: counts.stackLeft,
             heldEntries: counts.heldEntries,
             // The x87 entries by the precision control they are compiled for.
             precision: rt.precisionCounts(),
@@ -806,22 +788,12 @@ export function createDiagnostics(state){
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
-            ...transferChecks ? { transferChecks: transferChecks.report() } : {},
-            // With `checkStale`, the regions still published whose bytes no
-            // longer form as they did: translated code a write did not drop.
-            ...(settings.checkStale ? { staleRegions: [...rt.regions]
-                .filter(record=>formRegion(read, record.entry, { ...formHere,
-                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
-                    !== record.hash)
-                .map(record=>`0x${record.entry.toString(16)}`) } : {}),
             ...nanFirst(view(), layout),
             stalls: [...stalls],
-            ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
-                ? { storeTrace } : {}),
+            ...settings.timings === true
+                ? { heldOver: HELD_MS, held: Object.fromEntries(
+                    Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
             invalidations: counts.invalidations,
-            // The stores into code that went between the process's executors (`shared-code.js`).
-            ...rt.codeShared === null ? {} : { codeMarks: { ...rt.codeShared.counts(),
-                granules: rt.codeGranules(), drops: rt.codeDrops() } },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,
@@ -829,16 +801,10 @@ export function createDiagnostics(state){
             entryBytes: entries.bytes(),
             // What the regions were formed of (`region-facts.js`), the same way.
             factBytes: rt.facts.bytes(),
-            // The JS heap this state takes, estimated by kind from its counts.
-            stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
-                entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
-                remembered: rt.queue.size + rt.barren.size + rt.exitTargets.size
-                    + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
-                pageBytes: rt.pageBytes }),
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
-            askedAgain: counts.askedAgain,
+            formedOther: counts.formedOther,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.
@@ -849,40 +815,117 @@ export function createDiagnostics(state){
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
-            ...spanned ? { overlap: overlapOf(spanned) } : {},
-            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
-                : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.
             volatilePages: counts.volatilePages,
             volatileNow: rt.volatileUntil.size,
-            // Pages of stubs: regions from elsewhere stop at them (`STUB_WRITES`).
-            stubPages: [...rt.dropped.values()].filter(one=>one.costs >= rt.STUB_WRITES).length,
             storesKept: counts.storesKept,
             // Pages whose bytes are kept to judge a store into none of their
             // regions by: pages code was on when the store came.
             codePageCopies: rt.pageBytes.size,
+            exits: { ...exits },
+            untranslatedBy: { ...untranslatedBy },
+            refused: { ...refused },
+            refusedWhy: { ...refusedWhy },
+            // Where a program reads what `precise: false` leaves: a title that
+            // misbehaves only without `precise` is looked for here first.
+            relaxedFlagReads: { ...relaxedFlagReads },
+            forcedSteps,
+            worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
+                : rt.translatorLoading() ? 'loading' : 'none'),
+            translators: rt.translators.length,
+            translatorsReady: rt.translators.filter(one=>one.ready).length,
+            batchesOut: rt.translators.filter(one=>one.pending !== null).length,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,
-                quiet: counts.predictQuiet,
-                // The most callees one call has formed in, among the regions published.
-                callees: Math.max(0, ...[...rt.regions].flatMap(record=>
-                    (record.targets ?? []).map(([site, callees])=>callees.filter(callee=>
-                        record.unformed?.get(site)?.includes(callee) !== true).length))),
-                // Each call with callees formed in, by region: the callees in the
-                // order the call compares its target with them.
-                formed: [...rt.regions].flatMap(record=>(record.targets ?? [])
-                    .filter(([, callees])=>callees.length > 0)
-                    .map(([site, callees])=>({ entry: record.entry, site, callees: callees
-                        .filter(callee=>record.unformed?.get(site)?.includes(callee) !== true) })))
-                    .sort((a, b)=>a.site - b.site || a.entry - b.entry).slice(0, 4096),
-                sites: [...siteLog].sort((a, b)=>b[1].samples - a[1].samples).slice(0, 4096)
-                    .map(([site, one])=>({ site, ...one })),
-                reforms: counts.reforms },
-            exits: { ...exits },
-            untranslatedBy: { ...untranslatedBy },
+                quiet: counts.predictQuiet, reforms: counts.reforms },
+        };
+    };
+    /**
+     * The whole snapshot, for a report: with what is found by walking the regions, the modules,
+     * the store and the frame table, which takes the longer the more of them there are.
+     *
+     * @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf]
+     */
+    const diagnostics = kindOf=>{
+        const counted = figures();
+        // None once the runtime ended, its regions' facts gone.
+        const spanned = rt.facts.ended() ? null : [...rt.regions].map(({ entry, facts })=>
+            ({ entry, spans: rt.facts.spans(facts) }));
+        const profiled = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling ? spanned : null;
+        const blocks = profiled && blockCounts(view(), layout, profiled);
+        return {
+            ...counted,
+            ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
+                ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
+                    // Each region's guest bytes, blocks and whether it was batched as a
+                    // callee, so the counts above say how much of the translated code ran
+                    // how often and why it was made (what a store keeps for what use).
+                    regionBytes: profiled.map(({ entry, spans })=>[entry,
+                        spans.reduce((sum, [start, end])=>sum + end - start, 0), spans,
+                        rt.calleesBatched.has(entry)]),
+                    mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
+                    transferTargets: transferTargets(view(), layout),
+                    ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
+                        new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
+                    formedPast: rt.formedPast,
+                    stopRows: stopRows(rt.unrunHulls,
+                        new Map(blocks.map(([address, count])=>[address, count]))) } }
+                : {}),
+            // Transfers that left a placed module through the table, as it
+            // counts them (running modules only).
+            crossings: [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
+            // And all of them since the start, those of modules gone included.
+            crossingsAll: counts.crossingsGone
+                + [...rt.placedLive].reduce((sum, placed)=>sum + placed.crossings.value, 0),
+            // The instances and compiled modules made and collected (`moduleLives`): alive
+            // past `heldModules` are modules something keeps after their regions went.
+            moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
+            heldKinds: heldKinds(rt.heldModules.values()),
+            // What reads the regions' facts has none to read once the runtime ended.
+            ...spanned && settings.heldDigests ? { heldDigests: heldDigests(
+                rt.heldModules.values(), rt.keyOfInstance,
+                record=>rt.facts.spans(record.facts)) } : {},
+            ...spanned ? { ...heldWeight(rt.heldModules.values(),
+                record=>rt.facts.spans(record.facts)), entered: rt.entered.report() } : {},
+            batchModulesHeld: rt.batchInstances.live(),
+            sharedHeld: rt.sharedModules?.stats() ?? null,
+            // Regions taken as a runtime sharing the store formed them, and
+            // what the shared regions hold.
+            // What the store holds and what its opening kept, where it says.
+            store: settings.store?.stats?.() ?? null,
+            // How long hot code waited for its translation, by the milliseconds.
+            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
+            // How the table lays the guest out: runs of frames with one delta (`frameRuns`).
+            frameRuns: frameRuns(memory, layout, kindOf),
+            ...transferChecks ? { transferChecks: transferChecks.report() } : {},
+            // With `checkStale`, the regions still published whose bytes no
+            // longer form as they did: translated code a write did not drop.
+            ...(settings.checkStale ? { staleRegions: [...rt.regions]
+                .filter(record=>formRegion(read, record.entry, { ...formHere,
+                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
+                    !== record.hash)
+                .map(record=>`0x${record.entry.toString(16)}`) } : {}),
+            ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
+                ? { storeTrace } : {}),
+            // The stores into code that went between the process's executors (`shared-code.js`).
+            ...rt.codeShared === null ? {} : { codeMarks: { ...rt.codeShared.counts(),
+                granules: rt.codeGranules(), drops: rt.codeDrops() } },
+            // The JS heap this state takes, estimated by kind from its counts.
+            stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
+                entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
+                remembered: rt.queue.size + rt.barren.size + rt.exitTargets.size
+                    + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
+                pageBytes: rt.pageBytes }),
+            ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
+                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
+            new Map((blocks || []).map(([start, count])=>[start, count])),
+            [...rt.regions].map(formOf)) }
+                : {},
+            // Pages of stubs: regions from elsewhere stop at them (`STUB_WRITES`).
+            stubPages: [...rt.dropped.values()].filter(one=>one.costs >= rt.STUB_WRITES).length,
             // The top untranslated-exit targets over the whole run (or the
             // block profile's window), and why each has no entry: what a
             // loading phase leaves behind. One only ever left on purpose
@@ -895,12 +938,6 @@ export function createDiagnostics(state){
             // `unowned` ones are counted against no region and stay interpreted.
             shapeMissesByTarget: [...rt.shapeTargets].sort((a, b)=>b[1].count - a[1].count)
                 .slice(0, 32).map(([address, one])=>({ address, ...one })),
-            refused: { ...refused },
-            refusedWhy: { ...refusedWhy },
-            // Where a program reads what `precise: false` leaves: a title that
-            // misbehaves only without `precise` is looked for here first.
-            relaxedFlagReads: { ...relaxedFlagReads },
-            forcedSteps,
             // Where the interpreted instructions went, busiest first.
             // and why no translation took each start over: the tops it has
             // entries at (a bit each), a formed region not yet published that
@@ -926,11 +963,24 @@ export function createDiagnostics(state){
                 .map(([at, one])=>`0x${at.toString(16)} x${one.count}`
                     + ` top ${one.top} ${one.why}`
                     + (one.registers ? ` [${one.registers}]` : '')),
-            worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
-                : rt.translatorLoading() ? 'loading' : 'none'),
-            translators: rt.translators.length,
-            translatorsReady: rt.translators.filter(one=>one.ready).length,
-            batchesOut: rt.translators.filter(one=>one.pending !== null).length,
+            prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
+                reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
+                noRegion: counts.predictNoRegion, held: counts.predictHeld,
+                quiet: counts.predictQuiet,
+                // The most callees one call has formed in, among the regions published.
+                callees: Math.max(0, ...[...rt.regions].flatMap(record=>
+                    (record.targets ?? []).map(([site, callees])=>callees.filter(callee=>
+                        record.unformed?.get(site)?.includes(callee) !== true).length))),
+                // Each call with callees formed in, by region: the callees in the
+                // order the call compares its target with them.
+                formed: [...rt.regions].flatMap(record=>(record.targets ?? [])
+                    .filter(([, callees])=>callees.length > 0)
+                    .map(([site, callees])=>({ entry: record.entry, site, callees: callees
+                        .filter(callee=>record.unformed?.get(site)?.includes(callee) !== true) })))
+                    .sort((a, b)=>a.site - b.site || a.entry - b.entry).slice(0, 4096),
+                sites: [...siteLog].sort((a, b)=>b[1].samples - a[1].samples).slice(0, 4096)
+                    .map(([site, one])=>({ site, ...one })),
+                reforms: counts.reforms },
         };
     };
     return {
@@ -939,6 +989,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
+        noteHeld,
         exits,
         untranslatedBy,
         refused,
@@ -948,6 +999,7 @@ export function createDiagnostics(state){
         interpretedAt,
         forcedStep,
         counters,
+        figures,
         diagnostics,
     };
 }
@@ -971,6 +1023,40 @@ export function heldKinds(held){
         kind.regions += records.size;
     }
     return kinds;
+}
+
+/**
+ * The held modules by their bytes' digest and the regions by entry, guest bytes' hash and x87
+ * top, each with its wasm bytes (`heldDigests`): a region's share of its module's is by guest
+ * code.
+ *
+ * @param {Iterable<import('./state.js').Held>} held
+ * @param {(instance: WebAssembly.Instance) => string | undefined} keyOfInstance
+ * @param {(record: RegionRecord) => Iterable<[number, number]>} spansOf
+ * @returns {{ modules: [string, number][], regions: [string, number][] }}
+ */
+export function heldDigests(held, keyOfInstance, spansOf){
+    /** @type {[string, number][]} */
+    const modules = [];
+    /** @type {[string, number][]} */
+    const regions = [];
+    for (const { instance, bytes, functions, records } of held)
+    {
+        modules.push([keyOfInstance(instance) ?? '', bytes]);
+        const sizes = [...records].map(record=>{
+            let size = 0;
+            for (const [start, end] of spansOf(record))
+            {
+                size += end - start;
+            }
+            return size;
+        });
+        const live = functions > 0 ? bytes * Math.min(1, records.size / functions) : bytes;
+        const total = sizes.reduce((sum, size)=>sum + size, 0) || 1;
+        [...records].forEach(({ entry, hash, entryTop }, i)=>regions.push([
+            `${entry.toString(16)}/${hash}/${entryTop}`, Math.round(live * sizes[i] / total)]));
+    }
+    return { modules, regions };
 }
 
 /**

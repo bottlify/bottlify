@@ -88,7 +88,7 @@ export function createRenderToSurface(host, textures){
             await call(DEVICE.GetViewport, [view]);
             state.saved = { target: guest.u32(out), depth: guest.u32(out + 4),
                 viewport: Array.from({ length: 6 }, (_, i)=>guest.u32(view + i * 4)) };
-            state.surface = surface;
+            state.surface = surface >>> 0;
             let target = state.surface;
             if (!(usage & D3DUSAGE_RENDERTARGET))
             {
@@ -116,9 +116,9 @@ export function createRenderToSurface(host, textures){
             }
             await call(DEVICE.SetRenderTarget, [0, target]);
             await call(DEVICE.SetDepthStencilSurface, [state.ownDepth]);
-            if (viewport !== 0)
+            if ((viewport >>> 0) !== 0)
             {
-                await call(DEVICE.SetViewport, [viewport]);
+                await call(DEVICE.SetViewport, [viewport >>> 0]);
             }
             const begun = await call(DEVICE.BeginScene, []);
             if (begun !== D3D_OK)
@@ -200,7 +200,7 @@ export function createRenderToSurface(host, textures){
         methods: [
             { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
                 name: 'GetDevice', invoke: (object, [out])=>{
-                    if (out === 0)
+                    if ((out >>> 0) === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -211,7 +211,7 @@ export function createRenderToSurface(host, textures){
                 } },
             { sig: 'HRESULT GetDesc(D3DXRTS_DESC *pDesc)',
                 name: 'GetDesc', invoke: (object, [at])=>{
-                    if (at === 0)
+                    if ((at >>> 0) === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -222,7 +222,7 @@ export function createRenderToSurface(host, textures){
             { sig: 'HRESULT BeginScene(LPDIRECT3DSURFACE9 pSurface, CONST D3DVIEWPORT9 *pViewport)',
                 name: 'BeginScene', invoke: (object, [surface, viewport])=>{
                     const state = object.state;
-                    if (state.inScene || surface === 0)
+                    if (state.inScene || (surface >>> 0) === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -255,11 +255,11 @@ export function createRenderToSurface(host, textures){
      * @returns {number}
      */
     const create = ([device, width, height, format, depthStencil, depthFormat, out])=>{
-        if (out !== 0)
+        if ((out >>> 0) !== 0)
         {
             guest.set32s(out, [0]);
         }
-        if (device === 0 || out === 0 || !host.vtables)
+        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -283,5 +283,5 @@ export function createRenderToSurface(host, textures){
 
     return { create, renderToSurface,
         /** @param {number} pointer */
-        objectAt: pointer=>byPointer.get(pointer) ?? null };
+        objectAt: pointer=>byPointer.get(pointer >>> 0) ?? null };
 }

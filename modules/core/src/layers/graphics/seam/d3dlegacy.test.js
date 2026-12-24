@@ -75,6 +75,7 @@ import { FVF } from '../webgpu/internal/vertexformat.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
 
 await bringDrawingApis();
@@ -236,6 +237,7 @@ function seamed(observe = ()=>null, assembly = {}){
                 return root;
             },
             available: ()=>false,
+            card: ()=>videoCard(),
         },
         memory: assembly.guest ? { ...box.services, readU32: box.memory.readU32 } : box.services,
         publishInterface: box.publishInterface,

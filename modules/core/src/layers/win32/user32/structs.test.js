@@ -7,7 +7,6 @@
 import { test } from 'node:test';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
-import { messageParams } from '../common/message.js';
 import {
     DEVMODE, DISPLAY_DEVICE, MONITORINFO, MONITORINFOEX, MSG, RECT, WINDOWINFO, WINDOWPLACEMENT,
     WNDCLASSA, WNDCLASSEXA, readMessage, readWindowClass, userLayouts, writeActivation,
@@ -152,7 +151,7 @@ test('a 64-bit field widens a dword as its type does: a handle and an LPARAM by 
     assert.equal(view.getUint32(0x80 + L.MSG.message + 4, true), 0, 'alignment padding');
     assert.equal(memory.bytes[0x80 + 44], 0xaa, 'lPrivate is the system\'s and left alone');
     assert.deepEqual(readMessage(memory, 0x80, L),
-        { hwnd: 0x40, message: 0x0100, wParam: 0x80000001, lParam: -3, time: 7 });
+        { hwnd: 0x40, message: 0x0100, wParam: 0x80000001, lParam: 0xfffffffd, time: 7 });
 
     writeFields(memory, 0x100, L.WINDOWPOS, { hwndInsertAfter: -1, flags: 4 });
     assert.equal(view.getBigInt64(0x100 + 8, true), -1n, 'HWND_TOPMOST is -1 whole');
@@ -226,25 +225,25 @@ test('a 64-bit MSG carries a WPARAM and an LPARAM a dword does not say, both way
     const layouts = userLayouts(8);
     const L = layouts.MSG;
     const view = new DataView(memory.bytes.buffer);
-    writeMessage(memory, 0x20, { hwnd: 0x1004, message: 0x401, wParam: 0x123456789,
-        lParam: 0x90000000, time: 5, x: 1, y: 2 }, layouts);
+    writeMessage(memory, 0x20, { hwnd: 0x1004, message: 0x401, wParam: 0x23456789,
+        lParam: 0x90000000, time: 5, x: 1, y: 2,
+        wide: { w: 0x123456789n, l: 0x90000000n } }, layouts);
     assert.equal(view.getBigUint64(0x20 + L.wParam, true), 0x123456789n);
     assert.equal(view.getBigUint64(0x20 + L.lParam, true), 0x90000000n,
         'a pointer past 2 GiB, not its sign\'s ones');
     const back = readMessage(memory, 0x20, layouts);
-    assert.deepEqual([back.wParam, back.lParam, back.whole], [0x123456789, 0x90000000, undefined]);
-    const quads = messageParams(0xfedcba9823456789n, 0x7654321090000000n, 8);
-    writeMessage(memory, 0x20, { ...back, x: 0, y: 1, ...quads }, layouts);
+    assert.deepEqual(back.wide, { w: 0x123456789n, l: 0x90000000n });
+    assert.equal(back.lParam, 0x90000000);
+    writeMessage(memory, 0x20, { ...back, x: 0, y: 1,
+        wide: { w: 0xfedcba9823456789n, l: 0x7654321090000000n } }, layouts);
     assert.equal(view.getBigUint64(0x20 + L.wParam, true), 0xfedcba9823456789n);
     assert.equal(view.getBigUint64(0x20 + L.lParam, true), 0x7654321090000000n);
-    assert.deepEqual(readMessage(memory, 0x20, layouts).whole, quads.whole);
-    writeMessage(memory, 0x80, { hwnd: 0x1004, message: 0x401, wParam: 7, lParam: -1,
+    // Where the dwords say it all, nothing rides beside them.
+    writeMessage(memory, 0x80, { hwnd: 0x1004, message: 0x401, wParam: 7, lParam: 0xffffffff,
         time: 5, x: 1, y: 2 }, layouts);
     assert.equal(view.getBigUint64(0x80 + L.lParam, true), 0xffffffffffffffffn);
-    assert.equal(readMessage(memory, 0x80, layouts).lParam, -1);
-    writeMessage(memory, 0x80, { hwnd: 0x1004, message: 0x401, wParam: 7, lParam: 0x90000000,
-        time: 5, x: 1, y: 2 });
-    assert.equal(readMessage(memory, 0x80).lParam, 0x90000000, 'a 32-bit one\'s dword, unsigned');
+    assert.equal(readMessage(memory, 0x80, layouts).wide, undefined);
+    assert.equal(readMessage(memory, 0x80).wide, undefined, 'nor in a 32-bit MSG');
 });
 
 test('every structure has the SDK\'s size and offsets at both widths', ()=>{

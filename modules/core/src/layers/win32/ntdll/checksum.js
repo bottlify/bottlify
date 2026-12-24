@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { wholeAddress } from '../common/pointers.js';
 import { crc32 } from '../../../system/hash.js';
 
 /**
@@ -26,8 +27,8 @@ export function createChecksumFunctions(host){
         RtlComputeCrc32: {
             sig: 'DWORD RtlComputeCrc32(DWORD dwInitial, const BYTE *pData, INT iLen)',
             /** @param {number[]} args */
-            handler: ([initial, data, length])=>length <= 0 ? initial
-                : host.guest.foldBytes(data, length, continueCrc, initial),
+            handler: ([initial, data, length])=>(length | 0) <= 0 ? initial >>> 0
+                : host.guest.foldBytes(wholeAddress(data), length | 0, continueCrc, initial >>> 0),
         },
     };
 }

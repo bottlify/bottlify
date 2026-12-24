@@ -33,7 +33,8 @@ import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
-import { callExport } from '../bridge/internal/host-call.js';
+import { testRun } from '../log/testing.fixture.js';
+import { testDirectory } from './user32/directory.fixture.js';
 
 /** SM_CXSCREEN and SM_CYSCREEN, the two a program sizes itself from. */
 const SM_CXSCREEN = 0;
@@ -107,7 +108,6 @@ function stubHost(){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
-            callExport,
             publishInterface: ()=>0,
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,
@@ -128,7 +128,7 @@ function stubHost(){
 }
 
 test('a process without a filter graph never samples the film clock', async t=>{
-    const api = await win32Module.create({}, stubHost());
+    const api = await win32Module.create({ run: testRun }, stubHost());
     t.after(()=>win32Module.dispose());
     let samples = 0;
     const now = ()=>++samples + 0.125;
@@ -634,12 +634,12 @@ test('a program Windows 10 knows nothing of is told 6.2, and the machine stays 1
 });
 
 test('a Windows that is not one of the four is refused when the layer is made', async()=>{
-    await assert.rejects(win32Module.create({ windows: 'win98' }, stubHost()),
+    await assert.rejects(win32Module.create({ run: testRun, windows: 'win98' }, stubHost()),
         /win2000, winxp, win7, win10/);
 });
 
 test('a DirectX that is not one of the three is refused when the layer is made', async()=>{
-    await assert.rejects(win32Module.create({ directx: '6' }, stubHost()),
+    await assert.rejects(win32Module.create({ run: testRun, directx: '6' }, stubHost()),
         /unknown DirectX "6": the choices are 7, 8, 9/);
 });
 
@@ -656,7 +656,7 @@ test('the configured Windows\'s profile folders are made on the volume at start'
             made.push(path);
         },
     };
-    await win32Module.create({ windows: 'win7' }, /** @type {any} */ ({
+    await win32Module.create({ run: testRun, windows: 'win7' }, /** @type {any} */ ({
         ...host,
         requireApi: (/** @type {string} */ name)=>(name === 'filesystem'
             ? filesystem : host.requireApi(name)),
@@ -742,7 +742,9 @@ test('Win32 owns unread loopback data until the process leaves its network', asy
     const run = await trackedRun();
     const network = createLoopbackAdapter();
     const { host, view, put } = hostWithMemory();
-    const api = await createBrought({ run, network }, host);
+    // Its windows are the run's to give back, not the process's.
+    const api = await createBrought({ run, network, system: /** @type {any} */ (
+        { windows: testDirectory() }) }, host);
     const key = addressKey(false, { host: 0x7f000001, port: 6112 });
     try
     {

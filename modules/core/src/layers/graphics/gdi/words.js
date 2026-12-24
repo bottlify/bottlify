@@ -11,8 +11,7 @@
  * and a channel's low bits would be lost (Wine's dib.c, every operation in every format).
  */
 
-import { TRANSPARENT_PIXEL } from './brush.js';
-import { INDEXED, MONOCHROME } from './surface.js';
+import { INDEXED, MONOCHROME, TRANSPARENT_PIXEL } from './surface.js';
 import {
     combineRow, combineWord, ropUsesDestination, ropUsesPattern, ropUsesSource,
 } from './rop.js';
@@ -34,10 +33,11 @@ let draw = 0;
  */
 export function wordsOf(surface){
     const toWord = /** @type {(pixel: number) => number} */ (surface.toWord);
-    if (!surface.palette)
-    {
-        return toWord;
-    }
+    return surface.palette ? searchedOnce(toWord) : toWord;
+}
+
+/** @param {(pixel: number) => number} toWord @returns {(pixel: number) => number} */
+function searchedOnce(toWord){
     const mine = draw = (draw + 1) >>> 0;
     const { pixels, words, draws } = known;
     return pixel=>{

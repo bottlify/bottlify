@@ -32,7 +32,7 @@
 import { createThreadpoolApi } from './threadpool-api.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
-import { ENDED, JOB_TRAP, RAN, RUN, WAIT_DONE, WAIT_STEP, jobLoopCode, waitLoopCode, writeJob }
+import { ENDED, JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, waitLoopCode, writeJob }
     from '../common/job-loop.js';
 
 /** A pool this size runs more callbacks at once than a program has reason to ask for. */
@@ -243,7 +243,7 @@ export function createThreadPool(host){
         {
             const lane = lanes.get(thread) ?? poolLane;
             lanes.delete(thread);
-            worker = { thread, record, job: null, lane };
+            worker = { thread, record: record >>> 0, job: null, lane };
             workers.set(thread, worker);
             lane.starting = Math.max(0, lane.starting - 1);
         }
@@ -307,7 +307,8 @@ export function createThreadPool(host){
         }
         if (loop === 0)
         {
-            const trap = host.register('<thread-pool>', { sig: JOB_TRAP, handler: fetch });
+            const trap = host.register('<thread-pool>', { argBytes: JOB_TRAP_BYTES,
+                handler: fetch });
             const code = jobLoopCode(trap, ARGUMENTS, width);
             const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
@@ -447,7 +448,7 @@ export function createThreadPool(host){
     const instanceOf = instance=>{
         for (const worker of workers.values())
         {
-            if (worker.record === instance && worker.job)
+            if (worker.record === (instance >>> 0) && worker.job)
             {
                 return worker;
             }
@@ -635,14 +636,14 @@ export function createThreadPool(host){
      * @returns {Timer | number}  the timer, or the error that refused it
      */
     const createTimer = (queueHandle, callback, parameter, due, period, flags)=>{
-        const queue = queueHandle === 0
+        const queue = (queueHandle >>> 0) === 0
             ? defaultQueue ??= makeQueue(0)
-            : queues.get(queueHandle);
+            : queues.get(queueHandle >>> 0);
         if (!queue || queue.deleting)
         {
             return ERROR_INVALID_HANDLE;
         }
-        if (callback === 0)
+        if ((callback >>> 0) === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -667,7 +668,7 @@ export function createThreadPool(host){
         };
         timers.set(handle, timer);
         queue.timers.add(timer);
-        arm(timer, due, (flags & WT_EXECUTEONLYONCE) !== 0 ? 0 : period);
+        arm(timer, due >>> 0, (flags & WT_EXECUTEONLYONCE) !== 0 ? 0 : period >>> 0);
         return timer;
     };
 
@@ -805,7 +806,7 @@ export function createThreadPool(host){
      * until the nearest time-out.
      */
     const waitStep = (/** @type {number[]} */ [id])=>{
-        const home = /** @type {WaitThread} */ (waitThreads.get(id));
+        const home = /** @type {WaitThread} */ (waitThreads.get(id >>> 0));
         /** @type {Map<number, Wait[]>} */
         const byObject = new Map();
         const never = neverSignalled();
@@ -878,23 +879,24 @@ export function createThreadPool(host){
      * waits, and ends once it has none.
      */
     const waitDone = (/** @type {number[]} */ [id, answer])=>{
-        const home = /** @type {WaitThread} */ (waitThreads.get(id));
+        const home = /** @type {WaitThread} */ (waitThreads.get(id >>> 0));
+        const result = wholeAddress(answer);
         const live = (/** @type {Wait | undefined} */ wait)=>
             wait !== undefined && !wait.cancelled && wait.home === home;
-        if (answer < home.asked.length || (answer >= WAIT_ABANDONED
-            && answer < WAIT_ABANDONED + home.asked.length))
+        if (result < home.asked.length || (result >= WAIT_ABANDONED
+            && result < WAIT_ABANDONED + home.asked.length))
         {
-            const wait = home.asked[answer & 0x7f]?.find(live);
+            const wait = home.asked[result & 0x7f]?.find(live);
             if (wait)
             {
-                fireWait(wait, answer < WAIT_ABANDONED ? WAIT_OBJECT_0 : WAIT_ABANDONED);
+                fireWait(wait, result < WAIT_ABANDONED ? WAIT_OBJECT_0 : WAIT_ABANDONED);
             }
         }
-        else if (answer === WAIT_TIMEOUT)
+        else if (result === WAIT_TIMEOUT)
         {
             home.deadlines.takeDue(kernel.clock.virtualTime(), home.ranOut);
         }
-        else if (answer !== WAIT_IO_COMPLETION)
+        else if (result !== WAIT_IO_COMPLETION)
         {
             // An object closed under a wait: the wait for all of them fails.
             // The waits whose objects are gone can never fire; they are said
@@ -951,9 +953,9 @@ export function createThreadPool(host){
         }
         if (waitLoop === 0)
         {
-            const step = host.register('<registered-wait>', { sig: WAIT_STEP, handler: waitStep });
+            const step = host.register('<registered-wait>', { argBytes: 4, handler: waitStep });
             const done = host.register('<registered-wait-done>',
-                { sig: WAIT_DONE, handler: waitDone });
+                { argBytes: 8, handler: waitDone });
             const code = waitLoopCode(step, done, width);
             const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
@@ -995,7 +997,7 @@ export function createThreadPool(host){
      * @returns {Wait | number}  the wait, or the error that refused it
      */
     const registerWait = (object, callback, context, timeout, flags)=>{
-        if (!host.waitFor || callback === 0)
+        if (!host.waitFor || (callback >>> 0) === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -1166,7 +1168,7 @@ export function createThreadPool(host){
                     + 'DWORD Period, ULONG Flags)',
                 /** @param {number[]} args */
                 handler: ([out, queue, callback, parameter, due, period, flags])=>{
-                    if (out === 0)
+                    if (wholeAddress(out) === 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
@@ -1175,7 +1177,7 @@ export function createThreadPool(host){
                     {
                         return fail(made);
                     }
-                    guest.setPtr(out, made.handle);
+                    guest.setPtr(wholeAddress(out), made.handle);
                     return 1;
                 },
             },
@@ -1202,14 +1204,14 @@ export function createThreadPool(host){
                     + 'ULONG Period)',
                 /** @param {number[]} args */
                 handler: ([, timerHandle, due, period])=>{
-                    const timer = timers.get(timerHandle);
+                    const timer = timers.get(timerHandle >>> 0);
                     if (!timer)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
                     if (!timer.spent)
                     {
-                        arm(timer, due, period);
+                        arm(timer, due >>> 0, period >>> 0);
                     }
                     return 1;
                 },
@@ -1263,7 +1265,7 @@ export function createThreadPool(host){
                     + 'ULONG dwFlags)',
                 /** @param {number[]} args */
                 handler: ([out, object, callback, context, timeout, flags])=>{
-                    if (out === 0)
+                    if (wholeAddress(out) === 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
@@ -1272,7 +1274,7 @@ export function createThreadPool(host){
                     {
                         return fail(made);
                     }
-                    guest.setPtr(out, made.handle);
+                    guest.setPtr(wholeAddress(out), made.handle);
                     return 1;
                 },
             },
@@ -1317,7 +1319,7 @@ export function createThreadPool(host){
                     + 'ULONG Flags)',
                 /** @param {number[]} args */
                 handler: ([routine, context])=>{
-                    if (routine === 0)
+                    if (wholeAddress(routine) === 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }

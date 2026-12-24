@@ -100,10 +100,22 @@ export async function assembleModules(config = {}, modules = undefined){
             }
             return api;
         },
-        /** Every module's table, or the one module's named. @param {string | null} [only] */
-        diagnostics(only = null){
+        /**
+         * Every module's table, or the one module's named: what each counts, and `whole` with
+         * what it has to walk for (`ModuleDiagnostics.whole`).
+         *
+         * @param {string | null} [only] @param {boolean} [whole]
+         */
+        diagnostics(only = null, whole = false){
             return plan.filter(entry=>only === null || entry.module.name === only)
-                .map(entry=>entry.module.diagnostics());
+                .map(entry=>{
+                    const { whole: rest, metrics = {}, ...table } = entry.module.diagnostics();
+                    const walked = whole && rest !== undefined ? rest() : {};
+                    // One the walk answers is not read twice: reading may ask another thread.
+                    const counted = Object.keys(metrics).filter(name=>!(name in walked));
+                    return { ...table, metrics: { ...Object.fromEntries(counted.map(name=>
+                        [name, metrics[name]])), ...walked } };
+                });
         },
         dispose(){
             disposing ??= (async()=>{

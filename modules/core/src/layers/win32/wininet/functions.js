@@ -2113,7 +2113,7 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const taken = readBody(request, buffer, wanted);
+                const taken = readBody(request, buffer, wanted >>> 0);
                 writeDwordIf(readPointer, taken);
                 return TRUE;
             },
@@ -2207,11 +2207,11 @@ export function createWininetFunctions(host){
                     return INVALID_SET_FILE_POINTER;
                 }
                 let position;
-                switch (method)
+                switch (method >>> 0)
                 {
                     case 0: position = distance >>> 0; break;
-                    case 1: position = request.state.readOffset + distance; break;
-                    case 2: position = response.body.length + distance; break;
+                    case 1: position = request.state.readOffset + (distance | 0); break;
+                    case 2: position = response.body.length + (distance | 0); break;
                     default:
                         host.setLastError(ERROR_INVALID_PARAMETER);
                         return INVALID_SET_FILE_POINTER;
@@ -2246,18 +2246,19 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INTERNET_INCORRECT_HANDLE_STATE);
                 }
-                if (count > 0)
+                const length = count >>> 0;
+                if (length > 0)
                 {
                     try
                     {
-                        appendUpload(request.state.pending, buffer, count);
+                        appendUpload(request.state.pending, buffer, length);
                     }
                     catch (e){
                         writeDwordIf(written, 0);
                         return uploadFailed('InternetWriteFile', e);
                     }
                 }
-                writeDwordIf(written, count);
+                writeDwordIf(written, length);
                 return TRUE;
             },
         },
@@ -2467,18 +2468,18 @@ export function createWininetFunctions(host){
             sig: 'BOOL InternetSetPerSiteCookieDecisionW(LPCWSTR pchHostName, DWORD dwDecision)',
             /** @param {number[]} args */
             handler: ([site, decision])=>{
-                if (site === 0 || decision > COOKIE_STATE_REJECT)
+                if (site === 0 || (decision >>> 0) > COOKIE_STATE_REJECT)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const name = textW(site).toLowerCase();
-                if (decision === COOKIE_STATE_UNKNOWN)
+                if ((decision >>> 0) === COOKIE_STATE_UNKNOWN)
                 {
                     cookieDecisions.delete(name);
                 }
                 else
                 {
-                    cookieDecisions.set(name, decision);
+                    cookieDecisions.set(name, decision >>> 0);
                 }
                 return TRUE;
             },
@@ -2519,7 +2520,7 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const entry = [...cookieDecisions][index];
+                const entry = [...cookieDecisions][index >>> 0];
                 if (!entry)
                 {
                     return fail(ERROR_NO_MORE_ITEMS);
@@ -2553,7 +2554,7 @@ export function createWininetFunctions(host){
             sig: 'DWORD PrivacySetZonePreferenceW(DWORD dwZone, DWORD dwType, DWORD dwTemplate, '
                 + 'LPCWSTR pszPreference)',
             /** @param {number[]} args */
-            handler: ([zone, type])=>(zone > 4 || type > 1
+            handler: ([zone, type])=>((zone >>> 0) > 4 || (type >>> 0) > 1
                 ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS),
         },
 
@@ -2594,11 +2595,12 @@ export function createWininetFunctions(host){
             sig: 'BOOL InternetCloseHandle(HINTERNET)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!handles.has(handle))
+                const target = handle >>> 0;
+                if (!handles.has(target))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const doomed = new Set([handle]);
+                const doomed = new Set([target]);
                 // The tree is at most three deep and built parent-first, so one
                 // pass in insertion order reaches every descendant.
                 for (const [id, held] of handles)

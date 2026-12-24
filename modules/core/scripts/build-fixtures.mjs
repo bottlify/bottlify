@@ -78,7 +78,8 @@ const IMPORTS = {
             'RtlUnwindEx@24', 'SetFilePointer@16', 'GetFileSize@8', 'QueryPerformanceCounter@4',
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
-            'SetUnhandledExceptionFilter@4', 'VirtualProtect@16',
+            'SetUnhandledExceptionFilter@4', 'ConvertThreadToFiber@4', 'CreateFiber@12',
+            'SwitchToFiber@4', 'DeleteFiber@4', 'TerminateProcess@8', 'VirtualProtect@16',
             'AddVectoredExceptionHandler@8',
         ],
     },
@@ -221,6 +222,7 @@ const PROGRAMS = [
     { name: 'com', source: 'com.c', cxx: false },
     { name: 'comservice', source: 'comservice.c', cxx: false },
     { name: 'comlife', source: 'comlife.c', cxx: false },
+    { name: 'comleave', source: 'comleave.c', cxx: false },
     { name: 'marshal', source: 'marshal.c', cxx: false },
     { name: 'contexts', source: 'contexts.c', cxx: false },
     { name: 'rot', source: 'rot.c', cxx: false },
@@ -228,6 +230,8 @@ const PROGRAMS = [
     { name: 'windows', source: 'windows.c', cxx: false },
     { name: 'overlap', source: 'overlap.c', cxx: false },
     { name: 'effect', source: 'effect.c', cxx: false },
+    { name: 'fibers', source: 'fibers.c', cxx: false },
+    { name: 'fibers64', source: 'fibers.c', cxx: false, x64: true },
     { name: 'archive64', source: 'archive.c', cxx: false, x64: true },
     { name: 'hello64', source: 'hello64.c', cxx: false, x64: true },
     { name: 'crt64', source: 'crt64.c', cxx: false, x64: true },
@@ -254,9 +258,13 @@ const PROGRAMS = [
     // DirectDraw at both widths, from one source.
     { name: 'ddraw', source: 'ddraw.c', cxx: false },
     { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
+    // Which card the machine has, asked of every API at both widths.
+    { name: 'card', source: 'card.c', cxx: false },
+    { name: 'card64', source: 'card.c', cxx: false, x64: true },
     { name: 'addr64', source: 'addr64.c', cxx: false, x64: true },
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },
+    { name: 'comleave64', source: 'comleave.c', cxx: false, x64: true },
     { name: 'comservice64', source: 'comservice.c', cxx: false, x64: true },
     // An interface its type library describes, at both widths (`LIBRARIES`).
     { name: 'typed', source: 'typed.c', cxx: false },

@@ -21,7 +21,7 @@
  * hand out a number the other already did, in any process.
  */
 
-import { createWindowManager } from './manager.js';
+import { createWindowManager, windowCells } from './manager.js';
 import { PLACED_WINDOWS, windowsReader, windowsWriter } from '../../../system/placed-windows.js';
 
 /**
@@ -49,8 +49,8 @@ const WINDOW_STRIDE = 4;
  *     without regard to case; null matches any. Zero for none.
  * @property {(hwnd: number) => WindowDescription | null} describe
  *     A live window of this process, or null.
- * @property {(hwnd: number, message: number, wParam: number, lParam: number)
- *     => boolean} post
+ * @property {(hwnd: number, message: number, wParam: number, lParam: number,
+ *     wide?: import('../common/pointers.js').WideParams) => boolean} post
  *     Posts into the queue of the thread that made the window.
  * @property {(hwnd: number, request: SentRequest) => number | null} send
  *     Puts a message sent from another process in front of the thread that
@@ -79,8 +79,8 @@ const WINDOW_STRIDE = 4;
  *
  * @typedef {Object} SentRequest
  * @property {number} message
- * @property {number | bigint} wParam
- * @property {number | bigint} lParam
+ * @property {number} wParam
+ * @property {number} lParam
  * @property {boolean} unicode  Whether the text it carries is wide.
  * @property {boolean} wait     False for a notification, which nobody waits on.
  * @property {{ kind: 'copydata', data: number,
@@ -95,7 +95,7 @@ const WINDOW_STRIDE = 4;
 /**
  * @typedef {Object} SentAnswer
  * @property {boolean} replied
- * @property {number | bigint} [result]
+ * @property {number} [result]
  * @property {Uint8Array} [bytes]  What the procedure wrote into a buffer it was lent.
  */
 
@@ -111,14 +111,15 @@ const WINDOW_STRIDE = 4;
  */
 
 /**
- * @param {Object} [options]
- * @param {import('./manager.js').WindowCells | null} [options.cells]  foreground, focus
+ * @param {Object} options
+ * @param {Parameters<typeof windowCells>[0]} options.run  where the foreground, focus
  *     and captured window are kept (`manager.js`), every process reading them
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} [options.placed]
  *     where a screen on any thread reads the windows showing; without it, from the manager
  * @param {(detail: string) => void} [options.onLoss]
  */
-export function createWindowDirectory({ cells = null, placed = null, onLoss } = {}){
+export function createWindowDirectory({ run, placed = null, onLoss }){
+    const cells = windowCells(run);
     let next = FIRST_WINDOW;
     /** The run's windows as their processes tell them, and their order (`manager.js`). */
     const manager = createWindowManager({ cells });
@@ -550,14 +551,16 @@ export function createWindowDirectory({ cells = null, placed = null, onLoss } = 
          *
          * @param {number} asking @param {number} hwnd
          * @param {number} message @param {number} wParam @param {number} lParam
+         * @param {import('../common/pointers.js').WideParams} [wide]
          */
-        post(asking, hwnd, message, wParam, lParam){
+        post(asking, hwnd, message, wParam, lParam, wide = undefined){
             const found = endpointOf(hwnd);
             if (!found || found.owner === (asking >>> 0) || !found.endpoint)
             {
                 return false;
             }
-            return found.endpoint.post(hwnd >>> 0, message >>> 0, wParam, lParam);
+            return found.endpoint.post(hwnd >>> 0, message >>> 0, wParam >>> 0, lParam >>> 0,
+                wide);
         },
     };
 }

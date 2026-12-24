@@ -32,7 +32,7 @@ import {
     IID_IPROPERTY_NOTIFY_SINK, INTERFACES, IN_PLACE_FRAME, IN_PLACE_SITE,
 } from './layout.js';
 import { DISPPARAMS, VARIANT } from '../common/variant.js';
-import { OLEINPLACEFRAMEINFO, OLEVERB } from '../ole32/oleutil.js';
+import { OLEVERB } from '../ole32/oleutil.js';
 import { GUID, RECT, struct } from '../../../system/layout.js';
 import { partsOf } from '../../../system/signature.js';
 
@@ -83,6 +83,9 @@ const VT_DISPATCH = 9;
 const VT_BOOL = 11;
 const VT_VARIANT = 12;
 const VT_BYREF = 0x4000;
+/** OLEINPLACEFRAMEINFO as oleidl.h declares it. */
+const OLEINPLACEFRAMEINFO = struct([['cb', 'u32'], ['fMDIApp', 'u32'], ['hwndFrame', 'handle'],
+    ['haccel', 'handle'], ['cAccelEntries', 'u32']]);
 /** What GetWindowContext is handed to answer in: its two interfaces, two rectangles, the frame's info. */
 const WINDOW_CONTEXT = struct([['frame', 'ptr'], ['document', 'ptr'], ['pos', RECT], ['clip', RECT],
     ['info', OLEINPLACEFRAMEINFO]]);

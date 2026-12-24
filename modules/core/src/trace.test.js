@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { captureTrace, describeAddress, formatTrace } from './trace.js';
+import { stackByEsp } from './layers/cpu/stack-pointer.fixture.js';
 
 const IMAGE = 0x400000;
 const THUNKS = 0x200000;
@@ -36,6 +37,7 @@ function machine({ stack = {}, registers = {}, waiting = [], threads = [] } = {}
     return {
         cpu: {
             eip: ()=>IMAGE + 0x1040,
+            ...stackByEsp,
             /** @param {string} name */
             readReg32: name=>values[name] ?? 0,
             instructionCount: ()=>12345,

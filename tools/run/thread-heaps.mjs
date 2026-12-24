@@ -11,16 +11,20 @@
  * each run a browser of its own.
  *
  *     node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5]
- *         [--concurrency 2] [--settle 4000] [--real-canvas] [--json]
+ *         [--concurrency 2] [--settle 4000] [--real-canvas] [--shown-there] [--snapshots DIR]
+ *         [--json]
  *
  * With several `--dist` their runs alternate, so two builds are measured under one load. The
  * program must still be running `--settle` ms after it started. Unless `--real-canvas`, the
  * canvas is a plain texture (`lib/canvas-texture.mjs`): where the browser draws in software a
- * real one loses the device, and the program measured stands still.
+ * real one loses the device, and the program measured stands still. `--shown-there` is the
+ * player's way, the graphics worker with the page's canvas, by the flags SwiftShader shows it
+ * with. What the worker's GPU device holds comes from the engine's own ledger, by holder;
+ * `--snapshots` leaves each thread's heap for `read/heap-held.mjs` and `read/heap-by-module.mjs`.
  */
 
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
@@ -34,20 +38,27 @@ const wait = (/** @type {number} */ ms)=>new Promise(done=>setTimeout(done, ms))
 
 /** @typedef {{ heap: number, buffers: number, source: number }} Held  in MiB, the source in MB */
 
-/** Runs in the page. @param {number} concurrency */
-async function start(concurrency){
+/** With which SwiftShader shows a canvas and still maps buffers: `frame-shown-where-drawn.md`. */
+const SHOWN_THERE = ['--enable-features=Vulkan', '--use-vulkan=swiftshader',
+    '--use-angle=swiftshader'];
+
+/** Runs in the page. @param {number} concurrency @param {string} graphicsWorker */
+async function start(concurrency, graphicsWorker){
     const page = /** @type {any} */ (globalThis);
     const executable = new Uint8Array(await (await fetch('/program')).arrayBuffer());
     const { createApp } = await import(/** @type {any} */ ('/core.js'));
     const app = await createApp({ executable, canvas: page.document.getElementById('c'),
         exitNotice: false, concurrency, gpuAdapter: 'software',
-        device: { graphicsWorker: 'pixels' } });
+        device: { graphicsWorker } });
     page.ended = null;
     app.run({ timeoutMs: 600_000 }).then((/** @type {number} */ code)=>{
         page.ended = `exit ${code}`;
     }, (/** @type {any} */ error)=>{
         page.ended = `failed: ${error?.message ?? error}`;
     });
+    page.gpuHolds = async()=>(await app.diagnostics())
+        .find((/** @type {any} */ one)=>one.name === 'graphics')?.metrics?.worker?.gpuMemory
+        ?? null;
     page.lost = async()=>(await app.log.recent({ limit: 400 }))
         .filter((/** @type {any} */ record)=>/gpu|loss/.test(record.category))
         .map((/** @type {any} */ record)=>record.text);
@@ -55,10 +66,13 @@ async function start(concurrency){
 
 /**
  * @param {string} dist @param {string} program
- * @param {{ concurrency: number, settle: number, realCanvas: boolean }} how
- * @returns {Promise<{ threads: [string, Held][], rss: number | null }>}
+ * @param {{ concurrency: number, settle: number, realCanvas: boolean, shownThere: boolean,
+ *     snapshots: string | null }} how
+ * @returns {Promise<{ threads: [string, Held][], rss: number | null, gpu: any }>}
  */
-async function measure(dist, program, { concurrency, settle, realCanvas }){
+async function measure(dist, program, { concurrency, settle, realCanvas, shownThere,
+    snapshots })
+{
     const server = createServer((request, response)=>{
         const path = new URL(request.url ?? '/', 'http://localhost').pathname;
         const headers = { 'cross-origin-opener-policy': 'same-origin',
@@ -69,7 +83,7 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
                 : readFileSync(path === '/program' ? program : join(dist, path));
             response.writeHead(200, { ...headers, 'content-type': path === '/' ? 'text/html'
                 : TYPES[path.split('.').pop() ?? ''] ?? 'application/octet-stream' });
-            response.end(!realCanvas && path.endsWith('worker.js')
+            response.end(!realCanvas && !shownThere && path.endsWith('worker.js')
                 ? Buffer.concat([body, Buffer.from(CANVAS_ON_TEXTURE)]) : body);
         }
         catch {
@@ -78,7 +92,7 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
     });
     await new Promise(listening=>server.listen(0, '127.0.0.1', ()=>listening(null)));
     const browser = await launchWithGpu({
-        extraFlags: ['--use-webgpu-adapter=swiftshader'] });
+        extraFlags: ['--use-webgpu-adapter=swiftshader', ...shownThere ? SHOWN_THERE : []] });
     const cdp = new CdpEndpoint(browser.browserWs);
     try
     {
@@ -96,7 +110,7 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
             return result.value;
         };
         // Reached only now, so that no session slows the start it would then measure.
-        await inPage(`(${start})(${concurrency})`);
+        await inPage(`(${start})(${concurrency}, '${shownThere ? 'canvas' : 'pixels'}')`);
         await wait(settle);
         /** @type {[string, string][]} */
         const threads = [['page', sessionId]];
@@ -108,8 +122,12 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
         });
         /** @type {Map<string, number>} */
         const source = new Map();
-        cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>
-            source.set(own, (source.get(own) ?? 0) + script.length));
+        /** Each thread's scripts by their numbers. @type {Map<string, Record<string, string>>} */
+        const scripts = new Map();
+        cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>{
+            source.set(own, (source.get(own) ?? 0) + script.length);
+            scripts.set(own, { ...scripts.get(own), [script.scriptId]: script.url });
+        });
         /** @type {[string, Held][]} */
         const held = [];
         // Each thread's own workers are told of by it, and come to the list's end.
@@ -125,6 +143,24 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
             await wait(300);
             held.push([name, { heap: usedSize / MIB, buffers: backingStorageSize / MIB,
                 source: (source.get(own) ?? 0) / 1e6 }]);
+            if (snapshots)
+            {
+                /** @type {string[]} */
+                const chunks = [];
+                const off = cdp.on('HeapProfiler.addHeapSnapshotChunk',
+                    (/** @type {any} */ { chunk }, /** @type {string | undefined} */ from)=>{
+                        if (from === own)
+                        {
+                            chunks.push(chunk);
+                        }
+                    });
+                await cdp.send('HeapProfiler.takeHeapSnapshot', {}, own);
+                off();
+                mkdirSync(snapshots, { recursive: true });
+                writeFileSync(join(snapshots, `${name}.heapsnapshot`), chunks.join(''));
+                writeFileSync(join(snapshots, `${name}.scripts.json`),
+                    JSON.stringify(scripts.get(own) ?? {}));
+            }
         }
         const [ended, lost] = await inPage('Promise.all([globalThis.ended, globalThis.lost()])');
         if (ended !== null || lost.length > 0)
@@ -132,12 +168,16 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
             throw new Error(`the program was not at work when it was measured: ${
                 ended ?? lost[0]}`);
         }
+        // The worker says it with an answer that comes after the first ask.
+        await inPage('globalThis.gpuHolds()');
+        await wait(500);
+        const gpu = await inPage('globalThis.gpuHolds()');
         const { processInfo } = await cdp.send('SystemInfo.getProcessInfo');
         const renderers = process.platform !== 'linux' ? [] : processInfo
             .filter((/** @type {any} */ one)=>one.type === 'renderer')
             .map((/** @type {any} */ one)=>Number(/VmRSS:\s+(\d+)/.exec(
                 readFileSync(`/proc/${one.id}/status`, 'utf8'))?.[1]) / 1024);
-        return { threads: held, rss: renderers.length === 0 ? null : Math.max(...renderers) };
+        return { threads: held, gpu, rss: renderers.length === 0 ? null : Math.max(...renderers) };
     }
     finally
     {
@@ -170,9 +210,16 @@ if (isMain(import.meta.url))
     {
         for (const dist of dists)
         {
-            const { threads, rss } = await measure(resolve(dist), program, {
+            const { threads, rss, gpu } = await measure(resolve(dist), program, {
                 concurrency: number('--concurrency', 2), settle: number('--settle', 4000),
-                realCanvas: args.includes('--real-canvas') });
+                realCanvas: args.includes('--real-canvas'),
+                shownThere: args.includes('--shown-there'),
+                snapshots: all('--snapshots')[0] ?? null });
+            for (const [holder, { count, bytes }] of Object.entries(gpu?.holders ?? {}))
+            {
+                note(`${dist}\tgraphics\tGPU ${holder} MiB`, bytes / MIB);
+                note(`${dist}\tgraphics\tGPU ${holder} objects`, count);
+            }
             for (const [name, held] of threads)
             {
                 note(`${dist}\t${name}\theap MiB`, held.heap);

@@ -2630,7 +2630,7 @@ test('the miter limit is 10 until set, refuses one below 1, and is saved with th
     fns.SetMiterLimit.handler([hdc, bits(7), 0]);
     fns.SetTextCharacterExtra.handler([hdc, 9]);
     fns.SetTextAlign.handler([hdc, 0]);
-    assert.equal(fns.RestoreDC.handler([hdc, -1]), 1);
+    assert.equal(fns.RestoreDC.handler([hdc, -1 >>> 0]), 1);
     fns.GetMiterLimit.handler([hdc, LIMIT]);
     assert.equal(limit(), Math.fround(3.4), 'RestoreDC brings the miter limit back');
     assert.equal(fns.GetTextCharacterExtra.handler([hdc]), 5, 'and the character extra');

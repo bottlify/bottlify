@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { d3d11FramesProgram } from '../../../../../../tools/fixtures/d3d11-frames-program.mjs';
 
 /** The frames of the shorter run, and how many the longer has more. */
@@ -41,7 +41,7 @@ async function crossedBy(bits, frames){
     try
     {
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'every call answered');
-        const { metrics } = /** @type {any} */ (app.diagnostics().find(
+        const { metrics } = /** @type {any} */ ((await app.debug.tables()).find(
             (/** @type {any} */ layer)=>layer.name === 'bridge'));
         return new Map(metrics.byFunction.map((/** @type {string} */ line)=>line.split(' '))
             .map((/** @type {string[]} */ [name, times])=>[name.replace(/^.*::/, ''),

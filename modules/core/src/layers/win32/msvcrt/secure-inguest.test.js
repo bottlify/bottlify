@@ -100,7 +100,7 @@ test('the secure copies in the guest answer, write and set errno as the handlers
                     ...memory, errno: code=>errno.push(code),
                 }, { inGuest: guest }));
                 const fn = table[name];
-                const answer = fn.handler(call.slice()) >>> 0;
+                const answer = fn.handler(call.map(value=>value | 0)) >>> 0;
                 if (errno.length > 0)
                 {
                     handed = 1;

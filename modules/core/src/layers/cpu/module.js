@@ -22,7 +22,7 @@ import { createThunkTable, FORWARD_SAVE } from './internal/thunks.js';
 import { describeFault, hostFault } from './internal/faults.js';
 import {
     clearGeneralRegisters, contextStore, freshThreadFpu, releaseContext, setContextEflags,
-    setContextLong, setThreadBase,
+    setContextLong, setStackOf, setThreadBase, stackOf,
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
@@ -258,8 +258,9 @@ const translationState = figures=>(typeof figures?.stateBytes?.total === 'number
  *
  * @param {any} instance
  * @param {any} cork  the process's own runtime's diagnostics, or null
+ * @param {any} store  the store's figures where they were asked, null where not
  */
-const bytesHeldOf = (instance, cork)=>{
+const bytesHeldOf = (instance, cork, store)=>{
     /** @type {Record<string, number | string>} */
     const translation = {
         tables: instance.host?.engineBytes?.() ?? NOT_MEASURED,
@@ -274,7 +275,7 @@ const bytesHeldOf = (instance, cork)=>{
         heaps[`translationState ${remote.index}`] = translationState(figures);
     }
     return { translation,
-        heaps: { ...heaps, ...instance.store ? storeHeld(instance.store.stats?.() ?? null) : {} } };
+        heaps: { ...heaps, ...instance.store ? storeHeld(store) : {} } };
 };
 
 /** The long-mode general registers, in the encoding's order. */
@@ -330,26 +331,42 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
- * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, unless one is out; it answers between its slices. One refused is
- * said in the row and counted (`executorReportsRefused`); one still out says since when it was
- * asked and whether a slice is out.
+ * Another executor's row of the process's account, as its translator answered last, how long
+ * ago, and the next report asked of it, unless one is out; it answers between its slices. One
+ * refused is said in the row; one asked before and still out is `waiting`, with since when.
  *
- * @param {{ figures: any, remoteFigures: Map<number, any>,
- *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
- * @param {any} remote
+ * @param {{ figures: any, remoteFigures: Map<number, any>, remoteAnswered: Map<number, number>,
+ *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
+ *     remoteWhole?: Map<number, number | null> }} instance
+ * @param {any} remote @param {boolean} [whole]  with what its worker walks for, else its counts
  */
-export function executorRow(instance, remote){
+export function executorRow(instance, remote, whole = false){
     const { remoteAsked } = instance;
     const asked = remoteAsked.get(remote.index);
+    const answered = whole ? instance.remoteWhole?.get(remote.index) ?? undefined
+        : instance.remoteAnswered.get(remote.index);
+    if (whole && answered === undefined)
+    {
+        instance.remoteWhole?.set(remote.index, null);
+    }
     // Asked again only once it answered: looks more frequent than its answers would queue.
     if (asked === undefined)
     {
         instance.figures?.add(0, EXECUTOR_REPORTS, 1);
         remoteAsked.set(remote.index, performance.now());
-        remote.diagnostics().then((/** @type {any} */ value)=>{
+        // A look at the counts while a whole report is wanted asks for that one.
+        const all = whole || instance.remoteWhole?.get(remote.index) === null;
+        remote.diagnostics(all).then((/** @type {any} */ value)=>{
             remoteAsked.delete(remote.index);
-            instance.remoteFigures.set(remote.index, value);
+            instance.remoteAnswered.set(remote.index, performance.now());
+            if (all)
+            {
+                instance.remoteWhole?.set(remote.index, performance.now());
+            }
+            // What a whole report walked for stays beside newer counts.
+            const before = value === null ? null : instance.remoteFigures.get(remote.index);
+            instance.remoteFigures.set(remote.index, all || !before ? value
+                : { ...before, ...value });
             instance.remoteUnanswered.delete(remote.index);
         }, (/** @type {any} */ e)=>{
             remoteAsked.delete(remote.index);
@@ -363,6 +380,9 @@ export function executorRow(instance, remote){
     }
     const figures = instance.remoteFigures.get(remote.index);
     const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
+    const out = `not answered yet: ${asked === undefined ? 'asked now, for the first time'
+        : `asked ${Math.round(performance.now() - asked)} ms ago`},`
+        + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}`;
     // What its slices retired is the process's to say, now, and
     // so is what the process's turns in their channel woke.
     const instructions = remote.retired?.() ?? null;
@@ -396,13 +416,14 @@ export function executorRow(instance, remote){
         // `cork` above: what it formed, took from the store and left.
         cork: figures,
         said,
-        // Why the last report asked was not answered: the figures above are the one before.
-        unanswered,
+        // How old the figures above are, those walked for where the look is for the whole; and why
+        // the last report asked was not answered, or that it is still out: they are the one before.
+        answeredMsAgo: answered === undefined ? undefined
+            : Math.round(performance.now() - answered),
+        waiting: unanswered === null && (asked !== undefined || answered === undefined),
+        unanswered: unanswered ?? (asked === undefined ? null : out),
     } : { index: remote.index, instructions, said, waiting: unanswered === null,
-        answer: unanswered ?? `not answered yet: ${asked === undefined
-            ? 'asked now, for the first time'
-            : `asked ${Math.round(performance.now() - asked)} ms ago`},`
-            + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}` };
+        answer: unanswered ?? out };
 }
 
 /**
@@ -518,7 +539,9 @@ export function createCpuModule(){
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
-             *          remoteAsked: Map<number, number>, closedRows: Map<number, any>,
+             *          remoteAnswered: Map<number, number>,
+             *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
+             *          closedRows: Map<number, any>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          loss: (detail: string) => void,
@@ -576,10 +599,14 @@ export function createCpuModule(){
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
                 remoteFigures: new Map(),
+                // And when that was.
+                remoteAnswered: new Map(),
                 // Why the last report asked of each was not answered, where it was not.
                 remoteUnanswered: new Map(),
                 // When the first report still out was asked of each.
                 remoteAsked: new Map(),
+                // When each last answered whole, null while that is wanted (`executorRow`).
+                remoteWhole: new Map(),
                 // The rows of those closed or lost and not opened again (`closedRow`).
                 closedRows: new Map(),
                 // Why fewer executors run than were asked, if they do.
@@ -943,6 +970,8 @@ export function createCpuModule(){
                 state.retiredClosed += remote.retired();
                 state.closedRows.set(index, closedRow(state, remote));
                 state.remoteFigures.delete(index);
+                state.remoteAnswered.delete(index);
+                state.remoteWhole.delete(index);
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
@@ -1746,6 +1775,28 @@ export function createCpuModule(){
                 },
                 /** @param {string} name @param {number} value */
                 writeReg32: (name, value)=>started().writeReg32(name, value),
+                /**
+                 * Where the running thread's stack is, whole: ESP, or RSP, which a
+                 * 64-bit program puts past 4 GiB as it likes. No other place reads
+                 * or sets it (`check-stack-pointer`).
+                 *
+                 * @returns {number}
+                 */
+                stackPointer: ()=>(settings.bits === 64 ? Number(started().readReg64('rsp'))
+                    : started().readReg32('esp') >>> 0),
+                /** @param {number} address */
+                setStackPointer(address){
+                    if (settings.bits === 64)
+                    {
+                        started().writeReg64('rsp', BigInt(address));
+                    }
+                    else
+                    {
+                        started().writeReg32('esp', address);
+                    }
+                },
+                /** Where a saved thread's is. @param {any} context */
+                stackOf: context=>stackOf(context),
                 /** The register width: 64 for an x86-64 process. @returns {32 | 64} */
                 bits: ()=>settings.bits,
                 /**
@@ -1770,6 +1821,14 @@ export function createCpuModule(){
                  * @param {number} index @param {Uint32Array} words
                  */
                 writeXmm: (index, words)=>started().writeXmm(index, words),
+                /**
+                 * The instruction at `address`, decoded at the process's width off the bytes
+                 * `read` answers; one `refused` where there is none.
+                 *
+                 * @param {(at: number) => number} read @param {number} address
+                 */
+                instructionAt: (read, address)=>state.engine.decode(read, address,
+                    { bits: settings.bits }),
                 /**
                  * A long-mode thread's state whole, as it stands on the
                  * processor: the sixteen general registers, the flags, the
@@ -1885,7 +1944,6 @@ export function createCpuModule(){
                     state.host?.playProcessor?.(processor);
                 },
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
-                wantExecutors: (/** @type {number} */ count)=>wantExecutors(count),
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for
@@ -2249,7 +2307,7 @@ export function createCpuModule(){
                     }
                     if (esp !== null)
                     {
-                        context.reg32[4] = esp | 0; // ESP
+                        setStackOf(context, esp);
                     }
                     context.inHlt = 0;
                 },
@@ -2288,7 +2346,7 @@ export function createCpuModule(){
                     // dword view below would leave in place.
                     clearGeneralRegisters(context);
                     context.eip = entry;
-                    context.reg32[4] = stackTop; // ESP
+                    setStackOf(context, stackTop);
                     context.reg32[5] = stackTop; // EBP
                     // A thread begins with interrupts enabled and no other
                     // flag, as GetThreadContext reads a new thread on Windows;
@@ -2342,6 +2400,13 @@ export function createCpuModule(){
                     state.stacks.push([at, size]);
                     state.host?.noteStack?.(at, size);
                 },
+                /**
+                 * Has every store through esp tested from now on, on each executor:
+                 * one where no memory lies faults at once, as any other does.
+                 *
+                 * @param {string} said  why, for the report
+                 */
+                testStacks: said=>state.host?.testStacks?.(said),
                 /**
                  * Watch before reading so `take` includes later writes by the
                  * host and every executor. With no watch, read the whole range.
@@ -2543,12 +2608,11 @@ export function createCpuModule(){
                     metrics: {},
                 };
             }
-            // The translator's own report, with what its host adds -- the
+            // The translator's own counts, with what its host adds -- the
             // interpreter tier's reads, instructions no tier carries -- or
             // null when none is attached.
-            const cork = instance.cork
-                ? instance.host?.corkDiagnostics?.() ?? instance.cork.diagnostics()
-                : null;
+            const cork = instance.cork ? instance.host?.corkFigures?.()
+                ?? (instance.cork.figures ?? instance.cork.diagnostics)() : null;
             return {
                 name: 'cpu',
                 version: '0.1.0',
@@ -2574,9 +2638,6 @@ export function createCpuModule(){
                     // the run holds it now, and the grows refused this process; null
                     // where the run has none (`machineMemory`).
                     machineMemory: instance.host?.machineMemory?.() ?? null,
-                    // The space's frames (Cellar's figures): resident, paged out, the
-                    // evictions that failed and the faults answered later.
-                    frames: instance.host?.framesFigures?.() ?? null,
                     // The tab's account beside it: the engine's parts and the
                     // translator's modules, which take nothing of the machine's.
                     tabMemory: instance.host?.tabMemory?.() ?? null,
@@ -2615,27 +2676,43 @@ export function createCpuModule(){
                             `${name}=${(instance.host.readReg32(name) >>> 0).toString(16)}`)
                             .join(' ')
                         : 'not measured',
-                    // Where every slice since boot has gone, by address bucket.
-                    // `top` is reported by the bucket's own address rather than
-                    // by rank, so a caller polling this once a second (the
-                    // overlay's own pattern) can take a delta per bucket across
-                    // two readings instead of per position in the list.
-                    samples: {
-                        slices: instance.samples.slices,
-                        overflow: instance.samples.overflow,
-                        top: topSamples(instance.samples, 64),
-                    },
                     cork,
-                    // The translations' store: what its opening found, kept and swept.
-                    store: instance.store?.stats?.() ?? null,
                     // What this layer holds of the tab's memory, by zone
                     // (`memory-zones.js`).
-                    bytesHeld: bytesHeldOf(instance, cork),
-                    // The other executors' translators, as each answered last.
-                    executors: instance.remotes.map((/** @type {any} */ remote)=>
-                        executorRow(instance, remote)),
+                    bytesHeld: bytesHeldOf(instance, cork, null),
+                    // The other executors' translators, as each answered last: read, each is
+                    // asked again.
+                    get executors(){
+                        return instance.remotes.map((/** @type {any} */ remote)=>
+                            executorRow(instance, remote));
+                    },
                     // Those closed or lost and not opened again, as each was then.
                     executorsGone: [...instance.closedRows.values()],
+                },
+                whole: ()=>{
+                    const report = instance.cork ? instance.host?.corkDiagnostics?.()
+                        ?? instance.cork.diagnostics() : null;
+                    const store = instance.store?.stats?.() ?? null;
+                    return {
+                        cork: report,
+                        // The space's frames (Cellar's figures): resident, paged out, the
+                        // evictions that failed and the faults answered later.
+                        frames: instance.host?.framesFigures?.() ?? null,
+                        // The translations' store: what its opening found, kept and swept.
+                        store,
+                        bytesHeld: bytesHeldOf(instance, report, store),
+                        // Where every slice since boot has gone, by address bucket.
+                        // `top` is reported by the bucket's own address rather than by
+                        // rank, so two readings are compared bucket by bucket. A page
+                        // reads the same without asking (`log.guestByModule`).
+                        samples: {
+                            slices: instance.samples.slices,
+                            overflow: instance.samples.overflow,
+                            top: topSamples(instance.samples, 64),
+                        },
+                        executors: instance.remotes.map((/** @type {any} */ remote)=>
+                            executorRow(instance, remote, true)),
+                    };
                 },
             };
         },

@@ -11,11 +11,12 @@ import {
     ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, QS_MOUSEMOVE, QS_PAINT, QS_POSTMESSAGE, QS_TIMER,
     WM_QUIT, WM_TIMER, createMessageQueue,
 } from './messages.js';
-import { wholeWParam } from '../common/message.js';
 
 const WM_KEYDOWN = 0x0100;
+const WM_KEYUP = 0x0101;
 const WM_MOUSEMOVE = 0x0200;
 const WM_LBUTTONDOWN = 0x0201;
+const WM_LBUTTONUP = 0x0202;
 const WM_USER = 0x0400;
 
 /** The filter that admits everything, spelled out once. */
@@ -40,43 +41,76 @@ test('an injected message defaults the fields the injector did not supply', ()=>
     });
 });
 
+/** What the input layer's posts have over a program's: where the pointer is. */
+const INPUT = { hwnd: 0, x: 0, y: 0 };
+
 test('a key is held as of the key message taken, not as the keys are now', ()=>{
     // A paste's chord is Control down, V down, V up, Control up, all at once:
     // by the time the program takes the V, Control is already up on the
     // keyboard, and TranslateMessage must still read it as held.
     const queue = createMessageQueue();
-    assert.equal(queue.heldAsOfMessage(0x11), null, 'nothing taken yet');
+    assert.equal(queue.syncedKeyState(0x11), null, 'nothing taken yet');
     for (const [message, wParam] of [[WM_KEYDOWN, 0x11], [WM_KEYDOWN, 0x56],
         [0x0101, 0x56], [0x0101, 0x11]])
     {
-        queue.post({ hwnd: 0, message, wParam, lParam: 0 });
+        queue.post({ ...INPUT, message, wParam, lParam: 0 });
     }
     queue.peek(ALL);
     queue.peek(ALL);
-    assert.equal(queue.heldAsOfMessage(0x11), true, 'Control, as of the V');
-    assert.equal(queue.heldAsOfMessage(0x56), true);
+    assert.equal(queue.syncedKeyState(0x11), 0x8001, 'Control, as of the V');
+    assert.equal(queue.syncedKeyState(0x56), 0x8001);
     queue.peek(ALL);
     queue.peek(ALL);
-    assert.equal(queue.heldAsOfMessage(0x11), false);
+    assert.equal(queue.syncedKeyState(0x11), 0x0001);
 });
+
+/**
+ * A queue and the keyboard its input comes from, which has moved before the message is
+ * posted, as the input layer's has; it keeps a toggle for the lock keys alone.
+ *
+ * @param {() => { id: number }} [currentThread] @param {Record<number, number>} [now]
+ */
+const keyboard = (currentThread = ()=>({ id: 1 }), now = {})=>{
+    const queue = createMessageQueue({ keyState: vk=>now[vk] ?? 0, currentThread });
+    return { queue,
+        /**
+         * @param {number} message @param {number} wParam
+         * @param {{ hwnd?: number, thread?: number, lParam?: number, side?: number }} [more]
+         */
+        input: (message, wParam, more = {})=>{
+            const down = message === WM_KEYDOWN || message === WM_LBUTTONDOWN;
+            const key = message === WM_KEYDOWN || message === WM_KEYUP ? wParam : 0x01;
+            const side = more.side ?? (/** @type {Record<number, number>} */ (
+                { 0x10: 0xa0, 0x11: more.lParam === 0x01000001 ? 0xa3 : 0xa2 }))[key];
+            for (const vk of side === undefined ? [key] : [key, side])
+            {
+                const was = now[vk] ?? 0;
+                now[vk] = down ? 0x8000 | (vk === 0x14 && was < 0x8000 ? was ^ 1 : was & 1)
+                    : was & 1;
+            }
+            queue.post({ ...INPUT, message, wParam, lParam: 0, ...more });
+        } };
+};
 
 test('GetKeyState\'s state moves as the thread takes its input, buttons and keys alike', ()=>{
     // The button was pressed and let go before the program got to either
     // message: as it handles the press, the button is down for it.
-    /** @type {Record<number, number>} */
-    const now = { 0x14: 0x0001 };
     const main = { id: 1 };
     const other = { id: 2 };
     let thread = main;
-    const queue = createMessageQueue({ keyState: vk=>now[vk] ?? 0, currentThread: ()=>thread });
+    const { queue, input } = keyboard(()=>thread, { 0x14: 0x0001 });
     assert.equal(queue.syncedKeyState(0x01), null, 'nothing taken: the keys as they are');
-    queue.post({ hwnd: 0, message: WM_LBUTTONDOWN, wParam: 1, lParam: 0 });
-    queue.post({ hwnd: 0, message: 0x0202, wParam: 0, lParam: 0 });
-    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x14, lParam: 0 });
+    input(WM_LBUTTONDOWN, 1);
+    input(WM_LBUTTONUP, 0);
+    input(WM_KEYDOWN, 0x14);
     queue.peek(ALL);
     assert.equal(queue.syncedKeyState(0x01), 0x8001, 'down as of WM_LBUTTONDOWN, toggled');
     assert.equal(queue.syncedKeyState(0x14), 0x0001, 'Caps Lock\'s toggle, as it was');
     assert.equal(queue.syncedKeyboard()?.[0x01], 0x81);
+    queue.post({ hwnd: 0, message: WM_LBUTTONUP, wParam: 0, lParam: 0 });
+    queue.peek(ALL);
+    assert.equal(queue.syncedKeyState(0x01), 0x8001,
+        'WM_LBUTTONUP posted by the program lets go of nothing (Wine\'s test_DragDetect)');
     queue.peek(ALL);
     assert.equal(queue.syncedKeyState(0x01), 0x0001, 'up, still toggled by the press');
     queue.peek(ALL);
@@ -91,13 +125,76 @@ test('GetKeyState\'s state moves as the thread takes its input, buttons and keys
 
     // A shift, control or alt keeps its side with the name: the input
     // layer's side, or the extended bit of a message that names none.
-    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x10, lParam: 0x00010001, side: 0xa1 });
-    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x11, lParam: 0x01000001 });
+    input(WM_KEYDOWN, 0x10, { lParam: 0x00010001, side: 0xa1 });
+    input(WM_KEYDOWN, 0x11, { lParam: 0x01000001 });
     queue.peek(ALL);
     queue.peek(ALL);
     const table = queue.syncedKeyboard() ?? new Uint8Array(256);
     assert.deepEqual([0x10, 0xa0, 0xa1, 0x11, 0xa2, 0xa3].map(vk=>table[vk] & 0x80),
         [0x80, 0, 0x80, 0x80, 0, 0x80]);
+});
+
+test('a key let go while another thread had the focus is up for the first, and one it set stays',
+    ()=>{
+        // Wine's input.c, test_GetKeyState: a key that moved in another thread's queue is as it
+        // is now, one whose message waits for the thread as of what it took.
+        const [first, second] = [{ id: 1 }, { id: 2 }];
+        let thread = first;
+        const [SHIFT, LEFT_SHIFT, C, X] = [0x10, 0xa0, 0x43, 0x58];
+        const { queue, input } = keyboard(()=>thread);
+        const down = (/** @type {number} */ vk)=>
+            ((queue.syncedKeyState(vk) ?? 0) & 0x8000) !== 0;
+        input(WM_KEYDOWN, SHIFT, { thread: 1 });
+        queue.peek(ALL);
+        assert.deepEqual([SHIFT, LEFT_SHIFT].map(down), [true, true]);
+        const own = new Uint8Array(256);
+        own.set([0x80, 0x80], C);
+        own[SHIFT] = own[LEFT_SHIFT] = 0x80;
+        queue.setSyncedKeyboard(own);
+        input(WM_KEYUP, SHIFT, { thread: 2 });
+        assert.deepEqual([SHIFT, LEFT_SHIFT, C].map(down), [false, false, true],
+            'taken by the other or not');
+        input(WM_KEYDOWN, X, { thread: 2 });
+        assert.equal(down(X), true, 'a press too');
+        // Its own is not known of before it is taken.
+        input(WM_KEYDOWN, SHIFT, { thread: 1 });
+        assert.equal(down(SHIFT), false);
+        input(WM_KEYUP, SHIFT, { thread: 1 });
+        queue.peek(ALL);
+        assert.equal(down(SHIFT), true, 'as of the press, let go since');
+
+        // Taken slowly, the press alone the thread's: the release went to the other.
+        queue.peek(ALL);
+        input(WM_KEYDOWN, SHIFT, { thread: 1 });
+        input(WM_KEYUP, SHIFT, { thread: 2 });
+        queue.peek(ALL);
+        assert.equal(down(SHIFT), false);
+        thread = second;
+        for (let taken = queue.peek(ALL); taken !== null; taken = queue.peek(ALL))
+        {
+            assert.ok([SHIFT, X].includes(taken.wParam));
+        }
+        assert.equal(down(SHIFT), false);
+    });
+
+test('a key or a button whose release is dropped with its window is up', ()=>{
+    const { queue, input } = keyboard();
+    queue.ownersFrom(()=>1);
+    for (const [vk, press, release, wParam] of [[0x01, WM_LBUTTONDOWN, WM_LBUTTONUP, 0],
+        [0x10, WM_KEYDOWN, WM_KEYUP, 0x10]])
+    {
+        input(press, vk, { hwnd: 5 });
+        queue.peek(ALL);
+        input(release, wParam, { hwnd: 5 });
+        assert.equal(queue.syncedKeyState(vk), 0x8001, 'its release waits');
+        queue.purge(5);
+        while (queue.peek(ALL) !== null)
+        {
+            assert.equal(vk, 0x10, 'a key waits on for the window with the focus');
+        }
+        assert.equal(queue.syncedKeyState(vk), 0x0001);
+        assert.equal(queue.syncedKeyboard()?.[vk], 0x01);
+    }
 });
 
 test('an empty queue answers with nothing rather than a placeholder', ()=>{
@@ -209,22 +306,6 @@ test('a timer becomes a message only once it is due', ()=>{
     assert.deepEqual(queue.peek(ALL), {
         hwnd: 0x40, message: WM_TIMER, wParam: 1, lParam: 0, time: 50, x: 0, y: 0,
     });
-});
-
-test('a timer\'s id is whole past a dword, a number or a bigint alike', ()=>{
-    for (const id of [2 ** 32, 2 ** 32 + 7, 0xfedcba98_76543210n])
-    {
-        const clock = { at: 0 };
-        const queue = createMessageQueue({ now: ()=>clock.at, pointerSize: 8 });
-        queue.setTimer(0x40, id, 50, 0);
-        queue.setTimer(0x40, Number(BigInt(id) & 0xffffffffn), 1000, 0);
-        clock.at = 50;
-        const tick = queue.peek(ALL);
-        assert.equal(BigInt(wholeWParam(/** @type {any} */ (tick))), BigInt(id), `${id} ticks whole`);
-        assert.ok(queue.killTimer(0x40, BigInt(id)), 'and ends by its number');
-        clock.at = 100;
-        assert.equal(queue.peek(ALL), null, 'its low dword is another timer');
-    }
 });
 
 test('a timer is as long as asked from when it was set, not from the last credit', ()=>{

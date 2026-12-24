@@ -20,7 +20,6 @@ import { SETTINGS, processorName } from '../settings.js';
 import { engineContractProblem } from '../layers/cpu/engine.js';
 import { CORK_TSC_MHZ, processorsFor } from '../layers/cpu/machine.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
-import { windowCells } from '../layers/win32/user32/manager.js';
 import { placeWindows } from '../system/placed-windows.js';
 import { tellOpen } from '../system/link-tell.js';
 import { furnishVolume, openSession } from './session.js';
@@ -298,7 +297,7 @@ const CALLS_OFF = Object.freeze({
  *     now: () => number,
  *     across: () => { image: string, id: number, ready?: Promise<void>,
  *         link: ReturnType<typeof import('@bottlify/cellar').openLink> | null,
- *         diagnostics: () => Promise<any>,
+ *         diagnostics: (whole?: boolean) => Promise<any>,
  *         input: (event: any, size: { width: number, height: number } | null) => boolean }[],
  *     libraries: () => string[],
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome }} deps
@@ -336,8 +335,8 @@ export async function buildSystemHost(deps){
         // processors as its cpu layer will say it has.
         processors: processorsFor({ executors: options.cpu?.cores }),
     });
-    system.windows = createWindowDirectory({ cells: windowCells(options.run),
-        placed: options.run ? placeWindows(options.run) : null,
+    const run = /** @type {NonNullable<typeof options.run>} */ (options.run);
+    system.windows = createWindowDirectory({ run, placed: placeWindows(run),
         onLoss: detail=>events.emit('loss', { api: 'user32', detail }) });
     const { seeded, stopSaving } = await openSession({ options, events,
         filesystem, registry: system.registry, inherited: false, system });
@@ -449,6 +448,34 @@ export async function buildSystemHost(deps){
     const ownTables = new Map([['log', 'system-log'], ['audio', 'system-audio'],
         ['windows', 'windows']]);
 
+    /**
+     * The program's tables beside what this thread keeps for the run, and `whole` with what
+     * takes a walk (`core.js`).
+     *
+     * @param {any[]} program @param {boolean} whole
+     */
+    const withProgram = (program, whole)=>{
+        const own = [...core.diagnostics(null, whole),
+            { name: 'audio', status: 'ready', metrics: output?.diagnostics() ?? {} },
+            { name: 'windows', status: 'ready',
+                metrics: system.windows.manager.diagnostics() },
+            // The bundle, mounted here for every process to read.
+            { name: 'system-bundle', status: 'ready',
+                metrics: { bytesHeld: { heaps: blocks?.held?.() ?? {} } } },
+            // The run's translation store, which only this thread holds, and the
+            // compiled modules it keeps alive for the processes in workers.
+            { name: 'system-store', status: 'ready',
+                metrics: (whole ? translationStore?.stats?.() : null) ?? { measured: false,
+                    reason: whole ? 'the run has no translation store'
+                        : 'a walk of its records: debug.tables has it' } }];
+        const theirs = program.filter(table=>ownTables.get(table.name) !== table.name);
+        const named = new Set(theirs.map(table=>table.name));
+        // The zones' sums over both threads' tables, the process's own sums
+        // made again with what this thread holds.
+        return withZones([...own.map(table=>({ ...table,
+            name: ownTables.get(table.name) ?? table.name }))
+            .filter(table=>!named.has(table.name)), ...theirs]);
+    };
     return {
         log: {
             /** @param {'error' | 'warn' | 'info'} level @param {string} category @param {string} text */
@@ -539,6 +566,16 @@ export async function buildSystemHost(deps){
             read: ()=>ask('guestProfile.read'),
         },
         debug: {
+            /**
+             * The program's tables and the run's, whole: asked of the process where it stands.
+             * @param {string} [layer]
+             */
+            tables: async layer=>{
+                const program = await first()?.diagnostics(true).catch(()=>null);
+                const tables = withProgram(Array.isArray(program) ? program : programTables, true);
+                return layer === undefined ? tables
+                    : tables.filter((/** @type {any} */ table)=>table.name === layer);
+            },
             /** @param {number} address @param {number} length */
             read: (address, length)=>ask('debug.read', [address, length]),
             /** @param {string} commandLine */
@@ -569,13 +606,13 @@ export async function buildSystemHost(deps){
              */
             processes: ()=>across().map(each=>({ id: each.id, image: each.image })),
             /**
-             * One standing process's tables, as `diagnostics` gives the first's.
+             * One standing process's tables, with what takes a walk (`debug.tables`).
              *
              * @param {number} id
              */
             diagnosticsOf: id=>{
                 const process = across().find(each=>each.id === id);
-                return process ? process.diagnostics()
+                return process ? process.diagnostics(true)
                     : Promise.reject(new Error(`no process ${id} stands`));
             },
             ...liveDumpOf(options.device?.link, {
@@ -665,24 +702,7 @@ export async function buildSystemHost(deps){
                     }
                 });
             }
-            const own = [...core.diagnostics(),
-                { name: 'audio', status: 'ready', metrics: output?.diagnostics() ?? {} },
-                { name: 'windows', status: 'ready',
-                    metrics: system.windows.manager.diagnostics() },
-                // The bundle, mounted here for every process to read.
-                { name: 'system-bundle', status: 'ready',
-                    metrics: { bytesHeld: { heaps: blocks?.held?.() ?? {} } } },
-                // The run's translation store, which only this thread holds, and the
-                // compiled modules it keeps alive for the processes in workers.
-                { name: 'system-store', status: 'ready', metrics: translationStore?.stats?.()
-                    ?? { measured: false, reason: 'the run has no translation store' } }];
-            const theirs = programTables.filter(table=>ownTables.get(table.name) !== table.name);
-            const named = new Set(theirs.map(table=>table.name));
-            // The zones' sums over both threads' tables, the process's own sums
-            // made again with what this thread holds.
-            return withZones([...own.map(table=>({ ...table,
-                name: ownTables.get(table.name) ?? table.name }))
-                .filter(table=>!named.has(table.name)), ...theirs]);
+            return withProgram(programTables, false);
         },
         /** The program's tables as it ended. @param {any[] | undefined} tables */
         ended: tables=>{

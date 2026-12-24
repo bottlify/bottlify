@@ -187,7 +187,7 @@ the method's own trap. Measured on one title's menu; the block takes a dedicated
 writing it never evicts compiled guest code sitting next to the routines that write it. *2026-09-10,
 `109d90f6`.*
 
-**A29. Video memory is a constant 256 MiB that creating a surface or texture never reduces.**
+**A29. Video memory is a constant, the card's, that creating a surface or texture never reduces.**
 `GetAvailableTextureMem` (Direct3D 8 and 9) and `GetAvailableVidMem` (DirectDraw) answer the same
 number however much has been created, and WMI's `Win32_VideoController.AdapterRAM` gives the
 same figure, where Wine's tests (`d3d9/tests/device.c`, `ddraw/tests/ddraw7.c` and its older
@@ -195,7 +195,7 @@ siblings) see it fall as render targets are made. A program
 asks to size a cache, and what it does with a falling answer is evict and reload; here nothing is
 ever evicted, because a texture's storage is the guest's own memory and its GPU copy lives as long
 as it does, so a shrinking figure would make a program work around a pressure that does not exist.
-The figure sits well below a signed 32-bit boundary so a caller treating it as signed cannot go
+Every card's figure sits below a signed 32-bit boundary so a caller treating it as signed cannot go
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
@@ -629,14 +629,16 @@ from memory -- no time, no size, an empty path -- and GetFontFileData has no byt
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
 
-**A63. A message's WPARAM and LPARAM are kept whole, and a value no number holds is its dword to
-the host's own controls.** The queue, a send, a post, a hook and a MSG hold the two as numbers: a
-WPARAM (UINT_PTR) unsigned, an LPARAM (LONG_PTR) by its sign, the dwords unsigned in a 32-bit
-process. A program's procedure is handed what was sent, and the sender what the procedure
-answered, all 64 bits of either. A quadword past 2^53 - a program's own value, no pointer or
-handle of ours - is kept as a bigint beside its low dword, and a control on this side (a list box,
-DefWindowProc) reckons with the dword: Windows' own would read such a wParam as an index it
-refuses. *2026-10-29, where the two were dwords; revisited 2026-12-23.*
+**A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
+message queue and every handler that sends, posts or answers a message keep its parameters as
+the dwords a 32-bit process has; at 64 bits a value is widened as its type widens a 32-bit one,
+a WPARAM (UINT_PTR) zero-extended and an LPARAM (LONG_PTR) sign-extended, when it reaches a
+window procedure, a hook procedure (and the next one through CallNextHookEx) or a MSG, and an
+LRESULT is sign-extended into RAX, a late one included. Every
+pointer and handle the engine hands out lies below 2 GiB, so a pointer in either parameter
+reaches the procedure whole and -1 is -1; a value that needs the high half of a quadword loses
+it. Carrying quadwords through the queue would change every handler that reads a message;
+revisit when a program is found that passes one. *2026-10-29.*
 
 *Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
 data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
@@ -1990,17 +1992,36 @@ installed effect compiler then made fx_2_0 bytecode our D3DXCreateEffect was ask
 (the installed runtime in `system32` is what loads): for a name the table answers, it is not,
 whichever way the library is reached. *2026-10-11.*
 
-**The video adapter is shown with a profile: a known card of a shader model, by its PCI ids and
-with its shader versions; the launcher shows model 2 (a Radeon 9800 Pro) unless a bottle
-chooses another.** The adapter keeps its own name. A program that picks its render path from a
+**The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
+(`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
+driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
+it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
-the browser's vendor (Apple, or none) with device id zero, Far Cry took a GeForce 4 path with
-pixel shaders 1.1; shown a GeForce 6800 it took a TNT2 one with no pixel shaders; shown a Radeon
-9800 with model 3 beside it, its 2004 Cg compiler, asked for the newest profile, knew none and
-failed. Model 2 is the card most games of DirectX 9's years know; a title that wants another
-gets it from the bottle's "Shader profile" (`gpuProfile` sm1-sm4, or `host` for the browser's
-vendor and model 3, the engine's own default). Which card real Windows reports is the card's;
-none was measured against hardware. *2026-10-12.*
+the browser's vendor with device id zero, Far Cry took a GeForce 4 path; shown a Radeon 9800 with
+model 3 beside it, its 2004 Cg compiler knew no newest profile and failed. The name stays
+Bottlify's everywhere, the driver's file too, whose version is the card's.
+The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
+machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
+(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
+768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
+so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
+DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
+card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
+Direct3D 9 has the depth format INTZ beside the cards whose drivers had it (GeForce 8 on, by Aras
+Pranckevicius' "D3D9 GPU Hacks") and the browser's: the depth itself in every channel, at one point
+whatever the filter, as WebGPU filters no depth, so CheckDeviceFormat says no to filtering it.
+And the target format NULL (from the GeForce 7800 on): a colour target that is none, no texture and
+no attachment of a pass.
+`nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them, from
+release 81.20 on (NVIDIA's own system requirements for them), so not beside the GeForce4: they give
+the driver, the one GPU and its name, and no SLI. An interface they lack is absent and said, the
+driver's version among them for the browser's card, whose driver is not known.
+A card changed under a bottle - by its settings or by a later version of this engine - is another
+card to a program at its next start, as a card exchanged in a machine is: one that kept the old
+answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*
 
 **On XP the DirectX libraries carry the system's build, not the DirectX version.** DirectX 9.0c is
 part of Windows XP, and its files there are at the system's build: Service Pack 3's 5.3.2600.5512
@@ -2314,6 +2335,21 @@ other cost to the translation too. Measured by part, a byte of wasm held costs 5
 
 Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
 were about 660 MB, 4.1 a byte at most.
+*2026-12-24:* measured in two programs as they play, Doom 3 (32-bit, one executor, Linux) and
+Crysis (one executor and two, on another machine), one run each reading, a byte costs 4:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| compiled code | 1.7-2.0 | executable pages past V8's code space: Doom 3 2.0 (150 MB for 75, Chromium 158), Crysis 1.69 (509 for 301) and 1.99 (828 for 417) |
+| V8's copy of the bytes | 1.05 | Doom 3, malloc by site, sampled (Electron 45.8.1) |
+| branch hints 0.14, records of compiled code 0.11, the rest of wasm's malloc 0.09 | 0.34 | the same |
+| the translator's records on the JavaScript heap | 0.1 | Doom 3, a snapshot of the engine's worker collected: some 9 of its 64 MB, for 90 MB held |
+
+Together 3.2 to 3.5, rounded up: too low a figure lets a phone's tab run over. The wasm held in
+Crysis is its account's charge divided by the 5 it was weighed with. There all of malloc is 1.8 to
+1.9 a byte, a bound and not a part: of 551 MB collected on one executor the 1.39 above explains
+418. The collected heaps, 214 and 269 MB, are likewise a bound, the engine's own code and objects
+among them. Safari's engine is not measured.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -2697,7 +2733,8 @@ movs and runs on one executor only on such a host.
 **A278. A 64-bit handler's `size_t` / `SIZE_T` result is sign-extended into RAX.** Handlers answer
 in dwords, and the C runtime's sizes carry their errors as `(size_t)-1` and `(size_t)-2` (mbrtowc's
 INCOMPLETE, wcstombs' failure): only a sign-extension makes those the quadword a 64-bit caller
-compares against. So a size is no address to the bridge. The cost: a host size of 2 GiB or more comes back wrong unless its
+compares against. So a size is no address to the bridge (`check-wide-arguments.mjs` refuses
+`returns: 'pointer'` over one). The cost: a host size of 2 GiB or more comes back wrong unless its
 handler answers a quadword. Pointer-sized integers (`ULONG_PTR`, `UINT_PTR`, `DWORD_PTR`,
 `uintptr_t`, `WPARAM`) are decided by meaning: GetClassLongPtr's value may be an address and is
 declared one. A function that has guest code is the exception, because its code answers too: its
@@ -2788,21 +2825,23 @@ and gave up ("Failed to synchronize with worker process because of timeout"). Su
 sat through in real time (`othersRunningWith` in kernel/module.js), which costs a waiter beside
 another process the shortcut a lone machine keeps. *2026-11-21.*
 
-**A285. A thread whose stack pointer leaves its stack for memory no stack of its own lies in stops
-its process.** Translated code writes through esp without testing the page (cork's `looseStacks`),
-so a thread's stack has no guard page a push can touch: a thread that ran out of stack pushed on
-through the stacks below it, the gap under the pool and the process's copy of the engine's tables,
-and the engine's thread hung in an entry hash the pushes had written over. The scheduler reads each
-thread's stack pointer before its turn (`watchStack`); one below the thread's stack that lies in
-nothing mapped, another thread's stack or memory the guest may not write stops the process on a
-`stack overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles. No
-handler of the program's sees it: there is no stack left to run one on. A stack the program made
-itself (a fiber's, in memory it allocated) runs on. The walk is seen a turn late, and a turn reaches
-no further than the gap above the engine's tables for a thread's stack in the pool; the main
-thread's stack, low in the space, is not covered, which wants an esp floor in cork's back edges.
-The engine's entry hash is probed at most once round (`insert`), so one written over fails with an
-error rather than holding the thread.
-*2026-11-21.*
+**A285. A thread that pushes past its stack stops its process, seen a turn late.** Translated
+code writes through esp without testing the page (cork's `looseStacks`), so a thread's stack has no
+guard page a push can touch: a thread that ran out of stack pushed on through the stacks below it,
+the gap under the pool and the process's copy of the engine's tables, and the engine's thread hung
+in an entry hash the pushes had written over. The scheduler reads each thread's stack pointer before
+its turn (`watchStack`). Off the thread's stack in no memory it may be a number the program keeps
+in esp, which Windows does not look at: every store through esp is tested from then on, for the
+process (`testStacks`), and a push there is an access violation with no stack to dispatch it on:
+the process ends as one nothing handles the exception of. Below its stack in another thread's, or
+in memory the guest may not write, the process stops at once on a `stack
+overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles: a program
+whose esp is by chance such a number is stopped too. A stack the program made itself (a fiber's, in
+memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
+thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
+an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
+so one written over fails with an error rather than holding the thread.
+*2026-11-21; a number in esp 2026-12-24.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -2915,16 +2954,14 @@ read. The answer follows the same table: RAX takes a dword answer zero-extended 
 a kind no dword answer places (a float, a quadword, a misspelling) is refused when the function is
 registered, where a misspelt `'ptr'` used to be sign-extended. What did not change: every value
 is the one it was (the gate, `arguments.test.js`, holds the new decode to the old on seeded
-registers and stacks), and the size's cost of A278 stands. A handler still takes dwords; handing it one value per parameter is the
+registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
+parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.* *Revisited 2026-12-23:* the
 kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
 handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
 function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
 divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
-What a caller passes for `...` is one more argument, the address of the first, so a variadic
-function is its `va_list` form's handler; on x86-64 the bridge puts the registers in the home
-space the callee owns, as compiled code does.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
@@ -3018,19 +3055,21 @@ Found by `executors-parked-calls.itest.js`: on one executor, three workers sleep
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
 
-**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
+**A299. WebGPU uploads use fixed memory directly, and nothing the engine makes can grow in place.**
 In headless Chrome 159 on Apple GPU with cross-origin isolation, both
 `GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
 of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
 over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
-1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
-aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
-columns when even one row is too wide.
+The queue requires fixed capacity. A staging buffer served those two cases until no part of
+the engine made such a buffer: the run's memory is a WebAssembly.Memory, whose buffer is of a
+fixed length however it grows. `check-machine-buffer` fails on a new one, and the queue itself
+throws on a view of one.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
-the adapter. Repeat both direct calls and readback before removing the staging buffer.
-*2026-12-14.*
+the adapter.
+Firefox and Safari are not measured: whether their queues take a view of shared WebAssembly
+memory is not known here.
+*2026-12-14; the staging buffer went 2026-12-23.*
 
 **A300. The translation store requires Cellar's countNames.**
 Opening the store and reporting statistics count committed records in the shared
@@ -3118,7 +3157,8 @@ the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
-(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+(`crt.js`), about what its own loop takes; interpreted it is its own. With TF set a `rep` stops
+after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
@@ -3222,14 +3262,13 @@ Windows 7 and later look at the program's history first, which is not kept from 
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
 
-**A316. At 64 bits a fault inside our guest code reaches the program's `__except` only from a
-leaf.** Temporary, until the compiler of guest code says where each routine keeps the registers it
-saves. An x86-64 routine of ours carries no unwind data, so one is unwound only if it declares
-that it moved neither the stack nor a kept register (`leaf`: the interlocked calls and the SLists);
-a fault in any other - `strlen` of a bad pointer - ends the program, where Windows enters the
-handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
-reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
-the pop again, here it is that thread's access violation. *2026-12-24.*
+**A316. Guest code of ours has no unwind data at 64 bits; its frame is read off its bytes.** A
+fault inside a routine of ours, or in what it calls back (`qsort`'s comparator), reaches the
+program's `__except` as on Windows: our unwinder follows the routine's instructions from its entry
+to where it stopped (`kernel32/routine-frames.js`), and ends the walk where it cannot, rather than
+enter a handler with wrong registers. No `RUNTIME_FUNCTION` describes the code, so a program that
+walks its own stack with `RtlLookupFunctionEntry` gets none for it and takes the routine for a
+leaf, which most are not; revisit when a program is found that does. *2026-12-24.*
 
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
@@ -3261,6 +3300,19 @@ for an object already in the collection. `IGameExplorer` (from Windows Vista) li
 nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
 statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
 
+**A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
+`lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
+handler Windows runs them in: a vectored handler hears of the access violation first, the program's
+frames do not. A pop from an interlocked list whose entry went from memory starts again unheard, as
+the kernel has it, at most 1024 times in a row with the list as it was, its head and sequence
+unchanged, a bound chosen here; then it is the program's access violation
+(`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the program's exception,
+not a 0: the handler in Wine's kernel32 takes access violations alone, and Microsoft's documentation
+does not say. A page made read-only refuses the host's `lstrcat` and `lstrcpyn`, as on Windows,
+where `lstrcpy`'s guest code writes it (A248). A program found to rely on the other answer reopens
+it.
+*2026-12-24.*
+
 **A321. A Reset makes its surfaces beside the ones it replaces, so it needs room for both.**
 Windows lets the old ones go first. Here a Reset the heap has no room for answers E_OUTOFMEMORY,
 keeps the surfaces there are and leaves the device to be reset again, said once as a loss. Given
@@ -3278,3 +3330,39 @@ does with too many viewports; a getter writes as many places as there are slots 
 for a slot that is not there, so that a program releasing what it was handed finds nothing of its
 own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
 held to 10.1's thirty-two. *2026-12-24.*
+
+**A323. The DNS client answers IPv4 addresses, and keeps an answer a minute.** The network's
+resolver is handed a name and hands back addresses: no other record, no time to live, no reason.
+`DnsQuery` for any other type is DNS_ERROR_RCODE_NOT_IMPLEMENTED and is said once, never "no such
+name", which would be a claim about a name nobody asked; without a network it is
+DNS_ERROR_NO_DNS_SERVERS. An answer's time to live is 60 seconds, for which it is kept and
+listed: Windows keeps what the server says. The cache is a process's own, where Windows' is the
+machine's. *2026-12-24.*
+
+**A324. A thread with TF set is interpreted an instruction at a time, and a call into the host is
+no step.** The host looks at TF between runs of code and, while it is set, runs one instruction on
+the JavaScript interpreter and raises vector 1 after it (`stepOnce`, `cork-host.js`): one a round
+of a `rep`, none after a load of SS until the next instruction, none from an instruction that
+faulted. Translated code is told nothing: its `popf` alone looks, and leaves before one that sets
+TF, so a program that never sets it pays a load and a test a `popf`. A function of ours is one
+port write, where Windows has a body a program could step through: the step comes after the
+function's return, and a program that counts the instructions inside a system function counts
+fewer. *2026-12-24.*
+
+**A326. A run that names no cores has two at most, whatever the host has.** It had the host's
+processors less two, up to eight. On eight processors (Xeon at 2.2 GHz, NVIDIA L4, Chrome 159, dev
+3443f70e3), six against two: Call of Duty 4's demo in the player, two runs each, 17.0 and 17.0
+frames a second against 20.8 and 21.3 over 10 to 85 s of the level, level after it, the tab in its
+second minute 1937 and 1978 MB against 1553 and 1552; Crysis' CPU benchmark, 5.15 frames a second
+against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its second, the tab 4372 MB
+against 3543 and 3396. The program is told of two processors. One with three threads at work and
+more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
+thread waits is the general answer. *2026-12-24.*
+
+**A327. DXT textures stay compressed on the GPU unless the configuration says otherwise.** They were
+decoded by default, on a note that on some hardware such uploads had jammed the GPU process; no
+hardware, browser or case was ever recorded. On an NVIDIA L4 (driver 620.73.04, Chrome 159, dev
+3dfca3975), decoded against compressed, the card's memory: Doom 3's demo 882 against 474 MB, Call of
+Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better, the tab the same,
+the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
+Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*

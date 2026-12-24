@@ -51,7 +51,7 @@ import { LPSTR_TEXTCALLBACK, readText, textPointer, writeText } from './strings.
 import { HDM, HEADER_CLASS } from './header.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import { stableSort } from './stable-sort.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const LISTVIEW_CLASS = 'SysListView32';
@@ -419,9 +419,9 @@ export function createListViewProcedure(host, tk, setBkMode){
         block=>{
             put(block, ACTIVATED, 'iItem', index);
             putPoint(block + ACTIVATED.ptAction, pointOf(lParam));
-            put(block, ACTIVATED, 'uKeyFlags', (host.keyDown(VK_MENU) ? LVKF_ALT : 0)
-                | (host.keyDown(VK_CONTROL) ? LVKF_CONTROL : 0)
-                | (host.keyDown(VK_SHIFT) ? LVKF_SHIFT : 0));
+            put(block, ACTIVATED, 'uKeyFlags', (host.keyDown(VK_MENU, thread) ? LVKF_ALT : 0)
+                | (host.keyDown(VK_CONTROL, thread) ? LVKF_CONTROL : 0)
+                | (host.keyDown(VK_SHIFT, thread) ? LVKF_SHIFT : 0));
         }, thread);
 
     /** @param {any} record @param {number} code @param {unknown} thread */
@@ -1826,8 +1826,8 @@ export function createListViewProcedure(host, tk, setBkMode){
         {
             return 0;
         }
-        const extend = host.keyDown(VK_SHIFT) && !(record.style & LVS_SINGLESEL);
-        if (host.keyDown(VK_CONTROL) && !extend)
+        const extend = host.keyDown(VK_SHIFT, thread) && !(record.style & LVS_SINGLESEL);
+        if (host.keyDown(VK_CONTROL, thread) && !extend)
         {
             return after(setState(record, to, LVIS_FOCUSED, LVIS_FOCUSED, thread), ()=>{
                 bringIn(record, to);
@@ -1845,7 +1845,7 @@ export function createListViewProcedure(host, tk, setBkMode){
     const answerTo = (record, message, thread)=>{
         const held = state(record);
         const { wParam } = message;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         const wide = [LVM.GETITEMW, LVM.SETITEMW, LVM.INSERTITEMW, LVM.FINDITEMW,
             LVM.GETSTRINGWIDTHW, LVM.GETCOLUMNW, LVM.SETCOLUMNW, LVM.INSERTCOLUMNW,
             LVM.GETITEMTEXTW, LVM.SETITEMTEXTW, LVM.GETISEARCHSTRINGW, LVM.EDITLABELW,
@@ -1951,7 +1951,7 @@ export function createListViewProcedure(host, tk, setBkMode){
                 const point = pointOf(lParam);
                 const { index } = hitTest(record, point.x, point.y);
                 held.pressed = message.message;
-                const [shift, control] = [VK_SHIFT, VK_CONTROL].map(key=>host.keyDown(key)
+                const [shift, control] = [VK_SHIFT, VK_CONTROL].map(key=>host.keyDown(key, thread)
                     && !(record.style & LVS_SINGLESEL));
                 return (async()=>{
                     await host.setFocus(record.hwnd, thread);
@@ -2173,9 +2173,9 @@ export function createListViewProcedure(host, tk, setBkMode){
             case LVM.GETCALLBACKMASK:
                 return held.callbackMask;
             case LVM.SORTITEMS:
-                return sortItems(record, lParam, message.wParam, false, thread);
+                return sortItems(record, lParam, messageWord(message), false, thread);
             case LVM.SORTITEMSEX:
-                return sortItems(record, lParam, message.wParam, true, thread);
+                return sortItems(record, lParam, messageWord(message), true, thread);
             case LVM.GETITEMRECT:
             case LVM.GETSUBITEMRECT: {
                 const index = wParam | 0;

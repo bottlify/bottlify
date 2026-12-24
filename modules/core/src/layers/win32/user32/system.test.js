@@ -27,8 +27,10 @@ import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
-import { argBytesOf, shapeOf } from '../../../system/signature.js';
-import { spreadLists } from '../msvcrt/variadic.fixture.js';
+import { longCall } from '../common/long-call.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
+import { videoCard, videoHardwareId } from '../devices.js';
 
 const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
 const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
@@ -41,8 +43,6 @@ const RECT_BUFFER = 0x11200;
 const TEXT_BUFFER = 0x11300;
 const FORMAT_BUFFER = 0x11500;
 const OUT_BUFFER = 0x11600;
-/** Where a variadic call's arguments are put. */
-const VARIADIC_LIST = 0x11d00;
 const DEVMODE_BUFFER = 0x11800;
 const INPUT_BUFFER = 0x11a00;
 const KEYBOARD_BUFFER = 0x11c00;
@@ -191,7 +191,6 @@ function fakeContexts(){
  * @param {(key: number) => number} [options.keyState]
  * @param {(key: number) => number} [options.asyncKeyState]
  * @param {() => Uint8Array | null} [options.keyboardState]
- * @param {(bytes: Uint8Array) => void} [options.setKeyboardState]
  * @param {(instance: number, type: number, name: number | string) => unknown}
  *        [options.findResource]
  *        Which resources the program's own image carries.
@@ -223,7 +222,7 @@ function fakeContexts(){
  * @param {number} [options.memorySize]  Bytes of guest memory.
  */
 function setup(
-    { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
+    { cursor, keyState, asyncKeyState, keyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
         processExists, registry, memorySize, pointerSize, bitmapFromBits, gdi } = {})
@@ -250,7 +249,7 @@ function setup(
     /** What SendInput handed to the input layer, oldest first. */
     /** @type {any[]} */
     const sent = [];
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         regionAt: address=>memory.regionAt?.(address) ?? null,
         handles: fakeHandles(),
@@ -264,7 +263,6 @@ function setup(
         keyState,
         asyncKeyState,
         keyboardState,
-        setKeyboardState,
         findResource,
         moduleBase,
         bitmapFromDib,
@@ -302,8 +300,7 @@ function setup(
     // a guest call always arrives with the whole argument array.
     const table = /** @type {Record<string, { argBytes?: number, sig?: string, convention?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
-    return { memory, queue, fns: spreadLists(table, memory.guest, VARIADIC_LIST),
-        contexts, clock, said, diverged, errors,
+    return { memory, queue, fns: table, contexts, clock, said, diverged, errors,
         screen, cursors, placed, sent };
 }
 
@@ -1239,8 +1236,8 @@ test('the display device enumeration names the adapter and the monitor on it', (
         'on the desktop, and the one the desktop is on');
     assert.ok(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceString, 128).length > 0,
         'a description a program may show');
-    assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceID, 128), '',
-        'no plug-and-play path: a card database keyed by one asks Direct3D instead');
+    assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceID, 128),
+        videoHardwareId(videoCard()), 'the card SetupAPI and Direct3D name');
     assert.equal(memory.bytes[DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceName + 31], 0,
         'the field is written whole, so the caller\'s own stack cannot answer through it');
 
@@ -1866,6 +1863,22 @@ test('wvsprintfA reads its arguments through the list it was handed', ()=>{
         'stdcall: three pointers, and the callee pops them');
 });
 
+test('a 64-bit caller\'s wsprintf and wvsprintf take a slot of eight bytes an argument', async()=>{
+    // The list was read four bytes at a time: from its second argument on, another's half.
+    const { memory, fns } = setup({ pointerSize: 8 });
+    memory.putString(FORMAT_BUFFER, '%s scored %d of %d');
+    memory.putString(TEXT_BUFFER, 'Player');
+    const given = [TEXT_BUFFER, -42, 100];
+    memory.putU32s(RECT_BUFFER, given.flatMap(value=>[value, value < 0 ? -1 : 0]));
+    for (const [name, args] of /** @type {[string, number[]][]} */ ([
+        ['wsprintfA', given], ['wvsprintfA', [RECT_BUFFER]]]))
+    {
+        memory.putString(OUT_BUFFER, '');
+        assert.equal(await longCall(fns[name], [OUT_BUFFER, FORMAT_BUFFER, ...args]), 24n, name);
+        assert.equal(memory.readCString(OUT_BUFFER, 64), 'Player scored -42 of 100', name);
+    }
+});
+
 test('wvsprintfA stops its va_list window at the end of its region', ()=>{
     // The list sits 8 bytes below the top of the region: the two slots the
     // format reads are there, the fixed 64-slot window reaches off the end,
@@ -2285,6 +2298,8 @@ test('SPI_GETNONCLIENTMETRICS answers the frame the metrics describe and its fon
 });
 
 test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
+    // cdecl: the caller cleans up, so the count declared here says how many
+    // slots to read. Declaring too few is a conversion that gets nothing.
     const { memory, fns } = setup();
     memory.putString(FORMAT_BUFFER, '%s scored %d of %d');
     memory.putString(TEXT_BUFFER, 'Player');
@@ -2296,7 +2311,8 @@ test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
     assert.equal(written, 'Player scored 42 of 100'.length);
     assert.equal(fns.wsprintfA.convention, 'cdecl',
         'the caller pops these, and saying otherwise corrupts the guest stack');
-    assert.equal(shapeOf(fns.wsprintfA).list, true);
+    assert.ok(argBytesOf(fns.wsprintfA) >= 8 + 4 * 4,
+        'and enough slots are read for a format with several conversions');
 });
 
 test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16', ()=>{
@@ -2332,7 +2348,7 @@ test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16
     assert.equal(readWide(OUT_BUFFER), 'Wide: narrow #7');
     assert.equal(written, 'Wide: narrow #7'.length);
     assert.equal(fns.wsprintfW.convention, 'cdecl');
-    assert.equal(shapeOf(fns.wsprintfW).list, true);
+    assert.equal(argBytesOf(fns.wsprintfW), argBytesOf(fns.wsprintfA));
 });
 
 test('wsprintf keeps the ANSI page: a byte of the format, a %s or a %c is itself', ()=>{
@@ -3056,7 +3072,7 @@ test('SetCursorPos puts the cursor where the program says, and says so', ()=>{
     // distance is the whole way to the edge every frame.
     const { fns, placed } = setup({ cursor: { x: 0, y: 0 } });
     assert.equal(fns.SetCursorPos.handler([320, 240]), 1);
-    assert.equal(fns.SetCursorPos.handler([-2, 5]), 1);
+    assert.equal(fns.SetCursorPos.handler([0xfffffffe, 5]), 1);
     assert.deepEqual(placed, [{ x: 320, y: 240 }, { x: -2, y: 5 }],
         'each placement, as signed integers');
 });
@@ -3233,7 +3249,6 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     const router = createInputRouter({ post: ()=>{}, device: ()=>{} });
     const { memory, fns } = setup({
         keyboardState: ()=>router.keyboardState(),
-        setKeyboardState: bytes=>router.setKeyboardState(bytes),
     });
 
     const table = new Uint8Array(256);
@@ -3246,6 +3261,8 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     assert.equal(fns.GetKeyboardState.handler([OUT_BUFFER]), 1);
     assert.equal(memory.bytes[OUT_BUFFER + 0x41], 0x80);
     assert.equal(memory.bytes[OUT_BUFFER + 0x14], 0x01, 'the CapsLock toggle');
+    assert.deepEqual([router.keyState(0x41), router.keyState(0x14)], [0, 0],
+        'the thread\'s own table: the keyboard has not moved');
 });
 
 test('GetKeyboardState writes the queue directly and keeps its table independent', ()=>{
@@ -3263,8 +3280,7 @@ test('GetKeyboardState writes the queue directly and keeps its table independent
 });
 
 test('the keyboard-state calls refuse a null pointer', ()=>{
-    const { fns } = setup({ keyboardState: ()=>new Uint8Array(256),
-        setKeyboardState: ()=>{} });
+    const { fns } = setup({ keyboardState: ()=>new Uint8Array(256) });
 
     assert.equal(fns.GetKeyboardState.handler([0]), 0);
     assert.equal(fns.SetKeyboardState.handler([0]), 0);

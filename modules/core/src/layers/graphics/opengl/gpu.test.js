@@ -16,7 +16,7 @@ import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -4383,7 +4383,7 @@ const { createGlContext } = await at('./context.js');
 const { createGpuRenderer } = await at('./gpu.js');
 const { glRun } = await at('./run.fixture.js');
 const { createBackend } = await at('../webgpu/backend.js');
-const { createFakeDevice } = await at('../webgpu/internal/fake-device.js');
+const { createFakeDevice } = await at('../webgpu/internal/fake-device.fixture.js');
 const { roomy, testScratch } = await at('../../cache/testing.fixture.js');
 const { portOver } = await at('../../memory/pointers.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
@@ -4449,3 +4449,120 @@ test('the back face of two-sided stencil testing is read at every scene with no 
         // it was a number made at every scene, 14 to 18 KB here in every window.
         assert.ok(bytes < 4096, `${bytes} bytes for 500 scenes`);
     });
+
+/** Three triangles, each blended its own way: three pipelines new to the frame. @param {any} gl */
+const threeBlends = gl=>{
+    gl.glEnable(GL.BLEND);
+    for (const factor of [GL.ONE, GL.SRC_ALPHA, GL.DST_COLOR])
+    {
+        gl.glBlendFunc(factor, GL.ONE);
+        gl.glBegin(GL.TRIANGLES);
+        gl.glVertex2f(0, 0);
+        gl.glVertex2f(8, 0);
+        gl.glVertex2f(8, 8);
+        gl.glEnd();
+    }
+};
+
+test('the pipelines new to a frame are made side by side, and the frame waits for them, counted',
+    async()=>{
+        const r = rig({}, false, { pipelineDelayMs: 20 });
+        const make = r.gpu.device.createRenderPipelineAsync;
+        let [making, most] = [0, 0];
+        r.gpu.device.createRenderPipelineAsync = async(/** @type {any} */ descriptor)=>{
+            most = Math.max(most, ++making);
+            const made = await make(descriptor);
+            making--;
+            return made;
+        };
+        threeBlends(r.context);
+        await r.swap();
+        assert.ok(most >= 3, `${most} at once`);
+        assert.equal(r.gpu.count('draw'), 4, 'the three and the one that shows the frame');
+        const { pipelineWaits } = r.renderer.diagnostics();
+        assert.equal(pipelineWaits.frames, 1);
+        assert.ok(pipelineWaits.worst >= 15 && pipelineWaits.ms >= pipelineWaits.worst,
+            JSON.stringify(pipelineWaits));
+        threeBlends(r.context);
+        await r.swap();
+        assert.equal(r.renderer.diagnostics().pipelineWaits.frames, 1, 'made already: no wait');
+    });
+
+test('a pipeline the device refuses costs its own draw, said, and not the frame', async()=>{
+    const r = rig({}, false, { refusePipeline: (/** @type {any} */ descriptor)=>(descriptor.fragment.targets[0].blend
+        ?.color.srcFactor === 'src-alpha' ? 'no such blend here' : null) });
+    threeBlends(r.context);
+    await r.swap();
+    assert.equal(r.gpu.count('draw'), 3, 'two of the three, and the one that shows the frame');
+    assert.ok(r.divergences.some(text=>text.includes('no such blend here')),
+        r.divergences.join());
+    assert.equal(r.presented.length, 1);
+});
+
+test('frames of two contexts shown while a pipeline compiles go in the order they were recorded, '
+    + 'one pipeline of both made once, and a read, a query and a context gone wait for nothing '
+    + 'that waits for them', { timeout: 10000 }, async()=>{
+    const r = rig({}, false, { occlusionSamples: ()=>7 });
+    const make = r.gpu.device.createRenderPipelineAsync;
+    // The later asked for, the sooner made: only the renderer keeps the order.
+    let delay = 90;
+    r.gpu.device.createRenderPipelineAsync = async(/** @type {any} */ descriptor)=>{
+        await new Promise(resolve=>setTimeout(resolve, delay = Math.max(0, delay - 15)));
+        return make(descriptor);
+    };
+    const second = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, gpu: r.renderer,
+        divergence: d=>r.divergences.push(d) }));
+    second.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+    const draw = (/** @type {any} */ gl, /** @type {number} */ factor)=>{
+        gl.glEnable(GL.BLEND);
+        gl.glBlendFunc(factor, GL.ONE);
+        gl.glBegin(GL.TRIANGLES);
+        [[0, 0], [8, 0], [8, 8]].forEach(([x, y])=>gl.glVertex2f(x, y));
+        gl.glEnd();
+    };
+    const factors = [[r.context, GL.ONE, 'one'], [second, GL.SRC_ALPHA, 'src-alpha'],
+        [r.context, GL.DST_COLOR, 'dst'], [second, GL.ONE, 'one'],
+        [r.context, GL.SRC_ALPHA, 'src-alpha']];
+    for (const [gl, factor] of factors)
+    {
+        draw(gl, factor);
+        r.renderer.present(gl);
+    }
+    const [query] = second.glGenQueries(1);
+    second.glBeginQuery(GL.SAMPLES_PASSED, query);
+    draw(second, GL.DST_COLOR);
+    second.glEndQuery(GL.SAMPLES_PASSED);
+    const counted = second.glGetQueryObject(query, GL.QUERY_RESULT);
+    draw(r.context, GL.ONE_MINUS_SRC_ALPHA);
+    const read = r.context.glReadPixels(0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE);
+    // Gone with its frames still waiting: theirs are drawn, and nobody hangs.
+    second.destroy();
+    assert.equal((await read).length, 4);
+    assert.deepEqual(await counted, [7]);
+    await r.renderer.settled();
+    const blended = r.gpu.calls.filter((/** @type {any} */ call)=>call.op === 'setPipeline')
+        .map((/** @type {any} */ call)=>call.pipeline.descriptor.fragment.targets[0].blend
+            ?.color.srcFactor).filter(Boolean);
+    assert.deepEqual(blended, [...factors.map(([, , name])=>name), 'dst', 'one-minus-src-alpha']);
+    const made = r.gpu.of('createRenderPipeline').map(p=>p.descriptor.label);
+    assert.equal(new Set(made).size, made.length, 'each made once');
+    assert.deepEqual(r.divergences, []);
+});
+
+test('the device lost while pipelines compile ends the wait', { timeout: 10000 }, async()=>{
+    const r = rig();
+    const lost = ()=>Promise.reject(new Error('the device was lost'));
+    /** @type {((made: Promise<any>) => void)[]} */
+    const compiling = [];
+    r.gpu.device.createRenderPipelineAsync = ()=>new Promise(resolve=>{ compiling.push(resolve); });
+    threeBlends(r.context);
+    r.renderer.present(r.context);
+    await new Promise(resolve=>setTimeout(resolve, 5));
+    assert.ok(compiling.length >= 3);
+    r.gpu.device.createRenderPipelineAsync = lost;
+    compiling.forEach(settle=>settle(lost()));
+    await r.renderer.settled();
+    assert.ok(r.divergences.some(text=>text.includes('the device was lost')));
+    assert.equal(r.renderer.diagnostics().waiting.recordings, 0);
+});

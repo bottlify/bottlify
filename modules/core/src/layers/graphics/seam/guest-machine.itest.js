@@ -23,7 +23,7 @@ import { createGraphicsLibraries } from './exports.js';
 import { callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
@@ -54,6 +54,7 @@ import { commandObjects as commandObjects9 } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
 
 await bringDrawingApis();
@@ -379,6 +380,7 @@ export function machine(version, guestCode, options = {}){
                 return root;
             },
             available: ()=>false,
+            card: ()=>videoCard(),
             adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
         },
         only: [version.library],

@@ -47,13 +47,13 @@
 
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { IUNKNOWN_METHODS } from './objects.js';
+import { IID_ICLASSFACTORY, IID_IUNKNOWN } from '../oleaut32/proxied.js';
 import {
-    IID_ICLASSFACTORY, IID_ITYPEINFO, IID_IUNKNOWN, argumentBytes, argumentSlots,
+    IID_ITYPEINFO, argumentBytes, argumentSlots,
     createInterfaceCatalog, layoutOf, marshalReply, marshalRequest, unmarshalReply,
     unmarshalRequest,
 } from '../oleaut32/marshal.js';
 import { wholeAddress } from '../common/pointers.js';
-import { struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -68,6 +68,9 @@ const RPC_E_INVALID_OBJREF = 0x8001011d | 0;
 
 export const REGCLS_MULTIPLEUSE = 1;
 export const REGCLS_SUSPENDED = 4;
+
+/** How many objects of each kind a report names. */
+const LISTED = 32;
 
 /** The message that tells an apartment a call is waiting for it. */
 const WM_OLE_CALL = 0x0400;
@@ -98,9 +101,17 @@ const SLOT_ERROR_SET_SOURCE = 4;
 const SLOT_ERROR_SET_HELP_CONTEXT = 7;
 const GUID_BYTES = 16;
 
-/** RPCOLEMESSAGE, as a channel reads and writes it. */
-const RPCOLEMESSAGE = struct([[null, 'ptr'], ['DATA_REPRESENTATION', 'u32'], ['BUFFER', 'ptr'],
-    ['BUFFER_LENGTH', 'u32'], ['METHOD', 'u32'], [null, 'ptr', 5], ['rpcFlags', 'u32']]);
+/**
+ * RPCOLEMESSAGE, as a channel reads and writes it, by the width of a pointer:
+ * the reserved pointer first, then the representation, the buffer's pointer,
+ * its length and the method, five reserved pointers and the flags.
+ */
+const MESSAGES = Object.freeze({
+    4: Object.freeze({ DATA_REPRESENTATION: 4, BUFFER: 8, BUFFER_LENGTH: 12, METHOD: 16,
+        SIZE: 44 }),
+    8: Object.freeze({ DATA_REPRESENTATION: 8, BUFFER: 16, BUFFER_LENGTH: 24, METHOD: 28,
+        SIZE: 80 }),
+});
 
 /** Little-endian, ASCII, IEEE: what every buffer here is in. */
 const NDR_LOCAL_DATA_REPRESENTATION = 0x10;
@@ -578,7 +589,7 @@ export function createRemoting(host){
      */
     const width = layoutOf(host.pointerSize);
     const POINTER = width.pointer;
-    const MESSAGE = RPCOLEMESSAGE.at(POINTER);
+    const MESSAGE = MESSAGES[POINTER];
     const catalog = createInterfaceCatalog({ ...host.catalog, pointerSize: POINTER });
     /** An argument to a guest call: a pointer past 4 GiB goes whole. @param {number | bigint} value */
     const guestValue = value=>(typeof value === 'number' && value >= 2 ** 32 ? BigInt(value)
@@ -2290,6 +2301,16 @@ export function createRemoting(host){
                 exported: exported.size,
                 proxies: proxies.size,
                 registered: registered.size,
+                // Who keeps whom: a server that does not leave is held through one of
+                // its objects by the process whose `holds` names this endpoint and it, or
+                // by none, which is a reference nobody gave back.
+                endpoint: endpointId,
+                heldBy: [...exported.values()].slice(0, LISTED).map(entry=>({ object: entry.id,
+                    refs: entry.refs, classObject: entry.borrowed === true,
+                    interfaces: [...entry.interfaces.keys()] })),
+                holds: [...proxies.values()].slice(0, LISTED).map(proxy=>({
+                    endpoint: proxy.endpoint, object: proxy.object, refs: proxy.remote,
+                    local: proxy.local, interfaces: [...proxy.records.keys()] })),
                 // Calls from other processes not yet run here: one waiting long is
                 // a caller stuck on this process.
                 queuedCalls: queued.length,

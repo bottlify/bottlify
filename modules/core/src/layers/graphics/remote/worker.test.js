@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { lastingSpanWords } from '../internal/span-words.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -30,7 +31,7 @@ import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
 import { D3DCLEAR, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { lendingOver } from './lending.fixture.js';
 import { createBorrower, placeLending } from './lending.js';
 import { SHOWN_BYTES } from './shown.js';
@@ -66,6 +67,7 @@ const programMemory = ()=>portOver(runBytes);
 let heap = lent.ram.byteOffset;
 /** What a recorded root is given: the rooms, the program's memory in the run and its holds. */
 const recording = ()=>({ ...deviceRooms(), guest: programMemory(), holdPages: ()=>({ lend: -1 }),
+    watchWrites: null,
     allocate: (/** @type {number} */ bytes)=>{
         const at = heap;
         heap += (bytes + 0xff) & ~0xff;
@@ -1049,6 +1051,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
             listeners.delete(take) };
     /** @type {any} */
     let keptCanvas = null;
+    const reader = lastingSpanWords();
     for (const value of [1, 2])
     {
         const gpu = createFakeDevice();
@@ -1078,6 +1081,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         linking.handlers.graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
         assert.equal(listeners.size, 1);
         assert.equal(errors.size, 1);
+        reader.lay(/** @type {any} */ ({ placedWords: ()=>false, i32s(){} }), 0, 16);
         keptCanvas = await served.leave();
         assert.equal(keptCanvas, canvas);
         assert.ok(screen.getCurrentTexture().bytes.every((/** @type {number} */ b)=>b === value),
@@ -1086,6 +1090,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         assert.equal(errors.size, 0, 'nor does its device, which the canvas keeps');
         assert.equal(said.destroyed, 1);
         assert.equal(run.place(SHOWN_BYTES), at, 'its place in the run given back');
+        assert.equal(reader.guest, null, 'nor does a reader its modules keep hold its memory');
         await linking.close();
     }
 });

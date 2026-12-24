@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DESKTOP_WINDOW, createWindowDirectory } from './directory.js';
+import { DESKTOP_WINDOW } from './directory.js';
+import { testDirectory } from './directory.fixture.js';
 
 /**
  * A process's windows as its endpoint answers for them.
@@ -59,7 +60,7 @@ const process = (windows, posted = [])=>({
 });
 
 test('a window handle is the run\'s: never one a kernel handle is, never handed out twice', ()=>{
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const handles = [directory.open(0x2000), directory.open(0x2004), directory.open(0x2000)];
     assert.equal(new Set(handles).size, 3);
     for (const hwnd of [...handles, DESKTOP_WINDOW])
@@ -75,7 +76,7 @@ test('a window handle is the run\'s: never one a kernel handle is, never handed 
 
 test('another process\'s window is found, described and posted to by the process that made it',
     ()=>{
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const mine = directory.open(1);
         const [first, second] = [directory.open(2), directory.open(2)];
         const third = directory.open(3);
@@ -98,7 +99,7 @@ test('another process\'s window is found, described and posted to by the process
         assert.equal(directory.describe(mine, 1), null, 'the asker answers for its own');
 
         assert.equal(directory.post(1, second, 0x8001, 42, -1), true);
-        assert.deepEqual(posted, [[second, 0x8001, 42, -1]]);
+        assert.deepEqual(posted, [[second, 0x8001, 42, 0xffffffff]]);
         assert.equal(directory.post(1, mine, 0x8001, 0, 0), false);
 
         directory.detach(2);
@@ -109,7 +110,7 @@ test('another process\'s window is found, described and posted to by the process
 
 test('a message sent to another process\'s window is asked after by number, and a held process'
     + ' takes none', ()=>{
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const theirs = directory.open(2);
     /** @type {any[]} */
     const seen = [];
@@ -134,7 +135,7 @@ test('a message sent to another process\'s window is asked after by number, and 
 });
 
 test('a registered name is one number for the run, in any case, kept as first spelled', ()=>{
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const first = directory.register('BottlifyHello');
     assert.equal(first, 0xc000, 'the range Windows keeps for them');
     assert.equal(directory.register('bottlifyhello'), first);

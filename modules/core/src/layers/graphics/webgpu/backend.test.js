@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { createBackend } from './backend.js';
-import { createFakeDevice } from './internal/checked-device.js';
+import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
@@ -67,6 +67,24 @@ test('a refused frame names its slot and the latest frame to use it', ()=>{
     assert.equal(backend.describeRefusal('invalid frame#0'), 'invalid frame#0 (last frame 600)');
     assert.equal(backend.describeRefusal('invalid frame#1'), 'invalid frame#1');
 });
+
+test('a texture destroyed before the frame its compressed texels wait for costs that frame nothing',
+    ()=>{
+        const { gpu, backend } = harness();
+        const [gone, kept] = [0, 1].map(()=>{
+            const texture = backend.createTexture({ size: { width: 4, height: 4 }, usage: 7,
+                format: 'bc1-rgba-unorm' });
+            backend.uploadTexture({ texture, format: 'bc1-rgba-unorm', width: 4, height: 4,
+                bytesPerRow: 8, data: new Uint8Array(8), staging: true });
+            return texture;
+        });
+        backend.destroyTexture(gone);
+        backend.beginFrame().end();
+        assert.deepEqual(gpu.of('copyBufferToTexture').map((/** @type {any} */ call)=>
+            call.destination.texture), [kept]);
+        assert.deepEqual(gpu.errors, []);
+        assert.equal(gpu.count('submit'), 1);
+    });
 
 test('a frame is one encoder and one submit, however many passes it has', ()=>{
     const { gpu, backend } = harness();
@@ -280,13 +298,14 @@ test('two draws in one pass with different uniform blocks share a group at two o
     assert.equal(gpu.count('createBindGroup'), 1);
 });
 
-test('a pipeline with an automatic bind-group layout is refused', ()=>{
+test('a pipeline with an automatic bind-group layout is refused', async()=>{
     const { backend } = harness();
 
-    assert.throws(()=>backend.createRenderPipeline({ layout: 'auto', vertex: {} }), /explicit/);
-    assert.throws(()=>backend.createRenderPipeline({ vertex: {} }), /explicit/);
+    await assert.rejects(backend.createRenderPipelineAsync({ layout: 'auto', vertex: {} }),
+        /explicit/);
+    await assert.rejects(backend.createRenderPipelineAsync({ vertex: {} }), /explicit/);
     const layout = backend.createPipelineLayout({ bindGroupLayouts: [] });
-    assert.ok(backend.createRenderPipeline({ layout, vertex: {} }));
+    assert.ok(await backend.createRenderPipelineAsync({ layout, vertex: {} }));
 });
 
 test('dirty buffers are uploaded once, before the frame is submitted', ()=>{

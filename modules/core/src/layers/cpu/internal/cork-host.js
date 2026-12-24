@@ -148,6 +148,10 @@ const FLAT_CS = 0x08;
 const INVALID_OPCODE = 6;
 /** #PF. */
 const PAGE_FAULT = 14;
+/** The debug exception: after an instruction begun with TF set. */
+const DEBUG = 1;
+/** The trap flag in EFLAGS. */
+const TF = 1 << 8;
 /** STATUS_IO_DEVICE_ERROR: what an in-page error says the read of the page failed with. */
 const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
@@ -1910,16 +1914,18 @@ export function createCorkHost(config){
      *
      * @param {MappedFile} image
      */
-    const fileSource = image=>{
-        const named = image.place.space;
+    const fileSource = image=>laidSource(placedFile(image.place), image.layout);
+    /** @param {MappedFile['place']} place @returns {ReturnType<typeof bodiesFile>} */
+    const placedFile = place=>{
+        const named = place.space;
         const reader = spaces.get(named)
             ?? spaces.set(named, /** @type {NonNullable<typeof bodies>} */ (bodies)(named))
                 .get(named);
-        return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
-            image.place, config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
+        return bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader), place,
+            config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
             config.waitForBodies === true,
-            config.bringBody && (key=>config.bringBody?.(named, key) ?? null)),
-        image.layout);
+            config.bringBody && (key=>config.bringBody?.(named, key) ?? null),
+            place.under ? placedFile(place.under) : null);
     };
     const bodies = config.cacheSpace ?? null;
     /** The spaces of the run's cache images are read from, by name. @type {Map<string, any>} */
@@ -2139,6 +2145,20 @@ export function createCorkHost(config){
         machineBudget.give(slotBytes);
         stateAt = undefined;
         return true;
+    };
+    /**
+     * An executor past the first lets go of the space, which goes on without it: its opening
+     * of the frames and of the quiet closed on its own thread. Left open, the process's thread
+     * walked every frame of the space for what this one might have half done.
+     */
+    const leaveSpace = ()=>{
+        if (executor === 0)
+        {
+            throw new Error('cork-host: the process\'s own executor ends its space');
+        }
+        frames?.settle();
+        frames?.close();
+        section?.close();
     };
     /**
      * Unmaps every frame of the space the process holds, its executors gone so no one
@@ -2369,7 +2389,9 @@ export function createCorkHost(config){
             {
                 into.set(padded(from, size), at + offset);
             }
-            else if (words && from % 4 === 0)
+            // Each piece its own dwords: one past a frame's end may begin on one in the source and
+            // inside one of the destination.
+            else if (words && (from | offset | size) % 4 === 0)
             {
                 const source = ramWord + from / 4;
                 ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);
@@ -2572,19 +2594,6 @@ export function createCorkHost(config){
             out.set(ram.subarray(at, at + size), offset);
         }
     };
-    /**
-     * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
-     * `holds` is, not to the view's length, which V8 13.6 can take for a negative number from
-     * 2 GiB on (`tools/lib/view-lengths.mjs`): hot code's bytes were kept as zeros.
-     * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
-     */
-    const codePiece = (out, offset, size, at)=>{
-        if (holds(at, size) || at < held)
-        {
-            out.set(ram.subarray(at, Math.min(at + size, held)), offset);
-        }
-    };
-
     // The boot state: the registers a thread starts with, and nothing run.
     block.fill(0);
     if (reg64 === null)
@@ -2889,9 +2898,9 @@ export function createCorkHost(config){
         }
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
-        // past the run.
+        // past the run, and one whose thread is to be stepped from here (TF).
         const off = stackPastRun() !== 0;
-        return followRun() || off || halted || stopped ? 2 : eip() !== at ? 1 : 0;
+        return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
     };
 
     /**
@@ -3122,11 +3131,6 @@ export function createCorkHost(config){
         read: (/** @type {number} */ address)=>{
             const at = placed(address);
             return holds(at, 1) ? ram[at] : 0;
-        },
-        readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
-            const bytes = new Uint8Array(end - start);
-            framePieces(start, end - start, codePiece, bytes);
-            return bytes;
         },
         imports: {
             trap: raiseTrap,
@@ -3543,6 +3547,7 @@ export function createCorkHost(config){
         // and a different register file.
         shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
             || (!long && wasmSwitch)
+            || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
         onStep: (/** @type {number} */ at, /** @type {boolean} */ jumped)=>{
             lastStart = at;
@@ -3741,7 +3746,7 @@ export function createCorkHost(config){
                     break;
                 }
                 retired += tierFallback(at, left, false, false, true);
-                if (halted || stopped || runtime.entryOf(eip(), x87Top()) >= 0)
+                if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
                 }
@@ -3851,6 +3856,34 @@ export function createCorkHost(config){
             thrown = e;
         }
         return settle(state, state.retired - before, thrown);
+    };
+
+    /** Whether TF is set: the thread then runs an instruction at a time (`stepOnce`). */
+    const trapFlag = ()=>(blockView.getUint32(inBlock.eflags, true) & TF) !== 0;
+
+    /**
+     * One instruction with TF set, and the debug exception after it, at the next: a repeated
+     * string instruction is one a round. None comes from an instruction with a fault of its own,
+     * which is raised with TF still set; none from a load of SS, whose exception waits for the
+     * instruction after it; nor from a call into the host, whose return is the next to step.
+     *
+     * @param {number} at
+     * @returns {number}  the instructions run
+     */
+    const stepOnce = at=>{
+        const crossed = trapCrossings;
+        const state = interpreter ??= openInterpreter();
+        state.stepping = true;
+        state.shadow = false;
+        const ran = interpretRange(at, 1, true);
+        state.stepping = false;
+        if (ran > 0 && !halted && !state.shadow && trapCrossings === crossed)
+        {
+            // Away as the exception is taken: a handler that wants another sets it again.
+            setEflags(blockView, inBlock, eflagsWord() & ~TF);
+            takeFault(DEBUG);
+        }
+        return ran;
     };
 
     // Only the instruction handed back belongs to the tier. With no watch the
@@ -4122,6 +4155,18 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
+            if (trapFlag())
+            {
+                const once = stepOnce(at);
+                remaining -= once;
+                ran += once;
+                jumpedIn = false;
+                if (once === 0 && eip() === at)
+                {
+                    break;
+                }
+                continue;
+            }
             const astray = stackPastRun() === 1;
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0 && astray)
@@ -4474,18 +4519,12 @@ export function createCorkHost(config){
         compiledInterpreter: ()=>wasmTier?.compiled?.(true) ?? null,
         /** @param {import('../engine.js').WasmInterpreterModule} seed */
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
-        corkDiagnostics: ()=>({
-            ...runtime.diagnostics(frames?.kindOf),
-            frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
-                : undefined,
-            // Entries that read a page not their frame's, or one paged out: none in a sound table.
-            frameAudit: frames?.audit(),
+        /** What the translator and its host count, nothing they hold walked. */
+        corkFigures: ()=>({
+            ...(runtime.figures ?? runtime.diagnostics)(),
             // Whether its memory lies in one run (`flatSpace`), and why not where it was asked.
             oneRun: spaceRun !== null,
             noRunFor,
-            // How its frames lie to their homes there, and when and why its code left it.
-            ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
-            translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
             ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
@@ -4495,6 +4534,21 @@ export function createCorkHost(config){
             interpreted: interpretedSoFar(),
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
+        /** The translator's whole report: its regions, the store and every frame walked. */
+        corkDiagnostics(){
+            return {
+                ...this.corkFigures(),
+                ...runtime.diagnostics(frames?.kindOf),
+                frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
+                    : undefined,
+                // Entries that read a page not their frame's, or one paged out: none in a sound
+                // table.
+                frameAudit: frames?.audit(),
+                // How its frames lie to their homes there, and when and why its code left it.
+                ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
+                translationMemory: translationMemory(),
+            };
+        },
 
         /** Lets the machine run: slices until it halts or is stopped. */
         run(){
@@ -5013,6 +5067,8 @@ export function createCorkHost(config){
         noteStack: (base, size)=>{
             runtime.noteStack(base, size);
         },
+        /** Every store through esp tested from now on. @param {string} said  why */
+        testStacks: said=>runtime.checkStackStores?.('stackLeft', said),
         /**
          * @param {number} address @param {number} length
          * @param {number[]} written  filled from its start
@@ -5414,6 +5470,7 @@ export function createCorkHost(config){
         },
         /** Goes on with that range's give; false while the space has not ended. */
         endSpace: giveSlotBack,
+        leaveSpace,
         /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
         slotAt: ()=>stateAt ?? -1,
         /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */
@@ -5958,6 +6015,8 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
+        // The image's follow it (`onStackChecks`).
+        checkStackStores: low.checkStackStores,
         /** @param {(address: number) => boolean} seen
          * @param {{ at: number, mask: number } | null} [place] */
         seenWith: (seen, place)=>{

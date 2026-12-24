@@ -2104,12 +2104,12 @@ test('cores the caller names open before the program starts, automatic ones as t
     });
 
 test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
-    + ' graphics worker and the browser take, at most eight; in node those BOTTLIFY_CORES names',
+    + ' graphics worker and the browser take, at most two; in node those BOTTLIFY_CORES names',
 ()=>{
     const browser = { node: false, processors: 4 };
     /** @param {number} processors */
     const coresOf = processors=>withCpuSetup({}, { ...browser, processors }).cpu?.cores;
-    assert.deepEqual([1, 2, 3, 4, 8, 10, 32].map(coresOf), [undefined, undefined, 1, 2, 6, 8, 8]);
+    assert.deepEqual([1, 2, 3, 4, 8, 10, 32].map(coresOf), [undefined, undefined, 1, 2, 2, 2, 2]);
     assert.equal(withCpuSetup({}, { ...browser, processors: undefined }).cpu?.cores, undefined,
         'a host that does not say: one');
     assert.equal(withCpuSetup({ cpu: { cores: 1 } }, browser).cpu?.cores, 1, 'named, as named');
@@ -2289,7 +2289,7 @@ test('an iPhone translates without wasm tail calls; phones and Safari run on one
     assert.equal(withoutFaultingTailCalls(options, false), options);
 
     const browser = { node: false, processors: 8 };
-    assert.equal(automaticCores(browser), 6);
+    assert.equal(automaticCores(browser), 2);
     assert.equal(automaticCores({ ...browser, oneCore: true }), undefined, 'one core');
     assert.equal(withCpuSetup({ cpu: { cores: 3 } }, { ...browser, oneCore: true }).cpu?.cores, 3,
         'cores asked for by name are given');
@@ -2539,9 +2539,13 @@ test('resource handles point at live PE data entries until their module goes awa
             setLastError: code=>errors.push(code) });
         const handle = fns.FindResourceA.handler([instance, 1, 10]);
         assert.equal(handle, base + start + 72);
+        const split = Object.assign([instance >>> 0, handle >>> 0], { high: [1, 1] });
+        assert.equal(fns.SizeofResource.handler(split), 4);
         assert.equal(fns.SizeofResource.handler([0, handle]), 4);
         assert.equal(fns.LoadResource.handler([0, handle]), base + start + 88);
-        assert.equal(fns.FindResourceW.handler([instance, 1, 10]), handle);
+        assert.equal(fns.LoadResource.handler(split), base + start + 88);
+        assert.equal(fns.FindResourceW.handler(Object.assign([instance >>> 0, 1, 10],
+            { high: [1, 0, 0] })), handle);
         assert.equal(fns.FindResourceExW.handler([instance, 10, 1, 0x409]), handle);
         assert.equal(fns.SizeofResource.handler([instance, handle]), 4);
         assert.equal(fns.LoadResource.handler([instance, handle]), base + start + 88);

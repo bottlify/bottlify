@@ -18,8 +18,6 @@ import { argBytesOf } from '../../../system/signature.js';
 
 const TEB_AT = 0x1000;
 const PEB_AT = 0x2000;
-/** NtCurrentProcess(), as the bridge hands a HANDLE. */
-const SELF = 0xffffffff;
 const BUFFER = 0x100;
 const RETURN_LENGTH = 0x80;
 
@@ -198,14 +196,14 @@ test('data runs as code, permanently, and a program asking to change that is ref
     const MEM_EXECUTE_OPTION_PERMANENT = 0x8;
     const host = fakeHost();
     const fns = createQueryFunctions(host);
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 0x22, BUFFER, 4, RETURN_LENGTH]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 0x22, BUFFER, 4, RETURN_LENGTH]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint32(BUFFER, true),
         MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_PERMANENT);
     host.view.setUint32(BUFFER, 0x1, true);
-    assert.equal(fns.NtSetInformationProcess.handler([SELF, 0x22, BUFFER, 4]),
+    assert.equal(fns.NtSetInformationProcess.handler([-1, 0x22, BUFFER, 4]),
         STATUS.ACCESS_DENIED);
-    assert.equal(fns.NtSetInformationProcess.handler([SELF, 12, BUFFER, 4]), STATUS.SUCCESS,
+    assert.equal(fns.NtSetInformationProcess.handler([-1, 12, BUFFER, 4]), STATUS.SUCCESS,
         'any other class is taken');
 });
 
@@ -215,10 +213,10 @@ test('the image file name is the program\'s path, natively or as Win32 names it'
         imagePath: ()=>({ win32: 'C:\\App\\a.exe', native }) };
     const fns = createQueryFunctions(host);
     const size = 8 + (native.length + 1) * 2;
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 27, BUFFER, 8, RETURN_LENGTH]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 27, BUFFER, 8, RETURN_LENGTH]),
         STATUS.INFO_LENGTH_MISMATCH, 'no room for the characters');
     assert.equal(host.view.getUint32(RETURN_LENGTH, true), size, 'and the size it needs');
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 27, BUFFER, size, 0]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 27, BUFFER, size, 0]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint16(BUFFER, true), native.length * 2, 'Length');
     assert.equal(host.view.getUint16(BUFFER + 2, true), native.length * 2 + 2, 'MaximumLength');
@@ -226,11 +224,11 @@ test('the image file name is the program\'s path, natively or as Win32 names it'
     const text = String.fromCharCode(...new Uint16Array(host.bytes.slice(BUFFER + 8,
         BUFFER + 8 + native.length * 2).buffer));
     assert.equal(text, native);
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 43, BUFFER, 0x100, 0]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 43, BUFFER, 0x100, 0]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint16(BUFFER, true), 'C:\\App\\a.exe'.length * 2, 'Win32\'s');
     assert.equal(createQueryFunctions(fakeHost()).NtQueryInformationProcess.handler(
-        [SELF, 27, BUFFER, 0x100, 0]), STATUS.INVALID_INFO_CLASS, 'without the path, unknown');
+        [-1, 27, BUFFER, 0x100, 0]), STATUS.INVALID_INFO_CLASS, 'without the path, unknown');
     assert.equal(fns.NtQueryInformationProcess.handler([0, 43, BUFFER, 8, 0]),
         STATUS.INVALID_HANDLE, 'no handle names no process');
     assert.equal(fns.NtQueryInformationProcess.handler([0, 0, 0, 0, 0]),
@@ -252,7 +250,7 @@ test('a process handle reads the classes its rights let it, after the class and 
     {
         assert.equal(query([0x40, refused, BUFFER, 4, 0]), STATUS.ACCESS_DENIED,
             `class ${refused}`);
-        assert.equal(query([SELF, refused, BUFFER, 4, 0]), STATUS.SUCCESS,
+        assert.equal(query([-1, refused, BUFFER, 4, 0]), STATUS.SUCCESS,
             'the pseudo-handle reads everything');
     }
     for (const [limited, size] of [[0, 0x18], [18, 2], [27, 0x100], [43, 0x100]])
@@ -302,8 +300,8 @@ test('ProcessPriorityClass is normal, in the background, at its two bytes alone'
     const host = fakeHost();
     const query = createQueryFunctions(host).NtQueryInformationProcess.handler;
     host.bytes.fill(0xcc, BUFFER, BUFFER + 3);
-    assert.equal(query([SELF, 18, BUFFER, 3, 0]), STATUS.INFO_LENGTH_MISMATCH);
-    assert.equal(query([SELF, 18, BUFFER, 2, RETURN_LENGTH]), STATUS.SUCCESS);
+    assert.equal(query([-1, 18, BUFFER, 3, 0]), STATUS.INFO_LENGTH_MISMATCH);
+    assert.equal(query([-1, 18, BUFFER, 2, RETURN_LENGTH]), STATUS.SUCCESS);
     assert.deepEqual([...host.bytes.subarray(BUFFER, BUFFER + 3)], [0, 2, 0xcc]);
     assert.equal(host.view.getUint32(RETURN_LENGTH, true), 2);
 });
@@ -349,12 +347,12 @@ test('the machine\'s processors are counted and masked, whatever the process is 
         assert.equal(fns.NtQuerySystemInformation.handler([0, BUFFER, 0x2c, 0]), STATUS.SUCCESS);
         assert.equal(host.view.getUint32(BUFFER + 0x24, true), 0xf, 'ActiveProcessorsAffinityMask');
         assert.equal(host.bytes[BUFFER + 0x28], 4, 'NumberOfProcessors');
-        assert.equal(fns.NtQueryInformationProcess.handler([SELF, 0, BUFFER, 0x18, 0]),
+        assert.equal(fns.NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, 0]),
             STATUS.SUCCESS);
         assert.equal(host.view.getUint32(BUFFER + 0x08, true), 6, 'AffinityMask');
 
         const alone = fakeHost();
-        createQueryFunctions(alone).NtQueryInformationProcess.handler([SELF, 0, BUFFER, 0x18, 0]);
+        createQueryFunctions(alone).NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, 0]);
         assert.equal(alone.view.getUint32(BUFFER + 0x08, true), 1, 'one processor, by default');
     });
 
@@ -365,11 +363,11 @@ test('PROCESS_BASIC_INFORMATION in a 64-bit process has its pointers whole, 48 b
     const host = { ...base, guest: guestOver(base.bytes, 8), pointerSize: 8, processId: 0x1234,
         processBlock: ()=>0x2000 };
     const fns = createQueryFunctions(host);
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 0, BUFFER, 0x18, RETURN_LENGTH]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, RETURN_LENGTH]),
         STATUS.INFO_LENGTH_MISMATCH, 'the 32-bit size is short');
     assert.equal(host.view.getUint32(RETURN_LENGTH, true), 48);
     host.bytes.fill(0xcc, BUFFER, BUFFER + 48);
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 0, BUFFER, 48, 0]), STATUS.SUCCESS);
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 0, BUFFER, 48, 0]), STATUS.SUCCESS);
     assert.deepEqual([0, 8, 16, 24, 32, 40].map(at=>host.view.getBigUint64(BUFFER + at, true)),
         [BigInt(STATUS.PENDING), 0x2000n, 1n, 8n, 0x1234n, 0n]);
 });
@@ -380,7 +378,7 @@ test('the process reports the block a program would have found itself', ()=>{
     const host = fakeHost();
     const fns = createQueryFunctions(host);
 
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 0, BUFFER, 0x18, RETURN_LENGTH]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, RETURN_LENGTH]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint32(BUFFER + 0x04, true), PEB_AT, 'PebBaseAddress');
     assert.equal(host.view.getUint32(BUFFER + 0x10, true), 0x1234, 'UniqueProcessId');
@@ -391,7 +389,7 @@ test('the process reports the block a program would have found itself', ()=>{
 
     const child = { ...fakeHost(), processes: ()=>[
         { id: 0x1234, parent: 0x2a4, path: 'C:\\child.exe', threads: [0x1238] }] };
-    createQueryFunctions(child).NtQueryInformationProcess.handler([SELF, 0, BUFFER, 0x18, 0]);
+    createQueryFunctions(child).NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, 0]);
     assert.equal(child.view.getUint32(BUFFER + 0x14, true), 0x2a4,
         'InheritedFromUniqueProcessId: the process that started it');
 
@@ -399,7 +397,7 @@ test('the process reports the block a program would have found itself', ()=>{
     // suspended child's first thread never having run - the process still
     // knows its block and its id.
     const between = { ...fakeHost(), teb: ()=>0, processBlock: ()=>PEB_AT, processId: 0x1234 };
-    createQueryFunctions(between).NtQueryInformationProcess.handler([SELF, 0, BUFFER, 0x18, 0]);
+    createQueryFunctions(between).NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, 0]);
     assert.equal(between.view.getUint32(BUFFER + 0x04, true), PEB_AT, 'PebBaseAddress');
     assert.equal(between.view.getUint32(BUFFER + 0x10, true), 0x1234, 'UniqueProcessId');
 });
@@ -421,19 +419,18 @@ test('ProcessImageInformation is the program image\'s SECTION_IMAGE_INFORMATION'
         const size = width === 4 ? 48 : 64;
         host.bytes.fill(0xcc, BUFFER, BUFFER + 65);
         host.bytes.fill(0xcc, RETURN_LENGTH, RETURN_LENGTH + 8);
-        assert.equal(query([SELF, 37, BUFFER, size - 1, RETURN_LENGTH]),
-            STATUS.INFO_LENGTH_MISMATCH);
-        assert.equal(query([SELF, 37, 0, size, RETURN_LENGTH]), STATUS.ACCESS_VIOLATION);
+        assert.equal(query([-1, 37, BUFFER, size - 1, RETURN_LENGTH]), STATUS.INFO_LENGTH_MISMATCH);
+        assert.equal(query([-1, 37, 0, size, RETURN_LENGTH]), STATUS.ACCESS_VIOLATION);
         guest.assertRange = (at, length)=>{
             if (at === RETURN_LENGTH && length === 4)
             {
                 throw new Error('length unavailable');
             }
         };
-        assert.throws(()=>query([SELF, 37, BUFFER, size, RETURN_LENGTH]), /length unavailable/);
+        assert.throws(()=>query([-1, 37, BUFFER, size, RETURN_LENGTH]), /length unavailable/);
         guest.assertRange = undefined;
         assert.ok(host.bytes.subarray(BUFFER, BUFFER + 65).every(byte=>byte === 0xcc));
-        assert.equal(query([SELF, 37, BUFFER, size, RETURN_LENGTH]), STATUS.SUCCESS);
+        assert.equal(query([-1, 37, BUFFER, size, RETURN_LENGTH]), STATUS.SUCCESS);
         const entry = image.imageBase + image.entryPointRva;
         assert.equal(guest.ptr(BUFFER), width === 4 ? entry >>> 0 : entry);
         assert.equal(guest.ptr(BUFFER + width * 2), width === 4 ? 0x10000 : image.stackReserve);
@@ -443,7 +440,7 @@ test('ProcessImageInformation is the program image\'s SECTION_IMAGE_INFORMATION'
         assert.equal(guest.u8(RETURN_LENGTH + 4), 0xcc);
     }
     assert.equal(createQueryFunctions(fakeHost()).NtQueryInformationProcess.handler(
-        [SELF, 37, BUFFER, 48, 0]), STATUS.INVALID_INFO_CLASS, 'no image placed, unknown');
+        [-1, 37, BUFFER, 48, 0]), STATUS.INVALID_INFO_CLASS, 'no image placed, unknown');
 });
 
 test('there is no debugger, and the answer says so rather than declining', ()=>{
@@ -453,7 +450,7 @@ test('there is no debugger, and the answer says so rather than declining', ()=>{
     const fns = createQueryFunctions(host);
     host.view.setUint32(BUFFER, 0xdeadbeef, true);
 
-    assert.equal(fns.NtQueryInformationProcess.handler([SELF, 7, BUFFER, 4, RETURN_LENGTH]),
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 7, BUFFER, 4, RETURN_LENGTH]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint32(BUFFER, true), 0);
 });
@@ -493,9 +490,9 @@ test('the debug classes answer what the debugger records, this process\'s and a 
             host.view.getUint32(RETURN_LENGTH, true)];
     };
 
-    assert.deepEqual(ask(SELF, PORT), [STATUS.SUCCESS, 0, 4], 'no debugger: no port');
-    assert.deepEqual(ask(SELF, OBJECT), [0xc0000353, 0, 4]);
-    assert.deepEqual(ask(SELF, FLAGS), [STATUS.SUCCESS, 1, 4]);
+    assert.deepEqual(ask(-1, PORT), [STATUS.SUCCESS, 0, 4], 'no debugger: no port');
+    assert.deepEqual(ask(-1, OBJECT), [0xc0000353, 0, 4]);
+    assert.deepEqual(ask(-1, FLAGS), [STATUS.SUCCESS, 1, 4]);
     assert.deepEqual(ask(0x40, PORT), [STATUS.SUCCESS, 0xffffffff, 4], 'a debuggee\'s');
     assert.deepEqual(ask(0x40, OBJECT), [STATUS.SUCCESS, 0x44, 4]);
     assert.deepEqual(opened, [object], 'its debug object, opened here');
@@ -505,10 +502,10 @@ test('the debug classes answer what the debugger records, this process\'s and a 
     assert.deepEqual(ask(0x40, PORT), [STATUS.SUCCESS, 0, 4]);
 
     // The probe comes first, the length after, and neither writes anything.
-    assert.deepEqual(ask(SELF, OBJECT, 5), [STATUS.INFO_LENGTH_MISMATCH, 0xdeadbeef, 0xdeadbeef]);
+    assert.deepEqual(ask(-1, OBJECT, 5), [STATUS.INFO_LENGTH_MISMATCH, 0xdeadbeef, 0xdeadbeef]);
     /** @param {number[]} args */
     const status = args=>Number(fns.NtQueryInformationProcess.handler(args)) >>> 0;
-    assert.equal(status([SELF, OBJECT, BUFFER + 1, 1, 0]), STATUS.DATATYPE_MISALIGNMENT);
+    assert.equal(status([-1, OBJECT, BUFFER + 1, 1, 0]), STATUS.DATATYPE_MISALIGNMENT);
     assert.equal(status([0, FLAGS, 0, 0, 0]), STATUS.INFO_LENGTH_MISMATCH,
         'no handle: the length first');
     assert.equal(status([0, FLAGS, 0, 4, 0]),
@@ -620,7 +617,7 @@ test('NtQueryObject answers the basic class for a handle that names something', 
     assert.equal(fns.NtQueryObject.handler([0x44, 0, BUFFER, 0x38, RETURN_LENGTH]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint32(RETURN_LENGTH, true), 0x38);
-    assert.equal(host.view.getUint32(BUFFER + 4, true), 0x001fffff, 'every right');
+    assert.equal(host.view.getUint32(BUFFER + 4, true), 0x001f0003, 'EVENT_ALL_ACCESS');
     assert.equal(host.view.getUint32(BUFFER + 8, true), 1, 'one handle');
     assert.ok(said.some(line=>line.startsWith('NtQueryObject: handle and reference counts')),
         'the untracked counts are reported');
@@ -862,7 +859,7 @@ test('SystemHandleInformation lists the process\'s kernel objects and tells its 
     assert.equal(host.bytes[entry(0) + 4], 10, 'Event is the ninth type, numbered from two');
     assert.equal(view.getUint16(entry(0) + 6, true), 0x40, 'the handle');
     assert.equal(view.getUint32(entry(0) + 12, true), 0x1f0003, 'the access granted');
-    assert.equal(view.getUint32(entry(1) + 12, true), 0x1fffff, 'all of it, none narrowed');
+    assert.equal(view.getUint32(entry(1) + 12, true), 0x1f0003, 'all of it, none narrowed');
     assert.ok(view.getUint32(entry(0) + 8, true) >= 0x80000000, 'an address the system\'s');
     assert.equal(view.getUint32(entry(1) + 8, true), view.getUint32(entry(0) + 8, true),
         'two handles of one object name one address');

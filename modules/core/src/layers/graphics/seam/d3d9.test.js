@@ -31,7 +31,7 @@ import {
 import * as guestCode from './inguest.js';
 import { FPU_SETUP } from './fpu.js';
 import { commandSlot } from '../d3d9/commands.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { ADAPTER_GUID } from './adapter.js';
 import {
     D3DDISPLAYMODE, D3DLOCKED_BOX, D3DLOCKED_RECT, D3DPRESENT_PARAMETERS9, createFields,
 } from './structs.js';
@@ -59,6 +59,7 @@ import { createSystemFunctions } from '../../win32/user32/system.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -279,7 +280,7 @@ function seamed(options = {}){
         resolution: (w, h, where)=>resolutions.push(where?.announce
             ? [w, h, where?.window, where?.fullscreen, 'announced']
             : [w, h, where?.window, where?.fullscreen]),
-        identity: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+        card: videoCard({ vendor: 'nvidia' }),
         allocate: options.shadow ? box.allocate : undefined,
         traps: options.traps,
     });
@@ -756,7 +757,8 @@ test('the adapter lists its modes per format, bounded by the display and not the
     // goes straight into GetMonitorInfo (Wine's d3d9 device.c requires
     // !!monitor); an adapter that does not exist has none.
     const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
-        live: ()=>null, windows: new Map() });
+        live: ()=>null, windows: new Map(),
+        names: { register: ()=>0, registeredName: ()=>null } });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);
@@ -2041,9 +2043,6 @@ test('the adapter a Direct3D 9 program is told about is the one every generation
         const end = bytes.indexOf(0);
         return String.fromCharCode(...bytes.subarray(0, end < 0 ? 512 : end));
     };
-    const shared = describeAdapter({ vendor: 'nvidia', architecture: 'ampere' });
-    assert.equal(text(D3DADAPTER_IDENTIFIER9.Description), shared.description);
-    assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER9.VendorId), shared.vendorId);
     assert.deepEqual([...h.box.services.readMemory(out + D3DADAPTER_IDENTIFIER9.DeviceIdentifier,
         16)], [...ADAPTER_GUID]);
     assert.equal(text(D3DADAPTER_IDENTIFIER9.Driver), 'bottlifyumd.dll');

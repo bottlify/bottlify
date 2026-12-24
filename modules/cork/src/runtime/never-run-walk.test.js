@@ -141,6 +141,34 @@ test('a switch\'s case that never ran stays out of a loop never left', ()=>{
     assert.deepEqual(region.stops, [second]);
 });
 
+/**
+ * A loop that calls one to three small functions, and the rest of its own function behind it.
+ * @param {() => number} next
+ * @returns {{ read: (address: number) => number, ran: number[] }}  `ran`: what the loop jumped
+ *     to, its calls' returns too
+ */
+function loopWithRest(next){
+    /** Conditional branches each over one instruction, and a return. @param {number} count */
+    const branches = count=>[...Array.from({ length: count },
+        ()=>[0x74, 0x02, 0x01, 0xc8]).flat(), 0xc3];
+    const bodies = Array.from({ length: 1 + next() % 3 }, ()=>branches(1 + next() % 8));
+    const rest = branches(next() % 30);
+    const loop = bodies.length * 5 + 7;
+    let at = loop + rest.length;
+    /** @type {number[]} */
+    const ran = [BASE];
+    const calls = bodies.flatMap((body, i)=>{
+        ran.push(BASE + at, BASE + (i + 1) * 5);
+        const by = at - (i + 1) * 5;
+        at += body.length;
+        return [0xe8, by & 0xff, by >> 8 & 0xff, 0, 0];
+    });
+    // sub ecx, 1; jz the rest; jmp the loop's head.
+    const bytes = [...calls, 0x83, 0xe9, 0x01, 0x74, 0x02, 0xeb, -loop & 0xff, ...rest,
+        ...bodies.flat()];
+    return { read: address=>bytes[address - BASE] ?? 0xc3, ran };
+}
+
 for (const [bits, mode] of /** @type {const} */ ([[32, undefined], [64, MODE_64]]))
 {
     const form = mode === undefined ? {} : { mode };
@@ -196,5 +224,29 @@ for (const [bits, mode] of /** @type {const} */ ([[32, undefined], [64, MODE_64]
         }
         assert.equal(differ, 0, `${differ} of 3000, ${moved} moved`);
         assert.ok(moved < 1000, `${moved} of 3000 moved, and not compared`);
+    });
+
+    // Its rest is taken after the callees (`goesOn`) where its stops have it taken before
+    // them: a callee that found room may find none.
+    test(`and where a loop never left is gone on past, its caps met or not, ${bits}-bit`, ()=>{
+        const next = wordsOf(bits + 2);
+        let differ = 0;
+        let compared = 0;
+        for (let round = 0; round < 3000; round++)
+        {
+            const { read, ran } = loopWithRest(next);
+            const caps = { ...form, maxBlocks: 10 + next() % 50 };
+            const region = formRegion(read, BASE, { ...caps, ran: at=>ran.includes(at) });
+            if (!region.moved)
+            {
+                compared++;
+                const again = formRegion(read, BASE,
+                    { ...caps, ...formedWith({ stops: region.stops }) });
+                differ += JSON.stringify(shapeOf(again)) === JSON.stringify(shapeOf(region))
+                    ? 0 : 1;
+            }
+        }
+        assert.equal(differ, 0, `${differ} of ${compared}`);
+        assert.ok(compared > 500, `${compared} compared`);
     });
 }

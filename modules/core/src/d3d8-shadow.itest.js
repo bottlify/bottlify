@@ -22,7 +22,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { IDIRECT3DDEVICE8_SLOTS } from './layers/graphics/seam/vtables.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
@@ -237,7 +237,7 @@ async function run(){
         const code = await app.run({ timeoutMs: 50000 });
         const dword = (/** @type {number} */ at)=>(bytes[at] | bytes[at + 1] << 8
             | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
-        const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
+        const graphics = app.debug.tables().find((/** @type {any} */ layer)=>
             layer.name === 'graphics');
         return {
             code,

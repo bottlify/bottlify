@@ -100,11 +100,9 @@ composes its windows in the program's own memory, so what a program may read bac
 - **Needed by:** Vulkan, which draws on the engine's thread; a run with no worker.
 - **Asked, not drawn with:** the adapter's name and features, which the program is told; the worker's
   device answers those as it opens.
-- **Made at every start today:** one adapter request, one device, one canvas context. No textures,
-  buffers or pipelines until the first picture; then a texture for each process, and more for windows
-  over a picture, a composition or a gamma ramp.
-- So where no Vulkan asks, one device the less a run, made only when asked for. What that saves in
-  time and memory is not measured.
+- **Made only when asked for** (2026-12-24): by `vkCreateDevice`, or once the graphics worker has
+  answered that it does not show. The start waited for an adapter and a device that nobody used.
+  What that saves in time and memory is not measured.
 
 ## Processes
 
@@ -161,7 +159,15 @@ needed: a message box over a stopped game is laid on its last frame.
 
 ## For the gates
 
-`mapAsync` failed once a canvas had a context with `--use-webgpu-adapter=swiftshader
---enable-features=Vulkan` alone, which is why frames are sent as bytes there. With
-`--use-vulkan=swiftshader --use-angle=swiftshader --disable-vulkan-surface` beside them it worked and
-the canvas was seen (tried once): the gates may be able to test the real way.
+SwiftShader beside a canvas in a worker (tried 2026-12-24, headless Chrome 159 on Linux, five runs
+of each set, all five alike):
+
+| Flags | `mapAsync` once the canvas has a context | The canvas is seen |
+| --- | --- | --- |
+| `--use-webgpu-adapter=swiftshader --enable-features=Vulkan` | fails, the device is lost with it | no |
+| and `--use-vulkan=swiftshader --use-angle=swiftshader` | works | yes |
+| and `--disable-vulkan-surface` | works | no; the headless shell needs it |
+
+With no canvas it works under the first set too. `cdp:player` tests the real way so. Without
+`--enable-unsafe-webgpu` that Chrome gave no adapter at all, SwiftShader's neither (two starts): a
+player there has no WebGPU rather than SwiftShader. Windows, macOS and other browsers: not tried.

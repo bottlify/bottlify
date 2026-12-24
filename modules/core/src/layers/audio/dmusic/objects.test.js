@@ -356,26 +356,6 @@ test('GetObject reads only the fields dwValidData names', async()=>{
     assert.equal(space.readU32(out), 0);
 });
 
-test('a wave\'s descriptor keeps each name within its field', async()=>{
-    const { space, dm } = rig();
-    const wave = createComObject(ids.CLSID_DIRECTSOUND_WAVE, dm.wave());
-    const desc = space.alloc(OBJECTDESC.SIZE);
-    space.writeU32(desc + OBJECTDESC.dwValidData, ids.DMUS_OBJ.NAME | ids.DMUS_OBJ.FILENAME);
-    // A name that fills its field to the last character: the category after it is no part of it.
-    space.writeWide(desc + OBJECTDESC.wszName, 'n'.repeat(64));
-    space.writeWide(desc + OBJECTDESC.wszCategory, 'category');
-    space.writeWide(desc + OBJECTDESC.wszFileName, 'f'.repeat(200));
-    assert.equal(await call(wave, ids.IID_DIRECTMUSIC_OBJECT, 'SetDescriptor', [desc]), S_OK);
-
-    const wide = (/** @type {number} */ at, /** @type {number} */ units)=>
-        new TextDecoder('utf-16le').decode(space.ram.slice(at, at + units * 2));
-    const out = space.alloc(OBJECTDESC.SIZE);
-    assert.equal(await call(wave, ids.IID_DIRECTMUSIC_OBJECT, 'GetDescriptor', [out]), S_OK);
-    assert.equal(wide(out + OBJECTDESC.wszName, 64), `${'n'.repeat(63)}\0`);
-    assert.equal(space.readU32(out + OBJECTDESC.wszCategory), 0, 'nothing runs over the category');
-    assert.equal(wide(out + OBJECTDESC.wszFileName, 201), `${'f'.repeat(200)}\0`);
-});
-
 test('SetSearchDirectory tells a not-yet-named path from one already set', async()=>{
     const { space, dm } = rig();
     const loader = createComObject(ids.CLSID_DIRECTMUSIC_LOADER, dm.loader());

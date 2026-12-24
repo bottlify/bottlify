@@ -40,6 +40,8 @@
 import { guestFields } from '../../../system/port.js';
 import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
+import { createRoutineFaults } from './routine-faults.js';
+import { callerFrameAt, registersAtEntry } from './routine-frames.js';
 import { createStackGuard } from './stack-guard.js';
 import {
     CONTEXT_EXTENDED_REGISTERS, CONTEXT_FLOATING_POINT, floatGroupsOf, writeFloatGroups,
@@ -123,6 +125,15 @@ const HANDLER_CLEARS = EFLAGS_TF | EFLAGS_DF | EFLAGS_AC;
  * keeps them when it continues from a context a program edited.
  */
 const EFLAGS_FROM_CONTEXT = 0x0cd5 | EFLAGS_TF | EFLAGS_DF | EFLAGS_AC | 0x200000;
+
+/**
+ * The flags a thread goes on with from a context: those of it a handler may change, over the
+ * thread's own - by default IF and the reserved bit, all a program's thread ever has of them.
+ *
+ * @param {number} given @param {number} [own]
+ */
+export const eflagsOf = (given, own = 0x202)=>
+    (given & EFLAGS_FROM_CONTEXT | own & ~EFLAGS_FROM_CONTEXT) >>> 0;
 
 /** What a handler answers with. */
 export const Disposition = Object.freeze({
@@ -218,6 +229,8 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number) => boolean} isMapped
  *           Whether a frame's memory is there. A bounds test and nothing more.
+ * @property {(address: number, length: number) => boolean} writable
+ *           Whether the process may write each page there: what a dispatch lays lies there.
  * @property {() => number} teb  The running thread's block; its first word is
  *           the head of the chain.
  * @property {() => Record<string, number>} registers  EFLAGS among them
@@ -244,6 +257,9 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  *           that answers ExceptionContinueSearch. Without it the frame names
  *           no handler and every walk passes over it.
  * @property {() => any} [currentThread]
+ * @property {(address: number) => (import('./routine-faults.js').Routine | null)} [routineOf]
+ *           The routine of ours an address lies in, of those with faults of their own.
+ * @property {(read: (at: number) => number, address: number) => any} [instructionAt]
  * @property {(esp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *           at `esp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {import('./fpu-context.js').FloatState | null} [float]  The processor's
@@ -268,6 +284,9 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
 /** EXCEPTION_EXIT_UNWIND: an unwind with no target, taking every frame. */
 export const EXCEPTION_EXIT_UNWIND = 0x04;
 
+/** The general registers by number, as an instruction names them. */
+const GENERAL = Object.freeze(['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']);
+
 /** What a filter answers to have the faulting instruction run again. */
 const EXCEPTION_CONTINUE_EXECUTION = -1;
 
@@ -289,6 +308,26 @@ export function createSeh(host){
 
     const stackGuard = createStackGuard({ guest, teb: ()=>host.teb() >>> 0,
         guardPages: host.guardPages });
+
+    /** Where a fault in a routine of ours that answers for it goes on. */
+    const routineFault = createRoutineFaults({
+        routineOf: host.routineOf, currentThread: ()=>host.currentThread?.(),
+        general: registers=>GENERAL.map(name=>registers[name]),
+        /** @param {Record<string, number>} registers */
+        enter: (registers, routine, { at })=>{
+            const { instructionAt } = host;
+            const frame = instructionAt ? callerFrameAt(
+                from=>instructionAt(address=>guest.u8(address), from), routine,
+                registers.eip >>> 0, { word: 4 }) : null;
+            if (frame === null)
+            {
+                return null;
+            }
+            const gpr = registersAtEntry(frame, GENERAL.map(name=>registers[name]),
+                registers.esp >>> 0, from=>guest.u32(from), sp=>sp);
+            return { ...registers, ...Object.fromEntries(GENERAL.map((name, i)=>[name, gpr[i]])),
+                eip: at, eflags: registers.eflags & ~EFLAGS_DF };
+        } });
 
     /**
      * Writes an exception record where a handler will look for it.
@@ -409,8 +448,7 @@ export function createSeh(host){
             delete registers.eflags;
             return registers;
         }
-        registers.eflags = (registers.eflags & EFLAGS_FROM_CONTEXT
-            | flags & ~EFLAGS_FROM_CONTEXT) >>> 0;
+        registers.eflags = eflagsOf(registers.eflags, flags);
         return registers;
     };
 
@@ -595,13 +633,13 @@ export function createSeh(host){
         add: {
             /** @param {number[]} args */
             handler: ([first, entry])=>{
-                if (entry === 0)
+                if ((entry >>> 0) === 0)
                 {
                     return 0;
                 }
                 const handle = nextVectored;
                 nextVectored = (nextVectored + VECTORED_HANDLE_STRIDE) >>> 0;
-                const record = { handle, entry: entry };
+                const record = { handle, entry: wholeAddress(entry) };
                 if (first !== 0)
                 {
                     list.unshift(record);
@@ -616,7 +654,7 @@ export function createSeh(host){
         remove: {
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const at = list.findIndex(one=>one.handle === handle);
+                const at = list.findIndex(one=>one.handle === wholeAddress(handle));
                 if (at < 0)
                 {
                     return 0;
@@ -732,10 +770,10 @@ export function createSeh(host){
         const flags = registers.eflags;
         const at = carve(registers);
         // No memory under the stack pointer for the record and the context: the thread
-        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
-        // ends a process whose exception has no stack left.
-        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1)
-            || !stackGuard.roomFor(at.record, registers.esp >>> 0))
+        // ran off its stack, and nothing can be dispatched - as Windows ends a process
+        // whose exception has no stack left. The stack grows for them first.
+        if (!stackGuard.roomFor(at.record, registers.esp >>> 0)
+            || !host.writable(at.record, at.context + CONTEXT.SIZE - at.record))
         {
             host.stackOverflowed?.(registers.esp >>> 0);
             return { handled: false };
@@ -770,6 +808,12 @@ export function createSeh(host){
         {
             await callVectored(vectored.continue, pointers, asked, flags);
             return { handled: true, registers: continuation(at.context, flags, asked, images) };
+        }
+        const caught = what.code === STATUS.ACCESS_VIOLATION
+            ? routineFault('handled', what.address >>> 0, registers) : null;
+        if (caught !== null)
+        {
+            return { handled: true, registers: caught };
         }
 
         // The asking thread's chain: after the vectored handlers the thread on
@@ -1207,6 +1251,12 @@ export function createSeh(host){
             {
                 return { handled: true, registers };
             }
+            const back = fault.vector === 14 && guarded === null && fault.inPage === undefined
+                ? routineFault('unheard', registers.eip >>> 0, registers) : null;
+            if (back !== null)
+            {
+                return { handled: true, registers: back };
+            }
             const code = privileged ? STATUS.PRIVILEGED_INSTRUCTION
                 : guarded === 'overflow' ? STATUS.STACK_OVERFLOW
                     : guarded === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
@@ -1281,12 +1331,13 @@ export function createSeh(host){
                     + 'DWORD nNumberOfArguments, const ULONG_PTR *lpArguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, args])=>{
-                    const total = args === 0 ? 0 : Math.min(count, 15);
+                    const from = wholeAddress(args);
+                    const total = from === 0 ? 0 : Math.min(count >>> 0, 15);
                     /** @type {number[]} */
                     const parameters = [];
                     for (let at = 0; at < total; at++)
                     {
-                        parameters.push(guest.u32(args + at * 4));
+                        parameters.push(guest.u32(from + at * 4));
                     }
                     // The context handlers are shown is the caller's as it
                     // stands once the call has returned - its return address,
@@ -1304,8 +1355,8 @@ export function createSeh(host){
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp), esp: esp + 4 + 16 >>> 0 };
                     return raise({
-                        code: code,
-                        flags: flags & EXCEPTION_NONCONTINUABLE,
+                        code: code >>> 0,
+                        flags: flags >>> 0 & EXCEPTION_NONCONTINUABLE,
                         address: registers.eip,
                         parameters,
                         raisedFrom: caller.eip,
@@ -1331,9 +1382,9 @@ export function createSeh(host){
                     const registers = host.registers();
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp),
-                        esp: esp + 4 + 16 >>> 0, eax: returnValue };
-                    return unwind(targetFrame, caller.eip,
-                        { record, registers, shown: caller })
+                        esp: esp + 4 + 16 >>> 0, eax: wholeAddress(returnValue) };
+                    return unwind(wholeAddress(targetFrame), caller.eip,
+                        { record: wholeAddress(record), registers, shown: caller })
                         .then(({ context })=>guest.u32(context + CONTEXT.EAX));
                 },
             },
@@ -1345,7 +1396,7 @@ export function createSeh(host){
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
-                    topLevelFilter = filter;
+                    topLevelFilter = wholeAddress(filter);
                     return previous;
                 },
             },
@@ -1370,7 +1421,7 @@ export function createSeh(host){
                     // program's call goes on as if it had not looked.
                     try
                     {
-                        traceLastChance(pointers);
+                        traceLastChance(wholeAddress(pointers));
                     }
                     catch (e){
                         host.trace?.(`last chance: not traced (${String(e)})`);
@@ -1385,7 +1436,7 @@ export function createSeh(host){
                     }
                     return host.callGuest({
                         entry: topLevelFilter,
-                        args: [pointers],
+                        args: [wholeAddress(pointers)],
                     }).then(answer=>answer | 0);
                 },
             },

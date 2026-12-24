@@ -51,6 +51,7 @@ import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
+import { PROOFS } from './proofs.js';
 
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
@@ -382,11 +383,13 @@ const TABLE = {
     glShadeModel: direct(1, (gl, w, at)=>gl.glShadeModel(w[at] >>> 0)),
     glScissor: direct(4, (gl, w, at)=>gl.glScissor(w[at], w[at + 1], w[at + 2], w[at + 3])),
     glViewport: direct(4, (gl, w, at)=>gl.glViewport(w[at], w[at + 1], w[at + 2], w[at + 3])),
-    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0)),
-    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0)),
+    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0), GL_MIRRORS.buffers),
+    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0), GL_MIRRORS.buffers),
     glLineWidth: listed(1, 'glLineWidthv'),
     glPointSize: listed(1, 'glPointSizev'),
     glClear: direct(1, (gl, w, at)=>gl.glClear(w[at] >>> 0)),
+    glCopyTexSubImage2D: direct(8, (gl, w, at)=>gl.glCopyTexSubImage2D(w[at] >>> 0, w[at + 1],
+        w[at + 2], w[at + 3], w[at + 4], w[at + 5], w[at + 6], w[at + 7])),
     // --- where arrays are drawn from: the pointer is kept, not read ---
     glVertexPointer: direct(4, (gl, w, at)=>gl.glVertexPointer(w[at], w[at + 1] >>> 0, w[at + 2],
         w[at + 3] >>> 0), GL_MIRRORS.vertexPointer),
@@ -474,8 +477,8 @@ const TABLE = {
     glTexParameterf: inlineFloats(2, 'glTexParameterfv'),
     glTexParameteri: integerParameter('glTexParameterfv', GL.TEXTURE_BORDER_COLOR),
     // --- immediate mode: the values themselves, a draw at glEnd ---
-    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0)),
-    glEnd: direct(0, gl=>gl.glEnd()),
+    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0), GL_MIRRORS.begin),
+    glEnd: direct(0, gl=>gl.glEnd(), GL_MIRRORS.end),
     glVertex2f: widened(2, 'glVertex4fv', VERTEX),
     glVertex3f: widened(3, 'glVertex4fv', VERTEX),
     glVertex2fv: vectored(2, 'glVertex4fv', VERTEX),
@@ -531,12 +534,12 @@ Object.assign(TABLE, {
         w[at + 2] >>> 0, w[at + 3] >>> 0)),
     glStencilMaskSeparate: direct(2, (gl, w, at)=>gl.glStencilMaskSeparate(w[at] >>> 0,
         w[at + 1] >>> 0)),
-    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0)),
+    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0), GL_MIRRORS.program),
 });
 TABLE.glBlendColor = listed(4, 'glBlendColorv');
-TABLE.glBindFramebuffer = { args: 2,
+TABLE.glBindFramebuffer = { args: 2, mirror: GL_MIRRORS.framebuffer,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, false) };
-TABLE.glBindFramebufferEXT = { args: 2,
+TABLE.glBindFramebufferEXT = { args: 2, mirror: GL_MIRRORS.framebuffer,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, true) };
 
 /**
@@ -628,6 +631,16 @@ function addCoordinates(){
     }
 }
 addCoordinates();
+
+/** What an error of each hangs on, for its routine (`proofs.js`). */
+function addProofs(){
+    for (const [name, entry] of Object.entries(TABLE))
+    {
+        // A name of its own though the entry is another's: the proofs are by name.
+        TABLE[name] = { ...entry, proof: PROOFS[name] };
+    }
+}
+addProofs();
 
 /** The calls, numbered as the ring records them: their order here. */
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));

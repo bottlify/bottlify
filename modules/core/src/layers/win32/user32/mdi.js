@@ -32,7 +32,7 @@
 
 import { frameOf } from './frame.js';
 import { userLayouts } from './structs.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 const WM_CREATE = 0x0001;
 const WM_DESTROY = 0x0002;
@@ -113,8 +113,8 @@ const inTurn = steps=>steps.reduce((before, step)=>then(before, ()=>step()), 0);
 
 /**
  * @param {{
- *     host: { guest: import('../common/guest.js').Guest,
- *             keyState?: (key: number) => number },
+ *     host: { guest: import('../common/guest.js').Guest },
+ *     keyDown: (key: number, thread?: unknown) => boolean,
  *     call: (name: string, args: number[]) => any,
  *     position: (args: number[], thread: unknown) => Answer,
  *     send: (hwnd: number, message: number, wParam: number, lParam: number,
@@ -130,8 +130,8 @@ const inTurn = steps=>steps.reduce((before, step)=>then(before, ()=>step()), 0);
  *     `position` SetWindowPos's arguments placed as it places them.
  */
 export function createMdi(options){
-    const { host, call, position, send, create, show, focus, destroy, defWindowProc, sizeOf }
-        = options;
+    const { host, keyDown, call, position, send, create, show, focus, destroy, defWindowProc,
+        sizeOf } = options;
     const { guest } = host;
     const { CREATESTRUCTA, MDICREATESTRUCT: request, CLIENTCREATESTRUCT: clientInfo, MSG }
         = userLayouts(guest.pointerSize);
@@ -330,13 +330,13 @@ export function createMdi(options){
      * The MDIClient class's window procedure.
      *
      * @param {any} record @param {{ hwnd: number, message: number, wParam: number,
-     *     lParam: number }} message @param {unknown} [thread]
+     *     lParam: number, wide?: import('../common/pointers.js').WideParams }} message @param {unknown} [thread]
      * @returns {any}
      */
     const procedure = (record, message, thread)=>{
         const client = message.hwnd >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         const state = clients.get(client);
         switch (message.message >>> 0){
             case WM_CREATE: {
@@ -527,7 +527,7 @@ export function createMdi(options){
         }
         const message = guest.u32(wholeAddress(msg) + MSG.message);
         const key = guest.u32(wholeAddress(msg) + MSG.wParam);
-        const control = ((host.keyState?.(VK_CONTROL) ?? 0) & 0x8000) !== 0;
+        const control = keyDown(VK_CONTROL, thread);
         if ((message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN) || !control
             || (key !== VK_F4 && key !== VK_F6))
         {

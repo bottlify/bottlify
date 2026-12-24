@@ -28,6 +28,7 @@ import { assemble } from '../msvcrt/guest-code.js';
 import { createWin9xFunctions } from './win9x.js';
 import { askChild, isChildThread, threadArg } from './cross-process.js';
 import { accessibleSpan } from './process-memory.js';
+import { createProgramGuest } from '../common/guest.js';
 import { blockLayouts } from './teb.js';
 import { setSystemTime, systemTimeToMs } from './filetime.js';
 import { formatMessageText, messageArguments } from './format-message.js';
@@ -314,7 +315,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  *     { base: number, size: number, access?: string } | null | undefined} [regionAt]
  *        The memory layer's region at an address: what IsBadWritePtr asks a
  *        region's declared access of.
- * @property {(address: number) => { state: number, protect: number }} [pageState]
+ * @property {import('./process-memory.js').PageState} [pageState]
  *        VirtualQuery's state and protection of the page at an address
  *        (heap.js `PAGE_STATE`): an image's read-only section, a page
  *        VirtualProtect took write access from.
@@ -378,6 +379,10 @@ const pick = (table, names)=>/** @type {Partial<T>} */ (
  */
 export function createSystemFunctions(host){
     const { guest } = host;
+    const { pageState } = host;
+    /** What a handler that survives a fault reads and writes through. */
+    const program = pageState ? createProgramGuest(guest, (address, length, write)=>
+        accessibleSpan(pageState, address, length, write)) : { ...guest, begin: ()=>{} };
     const processors = host.processors;
 
     /**
@@ -399,6 +404,7 @@ export function createSystemFunctions(host){
      * @returns {(args: A) => number}
      */
     const survivesFault = handler=>args=>{
+        program.begin();
         try
         {
             return handler(args);
@@ -457,16 +463,15 @@ export function createSystemFunctions(host){
      */
     const copyString = (to, from, wide, count = MAX_STRING)=>{
         const size = wide ? 2 : 1;
-        const length = Math.min(guest.stringByteLength(from, wide, MAX_STRING * size),
-            count * size);
-        guest.copy(to, from, length);
+        const length = program.stringByteLength(from, wide, Math.min(MAX_STRING, count) * size);
+        program.copy(to, from, length);
         if (wide)
         {
-            guest.set16(to + length, 0);
+            program.set16(to + length, 0);
         }
         else
         {
-            guest.set8(to + length, 0);
+            program.set8(to + length, 0);
         }
         return length / size;
     };
@@ -517,7 +522,7 @@ export function createSystemFunctions(host){
             {
                 return Math.sign((first >>> 0 === 0 ? 0 : 1) - (second >>> 0 === 0 ? 0 : 1));
             }
-            const read = (/** @type {number} */ address)=>guest.text(address, wide,
+            const read = (/** @type {number} */ address)=>program.text(address, wide,
                 MAX_STRING * (wide ? 2 : 1));
             return compareStrings(read(wholeAddress(first)), read(wholeAddress(second)),
                 flags) - 2;
@@ -558,7 +563,7 @@ export function createSystemFunctions(host){
             const allocating = (asked & FORMAT_MESSAGE_ALLOCATE_BUFFER) !== 0;
             if (allocating && buffer !== 0)
             {
-                guest.setPtr(buffer, 0);
+                program.setPtr(buffer, 0);
             }
             if ((asked & (FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_FROM_HMODULE
                 | FORMAT_MESSAGE_FROM_SYSTEM)) === 0)
@@ -585,7 +590,7 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                format = guest.text(wholeAddress(source), wide, MAX_STRING * (wide ? 2 : 1));
+                format = program.text(wholeAddress(source), wide, MAX_STRING * (wide ? 2 : 1));
             }
             else
             {
@@ -607,20 +612,20 @@ export function createSystemFunctions(host){
             }
 
             const array = (asked & FORMAT_MESSAGE_ARGUMENT_ARRAY) !== 0;
-            const list = given === 0 || array ? given : guest.ptr(given);
+            const list = given === 0 || array ? given : program.ptr(given);
             const room = allocating ? Infinity : (size >>> 0) - 1;
             const { text, error, reads } = formatMessageText(format, {
                 wide,
                 ignoreInserts: (asked & FORMAT_MESSAGE_IGNORE_INSERTS) !== 0,
                 width: asked & FORMAT_MESSAGE_MAX_WIDTH_MASK,
-                args: given === 0 ? null : messageArguments(guest, list, array),
-                readString: (address, wideString)=>guest.text(address, wideString,
+                args: given === 0 ? null : messageArguments(program, list, array),
+                readString: (address, wideString)=>program.text(address, wideString,
                     MAX_STRING * (wideString ? 2 : 1)),
                 room: wide ? room : Infinity,
             });
             if (!array && given !== 0 && reads > 0)
             {
-                guest.setPtr(given, list + reads * guest.pointerSize);
+                program.setPtr(given, list + reads * program.pointerSize);
             }
 
             const unit = wide ? 2 : 1;
@@ -630,7 +635,7 @@ export function createSystemFunctions(host){
              *
              * @param {number} address @param {number} count @param {boolean} terminated
              */
-            const put = (address, count, terminated)=>guest.setText(address, text, wide,
+            const put = (address, count, terminated)=>program.setText(address, text, wide,
                 count + (terminated ? 1 : 0), terminated);
             if (error === ERROR_INVALID_PARAMETER || (!wide && length >= ANSI_MESSAGE_LIMIT))
             {
@@ -655,7 +660,7 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 put(address, length, true);
-                guest.setPtr(buffer, address);
+                program.setPtr(buffer, address);
                 return length;
             }
             if (error === ERROR_INSUFFICIENT_BUFFER || length + 1 > (size >>> 0))
@@ -760,7 +765,7 @@ export function createSystemFunctions(host){
     const object = (handle, type)=>{
         try
         {
-            return host.resolveHandle(handle, type);
+            return host.resolveHandle(handle >>> 0, type);
         }
         catch (e){
             void e;
@@ -775,7 +780,7 @@ export function createSystemFunctions(host){
      *
      * @param {number} handle
      */
-    const thread = handle=>(handle === CURRENT_THREAD
+    const thread = handle=>((handle >>> 0) === CURRENT_THREAD
         ? host.currentThread()
         : object(handle, 'thread'));
 
@@ -835,24 +840,25 @@ export function createSystemFunctions(host){
             const wide = host.pointerSize === 8;
             const x64 = wide || (native && wow64);
             const layout = systemInfoLayout(wide ? 8 : 4);
-            guest.fill(info, 0, layout.SIZE);
-            guest.set16(info, x64 ? PROCESSOR_ARCHITECTURE_AMD64 : PROCESSOR_ARCHITECTURE_INTEL);
-            guest.set32(info + 4, PAGE_SIZE);
+            const at = wholeAddress(info);
+            guest.fill(at, 0, layout.SIZE);
+            guest.set16(at, x64 ? PROCESSOR_ARCHITECTURE_AMD64 : PROCESSOR_ARCHITECTURE_INTEL);
+            guest.set32(at + 4, PAGE_SIZE);
             // Pointers of the process's width: past 2 GiB where the arena
             // reaches further - a large-address-aware program's 4 GiB on 64-bit
             // Windows - and past 4 GiB in a 64-bit process's wider window.
-            guest.setPtr(info + layout.MINIMUM_ADDRESS, MINIMUM_APPLICATION_ADDRESS);
-            guest.setPtr(info + layout.MAXIMUM_ADDRESS, highestUserAddress(host.ramTop ?? 0));
+            guest.setPtr(at + layout.MINIMUM_ADDRESS, MINIMUM_APPLICATION_ADDRESS);
+            guest.setPtr(at + layout.MAXIMUM_ADDRESS, highestUserAddress(host.ramTop ?? 0));
             // The processors the machine has, whatever the process is
             // narrowed to: dwActiveProcessorMask, then dwNumberOfProcessors.
-            guest.set32(info + layout.ACTIVE_MASK, processors.systemMask());
-            guest.set32(info + layout.PROCESSORS, processors.count());
-            guest.set32(info + layout.PROCESSOR_TYPE, x64 ? PROCESSOR_AMD_X8664
+            guest.set32(at + layout.ACTIVE_MASK, processors.systemMask());
+            guest.set32(at + layout.PROCESSORS, processors.count());
+            guest.set32(at + layout.PROCESSOR_TYPE, x64 ? PROCESSOR_AMD_X8664
                 : PROCESSOR_INTEL_PENTIUM);
-            guest.set32(info + layout.GRANULARITY, ALLOCATION_GRANULARITY);
+            guest.set32(at + layout.GRANULARITY, ALLOCATION_GRANULARITY);
             // The family and the model and stepping, as CPUID gives them.
-            guest.set16(info + layout.LEVEL, PROCESSOR_LEVEL);
-            guest.set16(info + layout.REVISION, PROCESSOR_REVISION);
+            guest.set16(at + layout.LEVEL, PROCESSOR_LEVEL);
+            guest.set16(at + layout.REVISION, PROCESSOR_REVISION);
             return 0;
         },
     });
@@ -1002,11 +1008,11 @@ export function createSystemFunctions(host){
                 host.setLastError(ERROR_CALL_NOT_IMPLEMENTED);
                 return 0;
             }
-            if (size < WOW64_DIRECTORY.length + 1)
+            if ((size >>> 0) < WOW64_DIRECTORY.length + 1)
             {
                 return WOW64_DIRECTORY.length + 1;
             }
-            guest.setText(buffer, WOW64_DIRECTORY, wide);
+            guest.setText(wholeAddress(buffer), WOW64_DIRECTORY, wide);
             return WOW64_DIRECTORY.length;
         },
     });
@@ -1041,15 +1047,15 @@ export function createSystemFunctions(host){
             }
             if (kind === 'disable')
             {
-                if (argument !== 0)
+                if ((argument >>> 0) !== 0)
                 {
-                    guest.set32(argument, redirectionOff());
+                    guest.set32(wholeAddress(argument), redirectionOff());
                 }
                 turnRedirection(true);
             }
             else if (kind === 'revert')
             {
-                turnRedirection(argument !== 0);
+                turnRedirection((argument >>> 0) !== 0);
             }
             else
             {
@@ -1071,7 +1077,7 @@ export function createSystemFunctions(host){
         IsProcessorFeaturePresent: {
             sig: 'BOOL IsProcessorFeaturePresent(DWORD ProcessorFeature)',
             /** @param {number[]} args */
-            handler: ([feature])=>PROCESSOR_FEATURES.get(feature) === true ? 1 : 0,
+            handler: ([feature])=>PROCESSOR_FEATURES.get(feature >>> 0) === true ? 1 : 0,
         },
 
         GetSystemInfo: systemInfoOf('VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo)', false),
@@ -1104,7 +1110,7 @@ export function createSystemFunctions(host){
             sig: 'BOOL QueryIdleProcessorCycleTime(PULONG BufferLength, '
                 + 'PULONG64 ProcessorIdleCycleTime)',
             /** @param {number[]} args */
-            handler: ([length, buffer])=>idleCycleTime(length, buffer),
+            handler: ([length, buffer])=>idleCycleTime(wholeAddress(length), wholeAddress(buffer)),
         },
 
         /** Group 0 is all. */
@@ -1113,7 +1119,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: ([group, length, buffer])=>((group & 0xffff) !== 0
                 ? (host.setLastError(ERROR_INVALID_PARAMETER), 0)
-                : idleCycleTime(length, buffer)),
+                : idleCycleTime(wholeAddress(length), wholeAddress(buffer))),
         },
 
         /**
@@ -1129,20 +1135,20 @@ export function createSystemFunctions(host){
                 + 'Buffer, PDWORD ReturnedLength)',
             /** @param {number[]} args */
             handler: ([buffer, returned])=>{
-                if (returned === 0)
+                if (wholeAddress(returned) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const bytes = logicalProcessors();
-                const room = guest.u32(returned);
-                guest.set32(returned, bytes.length);
-                if (room < bytes.length || buffer === 0)
+                const room = guest.u32(wholeAddress(returned));
+                guest.set32(wholeAddress(returned), bytes.length);
+                if (room < bytes.length || wholeAddress(buffer) === 0)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setBytes(buffer, bytes);
+                guest.setBytes(wholeAddress(buffer), bytes);
                 return 1;
             },
         },
@@ -1157,19 +1163,19 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: ([relation, buffer, returned])=>{
                 const bytes = logicalProcessorsEx(relation >>> 0);
-                if (returned === 0 || bytes === null)
+                if (wholeAddress(returned) === 0 || bytes === null)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const room = guest.u32(returned);
-                guest.set32(returned, bytes.length);
-                if (room < bytes.length || buffer === 0)
+                const room = guest.u32(wholeAddress(returned));
+                guest.set32(wholeAddress(returned), bytes.length);
+                if (room < bytes.length || wholeAddress(buffer) === 0)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setBytes(buffer, bytes);
+                guest.setBytes(wholeAddress(buffer), bytes);
                 return 1;
             },
         },
@@ -1193,7 +1199,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: ([out])=>{
                 const number = processors.processorOf(host.currentThread()) & 0xff;
-                guest.set32(out, number << 16);
+                guest.set32(wholeAddress(out), number << 16);
                 return 0;
             },
         },
@@ -1216,7 +1222,7 @@ export function createSystemFunctions(host){
             sig: 'BOOL IsWow64Process(HANDLE hProcess, PBOOL Wow64Process)',
             /** @param {number[]} args */
             handler: ([handle, answer])=>{
-                const current = handle === CURRENT_PROCESS;
+                const current = (handle >>> 0) === CURRENT_PROCESS;
                 const other = current ? null : object(handle, 'process');
                 if (!current && !other)
                 {
@@ -1225,7 +1231,7 @@ export function createSystemFunctions(host){
                 }
                 /** @param {boolean} under */
                 const say = under=>{
-                    guest.set32(answer, under ? 1 : 0);
+                    guest.set32(wholeAddress(answer), under ? 1 : 0);
                     return 1;
                 };
                 if (current || host.machine64 !== true)
@@ -1250,7 +1256,7 @@ export function createSystemFunctions(host){
                 + 'USHORT *pNativeMachine)',
             /** @param {number[]} args */
             handler: ([handle, machine, native])=>{
-                const current = handle === CURRENT_PROCESS;
+                const current = (handle >>> 0) === CURRENT_PROCESS;
                 const other = current ? null : object(handle, 'process');
                 if (!current && !other)
                 {
@@ -1258,11 +1264,11 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 /** @param {number} at @param {number} value */
-                const half = (at, value)=>guest.set16(at, value);
+                const half = (at, value)=>guest.set16(wholeAddress(at), value);
                 /** @param {boolean} under */
                 const say = under=>{
                     half(machine, under ? IMAGE_FILE_MACHINE_I386 : 0);
-                    if (native !== 0)
+                    if (wholeAddress(native) !== 0)
                     {
                         half(native, host.machine64 === true ? IMAGE_FILE_MACHINE_AMD64
                             : IMAGE_FILE_MACHINE_I386);
@@ -1310,12 +1316,12 @@ export function createSystemFunctions(host){
                         {
                             return STATUS_NOT_IMPLEMENTED;
                         }
-                        if (old === 0)
+                        if (wholeAddress(old) === 0)
                         {
                             return STATUS_ACCESS_VIOLATION;
                         }
-                        guest.set32(old, redirectionOff());
-                        turnRedirection(disable !== 0);
+                        guest.set32(wholeAddress(old), redirectionOff());
+                        turnRedirection((disable >>> 0) !== 0);
                         return STATUS_SUCCESS;
                     },
                 },
@@ -1350,7 +1356,7 @@ export function createSystemFunctions(host){
             sig: 'VOID GetSystemTime(LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([time])=>{
-                setNow(time);
+                setNow(wholeAddress(time));
                 return 0;
             },
         },
@@ -1365,7 +1371,7 @@ export function createSystemFunctions(host){
             sig: 'VOID GetLocalTime(LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([time])=>{
-                setNow(time);
+                setNow(wholeAddress(time));
                 return 0;
             },
         },
@@ -1374,13 +1380,13 @@ export function createSystemFunctions(host){
             sig: 'BOOL SystemTimeToFileTime(const SYSTEMTIME *lpSystemTime, LPFILETIME lpFileTime)',
             /** @param {number[]} args */
             handler: ([systemTime, fileTime])=>{
-                const value = filetimeFrom(systemTime);
+                const value = filetimeFrom(wholeAddress(systemTime));
                 if (value === null)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                writeFileTime(fileTime, value);
+                writeFileTime(wholeAddress(fileTime), value);
                 return 1;
             },
         },
@@ -1391,13 +1397,13 @@ export function createSystemFunctions(host){
             handler: ([fileTime, systemTime])=>{
                 // A FILETIME is a signed count: one with the top bit set is
                 // before 1601, and no SYSTEMTIME holds it.
-                const value = readFileTime(fileTime);
+                const value = readFileTime(wholeAddress(fileTime));
                 if (value >= 1n << 63n)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                setSystemTime(guest, systemTime,
+                setSystemTime(guest, wholeAddress(systemTime),
                     Number((value - FILETIME_AT_UNIX_EPOCH) / 10_000n));
                 return 1;
             },
@@ -1407,8 +1413,8 @@ export function createSystemFunctions(host){
             sig: 'LONG CompareFileTime(const FILETIME *lpFileTime1, const FILETIME *lpFileTime2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                const left = readFileTime(first);
-                const right = readFileTime(second);
+                const left = readFileTime(wholeAddress(first));
+                const right = readFileTime(wholeAddress(second));
                 if (left < right)
                 {
                     return -1 >>> 0;
@@ -1430,7 +1436,7 @@ export function createSystemFunctions(host){
                 const target = object(handle);
                 // The console's standard handles; a file handed as one is an
                 // inherited file handle, answered below.
-                if (!target && handle >= HANDLE_STDIN && handle <= HANDLE_STDERR)
+                if (!target && (handle >>> 0) >= HANDLE_STDIN && (handle >>> 0) <= HANDLE_STDERR)
                 {
                     return FILE_TYPE_CHAR;
                 }
@@ -1443,7 +1449,7 @@ export function createSystemFunctions(host){
                 {
                     return FILE_TYPE_CHAR;
                 }
-                switch (host.handleType?.(handle) ?? 'file')
+                switch (host.handleType?.(handle >>> 0) ?? 'file')
                 {
                     case 'file':
                     case 'directory':
@@ -1480,7 +1486,7 @@ export function createSystemFunctions(host){
         SetHandleCount: {
             sig: 'UINT SetHandleCount(UINT uNumber)',
             /** @param {number[]} args */
-            handler: ([count])=>count,
+            handler: ([count])=>count >>> 0,
         },
 
         /**
@@ -1492,7 +1498,7 @@ export function createSystemFunctions(host){
         IsBadReadPtr: {
             sig: 'BOOL IsBadReadPtr(const VOID *lp, UINT_PTR ucb)',
             /** @param {number[]} args */
-            handler: ([pointer, length])=>(accessible(pointer, countOf(length),
+            handler: ([pointer, length])=>(accessible(wholeAddress(pointer), countOf(length),
                 false) ? 0 : 1),
         },
 
@@ -1507,14 +1513,14 @@ export function createSystemFunctions(host){
         IsBadWritePtr: {
             sig: 'BOOL IsBadWritePtr(LPVOID lp, UINT_PTR ucb)',
             /** @param {number[]} args */
-            handler: ([pointer, length])=>(accessible(pointer, countOf(length),
+            handler: ([pointer, length])=>(accessible(wholeAddress(pointer), countOf(length),
                 true) ? 0 : 1),
         },
 
         IsBadCodePtr: {
             sig: 'BOOL IsBadCodePtr(FARPROC lpfn)',
             /** @param {number[]} args */
-            handler: ([pointer])=>pointer === 0 || !readable(pointer,
+            handler: ([pointer])=>wholeAddress(pointer) === 0 || !readable(wholeAddress(pointer),
                 1) ? 1 : 0,
         },
 
@@ -1525,14 +1531,14 @@ export function createSystemFunctions(host){
         IsBadStringPtrA: {
             sig: 'BOOL IsBadStringPtrA(LPCSTR lpsz, UINT_PTR ucchMax)',
             /** @param {number[]} args */
-            handler: ([pointer, count])=>stringReadable(pointer, countOf(count),
+            handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), countOf(count),
                 1) ? 0 : 1,
         },
 
         IsBadStringPtrW: {
             sig: 'BOOL IsBadStringPtrW(LPCWSTR lpsz, UINT_PTR ucchMax)',
             /** @param {number[]} args */
-            handler: ([pointer, count])=>stringReadable(pointer, countOf(count),
+            handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), countOf(count),
                 2) ? 0 : 1,
         },
 
@@ -1548,17 +1554,17 @@ export function createSystemFunctions(host){
             sig: 'BOOL GetExitCodeProcess(HANDLE hProcess, LPDWORD lpExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
-                const child = handle === CURRENT_PROCESS
+                const child = (handle >>> 0) === CURRENT_PROCESS
                     ? null
                     : object(handle, 'process');
-                if (handle !== CURRENT_PROCESS && !child)
+                if ((handle >>> 0) !== CURRENT_PROCESS && !child)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
                 // A process with no code yet is running: the program's own, by
                 // a real handle (DuplicateHandle of (HANDLE)-1), or a child.
-                guest.set32(code, child && !child.current
+                guest.set32(wholeAddress(code), child && !child.current
                     ? child.exitCode ?? STILL_ACTIVE : STILL_ACTIVE);
                 return 1;
             },
@@ -1575,7 +1581,7 @@ export function createSystemFunctions(host){
             handler: ([handle, code])=>{
                 // A child's thread is asked where the child runs, until its
                 // end is known here.
-                const named = handle === CURRENT_THREAD ? null : object(handle);
+                const named = (handle >>> 0) === CURRENT_THREAD ? null : object(handle);
                 const remote = isChildThread(named) ? named : null;
                 if (remote && remote.exitCode === null && host.setLastErrorFor)
                 {
@@ -1583,7 +1589,7 @@ export function createSystemFunctions(host){
                         guest, currentThread: host.currentThread,
                         setLastErrorFor: host.setLastErrorFor }, remote.process,
                     { call: 'GetExitCodeThread', args: [threadArg(remote), { out: 4 }] },
-                    [null, code]);
+                    [null, wholeAddress(code)]);
                     if (asked !== null)
                     {
                         return asked;
@@ -1595,7 +1601,7 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                guest.set32(code, remote && remote.exitCode === null
+                guest.set32(wholeAddress(code), remote && remote.exitCode === null
                     ? remote.process.exitCode ?? 0 : target.exitCode ?? STILL_ACTIVE);
                 return 1;
             },
@@ -1616,7 +1622,7 @@ export function createSystemFunctions(host){
             sig: 'BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode)',
             /** @param {number[]} args */
             handler: ([handle, code])=>{
-                if (handle !== CURRENT_PROCESS)
+                if ((handle >>> 0) !== CURRENT_PROCESS)
                 {
                     const child = object(handle, 'process');
                     if (!child)
@@ -1629,17 +1635,17 @@ export function createSystemFunctions(host){
                         host.setLastError(ERROR_ACCESS_DENIED);
                         return 0;
                     }
-                    if (child.started && host.terminateChild?.(child, code))
+                    if (child.started && host.terminateChild?.(child, code >>> 0))
                     {
                         return 1;
                     }
                     if (host.finishChild)
                     {
-                        host.finishChild(child, code);
+                        host.finishChild(child, code >>> 0);
                     }
                     else
                     {
-                        Object.assign(child, { exitCode: code, completed: true });
+                        Object.assign(child, { exitCode: code >>> 0, completed: true });
                     }
                     const waiters = (child.waiters ?? []).filter(
                         (/** @type {any} */ waiter)=>waiter.live?.() ?? true);
@@ -1650,7 +1656,7 @@ export function createSystemFunctions(host){
                     }
                     return 1;
                 }
-                host.exit(code);
+                host.exit(code >>> 0);
                 return host.park();
             },
         },
@@ -1679,7 +1685,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: ([mode])=>{
                 const previous = errorMode;
-                errorMode = mode;
+                errorMode = mode >>> 0;
                 return previous;
             },
         },
@@ -1704,16 +1710,16 @@ export function createSystemFunctions(host){
             sig: 'BOOL SetThreadErrorMode(DWORD dwNewMode, LPDWORD lpOldMode)',
             /** @param {number[]} args */
             handler: ([mode, old])=>{
-                if ((mode & ~THREAD_ERROR_MODES) !== 0)
+                if (((mode >>> 0) & ~THREAD_ERROR_MODES) !== 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const previous = fromRtlMode(threadErrorMode());
-                setThreadErrorMode(toRtlMode(mode));
-                if (old !== 0)
+                setThreadErrorMode(toRtlMode(mode >>> 0));
+                if (wholeAddress(old) !== 0)
                 {
-                    guest.set32(old, previous);
+                    guest.set32(wholeAddress(old), previous);
                 }
                 return 1;
             },
@@ -1753,12 +1759,13 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                if (!THREAD_PRIORITIES.has(priority))
+                const relative = priority | 0;
+                if (!THREAD_PRIORITIES.has(relative))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                target.priority = priority;
+                target.priority = relative;
                 return 1;
             },
         },
@@ -1793,12 +1800,12 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     host.setLastError(ERROR_NOACCESS);
                     return 0;
                 }
-                guest.set32(out, target.priorityBoostDisabled ? 1 : 0);
+                guest.set32(wholeAddress(out), target.priorityBoostDisabled ? 1 : 0);
                 return 1;
             },
         },
@@ -1815,16 +1822,17 @@ export function createSystemFunctions(host){
             sig: 'EXECUTION_STATE SetThreadExecutionState(EXECUTION_STATE esFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
-                if ((flags & ~EXECUTION_STATES) !== 0)
+                const asked = flags >>> 0;
+                if ((asked & ~EXECUTION_STATES) !== 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const key = host.currentThread() ?? executionStates;
                 const previous = executionStates.get(key) ?? ES_CONTINUOUS;
-                if ((flags & ES_CONTINUOUS) !== 0)
+                if ((asked & ES_CONTINUOUS) !== 0)
                 {
-                    executionStates.set(key, flags);
+                    executionStates.set(key, asked);
                 }
                 return wholeAddress(previous);
             },
@@ -1874,7 +1882,7 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringByteLength(wholeAddress(first), false, MAX_STRING);
+                const head = program.stringByteLength(wholeAddress(first), false, MAX_STRING);
                 copyString(wholeAddress(first) + head, wholeAddress(second), false);
                 return wholeAddress(first);
             }),
@@ -1889,7 +1897,7 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
+                const head = program.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
                 copyString(wholeAddress(first) + head, wholeAddress(second), true);
                 return wholeAddress(first);
             }),
@@ -1943,7 +1951,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringByteLength(wholeAddress(text), false, MAX_STRING))),
+                : program.stringByteLength(wholeAddress(text), false, MAX_STRING))),
             ...lstrCode((at, trap, top)=>lstrlenCode(1, at, trap, top),
                 top=>lstrlenLongCode(1, top)),
         },
@@ -1953,7 +1961,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
+                : program.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
             ...lstrCode((at, trap, top)=>lstrlenCode(2, at, trap, top),
                 top=>lstrlenLongCode(2, top)),
         },

@@ -16,7 +16,7 @@
  *
  * **Recorded commands.** What a GPU would do is checked by what it was asked to
  * do -- which draw, with which pipeline, in which pass, reading which buffer
- * generation -- through the recording device in `webgpu/internal/fake-device.js`.
+ * generation -- through the recording device in `webgpu/internal/fake-device.fixture.js`.
  * A real GPU cannot be held to a stored image: drivers differ in their
  * rasterisation rules, filtering and rounding. Nothing here judges a frame by
  * looking at it.
@@ -49,7 +49,7 @@ import {
 import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { viewportState } from '../webgpu/internal/viewport.js';
 import { pipelineDescriptor, pipelineKey } from '../webgpu/internal/pipeline.js';
@@ -5744,4 +5744,22 @@ test('a report says what the textures take of the program\'s memory, by pool and
     plain.release();
     assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
         { count: 0, bytes: 0 });
+});
+
+test('the report counts a managed texture\'s bytes apart from a default one\'s, till it goes', ()=>{
+    const h = harness();
+    const said = ()=>h.device.diagnostics().held;
+    /** @param {number} pool */
+    const texture = pool=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture(512, 512, 1, 0, D3DFMT.A8R8G8B8, pool, out), 0);
+        return out.texture;
+    };
+    const managed = texture(1);
+    texture(0);
+    assert.match(said(), /texture-managed 1: 1\.00 MiB/);
+    assert.match(said(), /texture-default 1: 1\.00 MiB/);
+    managed.release();
+    assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
 });

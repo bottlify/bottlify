@@ -316,7 +316,7 @@ export function createWindowscodecs(host){
             sig: proxySig(iface, methods[slot][2]),
             /** @param {number[]} args */
             handler: ([pointer, ...rest])=>{
-                const object = pointer ? host.objectAt(pointer) : null;
+                const object = pointer ? host.objectAt(wholeAddress(pointer)) : null;
                 const record = object?.interfaceFor?.(INTERFACES[iface].iid);
                 const method = record?.methods.find((/** @type {any} */ m)=>m.name === name);
                 return method?.invoke ? method.invoke(object, rest)
@@ -354,13 +354,13 @@ export function createWindowscodecs(host){
             sig: 'HRESULT WICCreateImagingFactory_Proxy(UINT SDKVersion, '
             + 'IWICImagingFactory **)',
             handler: (/** @type {number[]} */ [, out])=>kit.hand(codecs.makeFactory(),
-                'IWICImagingFactory', out),
+                'IWICImagingFactory', wholeAddress(out)),
         },
         WICConvertBitmapSource: { sig: 'HRESULT WICConvertBitmapSource(REFWICPixelFormatGUID, '
                                       + 'IWICBitmapSource *, IWICBitmapSource **)',
         handler: (/** @type {number[]} */ [format, source, out])=>
-            codecs.convertBitmapSource(format, source,
-                out) },
+            codecs.convertBitmapSource(wholeAddress(format), wholeAddress(source),
+                wholeAddress(out)) },
         WICCreateBitmapFromSection: {
             sig: 'HRESULT WICCreateBitmapFromSection(UINT width, UINT height, '
                 + 'REFWICPixelFormatGUID pixelFormat, HANDLE hSection, UINT stride, UINT offset, '
@@ -377,7 +377,7 @@ export function createWindowscodecs(host){
             sig: 'HRESULT WICCreateColorContext_Proxy(IWICImagingFactory *, '
             + 'IWICColorContext **)',
             handler: (/** @type {number[]} */ [factory, out])=>(factory === 0 ? 0x80070057 | 0
-                : kit.hand(codecs.makeColorContext(), 'IWICColorContext', out)),
+                : kit.hand(codecs.makeColorContext(), 'IWICColorContext', wholeAddress(out))),
         },
         WICMapGuidToShortName: refused('HRESULT WICMapGuidToShortName(REFGUID guid, UINT cchName, '
             + 'WCHAR *wzName, UINT *pcchActual)'),

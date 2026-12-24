@@ -72,6 +72,7 @@ function wideMachine({ callFunclet = ()=>0n, interpreter, vectored, host = {} } 
     const seh = createSeh64(/** @type {any} */ ({
         unwinder,
         guest,
+        writable: ()=>true,
         longState: ()=>({ gpr, eflags: 0x202, xmm: new Uint8Array(256), mxcsr: 0x1f80 }),
         currentThread: ()=>({}),
         vectored,
@@ -151,8 +152,9 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
     // What each declares, or its signature does where it declares nothing.
     /**
      * A call as the bridge's `readLongCall` makes it from a 64-bit caller's
-     * slots, one value each: a declared quadword two dwords of the 32-bit
-     * signature, any other the value its type says (`typedArguments`).
+     * slots, one value each: a slot its dword with its high half beside it in
+     * `args.high`, a declared quadword two dwords of the 32-bit signature, and
+     * the declared addresses joined again (`typedArguments`).
      *
      * @param {any} spec @param {number[]} slots
      */
@@ -175,7 +177,7 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
         }
         assert.equal(args.length, argBytesOf(spec) / 4, 'the slots fill the signature\'s dwords');
         typedArguments(argumentPlan(args.length, shapeOf(spec)), args, high);
-        return spec.handler(args);
+        return spec.handler(Object.assign(args, { high }));
     };
     const out = WIDE + 0xe000;
     assert.equal(await call(seh.table.RtlLookupFunctionEntry, [WIDE + 0x1020, out, 0]),
@@ -301,7 +303,7 @@ test('the 64-bit last-chance filter is asked while there is stack left for it', 
     {
         /** @type {any[]} */
         const ended = [];
-        const { seh, funclets } = wideMachine({ host: { isMapped: ()=>room,
+        const { seh, funclets } = wideMachine({ host: { writable: ()=>room,
             stackOverflowed: ()=>ended.push('overflowed'),
             terminate: (/** @type {any} */ what)=>ended.push(what.code) } });
         seh.table.SetUnhandledExceptionFilter.handler([0x71000]);

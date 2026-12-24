@@ -158,6 +158,10 @@ const FILETIME_EPOCH_MS = 11644473600000;
  *           The same for a quadword, as `lock cmpxchg8b` takes one.
  * @property {() => any} currentThread
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
+ * @property {(thread: any) => { eip: number, esp: number, registers: any } | null} [goesOnAt]
+ *           Where a thread in a call the host has not answered yet goes on once it has.
+ * @property {(thread: any, where: { eip: number, esp: number | null, registers: any }) => void}
+ *           [sendOn]  Sends such a thread elsewhere, as its call answers.
  * @property {ReturnType<typeof import('./critical.js').createCriticalSections>} critical
  *           The queues behind contended sections, and the counters the fast
  *           paths keep.
@@ -206,6 +210,8 @@ export function createSyncFunctions(host){
     const { guest } = host;
     const { kernel } = host;
     const processors = host.processors;
+    /** The processors' idle time as last told, in milliseconds (`GetSystemTimes`). */
+    let idleTold = 0;
     const cs = CRITICAL_SECTION.at(host.pointerSize ?? 4);
     // A HANDLE is a pointer: an array of them holds quadwords in a 64-bit
     // process, each a handle's dword in its low half.
@@ -229,12 +235,12 @@ export function createSyncFunctions(host){
         wait: {
             sig: 'DWORD Wait(PCRITICAL_SECTION section, BOOL again)',
             /** @param {number[]} args */
-            handler: ([pointer, again])=>host.critical.wait(pointer, again === 1),
+            handler: ([pointer, again])=>host.critical.wait(wholeAddress(pointer), again === 1),
         },
         wake: {
             sig: 'VOID Wake(PCRITICAL_SECTION section)',
             /** @param {number[]} args */
-            handler: ([pointer])=>host.critical.wake(pointer),
+            handler: ([pointer])=>host.critical.wake(wholeAddress(pointer)),
         },
     };
     /** Where the 32-bit routines are. @type {{ enter: number, leave: number, tryEnter: number } | null} */
@@ -316,7 +322,7 @@ export function createSyncFunctions(host){
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
         const { long } = spec;
-        return { sig, guest: ()=>interlockedAt(name), long: ()=>long, leaf: true };
+        return { sig, guest: ()=>interlockedAt(name), long: ()=>long };
     };
 
     /**
@@ -375,45 +381,56 @@ export function createSyncFunctions(host){
     };
 
     /**
-     * What a stopped thread will run with, as GetThreadContext reads it: its
-     * saved registers, under what a SetThreadContext not yet run put in their
-     * place - a caller that sets a context and reads it back sees its own.
+     * Where a stopped thread goes on that is not where it was stopped: a wait's or a host
+     * call's return, or what a SetThreadContext not yet run put there. A thread in a call
+     * stands there, never inside our stub: a program that puts back the context it read would
+     * send it into the stub for good. Null for one stopped in its own code.
+     *
+     * @param {any} thread
+     * @returns {{ eip: number, esp: number | null, registers: Record<string, any> | null } | null}
+     */
+    const goesOnAt = thread=>(thread.parkedReturn !== null && thread.parkedReturn !== undefined
+        ? { eip: thread.parkedReturn, esp: thread.resumeStack ?? null,
+            registers: thread.resumeRegisters ?? null }
+        : host.goesOnAt?.(thread) ?? null);
+
+    /**
+     * What a stopped thread will run with, as GetThreadContext reads it: its saved registers,
+     * under those it goes on with - a caller that sets a context and reads it back sees its own.
      *
      * @param {any} thread
      */
     const stoppedRegisters = thread=>{
         const saved = savedRegisters(thread.context);
-        const pending = thread.resumeRegisters;
-        if (!pending)
+        const next = goesOnAt(thread);
+        if (next === null)
         {
             return saved;
         }
         // A 64-bit thread's registers whole are read by `writeLongContext`.
-        const registers = { ...pending };
+        const registers = { ...next.registers };
         delete registers.long;
-        return { ...saved, ...registers,
-            ...thread.parkedReturn !== null && thread.parkedReturn !== undefined
-                ? { eip: thread.parkedReturn >>> 0 } : {},
-            ...thread.resumeStack !== null && thread.resumeStack !== undefined
-                ? { esp: thread.resumeStack >>> 0 } : {} };
+        return { ...saved, ...registers, eip: next.eip >>> 0,
+            ...next.esp === null ? {} : { esp: wholeAddress(next.esp) } };
     };
 
     /**
      * Read the register that a stopped x64 thread would resume with. A pending
      * stack takes precedence over the saved stub's RSP. The low dwords of the
      * first eight saved registers live in reg32 even before the first run.
-     * @param {any} thread @param {DataView} saved @param {number} index
+     * @param {any} thread @param {ReturnType<typeof goesOnAt>} next
+     * @param {DataView} saved @param {number} index
      * @returns {bigint}
      */
-    const registerAt = (thread, saved, index)=>{
-        const pending = thread.resumeRegisters?.long?.gpr?.[index];
+    const registerAt = (thread, next, saved, index)=>{
+        const pending = next?.registers?.long?.gpr?.[index];
         if (pending !== undefined)
         {
             return pending;
         }
-        if (index === RSP_INDEX && thread.resumeStack != null)
+        if (index === RSP_INDEX && next !== null && next.esp !== null)
         {
-            return BigInt(wholeAddress(thread.resumeStack));
+            return BigInt(wholeAddress(next.esp));
         }
         const { layout, reg32 } = thread.context;
         const value = saved.getBigUint64(layout.regs + index * 8, true);
@@ -432,10 +449,11 @@ export function createSyncFunctions(host){
         const flags = guest.u32(at + CONTEXT64.FLAGS);
         const { block, layout, eip } = thread.context;
         const saved = savedView(block);
-        const pending = thread.resumeRegisters;
+        const next = goesOnAt(thread);
+        const pending = next?.registers;
         /** @param {number} index */
         const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8,
-            registerAt(thread, saved, index));
+            registerAt(thread, next, saved, index));
         if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
         {
             for (let index = 0; index < 16; index++)
@@ -449,7 +467,7 @@ export function createSyncFunctions(host){
         if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
         {
             put(RSP_INDEX);
-            guest.set64(at + CONTEXT64.RIP, wholeAddress(thread.parkedReturn ?? eip));
+            guest.set64(at + CONTEXT64.RIP, wholeAddress(next?.eip ?? eip));
             guest.set32(at + CONTEXT64.EFLAGS, pending?.eflags
                 ?? saved.getUint32(layout.eflags, true));
         }
@@ -471,6 +489,7 @@ export function createSyncFunctions(host){
      */
     const replaceContext = (thread, at)=>{
         const parked = thread.parkedReturn !== null && thread.parkedReturn !== undefined;
+        const next = goesOnAt(thread);
         /** @type {Record<string, any>} */
         const values = {};
         if (handleSize === 4)
@@ -498,13 +517,13 @@ export function createSyncFunctions(host){
             const replaceXmm = (flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT;
             const { block, layout } = thread.context;
             const saved = savedView(block);
-            const pending = thread.resumeRegisters?.long;
+            const pending = next?.registers?.long;
             const integer = (flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER;
             const control = (flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL;
             const gpr = Array.from({ length: 16 }, (_, index)=>
                 (index === RSP_INDEX ? control : integer)
                     ? view.getBigUint64(CONTEXT64.RAX + index * 8, true)
-                    : registerAt(thread, saved, index));
+                    : registerAt(thread, next, saved, index));
             if (control)
             {
                 values.esp = Number(gpr[RSP_INDEX]);
@@ -529,7 +548,26 @@ export function createSyncFunctions(host){
             values.eax = Number(BigInt.asUintN(32, gpr[0]));
         }
         const { eip, esp, ...registers } = values;
-        const merged = { ...thread.resumeRegisters ?? {}, ...registers };
+        const merged = { ...next?.registers, ...registers };
+        // EAX is the call's answer to give, whatever the record holds: one read in the middle
+        // of a wait and put back would lose what the wait answers. Of a thread stopped in its
+        // own code it is said here, so that a second record finds it the thread's.
+        if (next !== null && next.registers?.eax === undefined)
+        {
+            delete merged.eax;
+            delete merged.long?.gpr[0];
+        }
+        else
+        {
+            merged.eax ??= thread.context.reg32[0] >>> 0;
+        }
+        if (next !== null && !parked)
+        {
+            // In a call the host has not answered: it goes there as the call answers.
+            host.sendOn?.(thread, { eip: eip ?? next.eip, esp: esp ?? next.esp,
+                registers: merged });
+            return;
+        }
         if (eip === undefined && parked)
         {
             thread.resumeRegisters = merged;
@@ -600,7 +638,7 @@ export function createSyncFunctions(host){
         const now = BigInt(Math.floor(kernel.clock.wallClock() + FILETIME_EPOCH_MS)) * 10000n;
         /** @param {number} address @param {bigint} value */
         const write = (address, value)=>{
-            if (address !== 0)
+            if ((address >>> 0) !== 0)
             {
                 guest.set64(wholeAddress(address), value);
             }
@@ -623,7 +661,7 @@ export function createSyncFunctions(host){
      */
     const onChildThread = (handle, name, address)=>{
         /** @type {import('./cross-process.js').ChildThread | null} */
-        const child = handle === CURRENT_THREAD ? null : object(handle, 'process-thread');
+        const child = (handle >>> 0) === CURRENT_THREAD ? null : object(handle, 'process-thread');
         if (!child)
         {
             return null;
@@ -911,7 +949,7 @@ export function createSyncFunctions(host){
             sig: 'VOID ReinitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                initialise(pointer, 0);
+                initialise(wholeAddress(pointer), 0);
                 return 0;
             },
         },
@@ -924,7 +962,7 @@ export function createSyncFunctions(host){
             sig: 'VOID InitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                initialise(pointer, 0);
+                initialise(wholeAddress(pointer), 0);
                 return 0;
             },
         },
@@ -939,7 +977,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION, DWORD)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
-                initialise(pointer, spinCount | 0);
+                initialise(wholeAddress(pointer), spinCount | 0);
                 return 1;
             },
         },
@@ -955,13 +993,13 @@ export function createSyncFunctions(host){
                 + 'DWORD Flags)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount, flags])=>{
-                if ((flags & ~CS_FLAG_BITS) !== 0)
+                if (((flags >>> 0) & ~CS_FLAG_BITS) !== 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                initialise(pointer, spinCount & 0x00ffffff);
-                if ((flags & CS_FORCE_DEBUG_INFO) !== 0)
+                initialise(wholeAddress(pointer), spinCount & 0x00ffffff);
+                if (((flags >>> 0) & CS_FORCE_DEBUG_INFO) !== 0)
                 {
                     // RTL_CRITICAL_SECTION_DEBUG: 0x20 bytes, 0x30 with 64-bit pointers.
                     const debugSize = handleSize === 8 ? 0x30 : 0x20;
@@ -970,9 +1008,9 @@ export function createSyncFunctions(host){
                     {
                         guest.fill(debug, 0, debugSize);
                         // CriticalSection, the pointer after Type and CreatorBackTraceIndex.
-                        guest.setPtr(debug + handleSize, pointer);
+                        guest.setPtr(debug + handleSize, wholeAddress(pointer));
                         // DebugInfo, the section's first field, which initialise set to -1.
-                        guest.setPtr(pointer, debug);
+                        guest.setPtr(wholeAddress(pointer), debug);
                     }
                 }
                 return 1;
@@ -988,7 +1026,7 @@ export function createSyncFunctions(host){
             sig: 'DWORD SetCriticalSectionSpinCount(LPCRITICAL_SECTION, DWORD dwSpinCount)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
-                const at = pointer + cs.SpinCount;
+                const at = wholeAddress(pointer) + cs.SpinCount;
                 const previous = guest.u32(at);
                 guest.set32(at, spinCount | 0);
                 return previous;
@@ -1015,9 +1053,10 @@ export function createSyncFunctions(host){
             sig: 'VOID DeleteCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                host.critical.forget(pointer);
-                guest.fill(pointer, 0, cs.SIZE);
-                guest.set32(pointer + cs.LockCount, CS_UNLOCKED);
+                const address = wholeAddress(pointer);
+                host.critical.forget(address);
+                guest.fill(address, 0, cs.SIZE);
+                guest.set32(address + cs.LockCount, CS_UNLOCKED);
                 return 0;
             },
         },
@@ -1114,8 +1153,8 @@ export function createSyncFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, creation, exit, kernelTime, userTime])=>{
                 const CURRENT_PROCESS = 0xffffffff;
-                const child = handle === CURRENT_PROCESS ? null : object(handle, 'process');
-                if (handle !== CURRENT_PROCESS && !child)
+                const child = (handle >>> 0) === CURRENT_PROCESS ? null : object(handle, 'process');
+                if ((handle >>> 0) !== CURRENT_PROCESS && !child)
                 {
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
@@ -1139,10 +1178,13 @@ export function createSyncFunctions(host){
             /** @param {number[]} args */
             handler: ([idle, kernelTime, userTime])=>{
                 const total = kernel.clock.virtualTime() * processors.count();
-                const busy = Math.min(kernel.processCpuMs(), total);
+                // The threads' time runs ahead of the clock's, which moves between slices:
+                // what there is no room for beside the idle time told is told as it comes.
+                const busy = Math.min(kernel.processCpuMs(), total - idleTold);
+                idleTold = total - busy;
                 /** @param {number} address @param {number} ms */
                 const write = (address, ms)=>{
-                    if (address !== 0)
+                    if ((address >>> 0) !== 0)
                     {
                         guest.set64(wholeAddress(address), BigInt(Math.round(ms * 10000)));
                     }
@@ -1208,7 +1250,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL GetThreadGroupAffinity(HANDLE hThread, PGROUP_AFFINITY GroupAffinity)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -1221,7 +1263,7 @@ export function createSyncFunctions(host){
                 }
                 const bytes = new Uint8Array(handleSize + 8);
                 new DataView(bytes.buffer).setUint32(0, processors.threadMask(thread) >>> 0, true);
-                guest.setBytes(out, bytes);
+                guest.setBytes(wholeAddress(out), bytes);
                 return 1;
             },
         },
@@ -1243,16 +1285,17 @@ export function createSyncFunctions(host){
                     return 0xffffffff;
                 }
                 const previous = thread.idealProcessor ?? 0;
-                if (ideal === MAXIMUM_PROCESSORS)
+                const asked = wholeAddress(ideal);
+                if (asked === MAXIMUM_PROCESSORS)
                 {
                     return previous;
                 }
-                if (ideal >= processors.count())
+                if (asked >= processors.count())
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0xffffffff;
                 }
-                thread.idealProcessor = ideal;
+                thread.idealProcessor = asked;
                 return previous;
             },
         },
@@ -1268,7 +1311,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL GetThreadContext(HANDLE hThread, LPCONTEXT lpContext)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                const child = onChildThread(handle, 'GetThreadContext', out);
+                const child = onChildThread(handle, 'GetThreadContext', wholeAddress(out));
                 if (child !== null)
                 {
                     return child;
@@ -1289,17 +1332,17 @@ export function createSyncFunctions(host){
                 // from the context its exception carries: that is its context.
                 if (!own && handleSize === 4 && thread.debugStop)
                 {
-                    mergeContextGroups(guest, out, wholeAddress(thread.debugStop),
-                        out);
+                    mergeContextGroups(guest, wholeAddress(out), wholeAddress(thread.debugStop),
+                        wholeAddress(out));
                     return 1;
                 }
                 const answer = ()=>{
                     if (handleSize === 8 && !own)
                     {
-                        writeLongContext(out, thread);
+                        writeLongContext(wholeAddress(out), thread);
                         return 1;
                     }
-                    writeThreadContext(out,
+                    writeThreadContext(wholeAddress(out),
                         own ? host.registers?.() ?? {} : stoppedRegisters(thread), thread,
                         own ? undefined : thread.context);
                     return 1;
@@ -1337,7 +1380,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL SetThreadContext(HANDLE hThread, const CONTEXT *lpContext)',
             /** @param {number[]} args */
             handler: ([handle, context])=>{
-                const child = onChildThread(handle, 'SetThreadContext', context);
+                const child = onChildThread(handle, 'SetThreadContext', wholeAddress(context));
                 if (child !== null)
                 {
                     return child;
@@ -1353,14 +1396,14 @@ export function createSyncFunctions(host){
                 if (thread !== host.currentThread() && handleSize === 4 && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(thread.debugStop),
-                        context);
+                        wholeAddress(context));
                     return 1;
                 }
                 // The debug registers are the thread's to keep, its own
                 // included (`debug-registers.js`); a record that names nothing
                 // else is done once they are kept.
                 const head = handleSize === 4
-                    ? guestFields(guest, context, CONTEXT_DEBUG_BYTES) : null;
+                    ? guestFields(guest, wholeAddress(context), CONTEXT_DEBUG_BYTES) : null;
                 const headFlags = head?.getUint32(0, true) ?? 0;
                 const debug = head === null ? null : debugGroupOf(head, headFlags);
                 if (debug !== null && (headFlags & CONTEXT_PARTS & ~CONTEXT_DEBUG_REGISTERS) === 0)
@@ -1380,8 +1423,9 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_ACCESS_DENIED);
                     return 0;
                 }
+                const at = wholeAddress(context);
                 const apply = ()=>{
-                    replaceContext(thread, context);
+                    replaceContext(thread, at);
                     if (debug !== null)
                     {
                         setDebugRegisters(thread, debug, host.divergence, 'SetThreadContext');
@@ -1410,12 +1454,12 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                if (selector > 0xffff)
+                if ((selector >>> 0) > 0xffff)
                 {
                     host.setLastError?.(ERROR_INVALID_THREAD_ID);
                     return 0;
                 }
-                const index = selector & ~3;
+                const index = (selector >>> 0) & ~3;
                 /** @type {[number, number, number, number, boolean] | null} */
                 const descriptor = index === 0 ? [0, 0, 0, 0, false]
                     : index === (SELECTORS.CODE & ~3) ? [0, 0xfffff, 0x1b, 3, true]
@@ -1428,18 +1472,19 @@ export function createSyncFunctions(host){
                     return 0;
                 }
                 const [base, limit, type, dpl, pages] = descriptor;
+                const at = wholeAddress(out);
                 if (index === 0)
                 {
-                    guest.set64(out, 0);
+                    guest.set64(at, 0);
                     return 1;
                 }
-                guest.set16(out, limit);
-                guest.set16(out + 2, base);
-                guest.set8(out + 4, base >>> 16);
-                guest.set8(out + 5, type | dpl << 5 | 0x80);
+                guest.set16(at, limit);
+                guest.set16(at + 2, base);
+                guest.set8(at + 4, base >>> 16);
+                guest.set8(at + 5, type | dpl << 5 | 0x80);
                 // The high limit, 32-bit operands, and page granularity when flat.
-                guest.set8(out + 6, (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0));
-                guest.set8(out + 7, base >>> 24);
+                guest.set8(at + 6, (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0));
+                guest.set8(at + 7, base >>> 24);
                 return 1;
             },
         },
@@ -1510,7 +1555,7 @@ export function createSyncFunctions(host){
                 {
                     return 0;
                 }
-                kernel.exitThread(thread, code);
+                kernel.exitThread(thread, code >>> 0);
                 // Killing yourself does not return. Killing somebody else does,
                 // and says it worked.
                 return thread === host.currentThread() ? host.park(thread) : 1;

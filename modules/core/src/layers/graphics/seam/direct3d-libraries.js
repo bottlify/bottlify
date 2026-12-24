@@ -23,6 +23,7 @@ import { createFields, D3DCAPS8 } from './structs.js';
 import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
+import { wholeAddress } from '../../../system/address.js';
 import { once } from '../../../system/once.js';
 
 const DD_OK = 0;
@@ -87,18 +88,18 @@ export function createDirect3DLibraries(services){
      * @returns {string | null}
      */
     const shaderFault = (code, caps, declaration, kind)=>{
-        if (code === 0)
+        if ((code >>> 0) === 0)
         {
             return 'No shader was given.';
         }
-        const version = fields.readU32(code) >>> 0;
+        const version = fields.readU32(wholeAddress(code)) >>> 0;
         if (!kind.versions.includes(version))
         {
             return `Shader version ${version.toString(16)} is not valid.`;
         }
-        if (caps !== 0
+        if ((caps >>> 0) !== 0
             && (version & 0xffff)
-                > (fields.readU32(caps + kind.capsVersion) & 0xffff))
+                > (fields.readU32(wholeAddress(caps) + kind.capsVersion) & 0xffff))
         {
             return 'The shader version is higher than the device supports.';
         }
@@ -107,7 +108,7 @@ export function createDirect3DLibraries(services){
         let highestConstant = -1;
         /** @type {Set<number>} */
         const inputs = new Set();
-        for (let at = code + 4, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
+        for (let at = (code >>> 0) + 4, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
         {
             const token = fields.readU32(at) >>> 0;
             if (token === SHADER_END)
@@ -133,16 +134,16 @@ export function createDirect3DLibraries(services){
                 highestConstant = Math.max(highestConstant, token & 0x7ff);
             }
         }
-        if (caps !== 0 && kind.capsConstants !== undefined
-            && highestConstant >= fields.readU32(caps + kind.capsConstants))
+        if ((caps >>> 0) !== 0 && kind.capsConstants !== undefined
+            && highestConstant >= fields.readU32(wholeAddress(caps) + kind.capsConstants))
         {
             return 'The shader uses more constants than the device has.';
         }
-        if (declaration !== 0)
+        if ((declaration >>> 0) !== 0)
         {
             /** @type {Set<number>} */
             const declared = new Set();
-            for (let at = declaration, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
+            for (let at = declaration >>> 0, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
             {
                 const token = fields.readU32(at) >>> 0;
                 if (token === DECLARATION_END)
@@ -171,7 +172,7 @@ export function createDirect3DLibraries(services){
      * @param {string | null} fault @param {number} errorReturn @param {number} errors
      */
     const validated = (fault, errorReturn, errors)=>{
-        if (errors !== 0)
+        if ((errors >>> 0) !== 0)
         {
             const text = fault !== null && errorReturn !== 0 ? fault : '';
             const block = processHeapAllocate?.(text.length + 1) ?? 0;
@@ -180,7 +181,7 @@ export function createDirect3DLibraries(services){
                 memory.writeMemory(block,
                     Uint8Array.from([...text].map(c=>c.charCodeAt(0)).concat(0)));
             }
-            memory.guest.setPtr(errors, block);
+            memory.guest.setPtr(wholeAddress(errors), block);
         }
         return fault === null ? S_OK : E_FAIL;
     };
@@ -202,7 +203,7 @@ export function createDirect3DLibraries(services){
         windowClientSize, windowExists, windowShown, shownIn, now, waitUntil, presented, refresh,
         phases,
         focus, callGuest,
-        currentThread, identity: ()=>graphics.adapter(),
+        currentThread, card: graphics.card(),
     }));
     const d3d9 = once(()=>createDirect3D9Seam({
         publisher, memory, screen, divergence, cursor, placeCursor, cursorAt, resolution,
@@ -213,7 +214,7 @@ export function createDirect3DLibraries(services){
         waitUntil, presented, refresh, phases, allocate: guestCode9 ? allocate : undefined,
         allocateCode: guestCode9 ? allocateCode : undefined,
         traps: new Set(guestTraps), ringBytes, pointerSize, floatResult,
-        identity: ()=>graphics.adapter(),
+        card: graphics.card(),
     }));
     const d3d7 = once(()=>createDirect3D7Seam({
         publisher, memory, render, callGuest, currentThread, scratch, divergence,
@@ -235,8 +236,7 @@ export function createDirect3DLibraries(services){
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],
         extraSurfaceInterfaces: d3dLegacy().surfaceInterfaces,
-        identity: ()=>graphics.adapter(),
-        videoMemory: ()=>graphics.videoMemory(),
+        card: graphics.card(),
         divergence,
         gamma,
         deactivated,
@@ -267,15 +267,15 @@ export function createDirect3DLibraries(services){
             return DDERR_INVALIDPARAMS;
         }
         const object = graphics.create('ddraw',
-            ddraw().rootOptions(version, guid === DDCREATE_EMULATIONONLY,
-                guid === DDCREATE_HARDWAREONLY));
+            ddraw().rootOptions(version, (guid >>> 0) === DDCREATE_EMULATIONONLY,
+                (guid >>> 0) === DDCREATE_HARDWAREONLY));
         if (!object)
         {
-            memory.guest.setPtr(out, 0);
+            memory.guest.setPtr(wholeAddress(out), 0);
             return E_OUTOFMEMORY;
         }
         created.push('ddraw');
-        memory.guest.setPtr(out, ddraw().publishRoot(object, version));
+        memory.guest.setPtr(wholeAddress(out), ddraw().publishRoot(object, version));
         return DD_OK;
     };
 
@@ -355,7 +355,7 @@ export function createDirect3DLibraries(services){
                     sig: 'HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps, '
                         + 'BOOL errorReturn, char **errors)',
                     /** @param {number[]} args */
-                    handler: ([code, caps, errorReturn, errors])=>(code === 0
+                    handler: ([code, caps, errorReturn, errors])=>((code >>> 0) === 0
                         ? E_FAIL
                         : validated(
                             shaderFault(code, caps, 0, {
@@ -380,8 +380,7 @@ export function createDirect3DLibraries(services){
                     // naming the copy of one (`vtableDecoy`).
                     /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                     code: builder=>{
-                        const trap = builder.register({ convention: 'stdcall',
-                            sig: 'IDirect3D9* Direct3DCreate9(UINT SDKVersion)',
+                        const trap = builder.register({ convention: 'stdcall', argBytes: 4,
                             lastError: false, handler: d3d9Create });
                         builder.jump(1, trap);
                         return Uint8Array.of(0xe9, 0, 0, 0, 0, ...VTABLE_STORE);
@@ -574,12 +573,13 @@ export function createDirect3DLibraries(services){
                             return DDERR_INVALIDPARAMS;
                         }
                         const object = graphics.create('ddraw', ddraw().rootOptions(7));
-                        const made = object.createClipper(flags, { outer });
+                        const made = object.createClipper(flags >>> 0,
+                            { outer: wholeAddress(outer) });
                         if (made.hr !== DD_OK)
                         {
                             return made.hr;
                         }
-                        memory.guest.setPtr(out, publisher.publish(
+                        memory.guest.setPtr(wholeAddress(out), publisher.publish(
                             made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                         return DD_OK;
                     },

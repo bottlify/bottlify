@@ -55,7 +55,7 @@
  * buffer objects, a draw reading its model's, as a level's models each have their own.
  * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
- * bind groups: made, held and let go of.
+ * bind groups: made, held and let go of, and the pipelines its draws had made.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -69,7 +69,7 @@ const { GL } = await import(inGraphics('opengl/constants.js'));
 const { GL_COMMANDS, playRing } = await import(inGraphics('opengl/commands.js'));
 const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
-const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
 const { placeRings } = await import(inGraphics('remote/ring.js'));
 const { playedOpengl, recordedOpengl } = await import(inGraphics('remote/opengl.js'));
@@ -197,6 +197,18 @@ async function run(profiler = null){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     const gpu = createFakeDevice({ quiet: true });
+    let pipelinesMade = 0;
+    for (const name of /** @type {const} */ (['createRenderPipeline', 'createRenderPipelineAsync']))
+    {
+        const make = gpu.device[name];
+        if (make)
+        {
+            gpu.device[name] = (/** @type {any} */ descriptor)=>{
+                pipelinesMade++;
+                return make(descriptor);
+            };
+        }
+    }
     const backend = createBackend({ scratches: name=>cache.api.scratch(name),
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {any} */
@@ -830,7 +842,7 @@ async function run(profiler = null){
         viewed: copiesNow.viewed - copiesBefore.viewed } : null;
     return { perDraw, workerPerDraw, wireBytes: wire / (frames - warm) / draws,
         holds: holds / (frames - warm), profile, groups: backend.bindGroups?.() ?? null, grown,
-        copies };
+        copies, pipelinesMade };
 }
 
 
@@ -842,7 +854,8 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { perDraw, workerPerDraw, wireBytes, holds, groups, grown, copies } = await run();
+    const { perDraw, workerPerDraw, wireBytes, holds, groups, grown, copies,
+        pipelinesMade } = await run();
     const sorted = [...perDraw].sort((a, b)=>a - b);
     const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
@@ -850,6 +863,7 @@ for (let r = 0; r < runs; r++)
         + `wire ${Math.round(wireBytes)} bytes a draw, ${holds.toFixed(1)} holds a frame`
         + (remote ? `; worker ${median(workerPerDraw).toFixed(2)} µs a draw (min ${
             worker[0].toFixed(2)})` : ''));
+    console.log(`  pipelines made: ${pipelinesMade}`);
     console.log(groups ? `  bind groups: made ${groups.created}, found again ${groups.reused},`
         + ` held ${groups.held}, let go ${groups.letGo} in ${groups.generations} generations;`
         + ` misses by what they met first: ${Object.entries(groups.missedFor)

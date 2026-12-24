@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { createApp } from './app.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { TEXTURE, texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 
 const FRAMES = 3;
@@ -42,7 +42,7 @@ async function run(){
         const divergences = [];
         app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
         const code = await app.run({ timeoutMs: 50000 });
-        const layers = app.diagnostics();
+        const layers = app.debug.tables();
         const metrics = layers.find((/** @type {any} */ layer)=>layer.name === 'graphics')?.metrics;
         // A report is the first ask of the run for the played device's own
         // account, and waits for it rather than saying nothing.

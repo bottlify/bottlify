@@ -46,6 +46,7 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  *     COM object a data entry points at.
  * @property {(name: string, offset: number, value: number) => void} storeThrough  A dword past
  *     the address a data entry holds.
+ * @property {(...bytes: number[]) => void} put  Instructions as they are, of the width's own.
  * @property {() => void} fold  EAX into the exit code.
  * @property {(place: Place, offset?: number) => void} foldWord  A dword there into it.
  * @property {(one: string, other: string) => void} foldSame  Whether two dwords are the same.
@@ -67,10 +68,11 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  * @param {32 | 64} bits
  * @param {{ imports: Record<string, string[]>, data?: Record<string, number | number[]>,
  *     text?: Record<string, string>,
- *     routines?: Record<string, { args: number, body: (w: Writer) => void }> }} what
+ *     routines?: Record<string, { args: number, answers?: number,
+ *     body: (w: Writer) => void }> }} what
  *     `data`: bytes by name, or how many zeros; `routines`: a procedure the program makes
- *     threads of or hands on, its address taken as `at(name)`, which returns 0 and pops its
- *     arguments.
+ *     threads of or hands on, its address taken as `at(name)`, which returns `answers`, or 0,
+ *     and pops its arguments.
  * @param {(w: Writer) => void} main
  */
 export function widthProgram(bits, { imports, data = {}, text = {}, routines = {} }, main){
@@ -107,6 +109,7 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                 /** @type {Writer} */
                 const w = {
                     long,
+                    put,
                     call: (name, args = [])=>call(name, ...args.map(valueOf)),
                     method: (object, slot, args = [])=>
                         method(object, slot, ...args.map(valueOf)),
@@ -174,10 +177,10 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
             });
             names.forEach((name, index)=>{
                 const from = ROUTINES_AT + index * ROUTINE;
-                // add rsp, 104; xor eax, eax; ret, a stdcall one's arguments popped
-                const { args, body } = routines[name];
+                // add rsp, 104; mov eax, the answer; ret, a stdcall one's arguments popped
+                const { args, answers = 0, body } = routines[name];
                 const bytes = [...written(body, ROUTINE - 8),
-                    ...long ? [0x48, 0x83, 0xc4, 0x68] : [], 0x31, 0xc0,
+                    ...long ? [0x48, 0x83, 0xc4, 0x68] : [], 0xb8, ...u32(answers),
                     ...long ? [0xc3] : [0xc2, args * 4, 0x00]];
                 bytes.forEach((byte, i)=>{
                     image[from + i] = byte;
@@ -209,14 +212,14 @@ export async function run(executable, crossed, options = {}, during = undefined)
         const ended = during?.(app);
         const code = (await running) >>> 0;
         ended?.();
-        const bridge = /** @type {any[]} */ (app.diagnostics())
+        const bridge = /** @type {any[]} */ (await app.debug.tables())
             .find(layer=>layer.name === 'bridge');
         const calls = (bridge?.metrics?.byFunction ?? [])
             .map((/** @type {string} */ line)=>line.split(' '))
             .filter((/** @type {string[]} */ [name])=>crossed.test(name))
             .reduce((/** @type {number} */ sum, /** @type {string[]} */ parts)=>
                 sum + Number(parts[1]), 0);
-        const { looks } = /** @type {any[]} */ (app.diagnostics())
+        const { looks } = /** @type {any[]} */ (await app.debug.tables())
             .find(layer=>layer.name === 'win32').metrics;
         return { code, calls, shown, looks };
     }
