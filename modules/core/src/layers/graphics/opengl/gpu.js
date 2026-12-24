@@ -1030,7 +1030,7 @@ export function createGpuRenderer(services){
      * @property {number} cutDraws
      * @property {(() => void) | null} replayed  told once its replay has run (`fence`)
      * @property {CountedQuery[]} conditions  the queries its draws are conditional on
-     * @property {OcclusionCount[] | null} [ending]  the occlusion queries it ended, finished
+     * @property {OcclusionCount[] | null} ending  the occlusion queries it ended, finished
      *     once it has been replayed and counted
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
@@ -3370,6 +3370,7 @@ export function createGpuRenderer(services){
                 replayed: null,
                 /** What draws on a condition here were conditional on. */
                 conditions: NO_ITEMS,
+                ending: null,
                 texels: NO_ITEMS,
                 uniforms: backend.recordUniforms(),
                 bytes: 0,
@@ -8007,12 +8008,12 @@ export function createGpuRenderer(services){
      * @param {(() => Promise<number[]>) | null} read
      */
     const countLater = (recording, tallies, slots, read)=>{
-        const ending = recording.ending ?? NO_ITEMS;
-        recording.ending = null;
-        if (tallies.length > 0 || slots.length > 0 || ending.length > 0)
+        const { ending } = recording;
+        if (tallies.length > 0 || slots.length > 0 || ending !== null)
         {
+            recording.ending = null;
             uncounted.push(countAfter(uncounted.at(-1), tallies, slots,
-                slots.length > 0 ? read : null, ending));
+                slots.length > 0 ? read : null, ending ?? NO_ITEMS));
         }
     };
 
@@ -8078,8 +8079,10 @@ export function createGpuRenderer(services){
         {
             return uncounted[0];
         }
-        for (const query of recording.conditions)
+        const { conditions: on } = recording;
+        for (let k = 0; k < on.length; k++)
         {
+            const query = on[k];
             // One ending in this very recording is counted after it.
             if (!query.available && !recording.ending?.includes(query))
             {

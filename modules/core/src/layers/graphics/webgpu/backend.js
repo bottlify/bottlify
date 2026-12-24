@@ -1359,12 +1359,9 @@ export function createBackend(options){
                 {
                     return [];
                 }
-                await readback.buffer.mapAsync(MapMode.READ);
-                const counts = new BigUint64Array(
-                    readback.buffer.getMappedRange().slice(0, readback.count * 8));
-                readback.buffer.unmap();
-                readback.buffer.destroy();
-                return [...counts].map(Number);
+                // Given back whatever becomes of the read: a lost device answers none.
+                return mappedRead(readback.buffer, mapped=>[...new BigUint64Array(
+                    mapped.buffer, mapped.byteOffset, readback.count)].map(Number));
             };
         },
 

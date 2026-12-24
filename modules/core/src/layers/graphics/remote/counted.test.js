@@ -299,6 +299,35 @@ for (const remote of [false, true])
     });
 }
 
+for (const remote of [false, true])
+{
+    test(`a context destroyed with its counts out answers who waits and stops no other, ${
+        remote ? 'recorded' : 'drawn here'}`, { timeout: 30_000 }, async t=>{
+        const gpu = createFakeDevice({ occlusionSamples: ()=>7 });
+        const reads = holdReads(gpu);
+        const { root, gl, close } = await glRoot(remote, gpu);
+        t.after(close);
+        const other = root.CreateContext({});
+        other.attach({ width: 8, height: 4, doubleBuffered: true, depthBits: 24 });
+        const [q, polled] = gl.glGenQueries(2);
+        counted(gl, q, 2);
+        const waited = gl.glGetQueryObject(q, QUERY.QUERY_RESULT);
+        counted(gl, polled, 1);
+        gl.glGetQueryObject(polled, QUERY.QUERY_RESULT_AVAILABLE);
+        root.Swap(gl);
+        for (let n = 0; n < 40; n++)
+        {
+            await turn();
+        }
+        gl.destroy();
+        reads.all();
+        assert.deepEqual(await waited, [14]);
+        const [mine] = other.glGenQueries(1);
+        counted(other, mine, 3);
+        assert.deepEqual(await other.glGetQueryObject(mine, QUERY.QUERY_RESULT), [21]);
+    });
+}
+
 test('seeded programs of OpenGL queries are answered the same recorded as drawn here: every target,'
     + ' begun again before they are asked for, polled over and over, and into a query buffer',
 { timeout: 120_000 }, async()=>{
