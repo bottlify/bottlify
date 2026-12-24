@@ -274,7 +274,7 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    more entry, at the head of the outermost of its loops the missing block lies in, so the interpreter
    is back within a turn; or, where a region cannot be published so without a new record form, no heat
    counted for starts inside a region whose table's form is due.
-5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
+5. **The gate.** `corpus-flat-N.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
    the marks, all on the table and interpreted compared in registers, memory and faults. It has to

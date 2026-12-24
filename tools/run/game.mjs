@@ -1435,6 +1435,7 @@ function describe(result, context, calls, symbols){
             say('    held by the process: not measured');
         }
     }
+    say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
@@ -3064,6 +3065,7 @@ export async function game(options){
             memoryTimers.forEach(clearTimeout);
             clearInterval(footprintTimer);
             result.footprint = footprint;
+            result.browser = browser.browser;
             result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
                 dump: await memoryDumped.find(one=>one.at === at)?.dumped
                     ?? 'not measured: the run ended first' })));
@@ -3458,6 +3460,7 @@ the run as it stands: ${path}`;
             ok: result.ok === true,
             measured: true,
             adapter: gpu.adapter,
+            browser: browser.browser,
             pageUrl,
             report: text,
             reportPath,
