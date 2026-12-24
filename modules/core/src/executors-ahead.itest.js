@@ -46,6 +46,7 @@ test('an executor opened in mid-run has the process\'s code before its first thr
             JSON.stringify(ahead));
         assert.ok(ahead.bytes > 0 && ahead.bytes <= ahead.ofBytes && ahead.of >= ahead.asked,
             JSON.stringify(ahead));
+        assert.ok(ahead.held > 0, 'what it holds of them is said');
         // The program calls every function each frame: what was taken for it, it ran.
         const [taken] = cork.taken.slice(-1);
         assert.ok(taken.entered >= FUNCTIONS && taken.enteredBytes <= taken.bytes,

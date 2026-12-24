@@ -432,6 +432,19 @@ test('what another executor takes is weighed in bytes, and what ran of it is tol
     assert.deepEqual([some.keys.length, some.of, some.ofBytes], [2, 3, all.bytes]);
     assert.ok(some.bytes <= all.bytes * 0.7);
 
+    // One published last that weighs more than the others together, and has no room.
+    const large = CODE + 0x1000;
+    m.write(large, [...Array.from({ length: 400 }, ()=>[0x81, 0x35, 0, 0, 5, 0, 1, 0, 0, 0]).flat(),
+        ...COUNTDOWN]);
+    m.runtime.noteHot(large);
+    await m.runtime.translatePending();
+    m.runtime.run(m.runtime.entryOf(large), 1);
+    const heaviest = walk().taken(Infinity);
+    assert.equal(heaviest.of, 4);
+    const room = heaviest.bytes - all.bytes - 1;
+    assert.ok(room > all.bytes, 'it alone does not fit');
+    assert.deepEqual(new Set(walk().taken(room).keys), new Set(all.keys));
+
     const other = machine();
     starts.forEach(at=>other.write(at, COUNTDOWN));
     other.setReg(4, 0x80000);

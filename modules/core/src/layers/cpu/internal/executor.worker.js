@@ -178,7 +178,7 @@ async function takeAhead(keys){
     taking.end();
     took = { entered: taking.entered, from: performance.now(), looks: [] };
     return { ms: performance.now() - began, settled: taking.settled(),
-        regions: runtime.counters().regions };
+        regions: runtime.counters().regions, held: runtime.counters().heldBytes };
 }
 
 /** What its translator did and where its time went, for the process's account. */

@@ -214,10 +214,11 @@ test('the relinked functions line says whence each came, and the batch rooms lin
 
 test('the opening line says what held the engine\'s thread and what was taken ahead', ()=>{
     const opened = { ms: 533.2, heldMs: 2.14, heldBy: 'its setup sent' };
-    assert.equal(describeOpening({ opened, ahead: { asked: 674, bytes: 3 << 19, of: 900,
-        ofBytes: 5 << 19, regions: 670, ms: 180.4, settled: true } }),
+    assert.equal(describeOpening({ opened, ahead: { asked: 674, bytes: 3 << 19, held: 2 << 20,
+        of: 900, ofBytes: 5 << 19, regions: 670, ms: 180.4, settled: true } }),
     'opened in 533 ms, holding the engine\'s thread for 2.1 ms at most (its setup sent);'
-        + ' 670 regions taken of 674 asked, 1.5 MiB of wasm (the process ran 900 lately, 2.5 MiB),'
+        + ' 670 regions taken of 674 asked, 1.5 MiB of wasm and 2.0 held for them'
+        + ' (the process ran 900 lately, 2.5 MiB),'
         + ' in 180 ms');
     assert.match(describeOpening({ opened, ahead: null }), /; no region taken ahead$/);
     assert.equal(describeOpening({}), 'its opening: not measured');

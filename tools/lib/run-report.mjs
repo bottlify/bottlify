@@ -43,15 +43,16 @@ export function describeRelinked(cork){
  * stretch and by what, and the process's regions it took before its first thread.
  *
  * @param {{ opened?: { ms: number, heldMs: number, heldBy: string } | null,
- *     ahead?: { asked: number, bytes: number, of: number, ofBytes: number, regions: number,
- *     ms: number, settled: boolean } | null }} row
+ *     ahead?: { asked: number, bytes: number, held: number, of: number, ofBytes: number,
+ *     regions: number, ms: number, settled: boolean } | null }} row
  * @returns {string}
  */
 export function describeOpening({ opened, ahead }){
     return opened ? `opened in ${opened.ms.toFixed(0)} ms, holding the engine's thread for`
         + ` ${opened.heldMs.toFixed(1)} ms at most (${opened.heldBy}); ${ahead
             ? `${ahead.regions} regions taken of ${ahead.asked} asked, ${mib(ahead.bytes)} MiB of`
-                + ` wasm (the process ran ${ahead.of} lately, ${mib(ahead.ofBytes)} MiB), in ${
+                + ` wasm and ${mib(ahead.held)} held for them (the process ran ${ahead.of} lately,`
+                + ` ${mib(ahead.ofBytes)} MiB), in ${
                     ahead.ms.toFixed(0)} ms${ahead.settled ? '' : ', more left'}`
             : 'no region taken ahead'}` : 'its opening: not measured';
 }

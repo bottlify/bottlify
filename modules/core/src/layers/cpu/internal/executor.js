@@ -689,9 +689,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
     }, { bell: bell.memory });
     const loans = translatorSender(link, worker);
-    /** `bytes` weigh the `asked`; `of` and `ofBytes` all it ran lately. @type {{ asked: number,
-     *     bytes: number, of: number, ofBytes: number, regions: number, ms: number,
-     *     settled: boolean } | null} */
+    /** `bytes` weigh the `asked` where they were, `held` its modules once it had them: a stored
+     * one may come whole for a part of it. `of` and `ofBytes`: all the process ran lately.
+     * @type {{ asked: number, bytes: number, held: number, of: number, ofBytes: number,
+     *     regions: number, ms: number, settled: boolean } | null} */
     let ahead = null;
     /**
      * A call of its worker's, answered between its runs of guest code. A slice out has its side
