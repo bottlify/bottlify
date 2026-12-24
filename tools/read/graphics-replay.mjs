@@ -539,6 +539,8 @@ const play = async(profiled, checked = false)=>{
     }
     served.take();
     served.close();
+    // The rings and the backend give their places back in a turn of their own.
+    await settle();
     run.close();
     machine.close();
     const looked = borrowers.length > 0 && borrowers.every(one=>one.missing() !== null);
