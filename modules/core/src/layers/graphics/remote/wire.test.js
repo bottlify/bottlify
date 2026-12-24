@@ -386,8 +386,10 @@ function seededBatches(seed){
             a.forEach((one, place)=>writer.value(one, refOf, 0, sites[which][place]));
             /** @type {any} */
             const call = { op: OP.CALL, t, m, a: a.map(asRead) };
-            const sections = pick(4) | (pick(2) === 0 ? SECTION.LENT : 0);
+            const sections = pick(4) | (pick(2) === 0 ? SECTION.LENT : 0)
+                | (pick(4) === 0 ? SECTION.REFUSED : 0);
             writer.u8(sections);
+            call.refused = (sections & SECTION.REFUSED) !== 0 || undefined;
             if (sections & SECTION.ALLOCS)
             {
                 call.allocs = Array.from({ length: pick(3) }, ()=>pick(1 << 24));

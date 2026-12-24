@@ -146,7 +146,9 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted.
+  once the frames that read them are submitted. The bytes of the worker's
+  buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
+  zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
   cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
   asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
@@ -329,8 +331,13 @@ flowchart TB
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
-  program may map or gives its first bytes, and for a DEFAULT one from the first call that writes or
-  reads them, so a target only the GPU draws into holds none. It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
+  program may map or a buffer given its first bytes, for another from the first call that writes or
+  reads them. A texture the program cannot map holds none (`unkept`): its texels go to the GPU
+  through room held for the passing, and what is asked of them later is copied or read back there.
+  Kept as before are the textures the GPU holds in another format than the program's, those of a
+  depth buffer's typeless families, and multisampled ones. A device recorded for the graphics
+  worker holds no texture's bytes but the mapped ones'; a staging resource copied into out of the
+  GPU's is mapped through the device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
   worker; refused (`NoRoom`: the maker fails, a later call is a loss) where the cache has no room. It is let go of with the
