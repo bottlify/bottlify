@@ -54,6 +54,20 @@
    ]
   },
   {
+   "path": "tools/run/test-jsc.mjs",
+   "category": "run",
+   "kind": "gate",
+   "browser": false,
+   "question": "Does what is only copied keep a NaN's bits on JavaScriptCore, Safari's engine, run cold: every test named so, under Bun?",
+   "command": "npm run test:jsc [-- <test file> ...]  (Bun on the PATH, or BUN=<path>)",
+   "tests": [
+    "tools/run/test-jsc.test.js"
+   ],
+   "parts": [
+    "tools/run/jsc.preload.mjs"
+   ]
+  },
+  {
    "path": "tools/run/frames.mjs",
    "category": "run",
    "browser": true,
@@ -1213,6 +1227,20 @@
    "command": "node tools/checks/check-gl-state-writes.mjs",
    "tests": [
     "tools/checks/check-gl-state-writes.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-float-copies.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a new place move a single float through a JavaScript number with nothing computed on it, where Safari's engine loses a NaN's bits?",
+   "command": "node tools/checks/check-float-copies.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-float-copies.test.js"
+   ],
+   "parts": [
+    "tools/checks/float-copies-baseline.json"
    ]
   },
   {

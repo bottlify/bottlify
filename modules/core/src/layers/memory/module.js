@@ -771,7 +771,7 @@ export function createMemoryModule(){
                     return 0;
                 },
                 readF32sInto: (/** @type {number} */ address, /** @type {number} */ count,
-                    /** @type {number[] | Float32Array} */ into)=>
+                    /** @type {number[]} */ into)=>
                 {
                     if (live())
                     {
