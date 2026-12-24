@@ -5,7 +5,7 @@
  */
 
 import { ByteRange, roomDenied } from './system/byte-range.js';
-import { visibleCursor } from './cursor.js';
+import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
@@ -2055,11 +2055,21 @@ async function buildApp(options){
     /** @type {{ value: any }} */
     const deviceCursor = { value: null };
     const mouseHeld = { value: false };
+    const cursorOwner = options.processId ?? FIRST_PROCESS_ID;
     const showCursor = ()=>{
         const cursor = visibleCursor(systemCursor.value, deviceCursor.value, mouseHeld.value);
         core.api('input')?.cursorShown?.(cursor.shown !== false);
-        events.emit('cursor', cursor);
+        if (options.system?.cursors)
+        {
+            options.system.cursors.report(cursorOwner, cursor);
+        }
+        else
+        {
+            events.emit('cursor', cursor);
+        }
     };
+    /** The program ended, and what it made of the cursor with it. */
+    const releaseCursor = ()=>options.system?.cursors?.ended(cursorOwner);
     /** @type {any} */
     let win32Api = null;
     /** The calling thread's last error, from win32: looked up once. */
@@ -2237,7 +2247,8 @@ async function buildApp(options){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -4018,8 +4029,9 @@ async function startApp(options, onFailure){
      * later process is handed rather than a copy of it.
      *
      * @type {{ namedObjects: Map<string, any>, registry: any, bundle: any, windows: any,
-     *     sharedViews?: any, processDirectory?: Map<number, any>,
-     *     processTables?: Map<number, any>, ids: { thread: number, process: number },
+     *     cursors?: ReturnType<typeof createRunCursor>, sharedViews?: any,
+     *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
+     *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
      *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
@@ -4039,6 +4051,8 @@ async function startApp(options, onFailure){
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
             watchers: new Set(), ...volumeMemory(run) } };
+    // A worker keeps its own processes' and tells the run the outcome, as an event of its.
+    system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**
      * A process id and its first thread's, from the run's, for a process no
      * parent was told of: a class's server, which COM starts.

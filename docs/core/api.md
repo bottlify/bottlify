@@ -148,12 +148,14 @@ what every run uses.
 | `cork.poolPerProcess` | the host's cores less the program's and two, at least 1 | The most translation workers of the run's pool one process gets. |
 | `cork.poolCapacity` | the host's cores less two, at least 1 | The translation workers the run's pool holds for every process together before it lets one more join a process whose translation lags. A process (and each of its other executors) is lent its first past it: one left waiting would interpret. A process whose workers sat idle 5 s gives back its first and translates on its own thread until it is lent one again. |
 | `win32.handleWords` | `true` | `false` leaves every WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent to the host, with no answers in the guest. |
+| `win32.userWords` | `false` | `true` has GetCursorPos, ShowCursor, GetForegroundWindow and PeekMessage answered in the guest where a word of theirs says enough; a list of those names, only the ones in it. Off because one game measured drew fewer frames with it. |
 | `graphics.guestCode` | `true` | `false` traps every Direct3D 8 and 9 call to the host: a fault that goes away with it is in the guest code that keeps the program's state, its calls in order and its reference counts in guest memory. |
 | `graphics.guestTraps` | `[]` | With `guestCode` on, the parts of that guest code kept as traps anyway: methods by name, or the groups `getters`, `ring`, `locks`, `levels`, `counts`, and `moves` (a DISCARD under draws comes to the host instead of moving the buffer onto a spare storage in the guest). |
 | `graphics.draw` | `true` | `false` draws nothing: no API reaches the GPU or the graphics worker, OpenGL is not rasterised, and every API keeps the state a program sets and answers what it asks. A Direct3D 9 occlusion query then counts every pixel of the target, so a program culls nothing it would draw. For measuring a program's own work. |
 | `graphics.raster` | `true` | `false` leaves OpenGL primitives drawn without a GPU unrasterised. |
 | `graphics.verifyDynamic` | `false` | With a graphics worker: every Direct3D draw from a dynamic buffer compares the bytes its indices reach in the worker's copy of guest memory with the buffer's copy as the draw is recorded, and with the GPU buffer it binds once its frame is submitted (4 MB a frame read back); the report's `verifyDynamic` counts the ranges that differ (`copyStale`, `gpuStale`) and the vertices indices reach past a draw's declared range (`beyond`). |
 | `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `digestTexels` (every OpenGL upload's bytes digested for the diagnostics; a production bundle has none), `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
+| `audio.soundRows` | `true` | `false` leaves every GetCurrentPosition, Lock and Unlock of a DirectSound buffer to the host, with no answers in the guest. |
 | `audio.mp3` | `true` | `false`: the program decodes MP3 with the library it ships rather than the engine's provider for Miles. |
 
 While a program runs, `app.debug` switches more of these from that moment on: `checkDraws(on)`
@@ -246,7 +248,7 @@ counts the frames that went so.
 | `message-box` | `{ id, text, caption, type, buttons, defaultButton, icon }` | The program shows a message box; answer it with `answerMessageBox`. |
 | `program-error` | `{ text, caption, type, trace }` | The program shows a box that reports it is going down: one after it handed an exception to error reporting (`ReportFault`), or one with the stop icon modal to the whole task or system, as the system's and the C runtime's fatal boxes are. The box is still drawn on its desktop; this is for the page to put in front of the person. `trace` is the engine's last account of the run, the exception's among it. |
 | `output` | `{ handle, text }` | The program wrote to a standard handle. |
-| `cursor` | `{ width, height, hotSpot, bgra, shown }` | The program's cursor changed. |
+| `cursor` | `{ width, height, hotSpot, bgra, shown }` | The program's cursor changed. Of several processes the last to change its own is told, and as one ends the last still standing's; the page's own, `{ shown: true }`, once none is left. |
 | `cursor-moved` | `{ x, y }` | The cursor moved, by the pointer or by the program: its position as a fraction of the viewport each way. A locked pointer has no browser cursor, so the page draws the program's here. |
 | `clipboard` | `{ text }` | The program put text on the clipboard. |
 | `open-url` | `{ url }` | The program asked the shell to open an address (a link, a `.url` shortcut); the page decides whether to open it. |

@@ -263,16 +263,26 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events and
-  mutexes nobody waits on. An event has a word of its own in program memory: SetEvent and ResetEvent change it
-  and WaitForSingleObject takes a signalled one with `lock cmpxchg`, and a poll of one that is not
+  initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events,
+  mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
+  SetEvent and ResetEvent change it and WaitForSingleObject takes a signalled one with
+  `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one
   flag) while a thread is queued on the event, since only the host wakes a waiter. A mutex nobody
   else wants is taken and given back in the guest the same way, on a word of the mutex's own,
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
-  touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
+  touches it; a semaphore's count is taken and given back so too. All of these run in 32-bit and
+  64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
+  keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
+  drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  calling thread's stack (any other pointer is the host's to answer), and ShowCursor
+  changes its count there, the host called only as the count crosses zero and the cursor shows or
+  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
+  empty: the host says so after a look that found nothing, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and
   `return host()` hands a rare case to that handler. For a 64-bit process the same source is

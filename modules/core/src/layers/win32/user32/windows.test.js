@@ -218,7 +218,7 @@ const PARKED = Object.freeze({ parked: true });
 function paintedHost(fills, presents, clips, scrolls = []){
     return {
         screen: { width: 640, height: 480, bitsPerPixel: 32 },
-        dc: ()=>({ get: ()=>1, background: ()=>1, release: ()=>{} }),
+        dc: ()=>({ get: ()=>1, background: ()=>1, release: ()=>1 }),
         draw: {
             snapshot: (/** @type {any} */ hdc, /** @type {any} */ rect)=>{
                 scrolls.push({ snapshot: rect });
@@ -2502,6 +2502,23 @@ test('a window appearing paints the desktop but does not present it as a frame',
     assert.equal(fills[0].color, 0x808080, 'in the desktop colour');
     assert.equal(fills[0].quiet, true, 'through the paint that does not present');
     assert.deepEqual(presents, [], 'and was not presented as a frame');
+});
+
+test('what is drawn outside a paint stirs the queues: the next look shows it', ()=>{
+    // The guest answers a look at a resting queue by itself, and the look is
+    // what shows the desktop once something was drawn.
+    const { fns, hwnd, presents, queue } = withWindow({ paint: true });
+    fns.ShowWindow.handler([hwnd, SW_SHOW]);
+    pump(fns, hwnd);
+    /** @type {(number | null)[]} */
+    const stirs = [];
+    queue.whenStirred(thread=>stirs.push(thread));
+    presents.length = 0;
+    fns.ReleaseDC.handler([hwnd, fns.GetDC.handler([hwnd])]);
+    assert.ok(stirs.includes(null), 'every queue');
+    assert.deepEqual(presents, [], 'drawn, not shown yet');
+    assert.equal(fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, 0]), 0);
+    assert.equal(presents.length, 1);
 });
 
 test('ShowWindow erases the window, and its children only through clipping parents', ()=>{

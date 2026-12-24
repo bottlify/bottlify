@@ -275,6 +275,13 @@ export function createMessageQueue(options = {}){
     const quits = new Map();
     let posted = 0;
     let retrieved = 0;
+    /**
+     * PeekMessage's looks that reached the host, by what the guest could not
+     * answer: something `found`; nothing, to a look that `filtered`, while a
+     * timer or a delayed post was set (`timed`), or the first since the queue
+     * was stirred (`emptied`), after which the guest answers.
+     */
+    const looksHere = { found: 0, filtered: 0, timed: 0, emptied: 0 };
     /** @type {((thread: number | null, classes: number) => void)[]} */
     const newsListeners = [];
     // The keys held as of the last key message taken, which is what
@@ -380,12 +387,23 @@ export function createMessageQueue(options = {}){
         return look;
     };
     /**
+     * Told that a queue found empty may be so no longer: the thread's, or every
+     * one's for null. The guest answers a look at an empty queue by itself
+     * until then (`user-words.js`).
+     *
+     * @type {((thread: number | null) => void) | null}
+     */
+    let stirred = null;
+    /** @param {number | null} thread */
+    const stir = thread=>stirred?.(thread);
+    /**
      * News of a class for a thread. A message whichever thread looks first
      * may take is news to every thread.
      *
      * @param {number | null} thread @param {number} classes
      */
     const arrived = (thread, classes)=>{
+        stir(thread);
         for (const listener of newsListeners)
         {
             listener(thread, classes);
@@ -1095,6 +1113,8 @@ export function createMessageQueue(options = {}){
         }
         threadOf.set(entry, thread);
         pending.push(entry);
+        // Again, now that it is there: a listener may have looked in between.
+        stir(thread);
         posted++;
     };
 
@@ -1378,6 +1398,7 @@ export function createMessageQueue(options = {}){
                 thread: (hwnd >>> 0) === 0 ? currentThread() : null,
             };
             timers.set(key, timer);
+            stir(null);
             timerBySlot[timer.slot] = timer;
             // Set again, it keeps its place among the timers due with it.
             if (was)
@@ -1455,6 +1476,7 @@ export function createMessageQueue(options = {}){
             const was = later.get(key);
             const entry = { key, slot: was ? was.slot : laterDeadlines.claim(), make };
             later.set(key, entry);
+            stir(null);
             laterBySlot[entry.slot] = entry;
             // Asked again, it keeps its place among the messages due with it.
             if (was)
@@ -1688,6 +1710,29 @@ export function createMessageQueue(options = {}){
         },
 
         /**
+         * Tells `listener` whenever a queue found empty may be so no longer.
+         *
+         * @param {(thread: number | null) => void} listener
+         */
+        whenStirred(listener){
+            stirred = listener;
+        },
+
+        /** What the window half knows changes a look's answer. */
+        stir,
+
+        /**
+         * Whether a queue just found empty stays so until it is stirred: a
+         * timer, or a message asked for later, comes due with the clock alone.
+         */
+        restful: ()=>timers.size === 0 && later.size === 0,
+
+        /** Counts a look the host answered. @param {keyof typeof looksHere} how */
+        looked(how){
+            looksHere[how]++;
+        },
+
+        /**
          * Tells `listener` of every arrival as it comes: the thread it is for
          * (null for every thread) and its QS_* classes -- for a wait the queue
          * is not polled in, which has to be woken.
@@ -1751,6 +1796,7 @@ export function createMessageQueue(options = {}){
             depth: pending.length,
             posted,
             retrieved,
+            looks: { ...looksHere },
             quitPending: quits.size > 0,
             // The dozen a program pumps most, by message, newest count first.
             // Written as hexadecimal because that is how every reference lists
