@@ -311,6 +311,68 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
     });
 }
 
+// The same on an executor of its own thread, which sleeps on the run's bell for pages: another
+// thread gives them back while it sleeps, after its wait began and for its first look alike.
+for (const after of [0, 300, 1500])
+{
+    test(`an executor that sleeps for a page is woken as another thread gives one, ${after} ms on`,
+        { timeout: 40_000 }, async()=>{
+            const { file } = syntheticImage(3);
+            const base = 0x40000000;
+            const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
+            const run = await createMemory({ memory: { hot: RAM } });
+            const shared = { bits: 64, space: 2 ** 34 };
+            const first = host({ ...shared, run,
+                cacheSpace: blocksOf(file, new Set()).cacheSpace });
+            const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
+            assert.equal(first.mapFile(base, end, { layout, place: { space: 'blocks', prefix: 'f/',
+                firstBlock: 0, blockSize: BLOCK, size: file.length } }, true), true);
+            assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+            first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
+            const said = new Int32Array(new SharedArrayBuffer(8));
+            const worker = new Worker(new URL('./image-short.worker.fixture.js', import.meta.url));
+            const threw = new Promise((_, reject)=>worker.once('error', reject));
+            threw.catch(()=>{});
+            // Its own tables are had before the pages are taken.
+            assert.notEqual(first.makeRoomFor(1), false);
+            /** @type {number[]} */
+            const taken = [];
+            try
+            {
+                await run.attach(worker, { extra: { said: said.buffer, file: file.slice().buffer,
+                    engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
+                    memory: first.wasmMemory(), config: { ...shared, executor: 1,
+                        slotAt: first.slotAt() } } });
+                const word = (/** @type {number} */ held)=>Promise.race([threw,
+                    /** @type {any} */ (Atomics).waitAsync(said, 0, held).value]);
+                for (let bytes = RAM; bytes >= 0x10000;)
+                {
+                    try
+                    {
+                        taken.push(run.place(bytes));
+                    }
+                    catch {
+                        bytes /= 2;
+                    }
+                }
+                await word(0);
+                await new Promise(resolve=>setTimeout(resolve, after));
+                assert.equal(Atomics.load(said, 0), 1, 'it waits');
+                const from = performance.now();
+                taken.splice(0).forEach(at=>run.give(at));
+                await word(1);
+                assert.equal(Atomics.load(said, 0), 2, 'it went on');
+                assert.equal(Atomics.load(said, 1), new DataView(layOutWhole(file, base).buffer)
+                    .getInt32(0x40, true));
+                assert.ok(performance.now() - from < 2000, 'woken, not timed out');
+            }
+            finally
+            {
+                await worker.terminate();
+            }
+        });
+}
+
 /**
  * `hostReadOfGoneBlocks(seed)` run on a thread of its own: its answer, or a failure where
  * it gave none in `ms` (the worker ended then).
