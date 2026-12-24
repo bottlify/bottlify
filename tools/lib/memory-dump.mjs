@@ -504,6 +504,7 @@ export function summariseMemory(trace){
 
 const V8_TAG = 'app-specific tag 16';
 const PA_TAG = 'app-specific tag 14';
+const WASM_CODE = 'wasm code (executable pages past JS code)';
 
 /**
  * A process's footprint by owner, summing to it: every region's held bytes go to one row.
@@ -552,7 +553,7 @@ export function account(regions, allocators, isolates, collected, memories = [])
         const data = v8.filter(r=>!r[4].includes('x'));
         const jsCode = Math.min(sum(code), effective(/^v8\/[^/]+\/heap\/code_(?:large_object_)?space$/));
         add('JS code (V8 code space)', jsCode, 'from the dump');
-        add('wasm code (executable pages past JS code)', sum(code) - jsCode, 'derived');
+        add(WASM_CODE, sum(code) - jsCode, 'derived');
         let rest = sum(data);
         const pieces = piecesOf(data);
         // A wasm memory is accessible from its reservation's start, as long as it is.
@@ -792,6 +793,13 @@ export function accountedLines(accounted){
     }
     lines.push(row(left(accounted.owners), after ? left(after.owners) : null, 'not accounted',
         purged ? left(purged.owners) : null));
+    if (accounted.owners.some(o=>o.owner === WASM_CODE))
+    {
+        lines.push('  executable pages (JS code, wasm code) are the whole renderer\'s, every'
+            + ' thread\'s together: no row is one thread\'s. Read beside them, of the engine\'s'
+            + ' report, `held by the process` (wasm bytes of every executor\'s modules, not their'
+            + ' compiled code) and each executor\'s `held` and `module lives`');
+    }
     if (accounted.isolates.length > 0)
     {
         const heap = (/** @type {HeapUsage | null} */ u)=>(u === null ? '  not measured'

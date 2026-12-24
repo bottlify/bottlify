@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
     FSCTL_DELETE_REPARSE_POINT, FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, mountPointBuffer, namesDirectory,
-    reparseRequest, reparseTarget,
+    reparseRequest, reparseTarget, symbolicLinkBuffer,
 } from './reparse.js';
 
 const STATUS_SUCCESS = 0;
@@ -186,4 +186,37 @@ test('a link names a directory when its substitute name ends in a separator', ()
     assert.equal(namesDirectory(linkBuffer(IO_REPARSE_TAG_SYMLINK, 'testreparse_file\\', 1)), true);
     assert.equal(namesDirectory(linkBuffer(IO_REPARSE_TAG_SYMLINK, 'testreparse_file', 1)), false);
     assert.equal(namesDirectory(null), false);
+});
+
+test('a symbolic link is refused a caller without the privilege, a mount point is not', ()=>{
+    const v = volume();
+    const set = (/** @type {number} */ tag)=>reparseRequest(v, 'C:\\T\\DIR',
+        FSCTL_SET_REPARSE_POINT, linkBuffer(tag, '\\??\\C:\\T'), false, 0,
+        { linkRefused: true }).status;
+    assert.equal(set(IO_REPARSE_TAG_SYMLINK), 0xc0000061, 'STATUS_PRIVILEGE_NOT_HELD');
+    assert.equal(v.points.size, 0);
+    assert.equal(set(IO_REPARSE_TAG_MOUNT_POINT), STATUS_SUCCESS);
+});
+
+test('a link\'s buffer names a full path natively, and any other as it was written', ()=>{
+    // Wine's kernel32 test_symbolic_link reads both names and the flag back.
+    /** @param {string} written */
+    const read = written=>{
+        const data = symbolicLinkBuffer(written, path=>path.replace(/\/+/g, '\\'));
+        const view = new DataView(data.buffer);
+        const name = (/** @type {number} */ at)=>new TextDecoder('utf-16le').decode(
+            data.subarray(20 + view.getUint16(at, true),
+                20 + view.getUint16(at, true) + view.getUint16(at + 2, true)));
+        assert.equal(view.getUint16(4, true), data.length - 8);
+        return { substitute: name(8), printed: name(12), flags: view.getUint32(16, true),
+            place: reparseTarget(IO_REPARSE_TAG_SYMLINK, data, 'C:\\A\\B\\LINK') };
+    };
+    assert.deepEqual(read('C:\\T/target\\'), { substitute: '\\??\\C:\\T\\target\\',
+        printed: 'C:\\T/target\\', flags: 0, place: 'C:\\T\\target' });
+    assert.deepEqual(read('.\\target'), { substitute: '.\\target', printed: '.\\target',
+        flags: 1, place: 'C:\\A\\B\\target' });
+    assert.deepEqual(read('\\T\\target'), { substitute: '\\T\\target', printed: '\\T\\target',
+        flags: 1, place: 'C:\\T\\target' }, 'from the root of the link\'s drive');
+    assert.deepEqual(read('\\\\host\\share'), { substitute: '\\??\\UNC\\host\\share',
+        printed: '\\\\host\\share', flags: 0, place: null }, 'a share is on no drive here');
 });

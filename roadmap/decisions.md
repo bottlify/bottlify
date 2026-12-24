@@ -38,10 +38,6 @@ shift: the trap stub already overwrites the operand before any handler runs, so 
 stub left behind" is worse than an unresolved import. A save-before-trap variant is the known fix,
 worth building the day a program actually imports them. *2026-09-07, `94e7f597`.*
 
-**A5. `SYSTEM_BASIC_INFORMATION`'s timer resolution is a plausible 15.625 ms, not a measured
-one**: there is no periodic interrupt here to measure with. Revisit once there is one.
-*2026-09-07, `94e7f597`.*
-
 **A6. ANSI→Unicode widening in ntdll ignores the code page** (byte-for-byte, correct only below
 0x80). `kernel32/locale.js` already has a real single-byte decoder that isn't threaded through yet.
 *2026-09-07, `94e7f597`.*
@@ -255,6 +251,11 @@ old enough that a program written for 2000 or 98 still recognises it, where a ve
 written before 7 existed may not recognise 7 or 10. *2026-09-26, the commit adding
 `kernel32/versions.js`.*
 
+*Reconsidered:* the width is a setting of its own (`machine`, A64), and any of the four may be a
+64-bit Windows: there `IsWow64Process` is TRUE of a 32-bit process, and `Program Files (x86)` and
+`SysWOW64` are there. What is above of a 32-bit system holds for a 32-bit machine. The volume
+still answers no short names, so the temporary directory stays. *2026-12-23.*
+
 **A32. `CoGetDefaultContext` answers only for an apartment the caller can name.** For
 `APTTYPE_CURRENT`, or the type of the apartment the calling thread is in, it hands out that
 apartment's context; for `APTTYPE_MTA` it hands out the multithreaded apartment's context while
@@ -294,6 +295,13 @@ process of the one run -- so they live in a store beside the hive for the run's 
 is written to the volume, so a later run starts fresh. The registry side of A34 (a key answered in
 Windows' own shape, set accepted and kept nowhere) stands. *2026-10-27.*
 
+*Reconsidered 2026-12-23:* a descriptor is kept under the file's number and not its path, so it
+follows a rename and a hard link and a file made where one was deleted has the volume's own.
+
+*Reconsidered 2026-12-23, the registry side:* a key keeps what is set on it for the run, by its
+name, its handle or as it is made, in the same store under the key's number, so a key deleted and
+made again has Windows' own shape. A key made inside another does not inherit its entries.
+
 **A35. kernel32 exports the Windows 95 family's own calls, and each fails as it does when what it
 reaches for is absent.** XP's kernel32 is believed (not checked against an XP export table) not to
 export the flat-thunk helpers (`ThunkConnect32`, `FT_Thunk`, `FT_Exit*`, `MapLS`, `MapSL`,
@@ -314,6 +322,10 @@ and with it the folder the product made, after a removal that otherwise leaves n
 empty heading goes with its last key, and a file with nothing left in it is deleted. Not measured
 against Windows; revisit if a program is found reading an empty section its setup left.
 *2026-10-08.*
+
+*Checked 2026-12-23:* Wine's msi test (action.c, `test_ini_values`) expects the emptied file gone
+after `REMOVE=ALL`, on Windows; the heading of a section emptied in a file that keeps others is
+still this project's choice.
 
 **A37. An imported archive replaces a table whole; a merge leaves out only the tables that
 conflict.** `MsiDatabaseImport` of a table the database already has replaces it, its columns
@@ -342,6 +354,11 @@ to answer, and no measured program has needed either. Revisit if a bootstrapper 
 checks for msiexec.exe, or reads its version, before starting it; the answer then is a read-only
 entry served from the synthesised image, not a file written to the volume. A file a bundle does
 carry at that path always wins. *2026-10-08.*
+
+*Reconsidered:* the condition came with the .NET Framework 4.5 and later setups, which refuse a
+machine with no msiexec.exe in the system folder. The programs now stand as files where Windows
+keeps them, by the rule of A41: found by an exact name, read as their synthesised image, given
+way to by a file on the volume (`withSystemLibraries`, `kernel32/files.js`). *2026-12-23.*
 
 **A39. Windows XP's Internet Explorer and Media Player are there, at Service Pack 3's versions,
 without files.** Setups check them before installing what needs either: an IExpress package's
@@ -382,11 +399,11 @@ the name cannot be opened: what it holds is the engine's, not bytes; GetFileVers
 such a library already (A39). The system programs stay as A38 has them. Revisit if a program
 reads a system library's bytes or enumerates the folder to find one. *2026-10-08.*
 
-Planned to change (status: plan, no code; 2026-10-27): with a file explorer, the system programs
-of A38 and these libraries become read-only entries the volume serves from their synthesised
-images, carrying icon resources of the project's own drawing, so a search by path finds them and
-ExtractIcon, SHGetStockIconInfo and a shortcut's icon read real ones. Until then Wine's checks of
-those files and icons (shell32:shelllink, about 165) are counted as divergences under A38 and A41.
+Planned to change (status: partly done; 2026-10-27, checked 2026-12-23): the libraries and the
+system programs of A38 are served from their synthesised images. Left, with a file explorer: icon
+resources of the project's own drawing, and a wildcard search that lists them, so ExtractIcon,
+SHGetStockIconInfo and a shortcut's icon read real ones. Until then Wine's checks of those icons
+(shell32:shelllink, about 165 with the files') are counted as divergences under A38 and A41.
 
 **A42. A thread's stack is at least a megabyte, whatever SizeOfStackReserve says.** The first
 thread and every thread created with the image's default get `max(SizeOfStackReserve, 1 MiB)`.
@@ -611,14 +628,6 @@ a file on the volume, so GetFontFileInfo answers the empty file Windows answers 
 from memory -- no time, no size, an empty path -- and GetFontFileData has no byte to give; Windows
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
-**A62. A 64-bit process's C++ frames do not call the `_set_se_translator` translator.** At 32
-bits a structured exception reaching a C++ frame with try blocks is handed to the translator the
-program installed, which turns it into a C++ throw; a 64-bit frame keeps the translator
-`_set_se_translator` set and answers it back, but searches as though none were set, and says so
-with a `divergence`. The translator is documented for code built with /EHa, and the compiler that
-builds this project's fixtures emits /EHs tables, so no program here exercises it; a translator
-called by the dispatcher throws from inside the walk, which the 64-bit dispatcher has no test for.
-Revisit when a 64-bit program is found that needs it. *2026-10-29.*
 
 **A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
 message queue and every handler that sends, posts or answers a message keep its parameters as
@@ -631,6 +640,12 @@ reaches the procedure whole and -1 is -1; a value that needs the high half of a 
 it. Carrying quadwords through the queue would change every handler that reads a message;
 revisit when a program is found that passes one. *2026-10-29.*
 
+*Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
+data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
+the message (`wide`, `common/pointers.js`) through every way of sending, the queue and MSG to the
+procedure, the hook procedures and back in the LRESULT. One sent to another process still
+carries the dwords alone; one posted there is whole. *2026-12-23.*
+
 **A64. A run is on a 64-bit Windows when its first program is a 64-bit one.** A 64-bit process
 needs a 64-bit Windows beneath it, and a 32-bit process started on that machine runs under WOW64:
 it reads x86 from `GetSystemInfo` and x64 from `GetNativeSystemInfo`, `IsWow64Process` is TRUE
@@ -641,6 +656,10 @@ caller asks for `machine: 'amd64'`: a 32-bit title that asks whether it is under
 answers as on the machines it was written for, the ones of its era. The file system and the
 registry are not redirected (no `System32` to `SysWOW64`, no `Wow6432Node`, no
 `Program Files (x86)`). *2026-10-29.*
+
+*Reconsidered:* the file system and the registry are redirected: a 32-bit process on a 64-bit
+Windows reaches `SysWOW64` where it names `System32` (`kernel32/wow64-files.js`), `Wow6432Node`
+under `HKLM\SOFTWARE`, and its program folder is `Program Files (x86)`. *2026-12-23.*
 
 **A65. An image's thread-local index is the loader's, apart from TlsAlloc's slots, and slot 0 of
 TlsAlloc's is taken before the program runs.** A thread has two arrays on Windows: the one
@@ -726,6 +745,10 @@ in a 64-bit process's module, so a program that imports one is refused at load b
 three nowhere; it has the two activation-context calls, whose frame is laid out for 64-bit
 pointers there, which this layer does not write. The app's diagnostics list what is left out
 (`leftOutAt64`); revisit the two when a 64-bit program is found that imports them. *2026-10-31.*
+
+*Reconsidered:* the two activation-context calls are written at both widths
+(`kernel32/actctx.js`) and are in a 64-bit process's ntdll; the first three stay out, and
+`library-layout.itest.js` names every export that does. *2026-12-23.*
 
 **A73. The processor is a family 15 of our own name, with nothing virtual about it.** CPUID
 answers what the engine executes, as a processor of the one class that has exactly that set:
@@ -1836,6 +1859,19 @@ a region's prologue uses the delta only where the stack's window of accesses lie
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
+**B14. A 64-bit process's first thread begins a frame, 64 KiB, below its stack's top.** Windows
+leaves it a few hundred bytes, and so do we at 32 bits, where one run needs no frame table. The
+stack's last frame is followed by none of its own, so its frame table entry has SEAM, and each
+access to it by a pointer takes the slow branch: a decompressor whose window lay there ran 15.0
+machine instructions a guest instruction of its translated code, 8.1 a frame lower. The thread block
+names the same base, the stack is reserved a frame larger, so all a program's header asks for lies
+below its start, and an access past the top faults as before (`stack-edge.itest.js`). The frame is
+the stack's to a program: committed to VirtualQuery with the rest, and zeros to one that reads from
+its stack pointer up to the base, as a collector does. What it can see is the distance, 64 KiB more,
+and a reserve as much larger. The price is 64 KiB of RAM a process. The threads it makes later begin
+at their top still, with the same bit up there.
+*2026-12-23.*
+
 ## C. Process model and porting
 
 **Process replacement, not two processes in one address space or two machines.** `CreateProcess`
@@ -2636,15 +2672,6 @@ image beyond the arena's end, answers MEM_RESERVE, since nothing may be placed t
 something at a fixed address there is told the place is taken where Windows says it is open (Wine's
 loader.c 945-950). Revisit if the engine can place memory outside the arena. *2026-11-19.*
 
-**A275. A symbolic link is set by FSCTL_SET_REPARSE_POINT without SeCreateSymbolicLinkPrivilege.**
-On Windows the I/O manager refuses IO_REPARSE_TAG_SYMLINK with STATUS_PRIVILEGE_NOT_HELD unless the
-caller's token holds the privilege enabled, which an administrator enables and an ordinary user does
-not have. The run's token does not carry it, so a program
-setting a link through the control would always be refused; here the control takes the link as an
-elevated caller's would (`kernel32/reparse.js`), and CreateSymbolicLink still answers
-ERROR_PRIVILEGE_NOT_HELD as before. Revisit when the token carries its privileges and the run
-says whether it is elevated. *2026-11-19.*
-
 **A276. The NTFS volume says it keeps no object ids, and was made at the start of the DOS calendar.**
 FileFsVolumeInformation on NTFS answers SupportsObjects 1 and the volume's creation time. The volume
 here keeps no object ids (FSCTL_CREATE_OR_GET_OBJECT_ID and its kin are not answered), so it says
@@ -2653,6 +2680,10 @@ out: a program that looked would otherwise ask for what is not there (Wine's ntd
 by this). Nothing here has a date of its own, so the volume was made on 1 January 1980, the date the
 files found on the drive carry, no younger than anything on it (`kernel32/drives.js`). Revisit when
 the volume keeps object ids. *2026-11-19.*
+
+*Checked 2026-12-23:* Wine's test expects SupportsObjects 1 and still fails here. Answering it
+means the ids themselves: the five FSCTL_*_OBJECT_ID controls, an id kept with the file in the
+session, and an open by it.
 
 **A277. A program's plain loads and stores keep no x86 order between executors on a host that
 reorders them (arm64).** x86 is TSO: one thread's stores are seen by another in the order made, and
@@ -3075,6 +3106,19 @@ of every Windows but XP, where the turn goes to a thread of equal priority alone
 on one executor, a program that spins on Sleep(0) for a worker below it ran its whole turns out
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
+
+**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
+known routine counts as one where it runs as one.** A processor's counter of retired instructions
+says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
+code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
+`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
+measured the rate, and a figure of instructions a second taken before is not comparable where a
+program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
+the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+`scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
+(node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
+translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
+(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays

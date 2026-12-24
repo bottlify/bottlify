@@ -22,7 +22,9 @@ import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
+import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
+import { listen } from '../lib/audio-thread.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';
 import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
 import { INTERVAL, seesWhatItMade } from './check-garbage.mjs';
@@ -49,6 +51,7 @@ const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.
  * @type {Record<string, (app: any) => number>}
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS, sound: turns,
+    'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
     gdi: pictures, gl: frames, d3d8: frames, d3d9: frames };
 
 /** A thread by what it does. @param {string} name */
@@ -88,6 +91,8 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
     onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn)=>({
         pacing: pagePacing({ macrotask: turn, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
             inbound: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }) }),
+    ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
+    ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
         : {}),
@@ -95,6 +100,10 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
         adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
         ...(scenario.graphics ? { openWorker: graphicsThread({ frames: 'none' }).openWorker }
             : {}) } });
+if (scenario.heard)
+{
+    await listen(app.soundOutput(), { rate: RATE, burst: 8 });
+}
 /** Why the program is not running any more, if it is not. */
 let ended = '';
 app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{

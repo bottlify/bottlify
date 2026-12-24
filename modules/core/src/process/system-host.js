@@ -333,7 +333,7 @@ export async function buildSystemHost(deps){
     });
     system.windows = createWindowDirectory({
         run: /** @type {NonNullable<typeof options.run>} */ (options.run) });
-    const { seeded, saver, stopSavingRegistry } = await openSession({ options, events,
+    const { seeded, stopSaving } = await openSession({ options, events,
         filesystem, registry: system.registry, inherited: false, system });
     // Cork's own decoder reads the bundle's blocks: no processor is asked.
     const blocks = await furnishVolume({ options, events, filesystem,
@@ -667,8 +667,7 @@ export async function buildSystemHost(deps){
         },
         dispose(){
             tellAll('stop');
-            saver?.flush();
-            stopSavingRegistry();
+            stopSaving();
             return core.dispose();
         },
     };

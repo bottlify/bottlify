@@ -220,7 +220,7 @@ test('a job holds processes, keeps its limits and reads them back', ()=>{
 
     view.setUint32(0x2608, 0x12345678, true);
     assert.equal(call('QueryInformationJobObject', job, 3, 0x2600, 11, 0x2400), 0);
-    assert.equal(view.getUint32(0x2400, true), 8);
+    assert.equal(errors.at(-1), ERROR_BAD_LENGTH, 'the structure has room for one id');
     assert.equal(view.getUint32(0x2608, true), 0x12345678);
     assert.equal(call('QueryInformationJobObject', job, 3, 0x2600, 12, 0), 0);
     assert.equal(errors.at(-1), ERROR_MORE_DATA, 'room for one id of two');
@@ -468,10 +468,13 @@ test('a job in a wide process keeps pointer-sized completion and process records
     assert.equal(view.getBigUint64(0x3000, true), 0x1_1111_2222n);
     assert.equal(view.getBigUint64(0x3008, true), BigInt(port));
     assert.equal(call('QueryInformationJobObject', job, 3, 0x3000, 12, 0x3100), 0);
-    assert.equal(errors.at(-1), ERROR_MORE_DATA);
-    assert.equal(view.getUint32(0x3100, true), 8);
+    assert.equal(errors.at(-1), ERROR_BAD_LENGTH, 'an id is eight bytes');
     assert.equal(call('QueryInformationJobObject', job, 3, 0x3000, 16, 0x3100), 1);
     assert.equal(view.getBigUint64(0x3008, true), 0x2a0n);
+    assert.equal(call('AssignProcessToJobObject', job, CURRENT_PROCESS), 1);
+    assert.equal(call('QueryInformationJobObject', job, 3, 0x3000, 16, 0x3100), 0);
+    assert.equal(errors.at(-1), ERROR_MORE_DATA);
+    assert.equal(view.getUint32(0x3100, true), 16);
 });
 
 test('a job response with an inaccessible tail leaves the header untouched', ()=>{

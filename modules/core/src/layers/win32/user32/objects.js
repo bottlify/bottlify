@@ -617,14 +617,16 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  * @param {(handle: number, flags: number, x: number, y: number, hwnd: number)
  *     => number | Promise<number>} [options.trackPopup]  TrackPopupMenu.
  * @param {() => void} [options.endMenu]
+ * @param {(menu: any) => import('./menu-track.js').Level | null} [options.openPopup]
+ *        Where a popup menu is on the screen, while it is.
  * @param {(record: any, change?: () => void) => number | Promise<number>} [options.barChanged]
  *        Draws a window's bar anew after `change`, the window told where it takes other room.
  * @param {(handle: number) => import('./cursors.js').CursorPicture | null} [options.pictureOf]
  *        What an icon or cursor handle draws, one out of a module's resources decoded.
  */
 export function createObjectFunctions(options){
-    const { host, live, clipboardService, menuChanged, barChanged, trackPopup, send, menuBar,
-        pictureOf }
+    const { host, live, clipboardService, menuChanged, barChanged, trackPopup, openPopup, send,
+        menuBar, pictureOf }
         = options;
     const { guest } = host;
     const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
@@ -2414,8 +2416,8 @@ export function createObjectFunctions(options){
         /**
          * Where an item is on the screen. An item of the window's menu bar is
          * laid out now, the bar recomputed for what it holds; an item of a
-         * popup has the rectangle its last showing gave it - none, for one
-         * never shown - offset by the window's client area.
+         * popup open now is where its window shows it, whichever window is
+         * named; of one not open, an empty rectangle at the client area.
          */
         GetMenuItemRect: {
             sig: 'BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)',
@@ -2425,6 +2427,14 @@ export function createObjectFunctions(options){
                 if (!menu || (item >>> 0) >= menu.items.length || wholeAddress(out) === 0)
                 {
                     return 0;
+                }
+                const shown = openPopup?.(menu);
+                const placed = shown?.layout.rects[item >>> 0];
+                if (placed)
+                {
+                    guest.set32s(out, [placed.left + shown.x, placed.top + shown.y,
+                        placed.right + shown.x, placed.bottom + shown.y]);
+                    return 1;
                 }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
@@ -2501,22 +2511,23 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * The item of a window's menu bar under a point on the screen, by
-         * its last layout; -1 for none.
+         * The item of an open popup, or of a window's menu bar by its last
+         * layout, under a point on the screen; -1 for none.
          */
         MenuItemFromPoint: {
             sig: 'int MenuItemFromPoint(HWND hWnd, HMENU hMenu, POINT ptScreen)',
             /** @param {number[]} args */
             handler: ([hwnd, handle, x, y])=>{
                 const menu = menuOf(handle);
+                const shown = menu ? openPopup?.(menu) : null;
                 const record = live(hwnd);
-                const layout = menu ? currentLayout(menu) : null;
-                const origin = record ? menuBar?.(record) : null;
+                const layout = shown?.layout ?? (menu ? currentLayout(menu) : null);
+                const origin = shown ?? (record ? menuBar?.(record) : null);
                 if (!layout || !origin)
                 {
                     return -1;
                 }
-                const top = origin.y - layout.height;
+                const top = shown ? shown.y : origin.y - layout.height;
                 return layout.rects.findIndex((/** @type {any} */ rect)=>
                     (x | 0) >= rect.left + origin.x && (x | 0) < rect.right + origin.x
                     && (y | 0) >= rect.top + top && (y | 0) < rect.bottom + top);

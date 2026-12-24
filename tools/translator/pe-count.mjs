@@ -53,7 +53,7 @@ import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { between, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
+import { KINDS, between, guestCode, keepModules, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
 
 /** The options that take a text. */
 const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file',
@@ -168,6 +168,7 @@ const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
  * @param {string} root @param {ReturnType<typeof optionsOf>} options
  */
 const innerStretch = async(root, { stretch, cork })=>{
+    const listCode = keepModules();
     await import('../lib/closed-clock.mjs');
     await import('../lib/chromium-v8.mjs');
     const { stretchHost } = await import('../lib/stretch-host.mjs');
@@ -180,6 +181,7 @@ const innerStretch = async(root, { stretch, cork })=>{
         {
             // The report is read between two marks: no part of either half.
             mark();
+            listCode();
             at.push(done, done);
             const gone = toldBy(host.corkDiagnostics()).left;
             left.push(gone, gone);
@@ -187,6 +189,7 @@ const innerStretch = async(root, { stretch, cork })=>{
         }
     } });
     mark();
+    listCode();
     const { left: gone, ...rest } = toldBy(host.corkDiagnostics());
     console.log(JSON.stringify({ at: [...at, instructions], left: [...left, gone], ...rest,
         exit: 0 }));
@@ -199,6 +202,7 @@ const innerStretch = async(root, { stretch, cork })=>{
  * @param {string} root @param {string} workload @param {ReturnType<typeof optionsOf>} options
  */
 const inner = async(root, workload, { variant, windows, cork, app, exe, args, file })=>{
+    const listCode = keepModules();
     await import('../lib/closed-clock.mjs');
     await import('../lib/chromium-v8.mjs');
     const { createApp } = await import(`${root}/modules/core/src/app.js`);
@@ -233,6 +237,7 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
             {
                 // The report is read between two marks: no part of either half.
                 mark();
+                listCode();
                 [start.at, start.left] = [Number(cpu().instructions), told().left];
                 mark();
             }
@@ -240,6 +245,7 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
         mark();
         const ended = await running.run(limits);
         mark();
+        listCode();
         const { left, ...rest } = told();
         const all = Number(cpu().instructions);
         console.log(JSON.stringify({ at: trips < START_TRIPS ? [0, all]
@@ -275,6 +281,10 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
         }
         [before, read, due] = [retired, ticks, 0];
         mark();
+        if (at.length % 2 === 1)
+        {
+            listCode();
+        }
         at.push(retired);
         const { left: gone, ...rest } = told();
         left.push(gone);
@@ -316,7 +326,7 @@ else
             const { marks, out } = await runCounted(options.qemu, [fileURLToPath(import.meta.url),
                 '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
                     /** @type {any} */ (options)[text.slice(2)]]),
-                root, name], {}, options.target);
+                root, name], {}, options.target, { named: true });
             const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
             if (marks.length !== told.at.length || options.windows !== WHOLE
                 && marks.length !== 2 * windows)
@@ -327,7 +337,8 @@ else
             const each = Array.from({ length: marks.length / 2 }, (_, w)=>{
                 const guest = told.at[2 * w + 1] - told.at[2 * w];
                 const counted = between(marks, 2 * w, 2 * w + 1);
-                return { code: counted.js / guest, all: work(counted) / guest,
+                return { code: guestCode(counted) / guest, all: work(counted) / guest,
+                    ...Object.fromEntries(KINDS.map(kind=>[kind, counted[kind] / guest])),
                     compile: counted.compile / guest,
                     left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6 };
             });
@@ -341,8 +352,8 @@ else
         process.exit(0);
     }
     console.log(`machine instructions a guest instruction in ${options.windows} million of the `
-        + 'guest\'s (in V8\'s code, then the whole process but V8\'s optimising compiles), exits '
-        + 'to the host a million of them, arms: '
+        + 'guest\'s (in the guest\'s own translated code, then the whole process but V8\'s'
+        + ' optimising compiles), exits to the host a million of them, arms: '
         + options.roots.join(', '));
     for (const name of options.names)
     {

@@ -46,6 +46,7 @@ ones need the graphics worker.
 | `ringTrace(n)` | keeps the last n Direct3D calls the guest's command rings carried (calls that never cross to the host one by one), 0 stops; answers what was kept |
 | `callRingSkip('A,B')` | names kept out of the bridge's call ring, the one `app.diagnostics()` reads as the bridge's `recentDetailed` (each call with its caller `from`, arguments and answer) |
 | `processes()`, `diagnosticsOf(id)`, `readOf(id, address, length)`, `hookOf(id, address, how)` | every process standing, those running beside their parent (children, COM servers, services) marked `beside`; one process's diagnostics (`log.frames`, `log.drops`, `log.profile` and `log.live` read the process that presents, with nothing asked of it), its pipes among them (`win32.pipes`: each handle and what holds the other end); its memory; a watch (`hook`) in front of one of its routines, its calls in the `guest-return` events |
+| `figures('sharedTime,runCache')` | any part of the layers' diagnostics by name, of every process, and what the run keeps, as JSON; no name lists the names ([which to ask for](DIAGNOSING.md#the-figures-by-name)) |
 | `registry`, `exported(lib, name)` | the program's registry; whether a system library exports a name |
 | `start(commandLine)` | a program of the bottle started beside the running one as its `CreateProcess` would start it, e.g. `ngen.exe install "C:\App\Game.exe"`; answers the child's process id (null when the line names no image). Its writes reach the session like the program's own |
 

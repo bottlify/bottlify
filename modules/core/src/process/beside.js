@@ -11,6 +11,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
+import { figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
@@ -127,6 +128,8 @@ export function processesBeside(deps){
             facade.debug = { ...speaking.debug,
                 windows: ()=>runWindows() ?? speaking.debug.windows(),
                 desktop: ()=>runDesktop(()=>speaking.debug.desktop()),
+                /** @param {string | string[]} [wanted] */
+                figures: (wanted = '')=>figuresOf(wanted, facade),
                 // `diagnostics` answers for this process alone, and an
                 // installer's work is often in a child its launcher started:
                 // the run's processes, and any one's tables by its id.

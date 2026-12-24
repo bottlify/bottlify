@@ -58,7 +58,7 @@ async function install(){
         const parts = [...lengths, ...Array(images).fill(imageBytes)].map((length, index)=>{
             const at = offset;
             offset += length;
-            const data = new Uint8Array(memory, at, length);
+            const data = new Uint8Array(source.buffer, at, length);
             const dest = index < lengths.length ? null
                 : { texture, origin: { y: (index - lengths.length) * height } };
             // One short row can omit the otherwise aligned pitch.

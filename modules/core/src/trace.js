@@ -392,7 +392,7 @@ export function captureTrace(sources){
                 // Parked in a call, a thread resumes on the stack the call
                 // left; its saved registers are the trap's.
                 stack: walkStack(sources, thread.resumeStack ?? thread.context.reg32[4],
-                    thread.context.reg32[5], thread.stackTop ?? Infinity).frames,
+                    thread.context.reg32[5], thread.stackBase ?? Infinity).frames,
             }));
     }
     catch (e){

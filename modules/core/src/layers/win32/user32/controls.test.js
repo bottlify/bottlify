@@ -2784,6 +2784,33 @@ test('a rich edit shows a scroll bar only while it has something to scroll', asy
         'kept, disabled, when the style asks');
 });
 
+test('a rich edit answers its selection and a range of its text into the program\'s memory',
+    async()=>{
+        const WM_USER = 0x0400;
+        const EM_EXGETSEL = WM_USER + 52;
+        const EM_EXSETSEL = WM_USER + 55;
+        const EM_GETTEXTRANGE = WM_USER + 75;
+        const RANGE = TEXT + 0x80;
+        const context = setup();
+        const dialog = await openDialog(context);
+        context.memory.putString(TEXT, 'RichEdit20A');
+        context.memory.putString(TEXT + 0x40, 'I accept');
+        const hwnd = context.fns.CreateWindowExA.handler([0, TEXT, TEXT + 0x40,
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE, 8, 8, 200, 60, dialog, 0, HINSTANCE, 0]);
+        await context.pump(dialog);
+        const send = (/** @type {number} */ message, /** @type {number[]} */ fields)=>{
+            context.memory.writeMemory(RANGE, new Uint8Array(Uint32Array.from(fields).buffer));
+            return context.fns.SendMessageA.handler([hwnd, message, 0, RANGE]);
+        };
+        const words = ()=>[...new Uint32Array(context.memory.readMemory(RANGE, 8).slice().buffer)];
+        await send(EM_EXSETSEL, [2, 8]);
+        await send(EM_EXGETSEL, [0, 0]);
+        assert.deepEqual(words(), [2, 8]);
+        assert.equal(await send(EM_GETTEXTRANGE, [2, 8, RANGE + 0x20]), 6);
+        assert.equal(new TextDecoder().decode(context.memory.readMemory(RANGE + 0x20, 7)),
+            'accept\0');
+    });
+
 test('LB_SELECTSTRING selects by prefix in a sorted list, CB_SELECTSTRING shows it in the field',
     async()=>{
         // A setup's "setup type" page adds "Express" then "Custom" to a sorted
