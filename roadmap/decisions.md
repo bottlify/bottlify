@@ -3314,3 +3314,10 @@ TF, so a program that never sets it pays a load and a test a `popf`. A function 
 port write, where Windows has a body a program could step through: the step comes after the
 function's return, and a program that counts the instructions inside a system function counts
 fewer. *2026-12-24.*
+
+**A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
+have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
+so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machine without it and
+Windows 11's to every call, and says so. The names cannot be left out: Visual C++ 2013's
+Concurrency Runtime looks one up on Windows 7 and later and throws when it is missing, though it
+schedules on ordinary threads. A 32-bit kernel32 has none of them. *2026-12-24.*
