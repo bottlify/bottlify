@@ -1,7 +1,7 @@
 {
   "repo": "bottlify/bottlify",
-  "tag": "video-decoder-6ae3a5b",
+  "tag": "video-decoder-137744d",
   "artifacts": {
-    "video-decoder.wasm": "sha256:94f82c62c34490d99e9417514614a7ec70cb7b2e47fb6438d0b9ea2663cc69f9"
+    "video-decoder.wasm": "sha256:f28a40c3afa984ccd171f3e85f56999f2725cb5abfd2b771cedc38313ed8ec28"
   }
 }

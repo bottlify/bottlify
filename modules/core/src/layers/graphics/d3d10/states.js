@@ -34,7 +34,7 @@
  */
 
 import { ValueMap, sameValue } from '../../../system/value-key.js';
-import { createPrivateData } from './com.js';
+import { attachCom } from './com.js';
 import {
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_COLOR_WRITE_ENABLE, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEFAULTS, D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER,
@@ -457,56 +457,9 @@ export function createStateStore(options){
             return S_OK;
         }
 
-        let count = 1;
-        options.retainDevice();
-        const privateData = createPrivateData();
-        const forget = ()=>{
-            if (count === 0 && !(state.bound > 0) && live.get(key) === state)
-            {
-                live.delete(key);
-                privateData.clear();
-            }
-        };
         /** @type {any} */
-        const state = {
+        const state = attachCom({
             kind,
-            ...privateData,
-            get refCount(){
-                return count;
-            },
-            addRef(){
-                // Handed out again by a getter while bound with no count of
-                // its own (Direct3D 11's context keeps it alive).
-                if (count === 0)
-                {
-                    options.retainDevice();
-                }
-                count++;
-                return count;
-            },
-            release(){
-                if (count === 0)
-                {
-                    return 0;
-                }
-                count--;
-                if (count === 0)
-                {
-                    options.releaseDevice();
-                    forget();
-                }
-                return count;
-            },
-            /** Its last binding let go: with no count either, it is gone. */
-            unbound: forget,
-            /** @returns {boolean} gone at no count, unless a context still keeps it bound */
-            get destroyed(){
-                return count === 0 && !(state.bound > 0);
-            },
-            /** Whether a pointer to it may still be called: while it is bound. */
-            reachable(){
-                return state.bound > 0;
-            },
 
             /** @param {{ desc?: any }} target */
             GetDesc(target){
@@ -531,7 +484,19 @@ export function createStateStore(options){
                 target.device = options.device();
                 return S_OK;
             },
-        };
+        }, {
+            interfaces: [],
+            // Which it has is its published list's to say.
+            also: ()=>true,
+            onFirstRef: options.retainDevice,
+            onLastRef: options.releaseDevice,
+            onGone: gone=>{
+                if (live.get(key) === gone)
+                {
+                    live.delete(key);
+                }
+            },
+        });
         live.set(key, state);
         out.state = state;
         return S_OK;

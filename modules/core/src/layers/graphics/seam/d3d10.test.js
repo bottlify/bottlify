@@ -211,7 +211,7 @@ function seamed(assembly = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const publisher = createPublisher({

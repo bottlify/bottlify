@@ -43,7 +43,6 @@
  * them a program actually wanted.
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { keptLooks, localKeep } from './kept-ranges.js';
 import { playRing } from './commands.js';
 import { ownBytes } from './objects.js';
@@ -862,10 +861,13 @@ export function createOpengl(services){
      */
     const drain = ()=>{
         const context = current();
-        if (!context)
+        if (context)
         {
-            return;
+            drainFor(context);
         }
+    };
+    /** `drain` for a context current on any thread. @param {any} context */
+    const drainFor = context=>{
         // One context current is every call's case: walking the map makes an iterator a call.
         if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
         {
@@ -1127,7 +1129,7 @@ export function createOpengl(services){
      * goes to guest memory where the presenter reads it.
      * ponytail: the processor copies the whole buffer on every swap.
      *
-     * @returns {number | Promise<number> | HostWait | null} the device's answer, if any
+     * @returns {number | Promise<number> | null} the device's answer, if any
      */
     const presentCurrentFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         const held = showFrame(drawable);
@@ -1143,7 +1145,7 @@ export function createOpengl(services){
         return held;
     };
 
-    /** @returns {number | Promise<number> | HostWait | null} */
+    /** @returns {number | Promise<number> | null} */
     const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
         const context = current();
@@ -1212,7 +1214,7 @@ export function createOpengl(services){
      * for the device can need a wait for the display.
      *
      * @param {number} hdc
-     * @returns {DeviceAnswer}
+     * @returns {number | Promise<number>}
      */
     const swap = hdc=>{
         const drawable = wgl.SwapBuffers(hdc >>> 0);
@@ -1221,7 +1223,7 @@ export function createOpengl(services){
             return 0;
         }
         const answer = presentCurrentFrame(drawable);
-        return answer instanceof Promise || answer instanceof HostWait ? answer : paced(drawable);
+        return answer instanceof Promise ? answer : paced(drawable);
     };
 
     /**
@@ -1253,6 +1255,8 @@ export function createOpengl(services){
      * @returns {number}
      */
     const answer = result=>(typeof result === 'number' ? result : 0);
+    /** No answer, once what the call waits for has come. @param {any} result @returns {any} */
+    const onceDone = result=>(result instanceof Promise ? result.then(()=>0) : 0);
 
     /** @type {Record<string, (args: number[]) => number>} */
     const implemented = {};
@@ -2356,17 +2360,16 @@ export function createOpengl(services){
                     return 0;
                 };
                 // With a query buffer bound (4.4) the pointer is an offset
-                // into it, and the answer is written there without a wait.
+                // into it, and the answer is written there.
                 if (context.glGetIntegerv(GL.QUERY_BUFFER_BINDING)?.[0])
                 {
-                    context.queryIntoBuffer(name >>> 0, pname >>> 0, wholeAddress(out), wide,
-                        !suffix.startsWith('u'), null);
-                    return 0;
+                    return onceDone(context.queryIntoBuffer(name >>> 0, pname >>> 0,
+                        wholeAddress(out), wide, !suffix.startsWith('u'), null));
                 }
                 const answered = context.glGetQueryObject(name >>> 0, pname >>> 0);
                 return answered instanceof Promise ? answered.then(write) : write(answered);
             };
-            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>answer(
+            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>onceDone(
                 current()?.queryIntoBuffer(name >>> 0, pname >>> 0, offset | 0, wide,
                     !suffix.startsWith('u'), buffer >>> 0));
         }
@@ -2376,7 +2379,6 @@ export function createOpengl(services){
         return forms;
     }
 
-    /** @typedef {number | Promise<number> | HostWait} DeviceAnswer */
     /**
      * The calls here that may wait before they answer: a swap on the device
      * waits, once it is enough frames behind, for the oldest to finish, and a
@@ -2384,7 +2386,7 @@ export function createOpengl(services){
      * apart from `implemented` so that `entry` never hands one out -- a
      * caller already on this side of the boundary has no thread to park.
      *
-     * @type {Record<string, (args: number[]) => DeviceAnswer>}
+     * @type {Record<string, (args: number[]) => number | Promise<number>>}
      */
     const swaps = {
         /**
@@ -2605,7 +2607,7 @@ export function createOpengl(services){
 
     /**
      * @type {Record<string, { argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => DeviceAnswer }>}
+     *     handler: (args: number[]) => number | Promise<number> }>}
      */
     const table = {};
     for (const [words, names] of Object.entries(ARGUMENT_WORDS))
@@ -2642,7 +2644,7 @@ export function createOpengl(services){
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
     /** The handlers that answer at once, for a caller on this side that cannot wait.
-     * @type {Record<string, (args: number[]) => DeviceAnswer>} */
+     * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const atOnce = {};
     for (const [name, entry] of Object.entries(table))
     {
@@ -2716,6 +2718,29 @@ export function createOpengl(services){
         },
 
         /**
+         * Plays the ring of each context current on a thread that holds `least` bytes or
+         * more, between the engine's turns, as a call of that thread's would: how many. The
+         * block is left alone, as nothing but the routines' own calls was made.
+         *
+         * @param {number} least
+         */
+        drainRings(least){
+            let played = 0;
+            if (tebsOf.size > 0)
+            {
+                for (const context of tebsOf.keys())
+                {
+                    if ((rings.get(context)?.reader.waiting() ?? 0) >= least)
+                    {
+                        drainFor(context);
+                        played++;
+                    }
+                }
+            }
+            return played;
+        },
+
+        /**
          * A named entry point for a caller already on this side of the boundary
          * (a bundle's site kernel, through the assembling caller): the same handler
          * the trap table binds, taking the same raw dwords a guest call pushes --
@@ -2741,7 +2766,7 @@ export function createOpengl(services){
          * presents is not the frame the program drew.
          *
          * @param {number} hdc
-         * @returns {DeviceAnswer} the caller's BOOL, once it may go on
+         * @returns {number | Promise<number>} the caller's BOOL, once it may go on
          */
         swapBuffers(hdc){
             drain();

@@ -529,8 +529,15 @@ export function createBackend(options){
     };
     /** @type {any} */
     let openFrame = null;
-    /** @type {any} */
+    /** What `presentTo` is handed, read before it returns and filled again by the next frame. */
+    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0 };
+    /** `shownFrame` while its surface lives, else null. @type {any} */
     let lastPresented = null;
+    /** What a submit is handed, alone or after the frame's carries: the queue reads the list
+     * before it returns. @type {any[]} */
+    const oneList = [null];
+    /** @type {any[]} */
+    const carriedList = [null, null];
     let frameIndex = 0;
     /**
      * The staging buffer of the last snapshot to finish, kept for the next
@@ -1359,12 +1366,9 @@ export function createBackend(options){
                 {
                     return [];
                 }
-                await readback.buffer.mapAsync(MapMode.READ);
-                const counts = new BigUint64Array(
-                    readback.buffer.getMappedRange().slice(0, readback.count * 8));
-                readback.buffer.unmap();
-                readback.buffer.destroy();
-                return [...counts].map(Number);
+                // Given back whatever becomes of the read: a lost device answers none.
+                return mappedRead(readback.buffer, mapped=>[...new BigUint64Array(
+                    mapped.buffer, mapped.byteOffset, readback.count)].map(Number));
             };
         },
 
@@ -1621,7 +1625,11 @@ export function createBackend(options){
             if (!disposed)
             {
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
-                queue.submit(carried ? [carried, commands] : [commands]);
+                const list = carried ? carriedList : oneList;
+                list[0] = carried ?? commands;
+                list[list.length - 1] = commands;
+                queue.submit(list);
+                list.fill(null);
             }
             timing?.settle();
             profiler.count('submits');
@@ -1690,7 +1698,9 @@ export function createBackend(options){
             if (shown)
             {
                 profiler.phaseBegin('present');
-                lastPresented = { surface: shown, frameIndex: index };
+                shownFrame.surface = shown;
+                shownFrame.frameIndex = index;
+                lastPresented = shownFrame;
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                 {
                     remember(presentLog, index, shown.label ?? 'surface');
@@ -1871,7 +1881,7 @@ export function createBackend(options){
                     entry.at = Math.min(entry.at, entry.owner.frames.presents - 1);
                     if (lastPresented?.surface.texture === entry.gpu)
                     {
-                        lastPresented = null;
+                        lastPresented = shownFrame.surface = null;
                     }
                 }
             }
@@ -2038,7 +2048,8 @@ export function createBackend(options){
         },
 
         /**
-         * Exactly the object the last frame handed to `presentTo`. A diagnostic
+         * Exactly the object the last frame handed to `presentTo`, the one every frame
+         * fills: a reader keeps what it reads of it. A diagnostic
          * read-back that copies a render target directly bypasses the
          * composition the user actually sees and can report a black frame while
          * the canvas shows a correct one, so there is one frame to read and this
@@ -2160,7 +2171,7 @@ export function createBackend(options){
             // has to have this do it instead.
             stagingBuffers.splice(0).forEach(staging=>staging.destroy());
             openFrame = null;
-            lastPresented = null;
+            lastPresented = shownFrame.surface = null;
         },
     };
     const whole = scopeOf(backend);

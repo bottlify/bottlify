@@ -38,10 +38,14 @@ export const held = (/** @type {string} */ name)=>({ of: name });
 
 /**
  * @typedef {string | typeof FRAME} Place
- * @typedef {number | { address: Place } | { of: string }} Argument
+ * @typedef {number | { address: Place } | { of: string } | { float: number }} Argument
  * @typedef {Object} Writer
  * @property {boolean} long
  * @property {(name: string, args?: Argument[]) => void} call
+ * @property {(object: string, slot: number, args?: Argument[]) => void} method  A method of the
+ *     COM object a data entry points at.
+ * @property {(name: string, offset: number, value: number) => void} storeThrough  A dword past
+ *     the address a data entry holds.
  * @property {() => void} fold  EAX into the exit code.
  * @property {(place: Place, offset?: number) => void} foldWord  A dword there into it.
  * @property {(one: string, other: string) => void} foldSame  Whether two dwords are the same.
@@ -61,11 +65,12 @@ export const held = (/** @type {string} */ name)=>({ of: name });
 
 /**
  * @param {32 | 64} bits
- * @param {{ imports: Record<string, string[]>, data?: Record<string, number>,
+ * @param {{ imports: Record<string, string[]>, data?: Record<string, number | number[]>,
  *     text?: Record<string, string>,
  *     routines?: Record<string, { args: number, body: (w: Writer) => void }> }} what
- *     `data`: bytes of zeros by name; `routines`: a procedure the program makes threads of or
- *     hands on, its address taken as `at(name)`, which returns 0 and pops its arguments.
+ *     `data`: bytes by name, or how many zeros; `routines`: a procedure the program makes
+ *     threads of or hands on, its address taken as `at(name)`, which returns 0 and pops its
+ *     arguments.
  * @param {(w: Writer) => void} main
  */
 export function widthProgram(bits, { imports, data = {}, text = {}, routines = {} }, main){
@@ -76,7 +81,8 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
     return buildExe({
         bits, imports, codeSize: ROUTINES_AT + names.length * ROUTINE,
         data: { ...Object.fromEntries(Object.entries(data)
-            .map(([name, size])=>[name, new Array(size).fill(0)])),
+            .map(([name, bytes])=>[name, typeof bytes === 'number'
+                ? new Array(bytes).fill(0) : bytes])),
         ...Object.fromEntries(Object.entries(text)
             .map(([name, value])=>[name, [...Buffer.from(value), 0]])) },
         code: ({ iat, at: placed, code })=>{
@@ -88,19 +94,26 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
              * @param {(w: Writer) => void} body @param {number} room
              */
             const written = (body, room, keepsFrame = false)=>{
-                const { parts, put, load, on, call, keep } = widthCode({ long, at: placed, iat });
+                const { parts, put, load, on, call, keep, method } = widthCode({ long,
+                    at: placed, iat });
                 /** Memory at a place, as `on` takes it. */
                 const spot = (/** @type {Place} */ place, offset = 0)=>(typeof place === 'string'
                     ? placed(place) + offset : { ...FRAME, offset });
                 const valueOf = (/** @type {Argument} */ arg)=>(typeof arg === 'number' ? arg >>> 0
-                    : 'of' in arg ? arg : typeof arg.address === 'string' ? addressOf(arg.address)
-                        : FRAME);
+                    : 'of' in arg || 'float' in arg ? arg
+                        : typeof arg.address === 'string' ? addressOf(arg.address) : FRAME);
                 /** EAX and a dword there: `mov eax, [there]`, `cmp eax, [there]`. */
                 const [MOVE, COMPARE] = [[0x8b], [0x3b]];
                 /** @type {Writer} */
                 const w = {
                     long,
                     call: (name, args = [])=>call(name, ...args.map(valueOf)),
+                    method: (object, slot, args = [])=>
+                        method(object, slot, ...args.map(valueOf)),
+                    storeThrough(name, offset, value){
+                        load(1, held(name));
+                        put(0xc7, 0x81, ...u32(offset), ...u32(value)); // mov [ecx+offset], value
+                    },
                     // imul edi, edi, 31; add edi, eax
                     fold: ()=>put(0x6b, 0xff, 0x1f, 0x01, 0xc7),
                     foldWord(place, offset){

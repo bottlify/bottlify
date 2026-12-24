@@ -25,7 +25,7 @@ export const WORKER_YIELD_MS = 4;
  * `link` is the engine's end of the page's, and `threaded` a worker, where no page is held up.
  *
  * @typedef {{ run: import('../system/run-link.js').PlacingRun, turn: () => Promise<void>,
- *     link: import('@bottlify/cellar').Link, nap: import('../app-options.js').Nap,
+ *     link: import('@bottlify/cellar').Link,
  *     concurrency?: number, threaded: boolean, hidden: () => boolean, now?: () => number,
  *     cork?: AppOptions['cork'] }} PacingDeps
  */
@@ -35,8 +35,7 @@ export const WORKER_YIELD_MS = 4;
  * machine sleeps on that; otherwise on the link. What the page sent is taken between two turns.
  *
  * @param {PacingDeps} deps
- * @returns {{ options: Pick<AppOptions, 'pacing' | 'cork'>, wake?: () => void }}
- *     What the run is given, and what ends its sleep for an input.
+ * @returns {Pick<AppOptions, 'pacing' | 'cork'>}  what the run is given
  */
 export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidden,
     now = ()=>performance.now(), cork })
@@ -44,14 +43,14 @@ export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidde
     const yieldMs = threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS;
     if (concurrency <= 1)
     {
-        return { options: { pacing: pagePacing({ macrotask: turn, hidden, now,
-            signalled: ()=>!link.closed() && link.pump() > 0, yieldMs, inbound: link }) } };
+        return { pacing: pagePacing({ macrotask: turn, hidden, now,
+            signalled: ()=>!link.closed() && link.pump() > 0, yieldMs, inbound: link }) };
     }
     const posted = { buffer: /** @type {SharedArrayBuffer} */ (
         /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
-    return { options: {
+    return {
         pacing: ringPacing({ inbound: link, macrotask: turn, now, intervalMs: yieldMs, posted }),
         cork: { ...cork, config: { ...cork?.config,
             doorbell: { posted, bell: link.bell.memory } } },
-    } };
+    };
 }

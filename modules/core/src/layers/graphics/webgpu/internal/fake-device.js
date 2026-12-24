@@ -1301,7 +1301,8 @@ export function createFakeDevice(options = {}){
                     copy();
                 }
             }
-            calls.push({ op: 'submit', buffers });
+            // As it is now: the list is the caller's, filled again for its next submit.
+            calls.push({ op: 'submit', buffers: buffers.slice() });
             work.submitted++;
         },
     };

@@ -57,7 +57,8 @@ import { d3dFormatOf } from '../d3d7/device.js';
 import { D3DFMT } from '../d3d7/constants.js';
 import {
     DDCKEY_SRCBLT, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_NOCOLORKEY,
-    DDERR_NOPALETTEATTACHED, DDPCAPS_8BIT, DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_3DDEVICE,
+    DDERR_NOPALETTEATTACHED, DDERR_OUTOFMEMORY, DDPCAPS_8BIT, DDPF_PALETTEINDEXED8, DDPF_RGB,
+    DDSCAPS_3DDEVICE,
     DDPF_ZBUFFER, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE,
     DDSCAPS_ZBUFFER, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH, DD_OK,
 } from '../ddraw/constants.js';
@@ -145,6 +146,10 @@ function machine(){
         },
         /** @param {number} size */
         allocateStorage: size=>{
+            if (size > bytes.length)
+            {
+                return 0;
+            }
             const at = storageNext;
             storageNext += size + 0xfff & ~0xfff;
             return at;
@@ -1538,6 +1543,10 @@ test('an execute buffer takes its data as given, and refuses a wrong size', ()=>
     assert.equal(h.device1(device, 'CreateExecuteBuffer', [desc, 0x4600, 0]),
         DDERR_INVALIDPARAMS >>> 0, 'no size named');
     h.box.memory.writeU32(desc + D3DEXECUTEBUFFERDESC.dwFlags, D3DDEB_BUFSIZE | D3DDEB_CAPS);
+    h.box.memory.writeU32(desc + D3DEXECUTEBUFFERDESC.dwBufferSize, 0xfffffff0);
+    assert.equal(h.device1(device, 'CreateExecuteBuffer', [desc, 0x4600, 0]),
+        DDERR_OUTOFMEMORY >>> 0, 'more than there is');
+    h.box.memory.writeU32(desc + D3DEXECUTEBUFFERDESC.dwBufferSize, 1024);
     assert.equal(h.device1(device, 'CreateExecuteBuffer', [desc, 0x4600, 0]), D3D_OK);
     const buffer = h.box.memory.readU32(0x4600);
     const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>

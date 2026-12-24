@@ -44,6 +44,7 @@ import {
     blendPixel, clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
 /** Where the harness's allocator hands storage out from, backed by real bytes. */
 const RAM_BASE = 0x40000000;
@@ -79,7 +80,7 @@ function harness(options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const ram = new Uint8Array(RAM_SIZE);
@@ -2295,6 +2296,37 @@ test('targets smaller than the depth buffer are each drawn through a stand-in of
         standIns.includes(call.source.texture));
     assert.equal(back.length, 2, 'each given back to its target');
     assert.notEqual(back[0].destination.texture, back[1].destination.texture);
+});
+
+test('a pass through stand-ins is the frame\'s one more time, not a new one for each', async()=>{
+    const h = harness({ width: 32, height: 32 });
+    const { device } = h;
+    /** @type {any[]} */
+    const targets = [0, 1, 2].map(()=>{
+        /** @type {{ surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.A8R8G8B8, false, made), D3D_OK);
+        return made.surface;
+    });
+    const frame = async()=>{
+        for (let pass = 0; pass < 40; pass++)
+        {
+            device.SetRenderTarget(0, targets[pass % 2]);
+            // A second target beside every other pair of passes, and none after it.
+            device.SetRenderTarget(1, (pass & 2) === 0 ? targets[2] : null);
+            assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0xff0000ff, 0, 0), D3D_OK);
+        }
+        await h.present();
+    };
+    await frame();
+    assert.equal(await bytesMadeIn('/d3d8/render.js', frame, { named: ['widened', 'standInOf'] }),
+        0);
+    assert.deepEqual(h.gpu.errors, []);
+    // Each pass has the targets bound to it, whatever the pass before was filled with.
+    const passes = h.gpu.of('beginRenderPass').filter((/** @type {any} */ { descriptor })=>
+        descriptor.colorAttachments[0].view.texture.descriptor.label === 'colour-stand-in');
+    assert.deepEqual(passes.slice(0, 8).map((/** @type {any} */ call)=>
+        call.descriptor.colorAttachments.length), [2, 2, 1, 1, 2, 2, 1, 1]);
 });
 
 test('a clear clears a target of another size than the first in a pass of its own', async()=>{

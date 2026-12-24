@@ -361,8 +361,7 @@ function readGammaRamp(guest, address){
  *           program sets it through this library and creates its context
  *           through OPENGL32, and the two must be reading one record. Absent
  *           in a build with no rendering surface.
- * @property {(hdc: number) => number | Promise<number>
- *     | import('../../../system/host-wait.js').HostWait} [swapBuffers]
+ * @property {(hdc: number) => number | Promise<number>} [swapBuffers]
  *           Presents the frame and answers the Win32 BOOL both GDI and WGL return.
  *           Absent in a build that cannot draw, where SwapBuffers fails rather
  *           than presenting nothing. A promise is a frame presented and the
@@ -5094,14 +5093,17 @@ function describeBitmap(attributes, asSection, long = false){
     header(BITMAPINFOHEADER.biHeight, height);
     view.setUint16(DIBSECTION_.dsBmih + BITMAPINFOHEADER.biPlanes, 1, true);
     view.setUint16(DIBSECTION_.dsBmih + BITMAPINFOHEADER.biBitCount, bitCount, true);
-    header(BITMAPINFOHEADER.biCompression, attributes.compression ?? BI_RGB);
+    // Sixteen bits say their masks, though the caller named none (Wine's dib.c "555").
+    const implied = bitCount === 16 && (attributes.compression ?? BI_RGB) === BI_RGB;
+    header(BITMAPINFOHEADER.biCompression, implied ? BI_BITFIELDS
+        : attributes.compression ?? BI_RGB);
     // A section the caller described says the size it was given (a DXGI
     // surface's DC says 0, test_getdc).
     header(BITMAPINFOHEADER.biSizeImage, attributes.sizeImage ?? stride * height);
     header(BITMAPINFOHEADER.biXPelsPerMeter, attributes.pelsPerMeter?.[0] ?? 0);
     header(BITMAPINFOHEADER.biYPelsPerMeter, attributes.pelsPerMeter?.[1] ?? 0);
     header(BITMAPINFOHEADER.biClrUsed, attributes.palette?.length ?? 0);
-    const masks = attributes.bitfields ?? [0, 0, 0];
+    const masks = implied ? masksFor(attributes, 16) : attributes.bitfields ?? [0, 0, 0];
     for (let index = 0; index < 3; index++)
     {
         view.setUint32(DIBSECTION_.dsBitfields + index * 4, masks[index] >>> 0, true);

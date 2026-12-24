@@ -90,8 +90,8 @@ Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
 /** The waits of the engine's loop: how many a step has is the machine's, not the code's. */
 let waits = 0;
 /** @type {NonNullable<import('../../modules/core/src/app-options.js').AppOptions['onRunMemory']>} */
-const paced = (run, turn, nap)=>{
-    const { options } = enginePacing({ run, turn, nap, threaded: true, hidden: ()=>false,
+const paced = (run, turn)=>{
+    const options = enginePacing({ run, turn, threaded: true, hidden: ()=>false,
         link: openEngineEnd(placePageLink(run).a, {}, undefined, run).link });
     const pacing = /** @type {any} */ (options.pacing);
     const wait = pacing.wait;

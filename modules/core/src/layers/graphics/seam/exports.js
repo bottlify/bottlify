@@ -240,8 +240,7 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *                                          Uint8Array | null,
  *                                      set: (hdc: number, index: number) => boolean,
  *                                      get: (hdc: number) => number },
- *                       swapBuffers: (hdc: number) => number | Promise<number>
- *                           | import('../../../system/host-wait.js').HostWait,
+ *                       swapBuffers: (hdc: number) => number | Promise<number>,
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,
@@ -998,13 +997,13 @@ export function createGraphicsLibraries(
         figures: ()=>d3d8.made()?.figures() ?? d3d9.made()?.figures() ?? null,
 
         /**
-         * The Direct3D 8 and 9 devices' command rings played where they hold
-         * `least` bytes or more, between the engine's turns: how many were played.
+         * The Direct3D 8 and 9 devices' and OpenGL contexts' command rings played where they
+         * hold `least` bytes or more, between the engine's turns: how many were played.
          *
          * @param {number} least
          */
         drainRings: least=>(d3d8.made()?.drainRings(least) ?? 0)
-            + (d3d9.made()?.drainRings(least) ?? 0),
+            + (d3d9.made()?.drainRings(least) ?? 0) + (opengl?.drainRings(least) ?? 0),
 
         diagnostics(){
             // Each snapshot copies the upload lists and walks every texture.

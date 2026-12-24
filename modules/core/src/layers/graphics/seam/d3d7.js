@@ -960,7 +960,7 @@ export function createDirect3D7Seam(
             const hr = lockOnHost(buffer, flags, locked);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out, locked.data ?? 0);
+                memory.guest.setPtr(out, /** @type {number} */ (locked.data));
                 if (sizeOut !== 0)
                 {
                     fields.writeU32(sizeOut, locked.size ?? 0);

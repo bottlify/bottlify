@@ -53,6 +53,7 @@ import { writeRecords } from '../../../system/records.js';
 import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
@@ -203,8 +204,6 @@ const GAMMA_RAMP_ENTRIES = 256;
 
 /** A palette: 256 entries of PALETTEENTRY, four bytes each. */
 export const PALETTE_BYTES = 256 * 4;
-
-const E_OUTOFMEMORY = 0x8007000e;
 
 /** @typedef {Pick<import('../../cache/scratch.js').Held, 'bytes' | 'release'>} Palette */
 
@@ -564,6 +563,11 @@ const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8
 const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth;
 
 /**
+ * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom> }} HeldServices
+ *     `storage`: where what a root's devices make keeps its bytes.
+ */
+
+/**
  * @typedef {Object} DeviceServices
  *     Everything a device needs from outside itself. All of it is optional, and
  *     a device given none of it draws nothing while still answering every
@@ -686,7 +690,7 @@ export function createDirect3D9(options = {}){
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
-    /** @type {DeviceServices} */
+    /** @type {HeldServices} */
     const services = {
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, dumpDraws, dumpEvery,
@@ -696,6 +700,8 @@ export function createDirect3D9(options = {}){
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
+        storage: createRoom({ allocate: guestMemory, free: giveBack,
+            lost: detail=>divergence?.('Direct3D 9', detail, 'loss') }),
     };
     if (backend && !guest)
     {
@@ -941,11 +947,6 @@ export function createDirect3D9(options = {}){
             {
                 return hr;
             }
-            // A device holds a reference on the object that made it, which it
-            // gives back when it goes: a program may release that object at
-            // once and still reach it through GetDirect3D (Wine's d3d8 and
-            // d3d9 test_refcount).
-            root.addRef();
             out.device = made = createDeviceObject(
                 normalisePresentParameters(parameters), resolved, services, {
                     direct3D: root,
@@ -954,9 +955,15 @@ export function createDirect3D9(options = {}){
                     hFocusWindow: creation.hFocusWindow ?? 0,
                     BehaviorFlags: behaviourFlags,
                 }, extended);
+            // A device holds a reference on the object that made it, which it
+            // gives back when it goes: a program may release that object at
+            // once and still reach it through GetDirect3D (Wine's d3d8 and
+            // d3d9 test_refcount).
+            root.addRef();
             return D3D_OK;
         },
     };
+    makeWhole(services.storage, root, ['CreateDevice']);
     return root;
 }
 
@@ -989,7 +996,7 @@ export const EX_SURFACE_USAGE = D3DUSAGE.RESTRICTED_CONTENT | D3DUSAGE.RESTRICT_
  *
  * @param {import("./validity.js").PresentParameters} parameters
  * @param {DeviceCaps} caps
- * @param {DeviceServices} services
+ * @param {HeldServices} services
  * @param {CreationParameters & { direct3D: any }} identity
  * @param {boolean} [extended]
  */
@@ -1022,9 +1029,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** Whether the application lost the activation while the device was full screen. */
     let occluded = false;
     let inScene = false;
-    let nextAddress = 0x40000000;
-    /** Addresses this layer invented rather than took from the guest's heap. */
-    const fabricated = new Set();
+    // Where what the program makes keeps its bytes: a lock hands their address out, and the
+    // unlock reads them back.
+    const { storage } = services;
+    const { allocate, free } = storage;
     /** What has already been reported, so a divergence in a loop says it once. */
     const reported = new Set();
 
@@ -1234,6 +1242,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             keepSampled: services.keepSampled,
         })
         : null;
+    // Made before the device's surfaces, which may find no room.
+    storage.ifRefused(()=>renderer?.dispose?.());
 
     /**
      * How a lockable render target reaches its pixels: read back off the GPU
@@ -1261,33 +1271,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
-     * Storage addresses are handed out rather than computed, so that two
-     * surfaces never overlap and the offset a lock reports means something.
-     *
-     * @param {number} bytes @param {boolean} [cleared]
-     */
-    const allocate = (bytes, cleared = true)=>{
-        // Real guest memory when the assembling caller supplied a way to get
-        // some. An address invented here has nothing behind it, so a program
-        // that locks, writes and unlocks loses everything it wrote and no call
-        // reports a failure.
-        if (services.allocate)
-        {
-            const address = services.allocate(Math.max(bytes, 1), cleared);
-            if (address !== 0)
-            {
-                return address;
-            }
-        }
-        const address = nextAddress;
-        // Aligned generously: a lock's reported pitch is the row stride, and
-        // nothing here should ever depend on two surfaces being adjacent.
-        nextAddress += Math.max(bytes, 1) + 0x1000;
-        fabricated.add(address);
-        return address;
-    };
-
-    /**
      * Where a resource of this usage keeps its bytes. A render target the
      * program cannot lock, drawn by another device -- one the graphics worker
      * plays, or none at all -- is left as the heap had it: what a target holds
@@ -1305,14 +1288,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         ? unread : allocate);
     /** @param {number} bytes */
     const unread = bytes=>allocate(bytes, false);
-
-    /** @param {number} address */
-    const free = address=>{
-        if (!fabricated.has(address))
-        {
-            services.free?.(address);
-        }
-    };
 
     /** What a surface answers `describe` in. @type {{ desc?: any }} */
     const described = {};
@@ -1471,23 +1446,26 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         autoDepthStencil = null;
     };
 
-    /** The implicit surfaces at the size the presentation parameters name. */
-    const makeImplicitSurfaces = ()=>{
-        retireImplicitSurfaces();
-        const width = presentParameters.backBufferWidth ?? 640;
-        const height = presentParameters.backBufferHeight ?? 480;
-        const format = presentParameters.backBufferFormat ?? D3DFMT.X8R8G8B8;
-        backBuffers = [];
-        for (let index = 0; index < (presentParameters.backBufferCount ?? 1); index++)
+    /**
+     * The implicit surfaces at the size the presentation wanted name.
+     *
+     * @param {import('./validity.js').PresentParameters} wanted
+     */
+    const makeImplicitSurfaces = wanted=>{
+        const width = wanted.backBufferWidth ?? 640;
+        const height = wanted.backBufferHeight ?? 480;
+        const format = wanted.backBufferFormat ?? D3DFMT.X8R8G8B8;
+        const buffers = [];
+        for (let index = 0; index < (wanted.backBufferCount ?? 1); index++)
         {
-            backBuffers.push(createSurface({
+            buffers.push(createSurface({
                 type: SURFACE_TYPE.RENDER_TARGET,
                 width,
                 height,
                 format,
                 pool: D3DPOOL.DEFAULT,
                 usage: D3DUSAGE.RENDERTARGET,
-                lockable: presentParameters.lockableBackBuffer === true,
+                lockable: wanted.lockableBackBuffer === true,
                 base: allocate(surfaceBytes(format, width, height)),
                 count: implicitCount(),
                 rejectsMalformedRects: true,
@@ -1495,8 +1473,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 pixels: targetPixels(),
             }));
         }
-        const depthFormat = presentParameters.autoDepthStencilFormat ?? D3DFMT.D24S8;
-        autoDepthStencil = presentParameters.enableAutoDepthStencil
+        const depthFormat = wanted.autoDepthStencilFormat ?? D3DFMT.D24S8;
+        const depth = wanted.enableAutoDepthStencil
             ? createSurface({
                 type: SURFACE_TYPE.DEPTH_STENCIL,
                 width,
@@ -1509,8 +1487,19 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 rejectsMalformedRects: true,
             })
             : null;
+        return { buffers, depth };
     };
-    makeImplicitSurfaces();
+    /**
+     * They take the place of those there were, which give their storage back.
+     *
+     * @param {ReturnType<typeof makeImplicitSurfaces>} made
+     */
+    const adoptImplicitSurfaces = made=>{
+        retireImplicitSurfaces();
+        backBuffers = made.buffers;
+        autoDepthStencil = made.depth;
+    };
+    adoptImplicitSurfaces(makeImplicitSurfaces(presentParameters));
 
     /**
      * What a draw tests and writes depth against, which starts as the automatic
@@ -1624,9 +1613,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const createBuffer = options=>{
         // Its storages go back when the last reference does, the program's or
         // the device's binding, whichever is later.
+        const storages = [allocate(options.length)];
         const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
             options.length);
-        const storages = [allocate(options.length)];
         const locks = createBufferLocks({
             length: options.length,
             lock: (offset, length, flags)=>renderer?.lockBuffer(buffer, offset, length, flags),
@@ -1698,7 +1687,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate, renderer, left: services.leftStorage }));
+            { allocate: bytes=>storage.whole(()=>allocate(bytes), 0), renderer,
+                left: services.leftStorage }));
         return buffer;
     };
 
@@ -2472,7 +2462,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const makeTexture = spec=>{
         const texture = createTexture({
             ...spec,
-            count: textureCount(spec.pool, spec.usage,
+            count: ()=>textureCount(spec.pool, spec.usage,
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
             allocate: spec.allocate ?? storageFor(spec.usage),
@@ -3034,10 +3024,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 deviceState = DEVICE_STATE.NOT_RESET;
                 return D3DERR_INVALIDCALL;
             }
-            if (next)
+            // Beside the surfaces there are: a Reset with no room for its own keeps those,
+            // and is to be asked for again (A321).
+            const wanted = next ? normalisePresentParameters(next) : presentParameters;
+            const made = storage.whole(()=>makeImplicitSurfaces(wanted), null, 'Reset');
+            if (made === null)
             {
-                presentParameters = normalisePresentParameters(next);
+                deviceState = DEVICE_STATE.NOT_RESET;
+                return E_OUTOFMEMORY;
             }
+            presentParameters = wanted;
             // An extended device's scene outlives a reset (Wine's d3d9ex
             // test_scene); a plain one's ends with it.
             if (!extended)
@@ -3050,7 +3046,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 resetState();
             }
-            makeImplicitSurfaces();
+            adoptImplicitSurfaces(made);
             adoptBackBuffers();
             renderTargets.set(0, rebound(renderTargets.get(0), backBuffers[0]));
             // A reset leaves the back buffer the only target (Wine's d3d9
@@ -4535,7 +4531,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
-                count: textureCount(pool, usage,
+                count: ()=>textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)), allocate, free,
             });
             renderer?.trackTexture?.(texture,
@@ -4998,7 +4994,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const format = wanted.backBufferFormat ?? D3DFMT.X8R8G8B8;
             const chain = createAdditionalChain({
                 parameters: wanted,
-                count: explicitCount(D3DPOOL.DEFAULT),
+                count: ()=>explicitCount(D3DPOOL.DEFAULT),
                 // A back buffer's count is its own, as Direct3D 8's is: one
                 // released to nothing is the chain's to hand out again (Wine's
                 // d3d9 test_refcount).
@@ -5498,8 +5494,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         let building = false;
         /** Whether an END has closed a count this device kept without a GPU. */
         let ended = false;
+        let measurement = 0;
         return {
             type,
+            /** Which measurement it is on, another after each BEGIN and END (`remote/counted.js`). */
+            get measurement(){
+                return measurement;
+            },
             get refCount(){
                 return queryCount.value;
             },
@@ -5515,12 +5516,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
              * closes go (`QUERY`), and that measurement's number: written by
              * the side that draws once the GPU has them.
              *
-             * @param {number} block @param {number} measurement
+             * @param {number} block @param {number} number
              */
-            countInto(block, measurement){
+            countInto(block, number){
                 if (counted)
                 {
-                    counted.guest = { block: block >>> 0, measurement: measurement >>> 0 };
+                    counted.guest = { block: block >>> 0, measurement: number >>> 0 };
                 }
             },
             GetType: ()=>type,
@@ -5541,6 +5542,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                         return D3DERR_INVALIDCALL;
                     }
                     building = true;
+                    measurement++;
                     if (counted)
                     {
                         renderer.beginOcclusion(counted);
@@ -5549,6 +5551,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 }
                 building = false;
                 ended = true;
+                measurement++;
                 if (counted)
                 {
                     renderer.endOcclusion(counted);
@@ -5644,6 +5647,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     // A GPU that is gone takes the device with it, beyond a reset.
     stopWatchingLoss = services.onDeviceLost?.(()=>device.injectDeviceLoss(false));
+    makeWhole(storage, device, [
+        'CreateTexture', 'CreateCubeTexture', 'CreateVolumeTexture', 'CreateRenderTarget',
+        'CreateDepthStencilSurface', 'CreateOffscreenPlainSurface', 'CreateVertexBuffer',
+        'CreateIndexBuffer', 'CreateAdditionalSwapChain',
+    ]);
     return device;
 }
 
