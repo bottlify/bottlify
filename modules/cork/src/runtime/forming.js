@@ -80,6 +80,8 @@ export function createForming(state){
     let lookedAt = 0;
     /** Set while a step that takes over running regions (`Pending.alone`) posts. */
     let postingAlone = false;
+    /** Whether regions are taken before this runtime has a thread (`takeAhead`). */
+    let takingAhead = false;
     // A batch's store lookups are in flight: its bytes come back between
     // frames, and until then no new batch is formed, so the batches publish in
     // order and the waiting is never the slice's.
@@ -715,6 +717,8 @@ export function createForming(state){
     };
     return {
         get postingAlone(){ return postingAlone; },
+        get takingAhead(){ return takingAhead; },
+        set takingAhead(value){ takingAhead = value; },
         get runtimeApi(){ return runtimeApi; },
         set runtimeApi(value){ runtimeApi = value; },
         holding,

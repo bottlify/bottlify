@@ -41,6 +41,8 @@ test('an executor opened in mid-run has the process\'s code before its first thr
         const { ahead, cork } = row;
         assert.ok(ahead.settled && ahead.asked >= FUNCTIONS && ahead.regions >= FUNCTIONS,
             JSON.stringify(ahead));
+        assert.ok(cork.compiledAhead >= FUNCTIONS, `${cork.compiledAhead} functions compiled there`
+            + ' before their first call');
         assert.ok(cork.retired > 10 * PASS, `${cork.retired} retired there`);
         const interpreted = cork.allRetired - cork.retired;
         assert.ok(cork.invalidations < FUNCTIONS / 10 && interpreted < PASS / 10,

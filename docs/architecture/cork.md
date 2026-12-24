@@ -335,8 +335,8 @@ for the access keeps testing one window for several (`closedReached`).
   - **Opened in parts, with the code at hand.** An executor's worker zeroes its own tables, joins
     the run and builds its engine on its own thread; the process's thread lets go between the few
     parts it does itself. Before it is given a thread it looks at how the process's memory is laid
-    out now, and takes from the run's store the regions the process entered lately
-    (`takeAhead`): given a thread with none, it ran it interpreted and every frame waited. The
+    out now, and takes the regions the process entered lately (`takeAhead`), from the
+    run's store or translated, their functions compiled off its thread: given a thread with none, it ran it interpreted and every frame waited. The
     report has what of the opening held the process's thread the longest.
   - **An executor of its own.** Each thread has an executor of its own, where its translations
     are: the process's first thread runs on the process's own, each later one on the other

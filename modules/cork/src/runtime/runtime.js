@@ -668,18 +668,27 @@ export function createCorkRuntime(env){
             } };
         },
         /**
-         * Asks for the regions another executor runs (`enteredLately`), all at the highest heat:
-         * from the store where it has them, as before a program's own start.
+         * Asks for regions another executor runs already (`enteredLately`), before this one has
+         * a thread. Until `end`, a batch's functions are compiled by the translator that makes
+         * it: called first by a thread that comes to all of them at once, they were one frame's.
+         *
          * @param {number[]} keys
+         * @returns {{ settled: () => boolean, end: () => void }}  `settled`: whether nothing
+         *     asked for is left to translate, or out with the store or a worker
          */
         takeAhead(keys){
+            rt.takingAhead = true;
             for (const key of keys)
             {
                 api.noteHot(Math.floor(key / 16), key % 16, TAKEN_HEAT);
             }
+            return {
+                settled: ()=>queue.size === 0 && inFlight.size === 0 && !rt.formingNow(),
+                end(){
+                    rt.takingAhead = false;
+                },
+            };
         },
-        /** Whether nothing asked for is left to translate, or out with the store or a worker. */
-        settled: ()=>queue.size === 0 && inFlight.size === 0 && !rt.formingNow(),
         codeWritten,
         takeWrites,
         markWritten,
