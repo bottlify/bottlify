@@ -9,7 +9,8 @@
  * in the guest, over the words `kernel/internal/sync-words.js` lays out: a
  * handle's says where its object's own word is and of which kind, or nothing.
  * A word is changed with `lock cmpxchg`, one written back as it was too, which
- * orders the caller's memory as the host's crossing did. What has to wait, is refused or is kept by the host goes there as it was made.
+ * orders the caller's memory as the host's crossing did. What has to
+ * wait, is refused or is kept by the host goes there as it was made.
  * Sleep and SleepEx beside them: a time of zero with no thread to give the turn to.
  */
 
