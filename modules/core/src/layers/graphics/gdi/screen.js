@@ -81,6 +81,25 @@ export function createScreen(options){
         }
         return held;
     };
+    /** Whether a surface's view is of the run's memory. @param {HeldSurface} held */
+    const inPlace = held=>held.surface.bytes.buffer instanceof SharedArrayBuffer;
+    /**
+     * Two surfaces seen through the one buffer the memory has now: grown between
+     * the two, it has another over the same bytes, and their rows would go view
+     * by view for good. One in frames apart keeps its view, a copy of its own.
+     *
+     * @param {HeldSurface} one @param {HeldSurface} other
+     */
+    const seenAlike = (one, other)=>{
+        if (one.surface.bytes.buffer !== other.surface.bytes.buffer && inPlace(one)
+            && inPlace(other))
+        {
+            for (const held of [one, other])
+            {
+                held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
+            }
+        }
+    };
     /** @param {HeldSurface | null} held @returns {HeldSurface | null} it at the display's size */
     const displaySized = held=>{
         const size = options.size();
@@ -99,11 +118,12 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        const source = fresh(from).surface.bytes;
-        const target = fresh(to).surface.bytes;
+        seenAlike(fresh(from), fresh(to));
+        const source = from.surface.bytes;
+        const target = to.surface.bytes;
         if (source.buffer !== target.buffer)
         {
-            // One taken before the memory grew, or one in frames apart, whose view is its own.
+            // One in frames apart, whose view is its own.
             for (let y = 0; y < height; y++)
             {
                 const at = (fromY + y) * from.pitch + fromX * 4;
