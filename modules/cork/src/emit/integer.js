@@ -2278,6 +2278,8 @@ export function prepare(e, operand, options){
             && operand.segment !== 4 && operand.segment !== 5
             && operand.addressSize !== (isLong(e) ? 32 : 16);
         e.fixedNext = fixedAddress(e, operand);
+        e.placeNext = operand.segment === 4 || operand.segment === 5 || operand.rip === true
+            || operand.addressSize === (isLong(e) ? 32 : 16) ? null : operand;
         if (!isLong(e))
         {
             if (options?.through !== true || stackOffset(e, operand) === null

@@ -278,6 +278,60 @@ test('reads at the code\'s own addresses, looked at once as the function is ente
     assert.ok(ends.whole > 300 && ends.left > 50 && ends.short > 100, JSON.stringify(ends));
 });
 
+/**
+ * A loop of several blocks that looks a table up by a byte it scales, off a register no turn
+ * writes, some turns past the look-up, and off one that some turn moves.
+ * @param {() => number} next
+ */
+function tableOf(next){
+    const pick = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+    const index = [
+        [0x0f, 0xb6, 0xc1],                                     // movzx eax, cl
+        [0x33, 0xc0, 0x8a, 0xc1],                               // xor eax, eax; mov al, cl
+        [0x8b, 0xc1, 0x83, 0xe0, 0x3f],                         // mov eax, ecx; and eax, 3Fh
+        [0x8b, 0xc1, 0xc1, 0xe8, 0x1a],                         // mov eax, ecx; shr eax, 26
+    ][Math.floor(next() * 4)];
+    const scaled = pick([0, 1]) === 0 ? [] : [0x8d, 0x04, 0x80, 0xc1, 0xe0, 0x01];
+    const [table, disp] = [pick([EDI, EBX]), pick([0, 4, 0x10, -8])];
+    // mov / add edx, [eax + table + disp], or by four
+    const read = [pick([0x8b, 0x03]), ...at(2, table, disp, 0)];
+    read[2] = next() < 0.5 ? read[2] : read[2] | 0x80;
+    const body = [0x8a, ...at(1, ESI, 0),                       // mov cl, [esi]
+        0x80, 0xf9, pick([0x5e, 0x80]), 0x74, index.length + scaled.length + read.length,
+        ...index, ...scaled, ...read,                           // cmp cl, imm8; je over it
+        ...next() < 0.2 ? [0x83, 0xc0 | table, 0x04] : [],      // add table, 4
+        0x46];                                                  // inc esi
+    const count = [0x4d, 0x0f, 0x85];                           // dec ebp; jnz head
+    return [...body, ...count, ...le(-(body.length + count.length + 4)), 0xf4];
+}
+
+test('a table looked up by a byte is looked at before the loop, and its loop ends as'
+    + ' interpreted wherever the table lies', ()=>{
+    const next = random(0x7ab1e);
+    let whole = 0;
+    let left = 0;
+    for (let trial = 0; trial < 1200; trial++)
+    {
+        const code = tableOf(next);
+        const table = trial % 3 === 0 ? MIDDLE : trial % 3 === 1
+            ? RAM - Math.floor(next() * 0xa00) : NULL_RANGE - 8 + Math.floor(next() * 8) * 4;
+        const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === ESI ? MIDDLE + trial % 64
+            : i === 5 ? 1 + Math.floor(next() * 30) : i === EDI || i === EBX ? table
+                : Math.floor(next() * 2 ** 32) >>> 0));
+        const alone = machineOf(code, registers);
+        const expected = finish(alone);
+        const what = `trial ${trial}: ${Buffer.from(code).toString('hex')}`;
+        const m = machineOf(code, registers);
+        const exit = m.translate(CODE).run(CODE);
+        const end = exit.kind === Exit.HALT ? 'halt' : finish(m);
+        assert.equal(end, expected, what);
+        assert.deepEqual(seen(m), seen(alone), what);
+        whole += Number(exit.kind === Exit.HALT);
+        left += Number(expected !== 'halt');
+    }
+    assert.ok(whole > 300 && left > 100, `${whole} whole, ${left} off the run`);
+});
+
 test('reads off one register look at the run\'s ends once, reads off esp never', ()=>{
     /** Times the code takes the null range off an address: `i32.const 65536; i32.sub`.
      * @param {number[]} code */
@@ -296,4 +350,9 @@ test('reads off one register look at the run\'s ends once, reads off esp never',
     const three = [0, 0x100, 0x8000].flatMap(by=>own(MIDDLE + by));
     assert.equal(looks([...three, 0xf4]) - none, 0);
     assert.equal(looks([...three.slice(0, 12), 0xf4]) - none, 2);
+    // L: mov cl, [esi]; cmp cl, 5Eh; je B; movzx eax, cl; add edx, [eax*8+edi+4]; B: inc esi;
+    // dec ebp; jnz L: the table before the loop, the byte in it, twice a wasm turn.
+    const table = [0x8a, 0x0e, 0x80, 0xf9, 0x5e, 0x74, 0x07, 0x0f, 0xb6, 0xc1, 0x03, 0x54, 0xc7,
+        0x04, 0x46, 0x4d, 0x75, 0xee, 0xf4];
+    assert.equal(looks(table) - none, 1 + 2 + 1, 'the copy of the block looks for itself');
 });
