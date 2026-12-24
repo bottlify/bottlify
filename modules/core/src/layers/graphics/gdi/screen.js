@@ -40,6 +40,9 @@ import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './s
  * @param {(address: number, length: number) => Uint8Array} options.bytesAt
  *        A view of the memory at an address; empty once the memory has grown
  *        under it, when it is asked for again.
+ * @param {(bytes: Uint8Array, address: number) => boolean} [options.stands]
+ *        Whether such a view still lies where its address does: its pages may have gone to
+ *        disk since and come back elsewhere.
  * @param {() => { width: number, height: number }} options.size  The display's.
  * @param {(hwnd: number) => { hwnd: number, rect: Rect } | null} [options.surfaceOf]
  *        The top-level window whose surface a window draws on, and where it is.
@@ -48,6 +51,7 @@ import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './s
 export function createScreen(options){
     const free = options.free ?? (()=>{});
     const DETACHED = new Uint8Array(0);
+    const stands = options.stands ?? (bytes=>bytes.length > 0);
 
     /**
      * @param {number} buffer @param {number} pitch
@@ -69,13 +73,13 @@ export function createScreen(options){
         return { buffer, pitch, bitCount: 32, palette: null, width, height, surface };
     };
     /**
-     * The surface, its view taken again when the memory grew: every view of
-     * the old buffer went with it, and the pixels are still at the same address.
+     * The surface, its view taken again when the memory grew or the pixels' pages were
+     * moved: the pixels are still at the same address.
      *
      * @template {HeldSurface} T @param {T} held @returns {T}
      */
     const fresh = held=>{
-        if (held.surface.bytes.length === 0)
+        if (!stands(held.surface.bytes, held.buffer))
         {
             held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
         }
@@ -282,8 +286,9 @@ export function createScreen(options){
             right: bounds.right - owner.rect.left, bottom: bounds.bottom - owner.rect.top,
         });
         const bytes = view.bytes;
+        const under = held.surface.bytes;
         Object.defineProperty(view, 'bytes', { get: ()=>(held.retired ? DETACHED : bytes) });
-        return view;
+        return Object.assign(view, { stands: ()=>!held.retired && stands(under, held.buffer) });
     };
 
     return {

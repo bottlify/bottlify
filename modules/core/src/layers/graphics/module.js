@@ -723,6 +723,13 @@ export function createGraphicsModule(){
                  */
                 windowMemory: (address, length)=>memory.window(address, length),
                 /**
+                 * Whether such bytes, kept, still lie where their address does.
+                 *
+                 * @param {Uint8Array} bytes @param {number} address
+                 */
+                windowStands: (bytes, address)=>memory.windowStands?.(bytes, address)
+                    ?? bytes.length > 0,
+                /**
                  * The RAM over shared memory, byte 0 at address 0, read and
                  * written in place by any thread; null where it is not shared.
                  *
@@ -1248,6 +1255,7 @@ export function createGraphicsModule(){
                 allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH }),
                 free: address=>config?.free?.(address),
                 bytesAt: (address, length)=>services.windowMemory(address, length),
+                stands: (bytes, address)=>services.windowStands(bytes, address),
                 size: ()=>services.screen,
                 surfaceOf: hwnd=>win32.windowSurfaceOf(hwnd) ?? null,
                 windows: ()=>win32.windowSurfaces(),
@@ -1689,7 +1697,9 @@ export function createGraphicsModule(){
                     // A section over memory the program laid out says its own stride.
                     const bytes = services.windowMemory(bits,
                         (bitmap.pitch ?? dibPitch(bitmap.width, bitmap.bitCount)) * bitmap.height);
-                    return surfaceForDibSection({ ...bitmap, bits }, bytes, bits);
+                    const surface = surfaceForDibSection({ ...bitmap, bits }, bytes, bits);
+                    return surface && Object.assign(surface, {
+                        stands: ()=>services.windowStands(bytes, bits) });
                 },
                 /** The screen's pixels as composed now, or null in a build with no heap for them. */
                 desktop: ()=>screens.compose()?.surface ?? null,

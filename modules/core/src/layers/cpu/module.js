@@ -1520,6 +1520,8 @@ export function createCpuModule(){
                 /** @param {number} address @param {number} length */
                 contiguousPhysical: (address, length)=>
                     started().contiguousPhysical(address, length),
+                /** @param {Uint8Array} bytes @param {number} address */
+                viewStands: (bytes, address)=>started().viewStands(bytes, address),
                 /** @param {number} address @param {number} length */
                 snapshotPhysical: (address, length)=>started().readPhysical(address, length, true),
                 /** @type {import('../../system/port.js').FoldBytes} */

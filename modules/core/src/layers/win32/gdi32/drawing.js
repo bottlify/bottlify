@@ -683,6 +683,36 @@ export function createDrawingFunctions(
         return dc?.path?.open ? recording(dc, drawn) : drawn;
     };
 
+    /** Whether a bound surface's bytes still lie where its pixels do. @param {any} surface */
+    const standing = surface=>(surface.stands ? surface.stands()
+        : !surface.bytes || surface.bytes.length > 0);
+
+    /**
+     * `bound` of a blit's target with its source's pixels bound as well: the source's, read back
+     * from the disk, may have sent the target's there. Null where either has none - a blit whose
+     * source has no pixels cannot happen, it does not read zeroes - or the memory is too short
+     * to hold the two at once.
+     *
+     * @param {number} dest @param {number} source
+     * @param {boolean} [mapsSource]  its origin alone moves the blit (`pixelsOf`'s `source`)
+     */
+    const boundWith = (dest, source, mapsSource = false)=>{
+        for (let tries = 0; tries < 8; tries++)
+        {
+            const interfaces = bound(dest, true, mapsSource ? source : 0);
+            if (!interfaces || !bound(source))
+            {
+                return null;
+            }
+            const surface = dcOf(dest)?.boundSurface;
+            if (!surface || standing(surface))
+            {
+                return interfaces;
+            }
+        }
+        return null;
+    };
+
     /**
      * The drawing context over a DC's pixels, as `bound` describes it, for
      * every call; `bound` hands the path calls to the path instead while one
@@ -713,8 +743,10 @@ export function createDrawingFunctions(
         // bound surface is one such view, held for the bitmap's life, so after
         // a growth it would read zeroes and swallow every write. Its bytes
         // being gone is the growth, and the pixels are at the same guest
-        // address, so it is taken again rather than trusted.
-        if (dc.boundSurface && dc.boundSurface.bytes && dc.boundSurface.bytes.length === 0)
+        // address, so it is taken again rather than trusted. So it is where the
+        // pixels' pages went to disk and came back elsewhere (`stands`): the old
+        // ones are another block's.
+        if (dc.boundSurface && !standing(dc.boundSurface))
         {
             dc.boundSurface = null;
         }
@@ -1794,15 +1826,9 @@ export function createDrawingFunctions(
                 + 'DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, rop])=>{
-                const interfaces = bound(dest, true, source);
+                const interfaces = (source >>> 0) === 0 ? bound(dest)
+                    : boundWith(dest, source, true);
                 if (!interfaces)
-                {
-                    return 0;
-                }
-                // A source DC is bound too, and separately: a blit whose source
-                // has no pixels is a blit that cannot happen, not one that
-                // reads zeroes.
-                if ((source >>> 0) !== 0 && !bound(source))
                 {
                     return 0;
                 }
@@ -1831,12 +1857,9 @@ export function createDrawingFunctions(
                         (rop & 0x00ffffff) >>> 0]);
                 }
                 const record = objects.get(mask);
-                const interfaces = bound(dest, true, source);
+                const interfaces = (source >>> 0) === 0 ? bound(dest)
+                    : boundWith(dest, source, true);
                 if (!interfaces || record?.type !== 'bitmap' || record.attributes.bitCount !== 1)
-                {
-                    return 0;
-                }
-                if ((source >>> 0) !== 0 && !bound(source))
                 {
                     return 0;
                 }
@@ -1866,8 +1889,8 @@ export function createDrawingFunctions(
                 + 'int y1, int w1, int h1, DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, cx1, cy1, rop])=>{
-                const interfaces = bound(dest, true, source);
-                if (!interfaces || !bound(source))
+                const interfaces = boundWith(dest, source, true);
+                if (!interfaces)
                 {
                     return 0;
                 }
@@ -1907,8 +1930,8 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const interfaces = bound(dest);
-                if (!interfaces || !bound(source))
+                const interfaces = boundWith(dest, source);
+                if (!interfaces)
                 {
                     return 0;
                 }
@@ -1964,8 +1987,8 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
-                const interfaces = bound(dest);
-                if (!interfaces || !bound(source))
+                const interfaces = boundWith(dest, source);
+                if (!interfaces)
                 {
                     return 0;
                 }
@@ -4617,9 +4640,9 @@ export function createDrawingFunctions(
             handler: ([dest, points, source, x, y, width, height, mask, maskX, maskY])=>{
                 const dc = dcOf(dest);
                 const from = dcOf(source);
-                const interfaces = bound(dest);
+                const interfaces = boundWith(dest, source);
                 const record = (mask >>> 0) === 0 ? null : objects.get(mask);
-                if (!dc || !from || !interfaces || wholeAddress(points) === 0 || !bound(source)
+                if (!dc || !from || !interfaces || wholeAddress(points) === 0
                     || ((mask >>> 0) !== 0 && (record?.type !== 'bitmap'
                         || record.attributes.bitCount !== 1)))
                 {

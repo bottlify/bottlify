@@ -1,0 +1,166 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A DIB section's bits in a memory short of pages: its frames go to the page file between two
+ * draws and their pages to another block. What is drawn lands in the section's bits all the
+ * same, and nowhere else.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import * as engine from '../../../../../cork/src/index.js';
+import { createCorkHost } from '../../cpu/internal/cork-host.js';
+import { createScreen } from '../../graphics/gdi/screen.js';
+import { surfaceForDibSection } from '../../graphics/gdi/surface.js';
+import { testAccount } from '../../cpu/testing.fixture.js';
+import { painted, pens } from './fixtures.test.js';
+
+const RAM = 64 << 20;
+const FRAME = 0x10000;
+const BLACKNESS = 0x42;
+const PATCOPY = 0xf00021;
+const SRCCOPY = 0xcc0020;
+
+/** A page file in a map. */
+const pageFile = ()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const out = new Map();
+    return {
+        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            out.set(name, view.slice());
+            return true;
+        },
+        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            view.set(/** @type {Uint8Array} */ (out.get(name)));
+            return true;
+        },
+        drop: (/** @type {string} */ name)=>out.delete(name),
+    };
+};
+
+/**
+ * gdi32 over a process whose RAM is `RAM`, a section's bits each a frame of their own;
+ * `putOut` sends a frame to the page file and its page to a block filled with 0xee, and
+ * `foreign` counts that block's bytes that are not that any more.
+ */
+const short = async()=>{
+    const run = await createMemory({ memory: { hot: RAM, limit: 3 * RAM } });
+    const h = createCorkHost({ memoryBudget: testAccount(), run, engine, space: 2 ** 31,
+        memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000,
+        pageFile: pageFile(), cork: { sliceMs: Infinity, hashSlots: 1 << 16 } });
+    let next = 0x40000000;
+    let other = 0x50000000;
+    /** @type {[number, number][]} */
+    const taken = [];
+    const window = (/** @type {number} */ address, /** @type {number} */ length)=>
+        h.readPhysical(address, length);
+    /** What happens as a section's surface is made. @type {(bits: number) => void} */
+    let making = ()=>{};
+    const machine = painted(128, 128, { bits: { window,
+        allocate: ()=>{
+            const at = next;
+            next += 2 * FRAME;
+            assert.equal(h.back(at, at + FRAME), true);
+            return at;
+        },
+        // As the graphics layer makes it (`surfaceFor`).
+        surfaceFor: bitmap=>{
+            making(bitmap.bits);
+            const bytes = window(bitmap.bits, FRAME);
+            return Object.assign(surfaceForDibSection(bitmap, bytes, bitmap.bits) ?? {},
+                { stands: ()=>h.viewStands(bytes, bitmap.bits) });
+        } } });
+    return { h, run, machine,
+        onSurface: (/** @type {(bits: number) => void} */ what)=>{
+            making = what;
+        },
+        /** @param {number} at */
+        putOut(at){
+            assert.equal(h.frames().evictNow(at, FRAME), 1);
+            h.frames().settle();
+            const bytes = (run.pages.free() - 4) * FRAME;
+            assert.equal(h.back(other, other + bytes), true);
+            h.fillData(other, 0xee, bytes);
+            taken.push([other, bytes]);
+            other += bytes;
+        },
+        foreign: ()=>taken.reduce((sum, [at, bytes])=>h.foldPhysical(at, bytes,
+            (/** @type {number} */ n, /** @type {number} */ _, /** @type {Uint8Array} */ piece)=>
+                n + piece.reduce((m, byte)=>m + Number(byte !== 0xee), 0), sum), 0),
+        /** @param {number} at */
+        first: at=>[...h.readPhysical(at, FRAME, true).subarray(0, 3)] };
+};
+
+test('a section whose frame went out between two draws is drawn on where its bits are now, and'
+    + ' the block its page went to is left alone', async()=>{
+    const { machine, putOut, foreign, first } = await short();
+    const { fns, dc, at } = machine;
+    pens(machine, 0, 0x332211);
+    fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
+    putOut(at);
+    assert.equal(fns.PatBlt.handler([dc, 0, 0, 128, 128, PATCOPY]), 1);
+    assert.equal(foreign(), 0);
+    assert.deepEqual(first(at), [0x33, 0x22, 0x11]);
+    // What was drawn goes out with it and comes back.
+    putOut(at);
+    assert.deepEqual(first(at), [0x33, 0x22, 0x11]);
+    assert.equal(foreign(), 0);
+});
+
+test('a blit from a section reads its pixels where they are now, and one whose target goes out'
+    + ' as its source comes back is drawn on the target', async()=>{
+    const { machine, putOut, foreign, first, onSurface } = await short();
+    const { fns, dc, at, section } = machine;
+    const from = section(128, 128);
+    pens(machine, 0, 0x332211);
+    fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
+    fns.SelectObject.handler([from.dc, fns.CreateSolidBrush.handler([0x665544])]);
+    fns.PatBlt.handler([from.dc, 0, 0, 128, 128, PATCOPY]);
+    putOut(from.at);
+    let once = true;
+    onSurface(bits=>{
+        if (bits === from.at && once)
+        {
+            once = false;
+            putOut(at);
+        }
+    });
+    assert.equal(fns.BitBlt.handler([dc, 0, 0, 128, 128, from.dc, 0, 0, SRCCOPY]), 1);
+    assert.equal(once, false, 'the target went out between the two');
+    assert.equal(foreign(), 0);
+    assert.deepEqual([first(at), first(from.at)], [[0x66, 0x55, 0x44], [0x66, 0x55, 0x44]]);
+});
+
+test('the screen\'s surfaces, and a window\'s context on one, are taken again once their pages'
+    + ' moved', async()=>{
+    const { h, putOut, foreign, first } = await short();
+    let next = 0x48000000;
+    const screen = createScreen({
+        allocate: ()=>{
+            const at = next;
+            next += 2 * FRAME;
+            assert.equal(h.back(at, at + FRAME), true);
+            return at;
+        },
+        bytesAt: (address, length)=>h.readPhysical(address, length),
+        stands: (bytes, address)=>h.viewStands(bytes, address),
+        size: ()=>({ width: 128, height: 128 }),
+        surfaceOf: hwnd=>({ hwnd, rect: { left: 0, top: 0, right: 128, bottom: 128 } }),
+        windows: ()=>[],
+    });
+    const view = /** @type {any} */ (screen.surfaceFor({ window: 1 }));
+    const held = /** @type {any} */ (screen.windowSurface(1,
+        { left: 0, top: 0, right: 128, bottom: 128 }));
+    assert.equal(view.stands(), true);
+    putOut(held.buffer);
+    assert.equal(view.stands(), false);
+    /** @type {any} */ (screen.windowSurface(1, { left: 0, top: 0, right: 128, bottom: 128 }))
+        .surface.write(0, 0, 0x112233);
+    assert.equal(foreign(), 0);
+    assert.deepEqual(first(held.buffer), [0x33, 0x22, 0x11]);
+});
