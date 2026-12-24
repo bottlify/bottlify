@@ -309,6 +309,13 @@ const EMITTED = {
     264: 'dcbcef466f614463',
     // pextrd and pinsrd with REX.W move the quadword; a string compare's memory lies anywhere.
     265: 'ed0991df20445a24',
+    // fsin, fcos, fsincos, fptan, fpatan and f2xm1 answer a NaN themselves; 266 was that alone.
+    266: 'dcbcef466f614463',
+    267: 'a669976ef6b0f677',
+    // At 64 bits a block tests a pointer's low four bits once, and none of a fixed address.
+    269: '7d2f88d5059a064e',
+    // Flat, accesses off one sum of registers each take their displacement in the instruction.
+    270: '3186422fa811c93b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -496,6 +503,19 @@ function digest(){
         ramSize: 2 << 20, bits: 64, space: 2 ** 33,
         code: [0x66, 0x48, 0x0f, 0x3a, 0x16, 0xc0, 0x01, 0x66, 0x48, 0x0f, 0x3a, 0x22, 0xc8, 0x00,
             0x66, 0x0f, 0x3a, 0x63, 0x03, 0x00, 0xf4] }).wasm);
+    // The x87's functions, whose NaN and invalid operands are answered beside the host's
+    // result: fld1 three times; fsin; f2xm1; fpatan; fyl2x; fscale; fxtract; fptan; hlt.
+    for (const precise of [false, true])
+    {
+        hash.update(`x87 functions:${precise}`).update(regionModule({ at: 0x1000,
+            hostFeatures: FEATURES, ramSize: 2 << 20, precise,
+            code: [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xfe, 0xd9, 0xf0, 0xd9, 0xf3, 0xd9,
+                0xf1, 0xd9, 0xfd, 0xd9, 0xf4, 0xd9, 0xf2, 0xf4] }).wasm);
+    }
+    // Two operands off one pointer, 16 bytes apart: movaps xmm0, [rbx]; movaps [rbx+16], xmm0; hlt.
+    hash.update('aligned:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0x0f, 0x28, 0x03, 0x0f, 0x29, 0x43, 0x10, 0xf4] }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

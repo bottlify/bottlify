@@ -58,6 +58,7 @@ import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
     pastRun, planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged, registerValues,
@@ -1951,6 +1952,8 @@ export class RegionEmitter {
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
+        /** Whether the access goes off its registers' sum (`sharesBase` in integer.js). */
+        this.sharedNext = false;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
@@ -6233,6 +6236,7 @@ export class RegionEmitter {
         this.blockIndex = index;
         this.startBytes(index);
         this.at = -1;
+        forgetAligned();
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
         this.b.written = this.blockWrites[index] ??= localSet();

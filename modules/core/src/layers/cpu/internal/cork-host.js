@@ -3904,6 +3904,18 @@ export function createCorkHost(config){
         {
             state.frameAway = (/** @type {number} */ frame)=>faultIn(frame, true);
         }
+        if (!long)
+        {
+            state.pageHeld = (/** @type {number} */ address)=>{
+                const page = pageOf(address);
+                if (address >= spaceTop || !isHeld(runtime.pages.get(page), page))
+                {
+                    return false;
+                }
+                runtime.closedReached?.();
+                return reopened(address);
+            };
+        }
         return state;
     };
     /** @param {number} address */
