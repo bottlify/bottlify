@@ -104,9 +104,8 @@ export function sampleCall(context, b, scratch, site, target){
  * Writes the module's guest call, a function of a region's type with the target in the label's
  * place; the return address and, `sampled`, the call's own are in the state page. Past the
  * thread's depth or with the budget spent it leaves for the host, which every call waiting
- * passes up. Its slot is the first the target hashes to, holding it compiled for any top as a
- * function that does something, or for the machine's top; anything else is the transfer's to
- * find.
+ * passes up. Its slot is the first the target hashes to, holding it for any top or the machine's
+ * and doing something; anything else is the transfer's to find.
  *
  * @param {ModuleContext} context @param {boolean} sampled
  * @returns {number} its function index
