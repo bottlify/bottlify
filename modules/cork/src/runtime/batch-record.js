@@ -10,6 +10,8 @@
  * can dispatch again. Each row starts at its indexed offset, lists carry counts.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
+
 /**
  * @typedef {Parameters<typeof import('./emit-built.js').relinkBatch>[0]} Request
  * @typedef {import('./emit-built.js').BuiltBatch} Batch
@@ -20,7 +22,8 @@
 export function batchWords(space){
     return space && typeof SharedArrayBuffer === 'function'
         && space.memory.buffer instanceof SharedArrayBuffer
-        ? new Float64Array(space.memory.buffer, space.at, space.bytes / 8) : null;
+        ? new Float64Array(bufferReaching(space.memory, space.at + space.bytes),
+            space.at, space.bytes / 8) : null;
 }
 
 /**

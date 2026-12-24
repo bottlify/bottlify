@@ -44,14 +44,19 @@ const floats = values=>values.flatMap(value=>{
 /** @param {number} value */
 const up = value=>Math.ceil(value / GRANULE) * GRANULE;
 
-test('the system modules take their own images\' room in the module window, and no more',
+// With no library that only some machines have, and with every one: a later Windows' and an
+// NVIDIA driver's lie after the rest, each where every machine that has it finds it.
+for (const machine of [{}, { windows: 'win10', gpuProfile: 'sm4' }])
+{
+    test('the system modules take their own images\' room in the module window, and no more'
+        + `${machine.windows ? ', on a machine with all of them' : ''}`,
     { timeout: 60000 }, async t=>{
         const executable = buildExe({
             imports: { 'KERNEL32.dll': ['ExitProcess'] },
             codeSize: 0x10,
             code: ({ iat })=>[0x6a, 0x00, 0xff, 0x15, ...u32(iat('ExitProcess'))],
         });
-        const app = await createApp({ executable });
+        const app = await createApp(/** @type {any} */ ({ executable, ...machine }));
         t.after(()=>app.dispose());
 
         const header = new DataView(executable.buffer, executable.byteOffset);
@@ -97,6 +102,7 @@ test('the system modules take their own images\' room in the module window, and 
         assert.ok(span <= window / 4,
             `${(span / 2 ** 20).toFixed(2)} MiB is past a quarter of the window`);
     });
+}
 
 test('a process writes only the system modules something loads: the rest keep their span unwritten',
     { timeout: 60000 }, async t=>{

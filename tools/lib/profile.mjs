@@ -127,9 +127,10 @@ const ANCHOR = '(function __bottlifyAnchor__(){const at=performance.now();'
  * @param {import('./cdp.mjs').CdpEndpoint} cdp
  * @param {string} session
  * @param {string} path
+ * @param {boolean} [numbers]  the numbers' values as well (a function's place in its script)
  * @returns {Promise<boolean>} false when the isolate went away meanwhile
  */
-export async function heapSnapshot(cdp, session, path){
+export async function heapSnapshot(cdp, session, path, numbers = false){
     const { createWriteStream } = await import('node:fs');
     const file = createWriteStream(path);
     const off = cdp.on('HeapProfiler.addHeapSnapshotChunk', params=>{
@@ -138,8 +139,8 @@ export async function heapSnapshot(cdp, session, path){
     try
     {
         await cdp.send('HeapProfiler.enable', {}, session);
-        await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }, session,
-            600_000);
+        await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false,
+            captureNumericValue: numbers }, session, 600_000);
         return true;
     }
     catch {

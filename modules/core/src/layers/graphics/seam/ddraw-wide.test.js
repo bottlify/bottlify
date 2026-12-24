@@ -48,6 +48,7 @@ import {
     IDIRECT3DTEXTURE_SLOTS, IDIRECT3DVERTEXBUFFER_SLOTS, IDIRECT3DVIEWPORT3_SLOTS,
     IDIRECT3D_SLOTS, IDIRECTDRAWGAMMACONTROL_SLOTS,
 } from './vtables-ddraw.js';
+import { videoCard } from '../../win32/devices.js';
 
 /** @typedef {import('./wide.fixture.js').WideProcess} WideProcess */
 /** @typedef {import('./wide.fixture.js').WideInterface} WideInterface */
@@ -101,7 +102,7 @@ const draw1 = process=>{
         scratches: testScratch,
         graphics: { create: (/** @type {string} */ name, /** @type {any} */ options)=>(
             name === 'ddraw' ? createDirectDraw({ ...options, allocate }) : null),
-        available: ()=>false, adapter: ()=>null, videoMemory: ()=>64 << 20 },
+        available: ()=>false, card: ()=>videoCard({ memory: 64 }) },
         memory, publisher, publishInterface: ()=>0, screen: ()=>SCREEN, present: ()=>{},
         // The program's own: where it lies and what it is handed are noted, and it stops.
         callGuest: async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{

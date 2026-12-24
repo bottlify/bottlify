@@ -81,6 +81,15 @@ export async function openGraphicsWorker(run, options = {}){
     }
 }
 
+/**
+ * Whether a GPU loses `mapAsync` where a canvas has a context, as SwiftShader does: its frames are
+ * sent back and shown on the engine's thread.
+ *
+ * @param {{ vendor?: string, architecture?: string, description?: string } | null} [adapter]
+ */
+export const losesReadback = adapter=>/swiftshader/i.test(
+    `${adapter?.vendor} ${adapter?.architecture} ${adapter?.description}`);
+
 /** What a worker has to let go of a run whose processes are over. Chosen, generously. */
 const LEAVE_MS = 5000;
 
