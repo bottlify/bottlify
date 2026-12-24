@@ -157,19 +157,14 @@ const unnamedOwner = site=>{
  *
  * @param {BufferOwner} owner
  * @param {number} bytes
- * @param {{ shared?: boolean, maxByteLength?: number }} [shape]
+ * @param {{ shared?: boolean }} [shape]
  * @returns {ArrayBuffer | SharedArrayBuffer}
  */
-export function ownedBuffer(owner, bytes, { shared = false, maxByteLength } = {}){
+export function ownedBuffer(owner, bytes, { shared = false } = {}){
     naming++;
     try
     {
-        const growable = maxByteLength === undefined ? undefined : { maxByteLength };
-        // The lib this is checked against predates growable buffers.
-        const Shared = /** @type {any} */ (SharedArrayBuffer);
-        const Plain = /** @type {any} */ (ArrayBuffer);
-        const made = /** @type {ArrayBuffer | SharedArrayBuffer} */ (shared
-            ? new Shared(bytes, growable) : new Plain(bytes, growable));
+        const made = shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
         record(made, owner, true);
         return made;
     }

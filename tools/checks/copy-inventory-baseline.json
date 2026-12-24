@@ -545,9 +545,6 @@
   "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2
   },
-  "src/layers/graphics/webgpu/internal/uploadable.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/graphics/webgpu/internal/word-table.js": {
    "block copied (.slice)": 1
   },

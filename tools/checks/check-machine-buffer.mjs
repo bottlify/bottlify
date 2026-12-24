@@ -23,6 +23,9 @@
  *   one call). A typed array of a dynamic length cannot be told from a view by
  *   syntax and is not counted; the inventory lists the ones that hold data.
  *
+ * - a buffer that can grow (`maxByteLength`, `toResizableBuffer`), whatever its size: a
+ *   GPU's queue and a file's handle refuse a view of one, and an upload was staged for it.
+ *
  * Allowed for good, outside the baseline: the machine memory's own creation
  * (`cpu/internal/cork-host.js`'s guest memory), cork's own memory
  * (`cork/src/machine.js`, `wasm/features.js`'s probes), and system/buffers.js
@@ -61,8 +64,13 @@ const MAKERS = ['sharedBuffer', 'growableShared', 'createRingMemory', 'createLin
  * @type {Record<string, Record<string, number>>}
  */
 export const ALLOWED = {
-    'modules/core/src/system/buffers.js': { 'new WebAssembly.Memory': 1 },
+    'modules/core/src/system/buffers.js': { 'new WebAssembly.Memory': 1,
+        'new SharedArrayBuffer': 1, 'new ArrayBuffer(n)': 1 },
     'modules/core/src/layers/cpu/internal/cork-host.js': { 'ownedMemory()': 1 },
+    // Made and dropped to bring a collection on: never touched, it holds nothing.
+    'modules/core/src/layers/cpu/internal/gc-nudge.js': { 'new ArrayBuffer(n)': 1 },
+    // The tests' stand-in of the GPU: its textures and buffers are the GPU's memory.
+    'modules/core/src/layers/graphics/webgpu/internal/fake-device.js': { 'ownedBuffer()': 2 },
     'modules/cork/src/machine.js': { 'new WebAssembly.Memory': 1 },
     'modules/cork/src/wasm/features.js': { 'new WebAssembly.Memory': 3 },
 };
@@ -176,6 +184,10 @@ export function sites(text){
         {
             add('new ArrayBuffer(n)');
         }
+    }
+    for (let at = 0; at < countOf(code, /\bmaxByteLength\b|\.toResizableBuffer\b/g); at++)
+    {
+        add('growable buffer');
     }
     // Names the file calls a maker by: its own, and an import `as` another one.
     /** @type {Map<string, string>} */

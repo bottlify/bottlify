@@ -42,7 +42,7 @@ test('an ArrayBuffer is a site unless it is a small constant or a DataView\'s bo
         'const g = new ArrayBuffer(4 << 20);',
         'const h = new ArrayBuffer(16, { maxByteLength: 1 << 30 });',
     ].join('\n');
-    assert.deepEqual(sites(code), { 'new ArrayBuffer(n)': 3 });
+    assert.deepEqual(sites(code), { 'new ArrayBuffer(n)': 3, 'growable buffer': 1 });
 });
 
 test('a definition of the name, a comment, a string and an import are not a site', ()=>{

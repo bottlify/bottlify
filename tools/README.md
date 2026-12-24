@@ -898,7 +898,7 @@ geometric mean, 64-bit: 1839 MIPS
 
 From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c08 with the stand, Node 22.22.0, a 4-core Xeon VM at 2.10 GHz, 2026-11-14`. Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: "as recorded" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round.
 
-### How much renderer CPU time, frame time and JS garbage do WebGPU queue writes and a mapped upload ring cost for fixed and growable shared memory?
+### How much renderer CPU time, frame time and JS garbage do WebGPU queue writes and a mapped upload ring cost from shared memory?
 
 [`bench/gpu-upload.mjs`](bench/gpu-upload.mjs): `node tools/bench/gpu-upload.mjs`
 
@@ -913,7 +913,7 @@ From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c
 {"summary":"e","kind":"mix","size":0,"usUpload":{"min":1.0,"median":1.1,"max":1.1},"jsBytesUpload":{"min":1.1,"median":1.1,"max":1.2},"msFrame":{"min":0.2,"median":0.3,"max":0.3}}
 ```
 
-From `undefined`. One line per arm and size: usUpload is the renderer time per upload (wall clock of a run, waits for the ring included), msFrame a frame of uploads, jsBytesUpload the bytes V8 allocated an upload during the run (sampled every 64 bytes, collected objects included, the frame's awaits shared out), min/median/max over the rounds. Every upload is read back and compared; a mismatch throws. Arms: a queue write of a view a part from fixed shared memory, b staged through JS from growable memory, c/d a mapped ring of GPUBuffers from fixed/growable memory, e a queue write by offsets into one view of fixed memory.
+From `undefined`. One line per arm and size: usUpload is the renderer time per upload (wall clock of a run, waits for the ring included), msFrame a frame of uploads, jsBytesUpload the bytes V8 allocated an upload during the run (sampled every 64 bytes, collected objects included, the frame's awaits shared out), min/median/max over the rounds. Every upload is read back and compared; a mismatch throws. Arms: a queue write of a view a part, c a mapped ring of GPUBuffers, e a queue write by offsets into one view.
 
 ### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?
 

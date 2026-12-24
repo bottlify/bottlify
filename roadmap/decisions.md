@@ -3015,19 +3015,15 @@ Found by `executors-parked-calls.itest.js`: on one executor, three workers sleep
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
 
-**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
-In headless Chrome 159 on Apple GPU with cross-origin isolation, both
-`GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
-of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
-over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
-1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
-aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
-columns when even one row is too wide.
-The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
-Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
-the adapter. Repeat both direct calls and readback before removing the staging buffer.
-*2026-12-14.*
+**A299. An upload is written to the GPU from where it lies, and no buffer of ours can grow.**
+In headless Chrome 159 on Apple GPU with cross-origin isolation, `GPUQueue.writeBuffer` and
+`GPUQueue.writeTexture` accepted a view of a fixed SharedArrayBuffer and of shared
+WebAssembly.Memory, four bytes at offset four read back as written, and refused one over a
+growable SharedArrayBuffer or a resizable ArrayBuffer, even with an explicit length. Such views
+were copied through a staging buffer of 1 MiB until nothing made one: the run's memory grows
+as a WebAssembly.Memory, whose buffer is a fixed one at each length, and Cellar's `run.bytes()`,
+which would make it growable, is called nowhere (`negative-results.md`, 2026-12-18).
+`check-machine-buffer.mjs` fails on a buffer that can grow. *2026-12-14, 2026-12-24.*
 
 **A300. The translation store requires Cellar's countNames.**
 Opening the store and reporting statistics count committed records in the shared

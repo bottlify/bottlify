@@ -1,23 +1,4 @@
 {
  "about": "Sites that make shared or large memory outside the machine buffer in core and cork today (check-machine-buffer.mjs), by file and kind: a count and why. Only shrinks: move a site into a region of the machine buffer (roadmap/one-machine-buffer.md), then --write.",
- "files": {
-  "modules/core/src/layers/cpu/internal/gc-nudge.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
-   }
-  },
-  "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
-   "ownedBuffer()": {
-    "count": 2,
-    "reason": "the fake device's texture and buffer bytes: the test device, not a run's memory; the owner decides (task 8)"
-   }
-  },
-  "modules/core/src/layers/graphics/webgpu/internal/uploadable.js": {
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "one reusable queue staging buffer for resizable ArrayBuffer or growable SharedArrayBuffer only. Fixed shared views pass directly (A299)"
-   }
-  }
- }
+ "files": {}
 }
