@@ -81,6 +81,7 @@ the reference arm of a differential gate.
 | `x87Shapes` | `true` | `false` checks every x87 register access rather than the stack's shape once at an entry. |
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
+| `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
