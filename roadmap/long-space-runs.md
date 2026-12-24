@@ -67,6 +67,11 @@ As built, counted the same way, `code` a guest instruction at 64 bits:
 more than 0.1 % where the first thread begins at the same place. What is left over November is mostly
 the rules of forming and the tests of reads and stores, by the arms below.
 
+Counted again on 2026-12-24 (dev 4815c50f, whose translator had moved on): the table with step 1 6.82,
+step 2 alone 4.89. A program that puts a stack past the bottle's memory has every access through esp
+tested from then on, as if by `looseStacks: false`: 5.53 for 4.89, where the table is 7.60; at 32 bits
+(SSE) 4.79 for 3.87, the table 5.50. Holding esp to the run where it is moved costs the rows nothing.
+
 Step 1 is out because one run needs it no more and a program can see it (B14). What it still gave:
 
 - `api`, 5.57 for 6.06, and 4.75 for 5.33 at 32 bits: `qsort`'s loop that swaps bytes, on an array in
