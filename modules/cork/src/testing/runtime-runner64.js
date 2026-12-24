@@ -79,7 +79,8 @@ export function createRuntimeRunner64({ memory, layout, low = undefined, config 
                 current.trapped.push(value >>> 0);
                 return 0;
             },
-            rdtsc,
+            // The count goes where the block reads it, not back as an answer.
+            rdtsc: ()=>new DataView(memory.buffer).setFloat64(layout.tsc, rdtsc(), true),
         },
     });
     const runtime = runtimeOf(layout);
