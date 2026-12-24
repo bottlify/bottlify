@@ -729,12 +729,6 @@ export function createSceneBuilder(kernel){
                 + ' front colour on both');
         }
 
-        const active = side.activeTextures();
-        for (let k = 0; k < active.length; k++)
-        {
-            fillUnit(unitRecords[k], active[k], matrices, kernel.levels);
-        }
-
         // The equations are the lighting's, each replaced when set.
         planesBox.length = planeNumbers.length;
         for (let k = 0; k < planeNumbers.length; k++)
@@ -750,6 +744,14 @@ export function createSceneBuilder(kernel){
         programs.glsl = glsl;
         const programmed = programs.vertex !== null || programs.fragment !== null
             || glsl !== null;
+        // A fixed stage's alone: two programs sample by the bindings, and read a unit's state
+        // where the context has it (`glslState`). Named here, it would part a pipeline's key.
+        const active = programs.vertex !== null && programs.fragment !== null
+            || glsl?.linked.vertex && glsl.linked.fragment ? NO_UNITS : side.activeTextures();
+        for (let k = 0; k < active.length; k++)
+        {
+            fillUnit(unitRecords[k], active[k], matrices, kernel.levels);
+        }
         // The state a program reads that the fixed path reads only per
         // enabled unit: the matrices and bindings of every unit, and the
         // current generic attribute values. A fragment program samples what
