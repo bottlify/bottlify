@@ -247,7 +247,8 @@ test('the regions brought back are told by how long they were gone', ()=>{
     assert.equal(describeReturns(none), '0');
     assert.equal(describeReturns({ regions: 7, afterSeconds: { 10: 1, 30: 4, more: 2 },
         byTime: { 1: 5, 2: 2, 3: 0, more: 0 },
-        from: { instance: 1, module: 0, cut: 4, formed: 2 } }), '7 regions (gone up to 10 s 1, up to 30 s 4,'
+        from: { instance: 1, module: 0, cut: 4, formed: 2 } }),
+    '7 regions (gone up to 10 s 1, up to 30 s 4,'
         + ' longer 2; for the first time 5, the second 2, the third 0, later 0; cut out of'
         + ' their stored module 4, in it whole 0, in an instance still here 1, formed again 2)');
 });
