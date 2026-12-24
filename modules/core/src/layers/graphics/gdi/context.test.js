@@ -702,7 +702,7 @@ function wiredGdi(display = WIRED_SCREEN){
     const fns = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         /** @type {unknown} */ (gdi.table));
     const view = new DataView(bytes.buffer);
-    return { bytes, view, fns, screen, errors, guest, said, alive: ()=>objects.count() };
+    return { bytes, view, fns, gdi, screen, errors, guest, said, alive: ()=>objects.count() };
 }
 
 test('a pattern brush paints the bitmap it was made from, even once that bitmap is gone', ()=>{
@@ -2720,4 +2720,32 @@ test('a blend from a source of no fourth byte leaves an opaque one', ()=>{
     fns.GdiAlphaBlend.handler([dc.made, 0, 0, 1, 1, from.made, 0, 0, 1, 1, 0xff0000]);
     fns.GdiAlphaBlend.handler([dc.made, 1, 0, 1, 1, from.made, 0, 0, 1, 1, 0x800000]);
     assert.deepEqual([0, 4].map(at=>guest.u32(dc.bits + at) >>> 24), [255, 128]);
+});
+
+test('the fourth byte of a 32-bit picture stays with its pixel whichever way it is read', ()=>{
+    // Wine's static.c test_set_image: a program blends such a bitmap by it.
+    const { fns, guest, gdi } = /** @type {any} */ (wiredGdi());
+    const [HEADER, OUT, BITS] = [0x2000, 0x3000, 0x4000];
+    const PIXEL = 0x44332211;
+    const header = (/** @type {number} */ bitCount)=>guest.set32s(HEADER, [40, 1, 1,
+        1 | bitCount << 16, 0, 0, 0, 0, 0, 0]);
+    const screen = fns.GetDC?.handler([0]) ?? fns.CreateCompatibleDC.handler([0]);
+    header(32);
+    guest.set32s(BITS, [PIXEL]);
+    const loaded = fns.CreateDIBitmap.handler([screen, HEADER, 4, BITS, HEADER, 0]);
+    const LR_CREATEDIBSECTION = 0x2000;
+    for (const bitmap of [loaded, gdi.copyBitmap(loaded, 0, 0, 0),
+        gdi.copyBitmap(loaded, 0, 0, LR_CREATEDIBSECTION)])
+    {
+        header(32);
+        guest.set32s(OUT, [0, 0]);
+        assert.equal(fns.GetDIBits.handler([screen, bitmap, 0, 1, OUT, HEADER, 0]), 1);
+        assert.equal(guest.u32(OUT) >>> 0, PIXEL, 'GetDIBits');
+        fns.GetBitmapBits.handler([bitmap, 4, OUT + 4]);
+        assert.equal(guest.u32(OUT + 4) >>> 0, PIXEL, 'GetBitmapBits');
+        header(24);
+        guest.set32s(OUT, [0]);
+        fns.GetDIBits.handler([screen, bitmap, 0, 1, OUT, HEADER, 0]);
+        assert.equal(guest.u32(OUT) >>> 0, PIXEL & 0xffffff, 'and is not in a shallower one');
+    }
 });
