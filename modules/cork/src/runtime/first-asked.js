@@ -120,6 +120,7 @@ export function createFirstAsked(state){
             ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
+                switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
                     : codeShared === null ? { pages: [...stackPages] }
