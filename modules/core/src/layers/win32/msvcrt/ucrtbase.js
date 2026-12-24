@@ -31,7 +31,7 @@ import { addSecondNames, UCRTBASE_SECOND_NAMES } from './second-names.js';
 import { scanStandardDecimal, STANDARD_NUMBERS } from './convert.js';
 import { SYSTEM_ERRORS } from './errors.js';
 import { setSingle } from './float.js';
-import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
 import { fileLayout } from './stdio.js';
@@ -222,15 +222,6 @@ export function createUcrtbaseFunctions(crt, host){
         return written;
     };
 
-    /**
-     * The pointers a scanf's `va_list` holds, as many as the variadic entry
-     * takes: each conversion reads the next.
-     *
-     * @param {number} list
-     */
-    const pointersAt = list=>Array.from({ length: VARIADIC_SLOTS },
-        (_, index)=>guest.ptr(list + index * pointer));
-
     /** What `_register_thread_local_exe_atexit_callback` was given, until exit calls it. */
     let threadLocalExit = 0;
     /** `___lc_locale_name_func`'s array and `__sys_nerr`'s variable, made when first asked for. */
@@ -404,16 +395,15 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([options, , buffer, count, format, , list])=>{
-                const pointers = pointersAt(list);
                 const scans = /** @type {any} */ (crt)[STANDARD_SCAN];
                 const secure = (options & SECURE_SCANF) !== 0;
                 if (count !== TRUNCATE)
                 {
                     return (secure ? scans._snscanf_s : scans._snscanf)
-                        .handler([buffer, count, format, ...pointers]);
+                        .handler([buffer, count, format, list]);
                 }
                 return (secure ? scans.sscanf_s : scans.sscanf)
-                    .handler([buffer, format, ...pointers]);
+                    .handler([buffer, format, list]);
             },
         },
 
@@ -423,7 +413,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([, , stream, format, , list])=>
-                crt.fscanf.handler([stream, format, ...pointersAt(list)]),
+                crt.fscanf.handler([stream, format, list]),
         },
 
         /** What kind of program this is, for its error messages. */

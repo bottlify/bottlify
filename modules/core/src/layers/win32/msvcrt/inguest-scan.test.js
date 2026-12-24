@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMPILED } from './inguest-scan.calls.js';
 import * as sources from './inguest-scan.js';
-import { createScanFunctions, listScanHandler } from './scan.js';
+import { createScanFunctions } from './scan.js';
 import { guestThrough } from './guest-window.fixture.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { caseOf, pick } from './scan-cases.fixture.js';
@@ -114,19 +114,8 @@ function hostOf(bytes, slotBytes){
                 bytes.set(written, address - DATA);
             }
         }, /** @type {4 | 8} */ (slotBytes)) };
-    return { sscanf: createScanFunctions(host).sscanf.handler, listed: listScanHandler(host) };
+    return createScanFunctions(host).sscanf.handler;
 }
-
-/**
- * The places sscanf's own handler is given: the list's slots, each whole as a
- * 64-bit caller's slot holds it - a slot whose high half is set names a place
- * past 4 GiB, which the list's handler stores through too, not 4 GiB lower.
- */
-const placesOf = (/** @type {Uint8Array} */ bytes, /** @type {number} */ slotBytes)=>{
-    const view = new DataView(bytes.buffer);
-    return Array.from({ length: 32 }, (_, i)=>view.getUint32(LIST - DATA + slotBytes * i, true)
-        + (slotBytes === 8 ? view.getUint32(LIST - DATA + slotBytes * i + 4, true) * 2 ** 32 : 0));
-};
 
 test('sscanf in the guest answers and stores what the host\'s scanner does, or hands the call'
     + ' over with nothing written, on slots of four bytes and of eight', ()=>{
@@ -146,23 +135,11 @@ test('sscanf in the guest answers and stores what the host\'s scanner does, or h
                 + JSON.stringify(format);
             const helpers = helpersOf(guestMemory, slotBytes);
             const answer = sources.scanList(/** @type {any} */ (helpers), INPUT, FORMAT, LIST);
-            const host = hostOf(hostMemory, slotBytes);
-            const expected = host.sscanf([INPUT, FORMAT, ...placesOf(before, slotBytes)]);
+            const expected = hostOf(hostMemory, slotBytes)([INPUT, FORMAT, LIST]);
             assert.equal(helpers.word(), 0x27f, `${label}: the control word put back`);
             if (helpers.wasHanded())
             {
                 assert.deepEqual(guestMemory, before, `${label}: handed over, nothing written`);
-                // What the code hands over reaches the list's handler, which
-                // is sscanf's own over the same places - where no store lands
-                // on the list: sscanf's own has read every slot by then, the
-                // list's reads each as its conversion comes, as the runtime does.
-                if (placesOf(before, slotBytes).some(place=>place === LIST + 2))
-                {
-                    continue;
-                }
-                const listed = hostOf(guestMemory, slotBytes).listed([INPUT, FORMAT, LIST]);
-                assert.equal(listed, expected, `${label}: the list's handler, the answer`);
-                assert.deepEqual(guestMemory, hostMemory, `${label}: the list's handler, memory`);
                 continue;
             }
             taken++;
@@ -202,8 +179,8 @@ test('what a program asks of sscanf, in the guest: every case answered there', (
             const helpers = helpersOf(guestMemory, slotBytes);
             const answer = sources.scanList(/** @type {any} */ (helpers), INPUT, FORMAT, LIST);
             assert.equal(helpers.wasHanded(), false, `${input} by ${format}: in the guest`);
-            assert.equal(answer, hostOf(hostMemory, slotBytes).sscanf([INPUT, FORMAT,
-                ...placesOf(before, slotBytes)]), `${input} by ${format}: the answer`);
+            assert.equal(answer, hostOf(hostMemory, slotBytes)([INPUT, FORMAT, LIST]),
+                `${input} by ${format}: the answer`);
             assert.deepEqual(guestMemory, hostMemory, `${input} by ${format}: memory`);
         }
     }
@@ -228,8 +205,8 @@ test('a percent sign matched and a conversion suppressed take no slot: a place j
             const answer = sources.scanList(/** @type {any} */ (helpers), INPUT, FORMAT, LIST);
             assert.equal(helpers.wasHanded(), false, `${input} by ${format}: in the guest`);
             assert.equal(answer, slots, `${input} by ${format}: every conversion assigned`);
-            assert.equal(answer, hostOf(hostMemory, slotBytes).sscanf([INPUT, FORMAT,
-                ...placesOf(before, slotBytes)]), `${input} by ${format}: the answer`);
+            assert.equal(answer, hostOf(hostMemory, slotBytes)([INPUT, FORMAT, LIST]),
+                `${input} by ${format}: the answer`);
             assert.deepEqual(guestMemory, hostMemory, `${input} by ${format}: memory`);
         }
     }

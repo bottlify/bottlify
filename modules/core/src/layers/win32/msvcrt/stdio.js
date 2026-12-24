@@ -4,9 +4,9 @@
  * See LICENSE for details
  */
 
-import { formatToString, guestAccess } from './format.js';
-import { cdecl, variadic } from './cdecl.js';
-import { createScanStore, runScan } from './scan.js';
+import { formatToString, guestAccess, varargsSlots } from './format.js';
+import { cdecl } from './cdecl.js';
+import { createScanStore, pointersOf, runScan } from './scan.js';
 import { EBADF, EILSEQ, EINVAL } from './globals.js';
 import { createDescriptors, LF, settle } from './io.js';
 import {
@@ -114,8 +114,8 @@ export const standardRecords = (iob, pointerSize = 4)=>(iob === 0 ? []
  *           The runtime's descriptor table, shared with `_open` and the rest;
  *           absent, the streams keep one of their own.
  * @property {() => number} [fmode]  The runtime's `_fmode`, for that table.
- * @property {(list: number) => number[]} [varargs]
- *           The argument slots a `va_list` points at, for vprintf.
+ * @property {(address: number) => { base: number, size: number } | null} [regionAt]
+ *           The region an address is in, which a printer's `va_list` ends with.
 * @property {(values: Record<string, number>) => void} [setRegisters]
  *           EDX, for an __int64 answer; without it `_ftelli64` is not exported.
  */
@@ -182,6 +182,8 @@ function parseMode(mode){
  */
 export function createStdioFunctions(host){
     const { guest } = host;
+    const varargsAt = (/** @type {number} */ list)=>varargsSlots(guest,
+        address=>host.regionAt?.(address) ?? null, list);
     const layout = fileLayout(guest.pointerSize);
     /** @type {Map<number, Stream>} */
     const streams = new Map();
@@ -495,10 +497,10 @@ export function createStdioFunctions(host){
      * read. A scan that needed more is run again over more, and only the last
      * run's stores are made.
      *
-     * @param {Stream} stream @param {string} format @param {number[]} pointers
+     * @param {Stream} stream @param {string} format @param {number} list
      * @returns {number | Promise<number>}
      */
-    const scanStream = (stream, format, pointers)=>{
+    const scanStream = (stream, format, list)=>{
         const store = createScanStore(host);
         let text = '';
         let ended = false;
@@ -517,9 +519,8 @@ export function createStdioFunctions(host){
                     text: (...args)=>void stores.push(()=>store.text(...args)),
                 };
                 const progress = { consumed: 0, starved: false };
-                let taken = 0;
-                const assigned = runScan(text, format, ()=>pointers[taken++] ?? 0, deferred,
-                    { progress });
+                const assigned = runScan(text, format, pointersOf(guest, list), deferred,
+                    { progress, pointerBytes: guest.pointerSize });
                 if (!progress.starved || ended)
                 {
                     // The scan read up to the end of the file -- a trailing
@@ -613,9 +614,9 @@ export function createStdioFunctions(host){
      * fprintf's body: the count of characters formatted; a negative one on a
      * stream not open for writing, or when not all of them were stored.
      *
-     * @param {Stream} stream @param {number} format @param {number[]} values
+     * @param {Stream} stream @param {number} format @param {number} list
      */
-    const printTo = (stream, format, values)=>{
+    const printTo = (stream, format, list)=>{
         if (narrowRefused(stream))
         {
             return EOF;
@@ -625,7 +626,7 @@ export function createStdioFunctions(host){
             refuseWrite(stream);
             return EOF;
         }
-        const text = formatToString(narrowAt(format), values, narrowAt,
+        const text = formatToString(narrowAt(format), varargsAt(list), narrowAt,
             { readWideString: unitsAt, cLocale: true, decodeBytes: decodeAnsi,
                 style: host.printStyle?.(),
                 ...guestAccess(guest) });
@@ -753,15 +754,15 @@ export function createStdioFunctions(host){
     /**
      * fwprintf's body: the count of wide characters written, or -1.
      *
-     * @param {Stream} stream @param {number} format @param {number[]} values
+     * @param {Stream} stream @param {number} format @param {number} list
      */
-    const printWide = (stream, format, values)=>{
+    const printWide = (stream, format, list)=>{
         if (wholeAddress(format) === 0)
         {
             fail(EINVAL);
             return -1;
         }
-        const text = formatToString(unitsAt(format), values, narrowAt,
+        const text = formatToString(unitsAt(format), varargsAt(list), narrowAt,
             { readWideString: unitsAt, wide: true, style: host.printStyle?.(),
                 ...guestAccess(guest) });
         return putUnits(stream, unitsOfText(text)) < 0 ? -1 : text.length;
@@ -1500,15 +1501,15 @@ export function createStdioFunctions(host){
          * The count of wide characters written, or -1. In this family %s is a
          * wide string and %S a narrow one.
          */
-        fwprintf: variadic('int fwprintf(FILE *stream, const wchar_t *format, ...)', args=>{
+        fwprintf: cdecl('int fwprintf(FILE *stream, const wchar_t *format, ...)', args=>{
             const stream = argument(args[0]);
-            return stream ? printWide(stream, args[1], args.slice(2)) : -1;
+            return stream ? printWide(stream, args[1], args[2]) : -1;
         }),
 
         /** Fwprintf on stdout. */
-        wprintf: variadic('int wprintf(const wchar_t *format, ...)', args=>{
+        wprintf: cdecl('int wprintf(const wchar_t *format, ...)', args=>{
             const stream = standardStream(1);
-            return stream ? printWide(stream, args[0], args.slice(1)) : -1;
+            return stream ? printWide(stream, args[0], args[1]) : -1;
         }),
 
         /** The descriptor, as the macro reads `_file`. */
@@ -1522,7 +1523,7 @@ export function createStdioFunctions(host){
          * scanf over what the stream reads, consuming no more of it than the
          * scan did.
          */
-        fscanf: variadic('int fscanf(FILE *stream, const char *format, ...)', args=>{
+        fscanf: cdecl('int fscanf(FILE *stream, const char *format, ...)', args=>{
             const stream = argument(args[0]);
             if (!stream || wholeAddress(args[1]) === 0)
             {
@@ -1530,22 +1531,21 @@ export function createStdioFunctions(host){
                 return EOF;
             }
             return narrowRefused(stream) ? EOF
-                : scanStream(stream, narrowAt(args[1]), args.slice(2));
+                : scanStream(stream, narrowAt(args[1]), args[2]);
         }),
 
-        fprintf: variadic('int fprintf(FILE *stream, const char *format, ...)', args=>{
+        fprintf: cdecl('int fprintf(FILE *stream, const char *format, ...)', args=>{
             const stream = argument(args[0]);
-            return stream ? printTo(stream, args[1], args.slice(2)) : EOF;
+            return stream ? printTo(stream, args[1], args[2]) : EOF;
         }),
 
         /**
          * fprintf on stdout, so a program that moved stdout with freopen
-         * finds the text where it moved it. The variadic arguments sit above
-         * the format on the caller's stack and arrive as the tail of `args`.
+         * finds the text where it moved it.
          */
-        printf: variadic('int printf(const char *format, ...)', args=>{
+        printf: cdecl('int printf(const char *format, ...)', args=>{
             const stream = standardStream(1);
-            return stream ? printTo(stream, args[0], args.slice(1)) : EOF;
+            return stream ? printTo(stream, args[0], args[1]) : EOF;
         }),
 
         /** The string and a newline on stdout: 0, or EOF. */
@@ -1563,43 +1563,32 @@ export function createStdioFunctions(host){
             return emit(stream, line) === line.length ? 0 : EOF;
         }),
 
-        // A `va_list` carries no count, so it is read through whoever knows
-        // how far the caller's stack reaches; without that, the four below
-        // stay unexported.
-        ...(host.varargs
-            ? {
-                /** printf from a list. */
-                vprintf: cdecl('int vprintf(const char *format, va_list args)', ([format, list])=>{
-                    const stream = standardStream(1);
-                    const values = /** @type {(list: number) => number[]} */ (host.varargs);
-                    return stream ? printTo(stream, format, values(list)) : EOF;
-                }),
+        /** printf from a list. */
+        vprintf: cdecl('int vprintf(const char *format, va_list args)', ([format, list])=>{
+            const stream = standardStream(1);
+            return stream ? printTo(stream, format, list) : EOF;
+        }),
 
-                vfprintf: cdecl(
-                    'int vfprintf(FILE *stream, const char *format, va_list args)',
-                    ([pointer, format, list])=>{
-                        const stream = argument(pointer);
-                        const values = /** @type {(list: number) => number[]} */ (host.varargs);
-                        return stream ? printTo(stream, format, values(list)) : EOF;
-                    }),
+        vfprintf: cdecl(
+            'int vfprintf(FILE *stream, const char *format, va_list args)',
+            ([pointer, format, list])=>{
+                const stream = argument(pointer);
+                return stream ? printTo(stream, format, list) : EOF;
+            }),
 
-                vfwprintf: cdecl(
-                    'int vfwprintf(FILE *stream, const wchar_t *format, va_list args)',
-                    ([pointer, format, list])=>{
-                        const stream = argument(pointer);
-                        const values = /** @type {(list: number) => number[]} */ (host.varargs);
-                        return stream ? printWide(stream, format, values(list)) : -1;
-                    }),
+        vfwprintf: cdecl(
+            'int vfwprintf(FILE *stream, const wchar_t *format, va_list args)',
+            ([pointer, format, list])=>{
+                const stream = argument(pointer);
+                return stream ? printWide(stream, format, list) : -1;
+            }),
 
-                vwprintf: cdecl(
-                    'int vwprintf(const wchar_t *format, va_list args)',
-                    ([format, list])=>{
-                        const stream = standardStream(1);
-                        const values = /** @type {(list: number) => number[]} */ (host.varargs);
-                        return stream ? printWide(stream, format, values(list)) : -1;
-                    }),
-            }
-            : {}),
+        vwprintf: cdecl(
+            'int vwprintf(const wchar_t *format, va_list args)',
+            ([format, list])=>{
+                const stream = standardStream(1);
+                return stream ? printWide(stream, format, list) : -1;
+            }),
 
         /** setvbuf with the buffer's own size, BUFSIZ, or none for no buffer. */
         setbuf: cdecl('void setbuf(FILE *stream, char *buffer)', ([pointer, buffer])=>{

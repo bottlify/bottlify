@@ -157,6 +157,7 @@ import { isDriven } from './drive.js';
  * @property {number[] | null} quadwords  Of `fn`, checked; null for none.
  * @property {number[] | null} addresses  Of `fn`, checked; null for none.
  * @property {number[] | null} sizes  Of `fn`, checked; null for none.
+ * @property {boolean} list  Whether its last argument is the list a variadic's caller pushed.
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
  * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
  *     dwords of `args` it fills (`argumentPlan`).
@@ -1027,9 +1028,8 @@ class Dispatcher {
                     this.memory.readU32sInto(esp + 4, count - 1, args, at);
                 }
                 catch (e){
-                    // A variadic entry reads a fixed number of slots, and a
-                    // call made near the top of its thread's stack has fewer
-                    // words above it than that: past the stack is nothing the
+                    // A call made near the top of its thread's stack with fewer
+                    // arguments than declared: past the stack is nothing the
                     // caller passed, so it reads as zero rather than stopping
                     // the machine.
                     this.readWithinStack(esp + 4, count - 1, args, at, e);
@@ -1325,6 +1325,10 @@ class Dispatcher {
                 : this.readCall(entry, regs, pushed, esp);
         if (!long)
         {
+            if (entry.list)
+            {
+                args[args.length - 1] = esp + 4 + entry.stackWords * 4;
+            }
             typedArguments(entry.plan, args);
         }
 
@@ -1714,7 +1718,8 @@ class Dispatcher {
         }
         this.pending[id] = undefined;
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, dwords, words } = this.shape(fn);
+            addresses, sizes, numbers, dwords, words, list } = this.shape(fn);
+        const count = site ? 8 : words + (list ? 1 : 0);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1742,9 +1747,10 @@ class Dispatcher {
             sizes,
             zeroExtends: zeroExtendsOf(fn),
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
-                numbers, dwords }),
-            args: argumentArray(site ? 8 : stackWords + registerArgs),
-            kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
+                numbers, dwords, list }),
+            list,
+            args: argumentArray(count),
+            kept: Math.min(count, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
             writer: this.memory.writer(fn.name),
@@ -1811,7 +1817,7 @@ class Dispatcher {
         for (const [at, size] of Object.entries(structs ?? {}))
         {
             const word = Number(at);
-            if (!Number.isInteger(word) || word < 0 || !Number.isInteger(size) || size < 3
+            if (!Number.isInteger(word) || word < 0 || !Number.isInteger(size) || size < 2
                 || word + size > words || quadwords?.includes(word) || floats?.[word])
             {
                 throw new Error(`bridge: ${fn.name}'s structure of ${size} dwords at dword ${at}`
@@ -1849,7 +1855,7 @@ class Dispatcher {
             }
         }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, dwords: fn.dwords ?? null, words };
+            addresses, sizes, numbers, dwords: fn.dwords ?? null, words, list: fn.list === true };
     }
 
     /** @param {number} id */

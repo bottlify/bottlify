@@ -13,6 +13,7 @@
 import { createShlwapiFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { spreadLists } from '../msvcrt/variadic.fixture.js';
 
 /**
  * @param {Partial<import('./functions.js').ShlwapiHost> & { pointerSize?: 4 | 8 }} [given]
@@ -47,7 +48,8 @@ export function shlwapiMachine({ pointerSize = 4, ...extra } = {}){
             divergences.push(`${api}: ${detail}`);
         },
     };
-    const made = /** @type {unknown} */ (createShlwapiFunctions({ ...base, ...extra }));
+    const made = /** @type {unknown} */ (spreadLists(
+        createShlwapiFunctions({ ...base, ...extra }), base.guest, 0x200));
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string,
         handler: (args: number[]) => any }>} */ (made);
     /**

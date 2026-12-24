@@ -1014,7 +1014,7 @@ export function createEventLogFunctions(host){
         TraceMessage: {
             sig: 'ULONG TraceMessage(TRACEHANDLE LoggerHandle, ULONG MessageFlags, '
                 + 'LPCGUID MessageGuid, USHORT MessageNumber, ...)',
-            argBytes: 0,
+            convention: 'cdecl',
             handler: ()=>ERROR_INVALID_HANDLE,
         },
 

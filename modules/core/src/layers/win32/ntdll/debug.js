@@ -80,9 +80,6 @@ const REMOTE_BREAKIN_RESUME_FROM = 46 - 92;
 /** The most DbgPrint formats: the system's own buffer. */
 const DBG_PRINT_LIMIT = 512;
 
-/** How many argument slots DbgPrint's format is read for. */
-const VARIADIC_SLOTS = 32;
-
 /**
  * @typedef {Object} DebugHost
  * @property {import('../common/guest.js').Guest} guest
@@ -109,21 +106,6 @@ export function createDebugFunctions(host){
     /** The debug object a thread keeps with no thread block to keep it in. */
     let detached = 0;
 
-    /**
-     * The argument slots a va_list points at, as many as DbgPrint reads.
-     *
-     * @param {number} list
-     * @returns {number[]}
-     */
-    const slots = list=>{
-        if (list === 0)
-        {
-            return [];
-        }
-        return Array.from({ length: VARIADIC_SLOTS }, (_, at)=>guest.ptr(list
-            + at * guest.pointerSize));
-    };
-
     /** @type {Record<string, any>} */
     const functions = {
         /**
@@ -144,10 +126,8 @@ export function createDebugFunctions(host){
         DbgPrint: {
             sig: 'ULONG DbgPrint(PCSTR Format, ...)',
             convention: 'cdecl',
-            argBytes: 4 + VARIADIC_SLOTS * 4,
             /** @param {number[]} args */
-            handler: args=>{
-                const format = args[0];
+            handler: ([format, list])=>{
                 if (format === 0)
                 {
                     return STATUS.SUCCESS;
@@ -160,7 +140,7 @@ export function createDebugFunctions(host){
                     say?.handler([format]);
                     return STATUS.SUCCESS;
                 }
-                print.handler([buffer, DBG_PRINT_LIMIT, ...args]);
+                print.handler([buffer, DBG_PRINT_LIMIT, format, list]);
                 guest.set8(buffer + DBG_PRINT_LIMIT, 0);
                 say.handler([buffer]);
                 host.free(buffer);
@@ -175,7 +155,6 @@ export function createDebugFunctions(host){
         DbgPrintEx: {
             sig: 'ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)',
             convention: 'cdecl',
-            argBytes: 12 + VARIADIC_SLOTS * 4,
             /** @param {number[]} args */
             handler: args=>functions.DbgPrint.handler(args.slice(2)),
         },
@@ -184,7 +163,7 @@ export function createDebugFunctions(host){
         vDbgPrintEx: {
             sig: 'ULONG vDbgPrintEx(ULONG ComponentId, ULONG Level, PCCH Format, va_list)',
             /** @param {number[]} args */
-            handler: ([, , format, list])=>functions.DbgPrint.handler([format, ...slots(list)]),
+            handler: ([, , format, list])=>functions.DbgPrint.handler([format, list]),
         },
 
         /** The prefix, then the message, as one line. */
@@ -207,7 +186,7 @@ export function createDebugFunctions(host){
                     .subarray(0, DBG_PRINT_LIMIT);
                 guest.setBytes(buffer, head);
                 print.handler([buffer + head.length, DBG_PRINT_LIMIT - head.length, format,
-                    ...slots(list)]);
+                    list]);
                 guest.set8(buffer + DBG_PRINT_LIMIT, 0);
                 say.handler([buffer]);
                 host.free(buffer);

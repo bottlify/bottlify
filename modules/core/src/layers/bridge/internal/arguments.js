@@ -43,6 +43,8 @@ export const ArgumentKind = Object.freeze({
     I16: 11,
     U8: 12,
     I8: 13,
+    /** What a caller passed past a variadic's declared arguments: the address of the first. */
+    LIST: 14,
 });
 
 /** A dword's kinds as a declaration names them (`Shape.dwords`). */
@@ -65,7 +67,7 @@ const DWORD_KINDS = Object.freeze({ u32: ArgumentKind.U32, handle: ArgumentKind.
  * @typedef {{ quadwords?: number[] | null, floats?: Record<number, 'f32' | 'f64'> | null,
  *     structs?: Record<number, number> | null, addresses?: number[] | null,
  *     sizes?: number[] | null, numbers?: Record<number, 'iptr' | 'uptr'> | null,
- *     dwords?: Record<number, keyof typeof DWORD_KINDS> | null }} Declared
+ *     dwords?: Record<number, keyof typeof DWORD_KINDS> | null, list?: boolean }} Declared
  */
 
 /**
@@ -79,13 +81,13 @@ const AS_THEY_STAND = new Set([ArgumentKind.WORD, ArgumentKind.QUAD, ArgumentKin
 /**
  * The slots of a signature of `count` dwords, by what it declares: a
  * quadword or a double one slot of two dwords, a structure one slot holding a
- * pointer to it, any other dword a slot of its own.
+ * pointer to it, any other dword a slot of its own, a variadic's list one more past them.
  *
  * @param {number} count @param {Declared} declared
  * @returns {ArgumentPlan}
  */
 export function argumentPlan(count, declared){
-    const { quadwords, floats, structs, addresses, sizes, numbers, dwords } = declared;
+    const { quadwords, floats, structs, addresses, sizes, numbers, dwords, list } = declared;
     /** @type {number[][]} */
     const slots = [];
     for (let word = 0; word < count;)
@@ -105,13 +107,17 @@ export function argumentPlan(count, declared){
         slots.push([kind, word, words]);
         word += words;
     }
+    if (list)
+    {
+        slots.push([ArgumentKind.LIST, count, 1]);
+    }
     const typed = slots.flatMap(([kind], slot)=>(AS_THEY_STAND.has(kind) ? [] : [slot]));
     return {
         typed: typed.length > 0 ? Uint8Array.from(typed) : null,
         kinds: Uint8Array.from(slots, slot=>slot[0]),
         word: Uint16Array.from(slots, slot=>slot[1]),
         words: Uint8Array.from(slots, slot=>slot[2]),
-        count,
+        count: list ? count + 1 : count,
     };
 }
 
@@ -155,6 +161,7 @@ function valueOf(kind, low, high){
     switch (kind)
     {
         case ArgumentKind.PTR:
+        case ArgumentKind.LIST:
             return addressOf(low, high);
         case ArgumentKind.U32:
             return low >>> 0;
@@ -234,7 +241,8 @@ export function wholeArguments({ kinds, word }, values){
  *
  * @param {ArgumentPlan} plan
  * @param {{ readReg64(name: string): bigint, readXmm(index: number): ArrayLike<number> }} cpu
- * @param {{ readU32(address: number): number }} memory
+ * @param {{ readU32(address: number): number,
+ *     writeU32(address: number, value: number): void }} memory
  * @param {number} rsp  the trap's RSP, its return address there
  * @param {(number | bigint)[]} args
  */
@@ -245,7 +253,19 @@ export function readLongArguments(plan, cpu, memory, rsp, args){
         const kind = kinds[slot];
         const word = first[slot];
         const words = sizes[slot];
-        const stack = rsp + 8 + 0x20 + (slot - 4) * 8;
+        const stack = rsp + 8 + slot * 8;
+        if (kind === ArgumentKind.LIST)
+        {
+            // The home space is the callee's: with the registers in it, the slots lie in a row.
+            for (let home = slot; home < REGISTERS.length; home++)
+            {
+                const value = cpu.readReg64(REGISTERS[home]);
+                memory.writeU32(rsp + 8 + home * 8, Number(BigInt.asUintN(32, value)));
+                memory.writeU32(rsp + 12 + home * 8, Number(BigInt.asUintN(32, value >> 32n)));
+            }
+            args[word] = stack;
+            continue;
+        }
         if (kind === ArgumentKind.STRUCT)
         {
             // The caller's copy, wherever its address is: a stack lies below

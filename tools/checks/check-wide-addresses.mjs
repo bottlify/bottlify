@@ -740,15 +740,17 @@ export async function compare(low, high, only = null, rebuild = null){
             }
             seen.add(handler);
             handlers++;
-            const count = Math.max(1, (argBytesOf(entry?.[ORIGINAL_EXPORT] ?? entry) ?? 16) >>> 2);
             // One argument a pointer at a time, every other a small count. Where
             // the signature says which are pointers only those are: a count or a
             // flag handed an address differs by the base as its own value, a
             // length of 0x90100000 is negative as an int - no width's doing.
             const own = entry?.[ORIGINAL_EXPORT] ?? entry;
             const form = { thiscall: own.convention === 'thiscall', name };
+            const { list } = shapeOf(own, form);
+            const count = Math.max(1, ((argBytesOf(own) ?? 16) >>> 2) + (list ? 1 : 0));
             const typed = signatureIn(own, form) === undefined ? undefined
-                : shapeOf(own, form).addresses?.filter(place=>place < count);
+                : [...shapeOf(own, form).addresses ?? [], ...list ? [count - 1] : []]
+                    .filter(place=>place < count);
             // Without one, a place the spec itself lays out as a float or a
             // quadword's dword holds no address of its own and is not tried.
             const declared = shapeOf(own, { thiscall: own.convention === 'thiscall' });
@@ -800,8 +802,9 @@ export async function compare(low, high, only = null, rebuild = null){
                     const owned = mine?.[ORIGINAL_EXPORT] ?? mine;
                     const handed = owned ? shapeOf(owned,
                         { thiscall: owned.convention === 'thiscall', name }) : null;
-                    const bridged = (/** @type {any[]} */ args)=>{
-                        typedArguments(argumentPlan(args.length, handed ?? {}), args, args.high);
+                    const bridged = (/** @type {any[] & { high?: number[] }} */ args)=>{
+                        typedArguments(argumentPlan(args.length - (handed?.list ? 1 : 0),
+                            handed ?? {}), args, args.high);
                         return args;
                     };
                     const a = await outcome((mine?.[ORIGINAL_EXPORT] ?? mine).handler,

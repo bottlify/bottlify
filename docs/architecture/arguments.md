@@ -24,8 +24,9 @@ and layer:
 - `resultKindOf` gives a result's kind, `void` among them.
 - `declarationOf` derives from a signature what the bridge reads of a call: `argBytes`,
   `quadwords`, `floats`, `structs`, `addresses`, `sizes`, `numbers` (each other pointer-sized
-  integer, by its sign) and `returns` (`'pointer'` for an address). `shapeOf` is a spec's: its `sig`'s declaration, a field the spec names beside it
-  taking that field's place - what a signature cannot say, as a variadic's count. `bridge.register`
+  integer, by its sign), `list` (it ends in `...`) and `returns` (`'pointer'` for an address).
+  `shapeOf` is a spec's: its `sig`'s declaration, a field the spec names beside it taking that
+  field's place - what a signature cannot say, as a constructor's hidden flag. `bridge.register`
   and the COM tables read every spec through it, so a field the signature derives is never
   written twice.
 - `slotsOf` makes an interface's table of its methods' signatures, in vtable order.
@@ -92,7 +93,10 @@ the older way, a pair in two entries or a width as a flag, and the count may onl
 turns a function's declaration into one kind per slot when it is registered, and `valueOf` is the
 one place a kind is read. `readLongArguments` gives it a 64-bit call's slots: the first four in RCX,
 RDX (kept in R11 by the stub), R8 and R9, a float or a double among them in its XMM register, the
-rest on the stack past the return address and the 32 bytes of home space. `readCall` reads a 32-bit
+rest on the stack past the return address and the 32 bytes of home space. What a caller passed for
+`...` is one more argument, the address of the first of it: a variadic function and its `va_list`
+form are one handler. On x86-64 the registers that hold a part of it are put in the home space
+first, so the slots lie in a row. `readCall` reads a 32-bit
 call's stack in one span, and `typedArguments` makes each dword the value its kind says. What the
 handler gets:
 

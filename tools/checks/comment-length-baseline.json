@@ -965,7 +965,7 @@
  "modules/core/src/layers/win32/user32/paint.js": 16,
  "modules/core/src/layers/win32/user32/rawinput.js": 2,
  "modules/core/src/layers/win32/user32/structs.js": 5,
- "modules/core/src/layers/win32/user32/system.js": 25,
+ "modules/core/src/layers/win32/user32/system.js": 24,
  "modules/core/src/layers/win32/user32/tabwalk.js": 1,
  "modules/core/src/layers/win32/user32/unicode.js": 2,
  "modules/core/src/layers/win32/user32/windows.js": 58,

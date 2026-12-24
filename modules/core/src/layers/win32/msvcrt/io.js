@@ -39,7 +39,7 @@ import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { fieldOf, struct, widthOf, write } from '../../../system/layout.js';
 import { bufferPort, writeRange } from '../../../system/port.js';
-import { cdecl, variadic } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
 /** The system error a read or write without the access answers. */
@@ -1785,9 +1785,9 @@ export function createIoFunctions(host, descriptors){
          * The permission argument only marks a new file read-only on Windows,
          * and the volume keeps no such bit, so it is read and not used.
          */
-        _open: variadic(
+        _open: cdecl(
             'int _open(const char *filename, int oflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, false), 1),
+            ([path, oflag])=>openNamed(path, oflag, false)),
 
         /**
          * `_open` creating or truncating the file, for reading and writing, in
@@ -1804,21 +1804,21 @@ export function createIoFunctions(host, descriptors){
             ([path])=>openNamed(path, O_CREAT | O_TRUNC | O_RDWR, true)),
 
         /** `_open`, wide. */
-        _wopen: variadic(
+        _wopen: cdecl(
             'int _wopen(const wchar_t *filename, int oflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, true), 1),
+            ([path, oflag])=>openNamed(path, oflag, true)),
 
         /**
          * `_open` with a sharing mode. The volume has no share modes -- an
          * open file may be opened again -- so the mode is read and not used.
          */
-        _sopen: variadic(
+        _sopen: cdecl(
             'int _sopen(const char *filename, int oflag, int shflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, false), 1),
+            ([path, oflag])=>openNamed(path, oflag, false)),
 
-        _wsopen: variadic(
+        _wsopen: cdecl(
             'int _wsopen(const wchar_t *filename, int oflag, int shflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, true), 1),
+            ([path, oflag])=>openNamed(path, oflag, true)),
 
         /**
          * Cuts the file to `size` bytes or grows it with zeroes; the position

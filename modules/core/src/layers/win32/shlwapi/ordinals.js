@@ -18,6 +18,7 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { dwordBytes } from './text.js';
+import { DISPPARAMS, VARIANT, setScalarVariant } from '../common/variant.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
@@ -122,8 +123,8 @@ const VT_EMPTY = 0;
 const VT_I4 = 3;
 const WIDE_VARIANTS = new Set([5, 6, 7, 20, 21]);
 const VARIANT_SIZE = 16;
-/** The most varargs SHPackDispParams reads: pairs of type and value, each two words wide. */
-const PACK_MOST = 16;
+/** Those whose value is a pointer: VT_BSTR, VT_DISPATCH, VT_UNKNOWN. */
+const POINTER_VARIANTS = new Set([8, 9, 13]);
 
 /** FDSA_info: the items in it, the array, its room, the growth step, an item's size, flags. */
 const FDSA = Object.freeze({ count: 0, mem: 4, room: 8, inc: 12, size: 13, flags: 14 });
@@ -1143,32 +1144,32 @@ export function createOrdinalFunctions(host){
             sig: 'HRESULT WINAPIV SHPackDispParams(DISPPARAMS *params, VARIANTARG *args, '
                 + 'UINT cnt, ...)',
             convention: 'cdecl',
-            argBytes: 12 + PACK_MOST * 12,
             /** @param {number[]} args */
-            handler: ([params, variants, count, ...rest])=>{
+            handler: ([params, variants, count, list])=>{
                 if (params === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const total = Math.min(count, PACK_MOST);
-                let next = 0;
-                for (let at = 0; at < total; at++)
+                // A slot each, but an eight-byte value's two of a 32-bit caller.
+                const slot = guest.pointerSize;
+                const { SIZE } = VARIANT.at(slot);
+                const at = DISPPARAMS.at(slot);
+                let next = list;
+                for (let item = count - 1; item >= 0; item--)
                 {
-                    const type = rest[next++] & 0xffff;
-                    const variant = new Uint8Array(VARIANT_SIZE);
-                    variant.set(wordBytes(type === VT_EMPTY ? VT_I4 : type), 0);
-                    variant.set(dwordBytes(rest[next++] ?? 0), 8);
-                    if (WIDE_VARIANTS.has(type))
-                    {
-                        variant.set(dwordBytes(rest[next++] ?? 0), 12);
-                    }
-                    guest.setBytes(variants + (total - 1 - at) * VARIANT_SIZE,
-                        variant.subarray(0, WIDE_VARIANTS.has(type) ? 16 : 12));
+                    const type = guest.u32(next) & 0xffff;
+                    next += slot;
+                    const wide = WIDE_VARIANTS.has(type)
+                        || slot === 8 && POINTER_VARIANTS.has(type);
+                    setScalarVariant(guest, variants + item * SIZE,
+                        type === VT_EMPTY ? VT_I4 : type,
+                        wide ? guest.u64(next) : guest.u32(next));
+                    next += wide ? 8 : slot;
                 }
-                const head = new Uint8Array(16);
-                head.set(dwordBytes(total ? variants : 0), 0);
-                head.set(dwordBytes(total), 8);
-                guest.setBytes(params, head);
+                guest.setPtr(params + at.rgvarg, count ? variants : 0);
+                guest.setPtr(params + at.rgdispidNamedArgs, 0);
+                guest.set32(params + at.cArgs, count);
+                guest.set32(params + at.cNamedArgs, 0);
                 return S_OK;
             },
         },

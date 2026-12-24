@@ -1512,7 +1512,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/msvcrt/scan.js": {
-   "guest -> host, string": 9,
+   "guest -> host, string": 7,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/msvcrt/startup.js": {
@@ -1922,9 +1922,9 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/shlwapi/ordinals.js": {
-   "block into block (.set)": 9,
+   "block into block (.set)": 4,
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 18
+   "host -> guest (writeMemory)": 16
   },
   "src/layers/win32/shlwapi/path.js": {
    "host -> guest (writeMemory)": 16

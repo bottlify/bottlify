@@ -72,8 +72,6 @@ import { downcaseName, foldName } from '../../../system/text.js';
 /** @typedef {import('../common/text.js').Text} Text */
 
 /** GetSystemMetrics indices this build has a real answer for. */
-/** How many argument slots a `va_list` is read for, since it carries no count. */
-const VA_LIST_SLOTS = 64;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 
@@ -2061,13 +2059,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const keyTyping = (code, text)=>keyForCharacter(text.char(code).charCodeAt(0)) ?? 0xffff;
 
     /**
-     * wsprintf's text stored at `out`, and its length.
+     * wsprintf's text of a call: its format, and its arguments where `list` points.
      *
-     * @param {number} out @param {number} format @param {number[]} slots @param {Text} text
+     * @type {import('../common/text.js').PairedHandler}
      */
-    const storeFormatted = (out, format, slots, text)=>text.write(wholeAddress(out),
-        formatWsprintf(text.optional(wholeAddress(format), 0x10000) ?? '(null)', slots, guest,
-            text));
+    const storePrinted = ([out, format, list], text)=>text.write(out,
+        formatWsprintf(text.optional(format, 0x10000) ?? '(null)',
+            varargsSlots(guest, address=>host.regionAt?.(address) ?? null, list), guest, text));
 
     /** A bitmap of a DIB: its header's address, its pixels'. @typedef {(info: number, bits: number) => number} DibMaker */
 
@@ -4856,42 +4854,17 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 characterAfter(wholeAddress(string), inPage(codePage & 0xffff)),
         },
 
-        /**
-         * cdecl, which is the part that matters: the caller pops the arguments,
-         * and the count is whatever it pushed. Declaring it stdcall would have
-         * the stub pop a fixed number and leave the guest's stack wrong, with
-         * the failure appearing somewhere else entirely.
-         *
-         * argBytes here says how many stack slots to *read*, not how many to
-         * pop -- a cdecl callee pops none. It has to cover the widest format a
-         * program might use, because a slot not read is a conversion that gets
-         * nothing, and the format string is what decides how many are actually
-         * consumed. Reading past what the caller pushed is safe for the same
-         * reason: those slots are never looked at. The same over-declaration
-         * under stdcall would corrupt the stack, which is why this one is
-         * spelled out rather than left to look like a mistake.
-         */
+        /** wvsprintf, its list the arguments the caller pushed. */
         wsprintf: {
             text: true,
             sig: 'int wsprintf(LPTSTR lpOut, LPCTSTR lpFmt, ...)',
             convention: 'cdecl',
-            argBytes: 8 + 4 * 32,
-            handler: ([out, format, ...slots], text)=>storeFormatted(out, format, slots, text),
+            handler: storePrinted,
         },
-
-        /**
-         * wsprintfA with its arguments already on the caller's stack and a
-         * pointer to them: stdcall, because the count is fixed. The list
-         * carries no length, so a window of it is read and the format decides
-         * how much of that is meaningful -- and the window stops at the end of
-         * its region, as `varargsSlots` explains.
-         */
         wvsprintf: {
             text: true,
             sig: 'int wvsprintf(LPTSTR lpOut, LPCTSTR lpFmt, va_list arglist)',
-            handler: ([out, format, list], text)=>storeFormatted(out, format,
-                varargsSlots(guest, address=>host.regionAt?.(address) ?? null, wholeAddress(list),
-                    VA_LIST_SLOTS), text),
+            handler: storePrinted,
         },
 
         /**

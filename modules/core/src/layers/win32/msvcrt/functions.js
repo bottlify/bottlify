@@ -25,8 +25,7 @@ import { createSecureFunctions } from './secure.js';
 import { INVALID_PARAMETERS, createInvalidParameterWatch } from './invalid-parameter.js';
 import { createErrorFunctions, messageOf } from './errors.js';
 import { createConversionFunctions } from './convert.js';
-import { variadic } from './cdecl.js';
-import { createScanFunctions, listScanHandler } from './scan.js';
+import { createScanFunctions } from './scan.js';
 import { createHeapFunctions } from './heap.js';
 import { createTimeFunctions } from './time.js';
 import { createPathFunctions, splitSearch } from './paths.js';
@@ -67,9 +66,6 @@ import { bytesOfUnits } from '../common/utf16.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
-
-/** How many argument slots a `va_list` is read for, since it carries no count. */
-const VA_LIST_SLOTS = 64;
 
 /**
  * A string is scanned no further than this. Nothing in C bounds `strlen`, so a
@@ -366,9 +362,6 @@ export function createMsvcrtFunctions(host){
         { readWideString: utf16.read, cLocale: true, decodeBytes: decodeAnsi,
             style: printStyle(), ...memoryAccess });
 
-    /** @param {number[]} args @param {number} fixed */
-    const render = (args, fixed)=>narrowText(args[fixed - 1], args.slice(fixed));
-
     /**
      * The _snprintf family's answer: at most `count` characters, with the
      * terminator only when the text is shorter than that -- a text of
@@ -464,14 +457,6 @@ export function createMsvcrtFunctions(host){
         return text.length > limit ? -1 : text.length;
     };
 
-    const uncountedWide = variadic(
-        'int swprintf(wchar_t *buffer, const wchar_t *format, ...)',
-        args=>{
-            const text = wideText(args[1], args.slice(2));
-            utf16.write(args[0], text);
-            return text.length;
-        });
-
     /** In the guest. */
     const atoi = signed('int atoi(const char *str)', guestEntry(inGuest.atoi, COMPILED.atoi, host));
 
@@ -524,8 +509,7 @@ export function createMsvcrtFunctions(host){
      * @param {number} list
      */
     const varargsAt = list=>varargsSlots(guest,
-        address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS,
-        guest.pointerSize === 8 ? 2 : 1);
+        address=>host.regionAt?.(address) ?? null, list);
 
     /**
      * The secure printers' shared body. A size of zero leaves nowhere to put
@@ -579,7 +563,7 @@ export function createMsvcrtFunctions(host){
     const scans = createScanFunctions(host);
     /** sscanf's arguments as a list: the form its code in the guest is compiled as. */
     const scanList = guestEntry(inGuestScan.scanList, SCAN_CODE.scanList, host, {
-        handler: listScanHandler(host),
+        handler: scans.sscanf.handler,
     });
 
     /**
@@ -658,7 +642,8 @@ export function createMsvcrtFunctions(host){
     /**
      * vswprintf's code after the instructions that make its arguments a list.
      */
-    const swprintf = variadicEntry(2, vswprintf, uncountedWide);
+    const swprintf = variadicEntry(
+        'int swprintf(wchar_t *buffer, const wchar_t *format, ...)', vswprintf);
 
     const table = {
         /**
@@ -904,22 +889,16 @@ export function createMsvcrtFunctions(host){
             guestExport(COMPILED.qsort)),
 
         /** The count returned excludes the terminator, which is written anyway. */
-        sprintf: variadicEntry(2, vsprintf, variadic(
-            'int sprintf(char *buffer, const char *format, ...)',
-            args=>{
-                const text = render(args, 2);
-                ansi.write(args[0], text);
-                return text.length;
-            })),
+        sprintf: variadicEntry(
+            'int sprintf(char *buffer, const char *format, ...)', vsprintf),
 
         /**
          * Truncation is reported as a negative return and the buffer is left
          * unterminated -- the msvcrt behaviour, not C99's, and the difference
          * is why code written against this one terminates the buffer itself.
          */
-        _snprintf: variadicEntry(3, _vsnprintf, variadic(
-            'int _snprintf(char *buffer, size_t count, const char *format, ...)',
-            args=>countedPrint(args[0], args[1], render(args, 3)))),
+        _snprintf: variadicEntry(
+            'int _snprintf(char *buffer, size_t count, const char *format, ...)', _vsnprintf),
 
         vsprintf,
         _vsnprintf,
@@ -943,9 +922,9 @@ export function createMsvcrtFunctions(host){
          * or no buffer for a count, is -1 and EINVAL.
          */
         _vsnwprintf,
-        _snwprintf: variadicEntry(3, _vsnwprintf, variadic(
+        _snwprintf: variadicEntry(
             'int _snwprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...)',
-            args=>countedWide(args[0], args[1], args[2], args.slice(3)))),
+            _vsnwprintf),
         /**
          * msvcrt's own, which takes no count: the text and its terminator,
          * however long, and the count of its characters. `_swprintf` is
@@ -1078,9 +1057,8 @@ export function createMsvcrtFunctions(host){
          * string, and the answer is -1 with ERANGE. A null buffer or format
          * is -1 and EINVAL.
          */
-        sprintf_s: variadicEntry(3, vsprintf_s, variadic(
-            'int sprintf_s(char *buffer, size_t size, const char *format, ...)',
-            args=>boundedPrint(args[0], args[1], args[2], args.slice(3)))),
+        sprintf_s: variadicEntry(
+            'int sprintf_s(char *buffer, size_t size, const char *format, ...)', vsprintf_s),
 
         vsprintf_s,
 
@@ -1192,7 +1170,7 @@ export function createMsvcrtFunctions(host){
             errnoValue: ()=>globals.get(errnoName()),
             printStyle,
             descriptors: descriptors ?? undefined,
-            varargs: varargsAt,
+            regionAt: host.regionAt,
             setRegisters: host.setRegisters,
         })
         : null;
@@ -1414,7 +1392,8 @@ export function createMsvcrtFunctions(host){
          * In the guest (`inguest-scan.js`): the plain conversions of an ASCII text
          * stored there, the rest handed to the scanner here whole.
          */
-        sscanf: variadicEntry(2, scanList, scans.sscanf),
+        sscanf: variadicEntry(
+            'int sscanf(const char *buffer, const char *format, ...)', scanList),
         ...createSortFunctions({
             guest: host.guest,
             callGuest: host.callGuest,
