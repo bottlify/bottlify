@@ -17,8 +17,7 @@ import { createComObject } from '../ole32/objects.js';
 import { AM_MEDIA_TYPE, mediaTypes } from '../common/media-type.js';
 import { describe, handlersOf } from '../common/com-interface.js';
 import {
-    CLSID_MEMORY_ALLOCATOR, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IFILTER_GRAPH,
-    IID_IMEDIA_FILTER,
+    CLSID_MEMORY_ALLOCATOR, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
     MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
@@ -783,7 +782,9 @@ export function createFilterBase(host){
      */
     const enumerator = (iid, source, give, items, position = 0, owner)=>{
         const state = { position, items, version: items.version };
-        void owner?.addRef(iid === IID_IENUM_PINS ? IID_IBASE_FILTER : IID_IFILTER_GRAPH);
+        // The list releases its owner directly, so it holds the inner unknown
+        // even when an outer object controls the public interfaces.
+        void owner?.addRef();
         /** @type {Record<string, (s: typeof state, args: number[]) => number | Promise<number>>} */
         const methods = {
             Next: async(s, [count, out, fetched])=>{

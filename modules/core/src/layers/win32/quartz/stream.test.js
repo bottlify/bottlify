@@ -12,11 +12,11 @@ import { registerQuartzClasses } from './graph.js';
 import { IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { packBottomUpRgb24 } from './stream.js';
 import {
-    CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, IID_IBASE_FILTER, IID_IGRAPH_BUILDER,
-    IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
+    CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
+    IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN,
 } from './interfaces.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -64,10 +64,12 @@ function film(frames = 3){
 /**
  * A machine with guest memory, the program's objects as tables of JS routines
  * standing at guest addresses, and a streaming thread the test turns by hand.
+ * @param {4 | 8} [width]
  */
-function machine(){
+function machine(width = 4){
     const bytes = new Uint8Array(0x20000);
     const view = new DataView(bytes.buffer);
+    const guest = guestOver(bytes, width);
     let free = 0x8000;
     /** @param {number} size */
     const allocate = size=>{
@@ -93,19 +95,19 @@ function machine(){
      */
     const guestObject = methods=>{
         const self = allocate(8);
-        const table = allocate(methods.length * 4);
-        view.setUint32(self, table, true);
+        const table = allocate(methods.length * width);
+        guest.setPtr(self, table);
         methods.forEach((method, slot)=>{
             const entry = nextRoutine++;
             routines.set(entry, method);
-            view.setUint32(table + slot * 4, entry, true);
+            guest.setPtr(table + slot * width, entry);
         });
         return self;
     };
 
     const host = {
         bytes, view, queue, thread,
-        guest: guestOver(bytes),
+        guest,
         /** @param {number} at @param {string} text */
         putWide(at, text){
             [...text].forEach((ch, i)=>view.setUint16(at + i * 2, ch.charCodeAt(0), true));
@@ -126,7 +128,7 @@ function machine(){
             },
         },
         stream: {
-            guest: guestOver(bytes),
+            guest,
             allocate,
             free: ()=>{},
             /** @param {number} entry @param {number[]} args */
@@ -639,3 +641,43 @@ test('filter enumeration holds the graph and notices additions until reset', asy
     assert.equal(first.refs, 2);
     assert.equal(second.refs, 1);
 });
+
+testAtWidths('an aggregated graph delegates its public interfaces and owns its lists',
+    async width=>{
+        const m = machine(width);
+        const registry = createComRegistry();
+        const filters = { ...m.host.stream, createInstance: ()=>0 };
+        registerQuartzClasses(registry, /** @type {any} */ ({ ...m.host, filters }));
+        const out = m.allocate(width);
+        const iid = m.allocate(16);
+        m.host.guest.setGuid(iid, IID_IPIN);
+        for (const clsid of [CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD])
+        {
+            let refs = 1;
+            const object = registry.createAggregated(clsid, {
+                outer: m.allocate(width),
+                call: async(slot, args)=>{
+                    if (!slot)
+                    {
+                        assert.deepEqual(args, [iid, out]);
+                        return E_NOINTERFACE;
+                    }
+                    assert.ok(slot === 1 || slot === 2);
+                    return slot === 1 ? ++refs : --refs;
+                },
+            });
+            assert.ok(object);
+            const graph = m.host.stream.publish(object, IID_IGRAPH_BUILDER);
+            const control = m.host.stream.publish(object, IID_IMEDIA_CONTROL);
+            assert.equal(await m.invoke(graph, 'AddRef'), 2);
+            assert.equal(await m.invoke(control, 'QueryInterface', [iid, out]), E_NOINTERFACE);
+            assert.equal(await m.invoke(graph, 'EnumFilters', [out]), S_OK);
+            const list = m.host.stream.objectAt(m.host.guest.ptr(out));
+            assert.equal(object.refCount, 2);
+            assert.equal(await m.invoke(control, 'Release'), 1);
+            assert.equal(object.release(), 1);
+            assert.equal(list.release(), 0);
+            assert.ok(object.destroyed);
+            assert.equal(refs, 1);
+        }
+    });

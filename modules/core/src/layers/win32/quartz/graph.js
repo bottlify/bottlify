@@ -533,9 +533,7 @@ function createQuartz(host, base){
             playing.add(graph);
             return S_OK;
         }
-        // A graph with nothing in it has already reached the end of what it
-        // had to present, so it says so at once -- the same event a whole film
-        // ends with, and the path every program is written for.
+        // A25 keeps the playback loop safe when no decoder could open the film.
         complete(graph);
         return S_OK;
     };
@@ -1960,16 +1958,10 @@ function createQuartz(host, base){
     const filterGraph = ()=>{
         const state = newGraphState();
         return {
+            aggregatable: true,
             state,
-            /**
-             * Releasing the last reference tears the graph down, and tearing a
-             * graph down stops it: a program that skips a film by dropping the
-             * graph rather than stopping it first must not leave the film
-             * decoding. What was left running kept being ticked and kept being
-             * presented, so its frames went on covering whatever the program
-             * drew next -- and the file it was reading stayed open for the rest
-             * of the run.
-             */
+            // The clock must stop presenting frames when the caller drops
+            // the graph without first calling Stop.
             destroy: ()=>{
                 playing.delete(state);
                 if (state.eventHandle !== 0)
