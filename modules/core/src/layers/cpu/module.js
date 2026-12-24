@@ -528,7 +528,6 @@ export function createCpuModule(){
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          awaited: (() => boolean) | null,
-             *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
@@ -588,8 +587,6 @@ export function createCpuModule(){
                 // placed once the process has others.
                 unbroken: null,
                 beforeTrap: null,
-                // Told how long each crossing of this executor's thread took (`trapTimed`).
-                trapTimed: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
@@ -1348,14 +1345,7 @@ export function createCpuModule(){
                     state.host.onInterrupt?.(()=>state.beforeTrap?.(false));
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
-                        if (state.trapTimed === null)
-                        {
-                            return dispatch(id);
-                        }
-                        const began = performance.now();
-                        const answer = dispatch(id);
-                        state.trapTimed(performance.now() - began);
-                        return answer;
+                        return dispatch(id);
                     });
                     // Cork's tiers build a processor exception's record themselves
                     // and offer it here.
@@ -1980,17 +1970,6 @@ export function createCpuModule(){
                  */
                 beforeTrap(handler){
                     state.beforeTrap = handler;
-                },
-
-                /**
-                 * Who is told how long each crossing of this executor's thread
-                 * took to answer, its synchronous part: the scheduler, which
-                 * weighs which thread's calls this executor spends itself on.
-                 *
-                 * @param {((ms: number) => void) | null} handler
-                 */
-                trapTimed(handler){
-                    state.trapTimed = handler;
                 },
 
                 /**

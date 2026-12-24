@@ -925,6 +925,13 @@ export function createKernelModule(){
                         state.scheduler.noteHostAnswer(ticks, answered);
                     }
                 },
+                /** @param {number} ms */
+                noteHostTime: ms=>{
+                    if (live())
+                    {
+                        state.scheduler.noteHostTime(ms);
+                    }
+                },
                 runOnce: ()=>live()
                     ? state.scheduler.runOnce()
                     : { ran: null, instructions: 0, switched: false, elsewhere: false,
