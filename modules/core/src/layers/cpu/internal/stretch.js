@@ -71,6 +71,8 @@ const FIELD_OF = FIELDS.flatMap(([name, bytes])=>new Array(bytes).fill(name));
  * otherwise than the program's own (`helpers.js`), and the address before EIP is the tier's.
  */
 const EXCUSED = new Set(['previousIp', 'xmm']);
+/** The state's bytes that are always asked for, as one mark. @param {Uint8Array} state */
+const markOf = state=>String.fromCharCode(...state.filter((_, k)=>!EXCUSED.has(FIELD_OF[k])));
 
 /** Where a field begins in the state's bytes. @param {string} name */
 const fieldAt = name=>{
@@ -327,6 +329,10 @@ export function stretchRecorder(host, engine, config){
     const stored = new Set();
     /** @type {Set<number>} */
     const tells = new Set();
+    /** The marks of the arrivals, and whether the last one's was another's before it. A play
+     * meets no turn but one of these. @type {Set<string>} */
+    const marks = new Set();
+    let alike = true;
     let place = 0;
     const arrived = new Uint8Array(FIELD_BYTES);
     const again = new Uint8Array(FIELD_BYTES);
@@ -355,7 +361,7 @@ export function stretchRecorder(host, engine, config){
     const watchEnd = ()=>{
         watching = true;
         place = own.readReg32('eip');
-        readState(host, arrived);
+        marks.add(markOf(readState(host, arrived)));
         for (let more = 1; more > 0 && watched < 2 * WATCHED;)
         {
             more = own.runSlice(1, true);
@@ -367,6 +373,9 @@ export function stretchRecorder(host, engine, config){
             if (own.readReg32('eip') === place)
             {
                 readState(host, again).forEach((byte, k)=>byte === arrived[k] || tells.add(k));
+                const mark = markOf(again);
+                alike = marks.has(mark);
+                marks.add(mark);
                 if (watched >= WATCHED)
                 {
                     return;
@@ -458,9 +467,11 @@ export function stretchRecorder(host, engine, config){
         {
             header.cuts++;
             const stores = rangesOf(stored);
-            // Of a place met once, or not again, no byte is known to tell nothing.
+            // Of a place not met again no byte is known to tell nothing. What may be stale tells
+            // only where some other turn is the same without it.
             header.cutAt.push({ state: [...before], watched, stores, sum: sumAt(own, stores),
-                tells: own.readReg32('eip') === place && watched > 0 ? [...tells]
+                tells: own.readReg32('eip') === place && watched > 0
+                    ? [...tells].filter(k=>alike || !EXCUSED.has(FIELD_OF[k]))
                     : [...before.keys()] });
         }
         if (count >= instructions)
@@ -672,6 +683,7 @@ export function stretchRecorder(host, engine, config){
             stop(left || own.halted() ? Stop.END : Stop.CUT);
             stored.clear();
             tells.clear();
+            marks.clear();
             watched = 0;
             slices--;
         }
