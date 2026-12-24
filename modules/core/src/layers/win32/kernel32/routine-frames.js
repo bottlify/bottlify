@@ -10,7 +10,9 @@
  * way through is followed, noting how far RSP is from where the call left it and
  * which register or stack slot holds what each kept register had. What is not
  * known for certain is not answered, and the walk ends there as it would at code
- * nobody describes.
+ * nobody describes. One thing is taken as given: a store through another register, or through
+ * RSP with an index, touches no slot a kept register is saved in. Our compiler writes none, and
+ * the gate that stops every routine at each instruction would show one.
  */
 
 /** @typedef {{ kind: string, size: number, reg: number, base: number, index: number,
