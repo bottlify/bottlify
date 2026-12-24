@@ -14,7 +14,8 @@
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
 import { createMixer } from './mixer.js';
-import { BASE, tableViews, wordsOf } from './mix.js';
+import { BASE, tableViews } from './mix.js';
+import { copyOf } from '../../../system/seqlock-copy.js';
 
 const here = await joined();
 const { table, voices } = here.extra;
@@ -30,7 +31,7 @@ for (let i = 0; i < voices; i++)
         voice.writeMade(0, 64 << 10, (_from, bytes, into, at)=>into.fill(0x10, at, at + bytes));
         voice.play(true);
         const { engine } = views.slots[voice.slot];
-        placed.push({ at: views.arenaStart + wordsOf(engine).look()[BASE], slot: voice.slot });
+        placed.push({ at: views.arenaStart + copyOf(engine).look()[BASE], slot: voice.slot });
     }
 }
 parentPort?.postMessage({ id: here.identity.id, placed });

@@ -7,7 +7,7 @@
 /**
  * Letting go of the regions this executor no longer runs. A relinked module holds what a
  * load ran beside what a level's frames run, so nearly every module has a region that runs
- * and is held whole (`evictCold`): Doom 3 held 78 MB of modules and entered regions of 34 in
+ * and would be held whole for it: Doom 3 held 78 MB of modules and entered regions of 34 in
  * ten seconds. A region not entered for `quietWindows` windows of the entered marks is let go
  * to the store, and what is left of the modules it lay in moves to a new one, built on a
  * translator, where that halves them.
@@ -28,29 +28,55 @@ export function createColdRegions(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { settings } = /** @type {import('./state.js').Base} */ (state);
     const { counts, evict, evictedKeys, heldModules, noteEvicted, relinkChunk, relinking,
-        translatorReady, unpublish } = rt;
+        sharedModules, sweepHeat, translatorReady, unpublish } = rt;
     /** Whether a window ended since every module was last found with too little to give. */
     let due = false;
+    /** What the modules half cold would give back, counted once a window; -1 until it is. */
+    let worth = -1;
 
     /** @param {RegionRecord} record */
     const isCold = record=>(record.quiet ?? 0) > settings.quietWindows
         * 2 ** Math.min(evictedKeys.get(keyOf(record.entry, record.entryTop)) ?? 0, LONGER_MOST);
 
     /** A window of the entered marks is over: each held region has run in it or is quiet for
-     * one more. The first of a region counts for nothing, as it began within it. */
+     * one more, and the modules with none that is not quiet long enough go. The first window
+     * of a region counts for nothing, as it began within it. */
     const endQuietWindow = ()=>{
         if (!(settings.quietWindows > 0))
         {
             return;
         }
-        for (const { records } of heldModules.values())
+        if (settings.relinkAfter > 0)
         {
-            for (const record of records)
+            sweepHeat();
+        }
+        sharedModules?.sweep(rt.nowMs(), settings.quietWindows * settings.enteredMs);
+        for (const held of [...heldModules.values()])
+        {
+            let cold = true;
+            for (const record of held.records)
             {
                 record.quiet = rt.entered.lately(record.entry) ? 0 : (record.quiet ?? -1) + 1;
+                cold &&= isCold(record);
+            }
+            // One quiet whole needs no translator to go.
+            if (cold)
+            {
+                counts.coldRegions += held.records.size;
+                counts.coldGiven += held.bytes;
+                evict(held);
             }
         }
         due = true;
+        worth = -1;
+    };
+    /** Whether enough is quiet to have a translator come for it, where none is here. */
+    const coldDue = ()=>{
+        if (due && worth < 0)
+        {
+            worth = halfCold().reduce((sum, { given })=>sum + given, 0);
+        }
+        return due && worth > 0 && worth >= settings.worthTranslator;
     };
 
     /** The modules at least half of whose bytes no region here needs, the most to give first:
@@ -128,21 +154,16 @@ export function createColdRegions(state){
             due = false;
             return false;
         }
-        for (const { held, cold, warm } of taken)
+        for (const { held, cold } of taken)
         {
             held.emptied = true;
             counts.coldRegions += cold.length;
-            if (warm.length === 0)
-            {
-                evict(held);
-                continue;
-            }
             noteEvicted(cold);
             unpublish(cold);
         }
-        counts.coldRelinks += moved > 0 ? 1 : 0;
+        counts.coldRelinks++;
         counts.coldGiven += Math.round(given);
         return relinkChunk(taken.flatMap(({ warm })=>warm), store);
     };
-    return { endQuietWindow, coldStep };
+    return { endQuietWindow, coldDue, coldStep };
 }

@@ -48,7 +48,9 @@ for (const [bits, executors] of /** @type {const} */ ([[32, 1], [64, 2]]))
 }
 
 test('the published peak includes regions evicted before a phase ends', async()=>{
-    const { rows, peak } = await runOnce(32, 2, { scale: 0.005 });
+    // Windows short enough that a phase's code goes before the phase ends.
+    const { rows, peak } = await runOnce(32, 2, { scale: 0.005,
+        settings: { enteredMs: 10, quietWindows: 1 } });
     const ends = rows.map(row=>row.executors[0].published + row.executors[1].published);
     assert.ok(peak.published > Math.max(...ends),
         `peak ${peak.published}, largest phase end ${Math.max(...ends)}`);
@@ -56,7 +58,7 @@ test('the published peak includes regions evicted before a phase ends', async()=
 
 // Fail during setup, after the hooks are in place.
 const settings = {
-    get coldMs(){
+    get enteredMs(){
         throw new Error('invalid settings');
     },
 };

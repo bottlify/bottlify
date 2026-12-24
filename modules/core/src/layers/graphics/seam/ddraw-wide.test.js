@@ -48,9 +48,6 @@ import {
     IDIRECT3DTEXTURE_SLOTS, IDIRECT3DVERTEXBUFFER_SLOTS, IDIRECT3DVIEWPORT3_SLOTS,
     IDIRECT3D_SLOTS, IDIRECTDRAWGAMMACONTROL_SLOTS,
 } from './vtables-ddraw.js';
-import { bringDrawingApis } from '../api-code.fixture.js';
-
-await bringDrawingApis();
 
 /** @typedef {import('./wide.fixture.js').WideProcess} WideProcess */
 /** @typedef {import('./wide.fixture.js').WideInterface} WideInterface */

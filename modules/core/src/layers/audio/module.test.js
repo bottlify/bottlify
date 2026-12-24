@@ -20,7 +20,7 @@ import { DSBPLAY_LOOPING } from './dsound/buffers.js';
 import {
     RATE as SLOT_RATE, resampleInto, mixBlock, KIND, KIND_DMA, BASE, LENGTH, PLAY, LOOPING,
     POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, ARENA_BYTES, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
-    BLOCKS, tableViews, playedTable, wordsOf,
+    BLOCKS, tableViews, playedTable,
 } from './output/mix.js';
 import {
     WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundNotify,
@@ -29,6 +29,7 @@ import { withPointers } from '../memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { testWin32 } from './win32.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
+import { copyOf } from '../../system/seqlock-copy.js';
 
 /**
  * A run's memory with room for one sound output (its table and arena, 21 MiB)
@@ -47,7 +48,7 @@ const placed = run=>run.figures().places.runs;
  */
 function slotWords(table, slot){
     const { engine, device } = tableViews(table).slots[slot];
-    return { engine: wordsOf(engine).look(), device: wordsOf(device).look() };
+    return { engine: copyOf(engine).look(), device: copyOf(device).look() };
 }
 
 /** Playing: a Play the engine gave that the device has not ended. @param {ReturnType<typeof slotWords>} words */

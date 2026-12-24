@@ -39,7 +39,7 @@ export const BASELINES = {
     'tools/checks/copies-baseline.json': 'tools/checks/check-copies.mjs',
     'tools/checks/copy-inventory-baseline.json': 'tools/checks/copy-inventory.mjs',
     'tools/checks/crossings-baseline.json': 'tools/checks/check-crossings.mjs',
-    'tools/checks/thread-loads-baseline.json': 'tools/checks/check-thread-loads.mjs',
+    'tools/checks/engine-thread-baseline.json': 'tools/checks/check-engine-thread.mjs',
     'tools/checks/guest-access-baseline.json': 'tools/checks/check-guest-access.mjs',
     'tools/checks/machine-buffer-baseline.json': 'tools/checks/check-machine-buffer.mjs',
     'tools/checks/method-signatures-baseline.json': 'tools/checks/check-method-signatures.mjs',

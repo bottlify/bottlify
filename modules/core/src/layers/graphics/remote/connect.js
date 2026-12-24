@@ -21,7 +21,10 @@ import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LOW_FRAMES, placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
-import { apiCode } from '../api-code.js';
+import { recordedDirect3D } from './direct3d.js';
+import { recordedDirect3D7 } from './d3d7.js';
+import { recordedOpengl } from './opengl.js';
+import { recordedDirect3D10 } from './d3d10.js';
 import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
 
 /**
@@ -758,6 +761,54 @@ export function connectGraphicsWorker(options){
     /** @type {ReturnType<typeof createSender>[]} */
     const senders = [];
     const readBack = { sent: 0, shared: 0 };
+    /**
+     * The roots the program let go of whose played side is still catching up, each with its
+     * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
+     * `placeLending`), so it ends as it is let go of, not with the process.
+     *
+     * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
+     */
+    const ending = new Map();
+    /** @param {ReturnType<typeof createSender>} sender */
+    const end = async sender=>{
+        // Not inside the call that let it go, whose record is not written yet.
+        await Promise.resolve();
+        await sender.finish();
+        ending.delete(sender);
+        lentTo.delete(sender);
+        // The last let go of stays in the reports: often the program's only one.
+        const before = senders.findIndex(one=>one !== sender && one.ended());
+        if (before >= 0)
+        {
+            senders.splice(before, 1);
+        }
+    };
+    /**
+     * The roots that lend: the number the worker knows each by, and the growths it was told.
+     *
+     * @type {Map<ReturnType<typeof createSender>, { id: number, grown: number }>}
+     */
+    const lentTo = new Map();
+    memoryGrown?.(()=>{
+        const now = sharedMemory?.() ?? null;
+        if (now === null)
+        {
+            return;
+        }
+        for (const [sender, one] of lentTo)
+        {
+            if (!sender.closed())
+            {
+                one.grown++;
+                // A lending root's RAM lies in the run's memory (`lendable`): on the
+                // link it goes as its place there. As a view it would span the link's
+                // own stash, which the link copies rather than names.
+                link.link.tell('graphics', 'memory', [one.id, now.byteOffset, now.length,
+                    one.grown]);
+                sender.grew(one.grown);
+            }
+        }
+    });
 
     const presentation = framePresenter(device, presentTo, ()=>{
         link.link.tell('graphics', 'frames', ['pixels']);
@@ -900,38 +951,28 @@ export function connectGraphicsWorker(options){
             });
             if (lending)
             {
-                let grown = 0;
-                memoryGrown?.(()=>{
-                    const now = sharedMemory?.() ?? null;
-                    if (now !== null && !sender.closed())
-                    {
-                        grown++;
-                        // A lending root's RAM lies in the run's memory (`lendable`): on the
-                        // link it goes as its place there. As a view it would span the link's
-                        // own stash, which the link copies rather than names.
-                        link.link.tell('graphics', 'memory',
-                            [id, now.byteOffset, now.length, grown]);
-                        sender.grew(grown);
-                    }
-                });
+                lentTo.set(sender, { id, grown: 0 });
             }
             senders.push(sender);
+            const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)
             {
                 case 'opengl':
-                    return apiCode.get('opengl').recordedOpengl(factory, services, sender,
+                    return recordedOpengl(factory, services, sender,
                         lending ? holdPages : undefined);
                 case 'd3d7':
-                    return apiCode.get('direct3d').recordedDirect3D7(services.ddraw,
-                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
+                    return recordedDirect3D7(services.ddraw,
+                        { ...services, gone: letGo,
+                            holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
-                    return apiCode.get('direct3d10').recordedDirect3D10(factory,
+                    return recordedDirect3D10(factory,
                         { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 default:
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
-                    return apiCode.get('direct3d').recordedDirect3D(factory,
+                    return recordedDirect3D(factory,
                         { ...services,
+                            gone: letGo,
                             countsInGuest: Boolean(lending) && countsInGuest,
                             holdPages: lending ? holdPages : undefined }, sender);
             }
@@ -1074,7 +1115,7 @@ export function connectGraphicsWorker(options){
             const ends = [];
             for (const sender of senders)
             {
-                ends.push(sender.finish());
+                ends.push(ending.get(sender) ?? sender.finish());
             }
             await Promise.all(ends);
             presentation.dispose();

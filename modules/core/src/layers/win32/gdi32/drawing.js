@@ -359,9 +359,6 @@ function readGammaRamp(guest, address){
  *           program sets it through this library and creates its context
  *           through OPENGL32, and the two must be reading one record. Absent
  *           in a build with no rendering surface.
- * @property {() => Promise<void> | null} [bringOpengl]
- *           Has OpenGL's code brought, which the pixel formats are part of, or null where
- *           it is here: gdi32 loads opengl32 for a program that chooses a format first.
  * @property {(hdc: number) => number | Promise<number>} [swapBuffers]
  *           Presents the frame and answers the Win32 BOOL both GDI and WGL return.
  *           Absent in a build that cannot draw, where SwapBuffers fails rather
@@ -593,13 +590,6 @@ export function createDrawingFunctions(
         host.setLastError?.(code);
         return 0;
     };
-
-    /**
-     * What `use` answers, once OpenGL's code is here.
-     *
-     * @param {() => number | Promise<number>} use @returns {number | Promise<number>}
-     */
-    const withOpengl = use=>services.bringOpengl?.()?.then(use) ?? use();
 
     /** @type {any} */
     let drawing;
@@ -4771,8 +4761,8 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                return withOpengl(()=>services.pixelFormat.choose(
-                    guestFields(guest, wholeAddress(descriptor), services.pixelFormat.size())) | 0);
+                return services.pixelFormat.choose(
+                    guestFields(guest, wholeAddress(descriptor), services.pixelFormat.size())) | 0;
             },
         },
 
@@ -4793,20 +4783,18 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                return withOpengl(()=>{
-                    const count = services.pixelFormat.count() | 0;
-                    if (wholeAddress(out) === 0)
-                    {
-                        return count;
-                    }
-                    const described = services.pixelFormat.describe(index | 0, bytes | 0);
-                    if (!described)
-                    {
-                        return 0;
-                    }
-                    guest.setBytes(wholeAddress(out), described);
+                const count = services.pixelFormat.count() | 0;
+                if (wholeAddress(out) === 0)
+                {
                     return count;
-                });
+                }
+                const described = services.pixelFormat.describe(index | 0, bytes | 0);
+                if (!described)
+                {
+                    return 0;
+                }
+                guest.setBytes(wholeAddress(out), described);
+                return count;
             },
         },
 
@@ -4821,8 +4809,7 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_PIXEL_FORMAT);
                 }
-                return services.pixelFormat
-                    ? withOpengl(()=>services.pixelFormat.get(handle >>> 0) | 0) : 0;
+                return services.pixelFormat ? services.pixelFormat.get(handle >>> 0) | 0 : 0;
             },
         },
 
@@ -4839,8 +4826,8 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                return services.pixelFormat ? withOpengl(()=>(
-                    services.pixelFormat.set(handle >>> 0, format | 0) ? 1 : 0)) : 0;
+                return services.pixelFormat && services.pixelFormat.set(handle >>> 0, format | 0)
+                    ? 1 : 0;
             },
         },
 
@@ -4860,7 +4847,7 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                return withOpengl(()=>services.swapBuffers?.(handle >>> 0) ?? 0);
+                return services.swapBuffers?.(handle >>> 0) ?? 0;
             },
         },
     };

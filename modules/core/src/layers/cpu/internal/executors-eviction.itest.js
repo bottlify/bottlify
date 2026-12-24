@@ -42,9 +42,9 @@ const STACKS = [0x300000, 0x2f0000];
 const FLAG = 0x32000;
 const TRAP_PORT = 0xb077;
 /** One region a module, no callee formed into its caller: every call crosses modules. What
- * is let go is the ceiling's alone (`coldMs` 0). */
+ * is let go is the ceiling's alone (`quietWindows` 0). */
 const CORK = { hotThreshold: 4, wasmInterpreter: true, sliceMs: Infinity, leafBytes: 1,
-    batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, coldMs: 0, bundleId: 'test' };
+    batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, quietWindows: 0, bundleId: 'test' };
 const CONFIG = {
     memoryBudget: testAccount(), memorySize: MEMORY, trapPort: TRAP_PORT, entryVector: 0x7000,
     initialStack: STACKS[0], closedBelow: 0x10000, executors: 2, run: testRun };

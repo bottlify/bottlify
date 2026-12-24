@@ -292,7 +292,7 @@ const EMITTED = {
     // An executor past the first lays out its own tables alone, so every table lies elsewhere.
     250: '48bd1fc05cc85f2b',
     // A region entered marks its executor's own table.
-    251: 'a1bb040e28369fd1',
+    253: 'a1bb040e28369fd1',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

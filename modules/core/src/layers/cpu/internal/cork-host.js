@@ -2993,6 +2993,7 @@ export function createCorkHost(config){
             // The tables are zero as the runtime starts: a memory just made, or
             // frames given zeroed.
             tablesZeroed: true,
+            onLoss: lose,
             // A translation's working tables lie in the run's memory, where there is one.
             ...(runMemory === undefined ? {} : { run: runMemory }),
             // Code it lets go brings this thread's full collection forward.
@@ -3017,9 +3018,14 @@ export function createCorkHost(config){
             trap: raiseTrap,
             rdtsc: putTsc,
         },
-        // To below the count a start is asked for at, which each comes to again as it runs.
-        onRegionsDropped: ()=>halveCounts(hotWords,
-            32 - Math.clz32(Math.floor(255 / hotThreshold))),
+        // One that ran stays one that ran (`seenWith`).
+        onPublished: (/** @type {ArrayLike<number>} */ labels)=>{
+            for (let i = 0; i < labels.length; i += 2)
+            {
+                const slot = (labels[i] >>> 2) & HOT_MASK;
+                hotCounts[slot] = Math.min(hotCounts[slot], 1);
+            }
+        },
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {

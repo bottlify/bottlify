@@ -19,9 +19,6 @@ import { lendingOver } from './lending.fixture.js';
 import { linkSide } from '../../../system/run-link.js';
 import { GRAPHICS_LINK } from './worker.js';
 import { createLinkMemory, linkBytes } from '@bottlify/cellar';
-import { bringDrawingApis } from '../api-code.fixture.js';
-
-await bringDrawingApis();
 
 /**
  * The run's memory every root's rings and lending are placed in, and the RAM it

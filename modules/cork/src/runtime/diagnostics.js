@@ -208,7 +208,7 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0,
+        formedApart: 0, askedAgain: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0,
@@ -262,7 +262,7 @@ export function createDiagnostics(state){
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
-        evictions: 0, evictedCold: 0, evictedColdBytes: 0,
+        evictions: 0,
         evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
         // The regions let go for being quiet (`cold-regions.js`), the relinks that moved the
         // rest of their modules, and the wasm bytes given back.
@@ -657,7 +657,7 @@ export function createDiagnostics(state){
             // in, and how many: what the translated code holds now, against
             // `moduleBytes`, all made in the run. Modules let go (`evictions`):
             // past `cacheBytes` those gone longest without running, and those
-            // not entered for `coldMs`; their regions are brought back from the
+            // quiet whole (`cold-regions.js`); their regions are brought back from the
             // store when asked for again.
             heldBytes: rt.heldBytes,
             // Of `heldBytes`, the modules read from the store (another executor's, an earlier
@@ -674,11 +674,6 @@ export function createDiagnostics(state){
             entered: rt.entered.report(),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
-            // Of them, those not entered for `coldMs` (0: none let go so), with their
-            // wasm bytes.
-            coldMs: settings.coldMs,
-            evictedCold: counts.evictedCold,
-            evictedColdBytes: counts.evictedColdBytes,
             evictedRegions: counts.evictedRegions,
             // And the regions let go for not being entered for `quietWindows` windows.
             coldRegions: counts.coldRegions,
@@ -845,12 +840,13 @@ export function createDiagnostics(state){
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
+            askedAgain: counts.askedAgain,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
-            // Code new regions did not take in because it never ran (`unrunStops`).
+            // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},

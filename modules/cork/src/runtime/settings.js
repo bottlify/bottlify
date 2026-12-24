@@ -100,14 +100,6 @@ export const SETTINGS = {
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
             + ' only where `crossTailCalls` is off, the iOS path below.' },
-    // A menu and a level's load reach code the level's frames never run again,
-    // and outside the iOS ceiling nothing let it go: a module not entered over this
-    // much of the runtime's work is let go to the store (`evictCold`).
-    coldMs: { kind: 'host', value: 10_000,
-        doc: 'Milliseconds of the runtime\'s own work (its translated instructions, a million a'
-            + ' millisecond) with none of a module\'s functions entered (by the host\'s loop or a'
-            + ' tail call from another module) before it is let go to the store, brought back'
-            + ' from it if asked for again (0: never). A runtime left idle ages nothing.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',
@@ -130,6 +122,10 @@ export const SETTINGS = {
             + ' give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime'
             + ' running it; one it has no room for lets the kept used longest ago go until it'
             + ' fits, and is not kept where none is left.' },
+    onLoss: { kind: 'host', value: /** @type {((detail: string) => void) | null} */ (null),
+        shown: 'none',
+        doc: 'Told once of hot code the runtime leaves to the interpreter for a fault of its'
+            + ' own: the copy the host hands of its bytes is not the code there.' },
     // The engine keeps a module's compiled code until a full collection finds
     // it unreachable, which a thread with a small heap may not run for minutes.
     letGo: { kind: 'host', value: /** @type {((bytes: number) => void) | null} */ (null),
@@ -309,6 +305,10 @@ export const SETTINGS = {
     leastGiven: { kind: 'test', value: 128 << 10,
         doc: 'Wasm bytes a relink for quiet regions is to give back at least: the wasm engine'
             + ' compiles and optimises again what it moves.' },
+    worthTranslator: { kind: 'test', value: 1 << 20,
+        doc: 'Wasm bytes quiet regions are to give back for a pool\'s translator to be asked for'
+            + ' where none is here, as when a level has settled: a worker holds some 15 MB while it'
+            + ' stays, and a megabyte of wasm costs the tab three.' },
     copyCauses: { kind: 'debug', value: false,
         doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
             + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'

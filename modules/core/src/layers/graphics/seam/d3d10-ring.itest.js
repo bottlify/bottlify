@@ -63,9 +63,6 @@ import { spaceLending } from '../remote/lending.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
-import { bringDrawingApis } from '../api-code.fixture.js';
-
-await bringDrawingApis();
 
 /** D3D11_SDK_VERSION. */
 const D3D11_SDK_VERSION = 7;

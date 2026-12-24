@@ -1327,7 +1327,8 @@ async function storeRootOf(options){
 function openRunPageFile(events, reader){
     return createPageFile(cacheSpace(reader, 'pages', { onlyCopy: true, disk: 'run' }), {
         onFailure: (error, severity)=>events.emit(severity ?? 'divergence',
-            { api: 'filesystem', detail: error.message }),
+            { api: 'filesystem', detail: error.message,
+                code: /** @type {{ code?: string }} */ (error).code }),
     });
 }
 
@@ -4184,12 +4185,8 @@ async function startApp(options, onFailure){
                 : joinedRooms ? { scratches: joinedRooms.scratch } : {},
             // The run's windows, by which the screen is composed of every
             // process's picture while more than one has a window showing.
-            windows: ()=>system.windows?.manager?.stack ?? [],
-            foreground: ()=>{
-                const manager = system.windows?.manager;
-                const hwnd = manager?.foreground() ?? 0;
-                return hwnd !== 0 ? manager.get(hwnd)?.processId ?? null : null;
-            },
+            windows: ()=>system.windows?.shown?.windows() ?? [],
+            foreground: ()=>system.windows?.shown?.foreground() ?? null,
         })
         // A process in a worker of its own has no GPU: its surfaces' pictures
         // go to the thread that has one, as bytes, each burst as it flushes.
@@ -4790,8 +4787,7 @@ async function startApp(options, onFailure){
      * @param {() => any} own  the desktop of the process the facade speaks for
      */
     const runDesktop = own=>{
-        const manager = system.windows?.manager;
-        if (!manager)
+        if (!system.windows?.shown)
         {
             return own();
         }
@@ -4806,14 +4802,13 @@ async function startApp(options, onFailure){
                 layers.set(id, picture);
             }
         }
-        const placed = manager.stack;
+        const placed = system.windows.shown.windows();
         const showing = visibleProcess(placed);
         if (showing !== -1)
         {
             return (showing === null ? null : layers.get(showing)) ?? own();
         }
-        const foreground = manager.get(manager.foreground() ?? 0)?.processId ?? null;
-        const base = baseOf(placed, layers, foreground);
+        const base = baseOf(placed, layers, system.windows.shown.foreground());
         const first = base === null ? null : layers.get(base);
         if (base === null || !first)
         {

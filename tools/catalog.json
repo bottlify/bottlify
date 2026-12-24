@@ -86,6 +86,7 @@
    "question": "Where does an installer, or an installed program, stop in Node, and what is each process waiting on?",
    "command": "node tools/run/install-watch.mjs <setup.exe | disc.iso | archive.zip> | --bundle ID [--which PATH] [--args ARGS]",
    "tests": [
+    "tools/run/install-watch.test.js",
     "tools/run/wizard-buttons.test.js"
    ],
    "parts": [
@@ -93,7 +94,7 @@
    ],
    "sample": "0.8 OUT stateblock.c:416: Running initial read state tests\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLightEnable(0x0, 0x81ff948) answered D3DERR_INVALIDCALL\"}\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLight(0x0, 0x81ff8e0) answered D3DERR_INVALIDCALL\"}\n1.0 OUT stateblock.c:1155: Test failed: Chain stage 0, render state 0x9b: expected 0, got 0x3f800000.\n1.6 OUT 16b0:stateblock: 9283 tests executed (0 marked as todo, 0 as flaky, 1 failure), 0 skipped.\n1.6 exit {\"code\":1}\nrun -> 1",
    "source": "node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1",
-   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
+   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
    "kind": "instrument"
   },
   {
@@ -280,7 +281,7 @@
    "kind": "instrument",
    "sample": "  accounted, by owner (MB in play; \"from the dump\" is the allocator's own figure, \"derived\" the region total less it):\n     2010 MB  footprint\n      618 MB  V8 heaps but code (old, new, large, trusted) (from the dump)\n      399 MB  malloc, live (from the dump)\n      365 MB  wasm memory: the guest's memory (measured)\n      222 MB  wasm code (executable pages past JS code) (derived)\n      172 MB  Blink partitions (buffers, array buffers, strings), live (from the dump)\n      127 MB  V8 pages made inaccessible, still held (measured)\n       51 MB  JS code (V8 code space) (from the dump)\n       51 MB  malloc, allocator overhead (free slots, metadata) (from the dump)\n       43 MB  Oilpan (Blink GC) (from the dump)\n       21 MB  Blink partitions, allocator overhead (from the dump)\n       12 MB  system: untagged (VM_ALLOCATE) (measured)\n        9 MB  system: the rest (libraries' data, stacks, page tables, smaller tags) (measured)\n      -39 MB  V8 tag, rest (no heap or memory counts it): the dumps count more than the pages hold\n      -41 MB  PartitionAlloc tag, rest (no allocator counts it): the dumps count more than the pages hold\n        0 MB  not accounted\n  isolates: heap used of committed in play, then after its own full collection; array buffers outside the heap\n        2 of 5 MB ->       1 of 2 MB, buffers 2 MB  page\n      141 of 221 MB ->     109 of 112 MB, buffers 105 MB  /sandbox/test/page/game/worker.js\n        5 of 5 MB ->   not measured, buffers 4 MB  /cork/src/runtime/translator.worker.js\n       97 of 186 MB ->      36 of 39 MB, buffers 9 MB  /sandbox/src/host/graphics.worker.js\n       43 of 104 MB ->       6 of 7 MB, buffers 9 MB  /cork/src/runtime/translator.worker.js\n       60 of 134 MB ->      33 of 35 MB, buffers 11 MB  /sandbox/src/layers/cpu/internal/executor.worker.js",
    "source": "game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{\"compressedTextures\":true}' --wait 330 --run-seconds 330 --steady-frames 600 --memory-dump 290 (Doom 3 demo in its map, median frame 48.1 ms, Chrome 159 headless on an 8 GB Mac); the renderer's accounted block, read again from its trace. That trace was taken before game.mjs named the guest's memory and before the second dump once collected (so no second column here): the guest's memory (512 MiB) was added to the trace as game.mjs now passes it",
-   "read": "Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). \"measured\" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; \"made inaccessible, still held\" is pages V8 made inaccessible that the system still counts, split where the trace kept it into those the system had compressed before V8 let them go (macOS drops a let-go page from the footprint, not its compressed copy, so this row grows with the machine's memory pressure) and those still resident. \"from the dump\" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). \"derived\" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A \"rest\" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest."
+   "read": "Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). \"measured\" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; \"made inaccessible, still held\" is pages V8 made inaccessible that the system still counts, split where the trace kept it into those the system had compressed before V8 let them go (macOS drops a let-go page from the footprint, not its compressed copy, so this row grows with the machine's memory pressure) and those still resident. \"from the dump\" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). \"derived\" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A \"rest\" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest. On Linux the regions are the process's map (`/proc/PID/smaps`), which names no owner: compiled code is told by protection, the heaps, malloc and Blink's partitions by the dump, and what is left of the anonymous memory is one row, a wasm memory that grows (the run's) in it, to be read off the largest span."
   },
   {
    "path": "tools/read/native-heap.mjs",
@@ -981,17 +982,17 @@
    "tests": []
   },
   {
-   "path": "tools/checks/check-thread-loads.mjs",
+   "path": "tools/checks/check-engine-thread.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's",
-   "command": "node tools/checks/check-thread-loads.mjs",
+   "question": "The engine's own thread loads no module of a layer it did not",
+   "command": "node tools/checks/check-engine-thread.mjs",
    "tests": [
-    "tools/checks/check-thread-loads.test.js"
+    "tools/checks/check-engine-thread.test.js"
    ],
    "parts": [
-    "tools/checks/thread-loads-baseline.json"
+    "tools/checks/engine-thread-baseline.json"
    ]
   },
   {

@@ -407,6 +407,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/connect.js": {
+   "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/remote/draw-check.js": {
@@ -469,9 +470,6 @@
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 7
   },
-  "src/layers/graphics/seam/direct3d-libraries.js": {
-   "host -> guest (writeMemory)": 1
-  },
   "src/layers/graphics/seam/d3dcompiler.js": {
    "host -> guest (writeMemory)": 2
   },
@@ -481,6 +479,9 @@
   "src/layers/graphics/seam/ddraw.js": {
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 6
+  },
+  "src/layers/graphics/seam/exports.js": {
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/seam/privatedata.js": {
    "guest -> host (readMemory)": 1,

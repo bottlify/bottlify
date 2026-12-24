@@ -52,9 +52,10 @@ export function createForming(state){
         refused,
         refusedWhy,
         regionOfRecord,
-        relinkStep, coldStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
-        translatable, translatorLoading, translatorReady, translators, unqueue, waitedFor,
-        workerUrl } = rt;
+        relinkStep, coldStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner,
+        toPublish,
+        translatable, translatorComes, translatorLoading, translatorReady, translators, unqueue,
+        waitedFor, workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
      * block profile tells apart from code that ran (`regionBytes` in the diagnostics). */
     const calleesBatched = new Set();
@@ -333,8 +334,21 @@ export function createForming(state){
         const keeps = leaveOut.size > 0 || profiling
             ? null : (settings.store ?? null);
         // The steps that take over running regions go out alone: only with no
-        // batch out, and nothing goes beside them until they are back.
-        if (!batchesOut() && toPublish.length === 0)
+        // batch out, and nothing goes beside them until they are back. What they
+        // take over runs meanwhile, so they wait for a translator that may come.
+        const quiet = !batchesOut() && toPublish.length === 0;
+        if (quiet && freeTranslator() === null && translatorComes())
+        {
+            if (!hasHot() && rt.takeRelinked(keeps))
+            {
+                return 0;
+            }
+            if (copiesWanted.size > 0 || rt.reformDue() || rt.relinkDue() || rt.coldDue())
+            {
+                rt.wantTranslator();
+            }
+        }
+        else if (quiet)
         {
             postingAlone = true;
             try
@@ -525,7 +539,7 @@ export function createForming(state){
             // headed there rather than at the function's start.
             const asked = batch.length;
             eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
-                // A callee that never ran is no more than a stop's code (`unrunStops`).
+                // A callee that never ran is no more than a stop's code (`first-form.js`).
                 if (batch.length < ceiling && (seen === null || seen(callee))
                     && entries.entryOf(callee, top) < 0 && translatable(callee)
                     && bringsIn(eip, callee)
@@ -636,19 +650,19 @@ export function createForming(state){
         }
         forming = null;
         // A region formed by an earlier call was formed from bytes the guest
-        // may have written since: one that reads otherwise now goes, a
-        // candidate to be noted again as any other. Sent on, the translator
+        // may have written since: one that reads otherwise now goes, and is
+        // asked for again. Sent on, the translator
         // would form it again from the bytes there now, refuse it as changed,
         // and leave its address barren until its page was written once more.
         for (let at = formed.length - 1; at >= 0; at--)
         {
-            const { region, entryTop, waited } = formed[at];
+            const { region, waited } = formed[at];
             if (waited === true && (region.sources !== undefined
                 ? sourcesChanged(region.sources, 0, 0x100000000)
                 : hashRegion(read, region) !== region.hash))
             {
-                inFlight.delete(keyOf(region.entry, entryTop));
                 counts.dropped++;
+                rt.askAgain(formed[at]);
                 formed.splice(at, 1);
             }
         }

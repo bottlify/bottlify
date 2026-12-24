@@ -22,9 +22,6 @@ import { openRunCache } from '../../process/run-cache.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
-import { bringDrawingApis } from './api-code.fixture.js';
-
-await bringDrawingApis();
 
 /** @param {any} cache @returns {Promise<any>} a host that hands over what the module requires */
 async function hostWith(cache){

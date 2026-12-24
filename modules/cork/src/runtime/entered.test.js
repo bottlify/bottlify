@@ -47,7 +47,10 @@ test('the held code is told by the windows since it was last entered, and what c
     assert.equal(dead, 2000);
     assert.deepEqual(returned, { ...none, 2: 1 });
     assert.deepEqual(modules.map(one=>one.bytes), [4000, 600]);
-    assert.deepEqual([hot, back, gone, unmet].map(entered.lately), [true, false, false, false]);
+    assert.deepEqual([hot, back, gone, unmet].map(entry=>entered.lately(entry)),
+        [true, false, false, false]);
+    assert.deepEqual([hot, back, gone, unmet].map(entry=>entered.lately(entry, 2)),
+        [true, true, false, false], 'of two windows over');
     window();
     window(gone);
     window();

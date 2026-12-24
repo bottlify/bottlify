@@ -16,6 +16,8 @@ import { machine, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 import { memoryTranslationStore } from './cache.js';
 import { ownLayout } from './layout.js';
+import { openTranslationWorker } from './translator.js';
+import { translatorWorkerUrl } from './translators.js';
 
 const COUNT = 40;
 const WINDOW = 1000;
@@ -35,9 +37,20 @@ const le = v=>[v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, v >>> 24 & 0xff];
 async function programs(config, calls = ()=>-1){
     let clock = 0;
     const m = machine({ worker: true, translators: 1, batchRegions: COUNT, maxBatchRegions: COUNT,
-        relinkAfter: 0, leafCalls: false, coldMs: 0, leastGiven: 1, enteredMs: WINDOW,
+        relinkAfter: 0, leafCalls: false, leastGiven: 1, enteredMs: WINDOW,
         store: memoryTranslationStore(), bundleId: 'test', ...config }, { now: ()=>clock });
-    if (config.worker !== false)
+    /** A pool's translator, lent as the host's pool lends it (`translators` 0). @type {any} */
+    let lent = null;
+    const lend = async()=>{
+        lent = await openTranslationWorker(String(translatorWorkerUrl()));
+        m.runtime.attachTranslator?.(lent);
+        await untilTranslatorsLoaded(m, 1);
+    };
+    if (config.translators === 0)
+    {
+        await lend();
+    }
+    else if (config.worker !== false)
     {
         await untilTranslatorsLoaded(m, 1);
     }
@@ -60,7 +73,8 @@ async function programs(config, calls = ()=>-1){
     await translateUntil(m, ()=>all.every(i=>has(i) && m.runtime.entryOf(at(i) + 0x800) >= 0));
     const told = ()=>/** @type {any} */ (m.runtime.diagnostics());
     return {
-        m, has, told,
+        m, has, told, lend,
+        takeBack: ()=>m.runtime.detachTranslator?.(lent),
         /** Runs functions to their halts, what is not translated asked for first. */
         async run(/** @type {number[]} */ which){
             for (const i of which)
@@ -203,23 +217,63 @@ test('a region asked for again after it was let go stays twice as long', async()
     }
 });
 
-test('without a translator to build the rest nothing is let go', async()=>{
-    const p = await programs({ quietWindows: 1, worker: false });
+test('without a translator to build the rest only what is quiet whole is let go', async()=>{
+    // A batch of 8: the functions of one run, those of the others do not.
+    const p = await programs({ quietWindows: 1, worker: false, batchRegions: 8,
+        maxBatchRegions: 8 });
     try
     {
+        const modules = p.told().heldModules;
         await p.run([1]);
         for (let k = 0; k < 6; k++)
         {
             await p.window();
             await p.run([1]);
         }
-        assert.equal(p.told().coldRegions, 0);
+        const { coldRelinks, coldRegions, heldModules, regions } = p.told();
+        assert.equal(coldRelinks, 0);
+        assert.ok(modules > 4 && heldModules <= 2, `${heldModules} of ${modules} modules`);
+        assert.ok(coldRegions > COUNT && regions > 2, 'what lies beside the one that runs stays');
     }
     finally
     {
         await p.m.runtime.flush();
     }
 });
+
+test('a pool that took its last translator back is asked for one where the quiet are worth it',
+    async()=>{
+        for (const [worthTranslator, asks] of /** @type {const} */ ([[1, true], [1 << 30, false]]))
+        {
+            const p = await programs({ quietWindows: 1, translators: 0, worthTranslator });
+            try
+            {
+                const demand = ()=>Number(p.m.runtime.translatedHere?.());
+                await p.run([1]);
+                await p.window();
+                p.takeBack();
+                const before = demand();
+                for (let k = 0; k < 4; k++)
+                {
+                    await p.window();
+                    await p.run([1]);
+                }
+                assert.equal(demand() > before, asks, `${before} -> ${demand()}`);
+                assert.equal(p.told().coldRelinks, 0, 'and nothing goes until it is here');
+                await p.lend();
+                for (let k = 0; k < 2; k++)
+                {
+                    await p.window();
+                    await p.run([1]);
+                }
+                assert.equal(p.told().coldRelinks, 1);
+            }
+            finally
+            {
+                await p.m.runtime.flush();
+            }
+        }
+    });
 
 // The gate: a seeded program that goes from one set of functions to another, some calling
 // others, with regions let go as soon as a window passed them by, against none let go.

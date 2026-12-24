@@ -25,11 +25,6 @@ flowchart TB
   PR -->|"OffscreenCanvas"| CV
 ```
 
-- **What a process loads.** Of the drawing APIs' code nothing at its start. It is in four parts
-  ([`api-code.js`](../../modules/core/src/layers/graphics/api-code.js): DirectDraw and Direct3D
-  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), what records its
-  devices for the graphics thread included, and bringing a drawing library brings its part, as any library's code is brought (`docs/architecture/win32.md`). gdi32's pixel-format calls
-  and SwapBuffers wait for OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
@@ -492,7 +487,9 @@ flowchart TB
   window up and takes it from every other, whichever process each is) and the window that
   captured the mouse, for every process alike. Every frame says which process drew it; the presenter keeps each process's
   newest picture and, while windows of more than one process show, composes the screen from them
-  by the manager's order, bottom to top (`webgpu/internal/compose.js`). The page's input goes
+  by the manager's order, bottom to top (`webgpu/internal/compose.js`). It reads the windows
+  showing from a table in the run's memory that the manager's thread writes as they change
+  (`system/placed-windows.js`, room for 128), so it can do so on any thread. The page's input goes
   where the manager says: a pointer to the process of the window holding the mouse or under it,
   the keyboard to the process of the window with the focus (`inputTarget`); with no such window,
   to no program. One process or four, on one thread or
