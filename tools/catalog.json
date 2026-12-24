@@ -1074,17 +1074,17 @@
    "tests": []
   },
   {
-   "path": "tools/checks/check-engine-thread.mjs",
+   "path": "tools/checks/check-thread-loads.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "The engine's own thread loads no module of a layer it did not",
-   "command": "node tools/checks/check-engine-thread.mjs",
+   "question": "No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's",
+   "command": "node tools/checks/check-thread-loads.mjs",
    "tests": [
-    "tools/checks/check-engine-thread.test.js"
+    "tools/checks/check-thread-loads.test.js"
    ],
    "parts": [
-    "tools/checks/engine-thread-baseline.json"
+    "tools/checks/thread-loads-baseline.json"
    ]
   },
   {

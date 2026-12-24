@@ -62,7 +62,7 @@ import {
     DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME, videoCard, videoHardwareId,
 } from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
-import { afterWait } from './after-wait.js';
+import { afterWait } from '../after-wait.js';
 import { paired } from '../common/text.js';
 import {
     bufferPort, guestFields, transformGuestRecords, verifyGuestRange,

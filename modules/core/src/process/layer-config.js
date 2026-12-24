@@ -755,6 +755,7 @@ export async function layerConfig(deps){
             // graphics layer above. Every call goes through a thunk for the
             // reason the mixer does: graphics is created after win32.
             graphics: {
+                bringOpengl: ()=>core().api('graphics').bring('OPENGL32.dll'),
                 pixelFormat: {
                     size: ()=>core().api('graphics').opengl().pixelFormat.size(),
                     count: ()=>core().api('graphics').opengl().pixelFormat.count(),
