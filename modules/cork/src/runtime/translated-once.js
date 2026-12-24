@@ -267,7 +267,7 @@ const ascending = (a, b)=>a - b;
 /** @param {Region} region @param {number} entryTop
  * @param {(address: number, top: number) => number} holderAt  its facts, or `NO_FACTS`
  * @param {(facts: number, address: number) => boolean} holds */
-export function stopsOf(region, entryTop, holderAt, holds){
+export function stopsOf(region, entryTop, holderAt, holds, skeleton = null){
     openTables();
     try
     {
@@ -285,6 +285,16 @@ export function stopsOf(region, entryTop, holderAt, holds){
             if (top === undefined || (flags & INSIDE) && !(flags & CALLEE)
                 || link[at] < 0 && !(flags & CALLEE))
             {
+                // A block another region of this function holds, on no loop of the function.
+                if (skeleton !== null && link[at] < 0 && top !== undefined && !(flags & INSIDE)
+                    && block.start !== entry && holderAt(block.start, top) !== NO_FACTS
+                    && skeleton.owner(entry) >= 0
+                    && skeleton.owner(block.start) === skeleton.owner(entry)
+                    && !skeleton.looped(block.start))
+                {
+                    stops.push(block.start);
+                    stops.ofFunction = (stops.ofFunction ?? 0) + 1;
+                }
                 continue;
             }
             const count = flags & INSIDE ? 1 : Math.max(1, instructionCount(block));

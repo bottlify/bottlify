@@ -332,6 +332,8 @@ export const SETTINGS = {
         doc: 'Array of guest `{address, length}` ranges. `writeWatch.ranges` gives the count and'
             + ' first and last 64 stores per range with the writer and bytes before and after.'
             + ' Watched stores step through the interpreter.' },
+    skeleton: { kind: 'debug', value: false,
+        doc: 'PROTOTYPE: `true` forms regions by the functions a scan of the image found.' },
     countTransfers: { kind: 'debug', value: false,
         doc: 'Transfers between regions through the hash; `transfers` in the diagnostics only'
             + ' with it.' },

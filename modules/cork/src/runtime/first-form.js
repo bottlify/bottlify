@@ -45,7 +45,7 @@ export function formFirst({ form, seen, running, note }, entryTop, seam){
         : stops.filter(address=>address !== seam);
     note?.(reachable, unrun);
     const held = running === null ? []
-        : stopsOf(reachable, entryTop, running.holderAt, running.holds);
+        : stopsOf(reachable, entryTop, running.holderAt, running.holds, running.skeleton ?? null);
     if (held.length === 0)
     {
         return { region: reachable, unrun, held };

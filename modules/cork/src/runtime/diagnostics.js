@@ -267,6 +267,7 @@ export function createDiagnostics(state){
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
+        longestForming: { ms: 0, entry: 0, blocks: 0, bytes: 0, first: false },
         formingMs: 0, lookupMs: 0, emitMs: 0, encodeMs: 0, storeMs: 0, instantiateMs: 0,
         publishMs: 0,
         // Emitting and encoding the worker did: reported apart from
@@ -695,6 +696,8 @@ export function createDiagnostics(state){
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
                 + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs,
             formingMs: counts.formingMs,
+            skeleton: state.skeleton?.report(),
+            longestForming: counts.longestForming,
             lookupMs: counts.lookupMs,
             emitMs: counts.emitMs,
             encodeMs: counts.encodeMs,

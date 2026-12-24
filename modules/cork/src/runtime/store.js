@@ -82,6 +82,7 @@ export function createStore(state){
         + (rt.transferChecks ? TRANSFER_CHECKS_VARIANT : '')
         + ((emitLayout.ramSize & emitLayout.ramSize - 1) !== 0 ? 'W' : '')
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
+        + (settings.skeleton === true ? 'K' : settings.skeleton === 'tables' ? 'k' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
         + (settings.linkedCalls !== false ? 'L' : '')
@@ -329,7 +330,7 @@ export function createStore(state){
             form: (told, first)=>formAt(eip, told, shared, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
-                : { holderAt: entries.holderAt, holds: rt.facts.holds },
+                : { holderAt: entries.holderAt, holds: rt.facts.holds, skeleton: state.skeleton },
             note(region, stops){
                 counts.formedBlocks += region.blocks.length;
                 for (const block of region.blocks)
@@ -351,6 +352,7 @@ export function createStore(state){
             },
         }, entryTop, seam);
         counts.onceStops += held.length;
+        state.skeleton?.formed(eip, held.ofFunction ?? 0);
         counts.unrunStops += unrun.length;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
         {

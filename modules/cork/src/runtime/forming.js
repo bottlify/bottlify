@@ -448,7 +448,14 @@ export function createForming(state){
             dropKey(key);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
-            const owner = storedOwner(eip, key % 16, true);
+            let owner = storedOwner(eip, key % 16, true);
+            const start = owner < 0 && state.skeleton ? state.skeleton.owner(eip) : -1;
+            if (start >= 0 && start !== eip && entries.entryOf(start, key % 16) < 0
+                && translatable(start) && !state.skeleton.tried.has(start))
+            {
+                state.skeleton.tried.add(start);
+                owner = keyOf(start, key % 16);
+            }
             if (owner >= 0)
             {
                 unqueue(owner);
@@ -493,8 +500,17 @@ export function createForming(state){
                 covered.add(key);
                 continue;
             }
+            const formingAt = performance.now();
             const region = regionOfRecord(record, eip) ?? (record === null
                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
+            const formingTook = performance.now() - formingAt;
+            // One taken by its record is not formed yet: reading its blocks would form it.
+            if (record === null && formingTook > counts.longestForming.ms)
+            {
+                counts.longestForming = { ms: formingTook, entry: eip, blocks: region.blocks.length,
+                    bytes: region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0),
+                    first: true };
+            }
             const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)

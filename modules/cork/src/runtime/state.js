@@ -14,6 +14,7 @@
  * memory. Nothing here changes after the start.
  */
 
+import { createSkeleton } from './skeleton.js';
 import { CallStack, TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures } from '../wasm/features.js';
@@ -84,6 +85,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     const formOptions = { maxBlocks: settings.maxRegionBlocks, leafCalls: settings.leafCalls,
         leafBytes: settings.leafBytes, formDepth: settings.formDepth,
         coldReach: settings.coldReach,
+        ...settings.skeleton === true || settings.skeleton === 'tables' ? { skeleton: true } : {},
         // Long mode's code formed as long mode's, the shared emitter's own cuts in it.
         ...layout.bits === 64 ? { mode: MODE_64 } : {},
         // A space's import slots past 4 GiB are not checked as a call through one runs.
@@ -238,6 +240,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
      * them (`sharedStoreOf`). */
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
+        skeleton: settings.skeleton === true ? createSkeleton(read, readBytes, codeBase) : null,
         read, readBytes, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, counterWord, profiling,
