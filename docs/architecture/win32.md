@@ -248,7 +248,9 @@ sequenceDiagram
   with a six-level color cube. The converter's input allocator reserves a downstream
   sample when it hands out an input buffer. It checks the format again on delivery
   and releases an unused reservation on the input sample's last Release. A paired
-  input reports whether its downstream receiver can block.
+  input reports whether its downstream receiver can block. An input or output sample
+  can change its pin's format. The pin keeps the type returned by GetMediaType until
+  another type replaces it or the connection closes. A rejected type is freed at once.
   The AVI Decompressor checks the input subtype against the bitmap header. Its output pin
   proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
   decides which proposals it accepts. An output pin tries the receiver's preferred types

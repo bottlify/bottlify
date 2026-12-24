@@ -171,7 +171,8 @@ const EMPTY_FORMAT = new Uint8Array(0);
 /**
  * A generated proposal fills its caller's format block directly.
  * @typedef {import('../common/media-type.js').MediaType & {
- *     generate?: { bytes: number, write: (at: number) => void }
+ *     generate?: { bytes: number, write: (at: number) => void,
+ *         view?: Pick<DataView, 'getUint16' | 'getUint32' | 'getInt32'> }
  * }} MediaType
  */
 
@@ -256,6 +257,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  * @property {import('../ole32/objects.js').ComObject | null} object
  * @property {number} peer         The connected pin, one reference held; 0 unconnected.
  * @property {MediaType | null} type
+ * @property {number} dynamic  The last sample-supplied AM_MEDIA_TYPE held by the pin.
  * @property {number} memInput     An output pin's peer's IMemInputPin, one reference held.
  * @property {number} allocator    The connection's allocator, one reference held.
  * @property {boolean} flushing
@@ -415,6 +417,63 @@ export function createFilterBase(host){
         : (self, slot, args = [])=>callStreaming(self, slot, args, pin.filter));
 
     /**
+     * GetMediaType gives the caller an owned block. Keep it as the pin's
+     * type until replacement or disconnection, including a split format.
+     * @param {Pin} pin @param {number} sample @param {number[]} pointer
+     * @param {ReturnType<typeof caller>} invoke
+     * @param {NonNullable<Outgoing['retype']>} retype
+     */
+    const checkType = async(pin, sample, pointer, invoke, retype)=>{
+        const scratch = pointer[0];
+        guest.setPtr(scratch, 0);
+        const answer = await invoke(sample, SAMPLE.GetMediaType, pointer);
+        if (failed(answer))
+        {
+            return answer;
+        }
+        const at = answer === S_OK ? guest.ptr(scratch) : 0;
+        if (!at)
+        {
+            return S_OK;
+        }
+        let dispose = at;
+        try
+        {
+            /** @type {MediaType} */
+            const type = media.read(at, false);
+            const bytes = guest.u32(at + layout.cbFormat);
+            const block = guest.ptr(at + layout.pbFormat);
+            if (bytes && block)
+            {
+                type.generate = {
+                    bytes,
+                    write: target=>guest.copy(target, block, bytes),
+                    view: {
+                        getUint16: offset=>guest.u16(block + offset),
+                        getUint32: offset=>guest.u32(block + offset),
+                        getInt32: offset=>guest.i32(block + offset),
+                    },
+                };
+            }
+            const result = await retype(type);
+            if (!failed(result))
+            {
+                dispose = pin.dynamic;
+                pin.dynamic = at;
+                pin.type = type;
+            }
+            return result;
+        }
+        finally
+        {
+            if (dispose)
+            {
+                deleteMediaType(dispose);
+            }
+        }
+    };
+
+    /**
      * The downstream allocator can change the format as it hands out a sample.
      * On success the caller owns the sample written to scratch.
      * @param {Pin} pin @param {number} scratch @param {number} flags
@@ -446,26 +505,10 @@ export function createFilterBase(host){
         {
             if (retype)
             {
-                guest.setPtr(scratch, 0);
-                const given = await invoke(media, SAMPLE.GetMediaType, [scratch]);
-                const type = given === S_OK ? guest.ptr(scratch) : 0;
-                if (type)
+                const result = await checkType(pin, media, [scratch], invoke, retype);
+                if (failed(result))
                 {
-                    let changed;
-                    try
-                    {
-                        changed = readMediaType(type);
-                    }
-                    finally
-                    {
-                        deleteMediaType(type);
-                    }
-                    const taken = await retype(changed);
-                    if (failed(taken))
-                    {
-                        return taken;
-                    }
-                    pin.type = changed;
+                    return result;
                 }
             }
             guest.setPtr(scratch, media);
@@ -858,6 +901,11 @@ export function createFilterBase(host){
         pin.memInput = 0;
         pin.allocator = 0;
         pin.type = null;
+        if (pin.dynamic)
+        {
+            deleteMediaType(pin.dynamic);
+            pin.dynamic = 0;
+        }
         if (allocator && pin.spec.direction === 'output')
         {
             await call(allocator, ALLOCATOR.Decommit);
@@ -1472,7 +1520,8 @@ export function createFilterBase(host){
      */
     const makePin = (filter, spec)=>{
         /** @type {Pin} */
-        const pin = { filter, spec, object: null, peer: 0, type: null, memInput: 0, allocator: 0,
+        const pin = { filter, spec, object: null, peer: 0, type: null, dynamic: 0,
+            memInput: 0, allocator: 0,
             flushing: false, ended: false, state: null };
         // A pin is part of its filter: its references are the filter's, as
         // DirectShow's pins count on their filter, and it lives as long as the
@@ -1592,7 +1641,8 @@ export function createFilterBase(host){
     return {
         defineFilter, makePin, mediaType, readMediaType, writeMediaType, createMediaType,
         deleteMediaType, call, queryInterface, addRef, release, qualityControl,
-        changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, acquire, deliver,
+        changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, checkType, acquire,
+        deliver,
         dropConnection, quad, deliverEndOfStream, deliverNewSegment, deliverFlush,
     };
 }

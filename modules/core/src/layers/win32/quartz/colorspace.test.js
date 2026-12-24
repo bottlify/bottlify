@@ -82,7 +82,7 @@ test('an output type keeps the input\'s size and order, and RGB565 carries its m
     const input = video(RGB24, 5, -3, 24);
     const guest = guestOver(new Uint8Array(0x1000));
     const base = createFilterBase(/** @type {any} */ ({ guest, allocate: ()=>0x400 }));
-    const proposal = rgbType(guest, /** @type {any} */ (layoutOf(input)), RGB565, input.format);
+    const proposal = rgbType(guest, /** @type {any} */ (layoutOf(input)), RGB565, input);
     assert.ok(base.writeMediaType(0x100, proposal));
     const type = base.readMediaType(0x100);
     const layout = layoutOf(type);
@@ -196,7 +196,12 @@ testAtWidths('a sample given with another type is written in its size, order, pl
     const data = { [input]: 0x1000, [output]: 0x2000 };
     /** @type {{ size: number, type: any, asked: number, actual: number, received: number }} */
     const sink = { size: 0, type: null, asked: 0, actual: -1, received: 0 };
-    const host = /** @type {any} */ ({ guest, allocate, free: ()=>{}, currentThread: ()=>null,
+    /** @type {ReturnType<typeof video> | null} */
+    let change = null;
+    const freed = new Set();
+    const free = (/** @type {number} */ at)=>freed.add(at);
+    let supplied = 0;
+    const host = /** @type {any} */ ({ guest, allocate, free, currentThread: ()=>null,
         publish: ()=>1, createInstance: ()=>0,
         callGuest: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
             const object = (entry - 0x10000) >>> 8;
@@ -226,6 +231,11 @@ testAtWidths('a sample given with another type is written in its size, order, pl
                     sink.actual = args[1];
                     return 0;
                 case SLOT.GetMediaType:
+                    if (object === input)
+                    {
+                        guest.setPtr(args[1], change ? base.createMediaType(change) : 0);
+                        return change ? 0 : 1;
+                    }
                     assert.equal(object, output);
                     sink.asked++;
                     guest.setPtr(args[1], 0);
@@ -233,7 +243,8 @@ testAtWidths('a sample given with another type is written in its size, order, pl
                     {
                         return 1;
                     }
-                    guest.setPtr(args[1], allocate(0x60));
+                    supplied = allocate(0x60);
+                    guest.setPtr(args[1], supplied);
                     mediaTypes(guest, /** @type {any} */ ({ allocate }))
                         .write(guest.ptr(args[1]), sink.type);
                     return 0;
@@ -283,9 +294,24 @@ testAtWidths('a sample given with another type is written in its size, order, pl
             assert.equal(await from.spec.receive(from, input), 0, what);
             assert.equal(sink.actual, cells * 4);
         }
+        const previous = to.dynamic;
+        change = video(RGB24, 2, -height, 24);
+        Object.assign(sink, { type: video(ARGB32, 2, -2, 32), size: 16 });
+        for (let run = 0; run < 2; run++)
+        {
+            assert.equal(await from.spec.receive(from, input), 0);
+            assert.equal(pixel(0), 0x20, 'a new input orientation lasts beyond its sample');
+            change = null;
+        }
+        assert.ok(freed.has(previous));
+        const active = from.dynamic;
+        assert.ok(active && !freed.has(active));
         Object.assign(sink, { type: video(RGB8, 2, 2, 8), received: 0 });
         assert.equal(await from.spec.receive(from, input) >>> 0, 0x8004022a, 'a type not made');
         assert.equal(sink.received, 0);
+        assert.ok(freed.has(supplied));
+        await base.dropConnection(from);
+        assert.ok(freed.has(active));
     }
 });
 
