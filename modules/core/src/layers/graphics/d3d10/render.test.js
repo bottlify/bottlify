@@ -247,6 +247,14 @@ function queuedBytes(h, gpu){
     return writes[writes.length - 1].bytes;
 }
 
+/**
+ * What each draw read of the first constant buffer of its pixel shader, once the frame is on the
+ * GPU's queue.
+ *
+ * @param {ReturnType<typeof harness>} h
+ */
+const constantsRead = h=>boundAtDraws(h.gpu.calls).map(groups=>[...groups[1][0].range]);
+
 /** @param {import('../webgpu/internal/reference.js').ReferenceSurface} surface @param {number} x @param {number} y */
 const pixelAt = (surface, x, y)=>
     [...surface.bytes.subarray((y * surface.width + x) * 4, (y * surface.width + x) * 4 + 4)];
@@ -589,22 +597,15 @@ test('a dynamic constant buffer is mapped, written, and bound at the draw', asyn
     const layouts = h.gpu.of('createBindGroupLayout');
     const fragmentLayout = layouts.find((/** @type {any} */ call)=>
         call.descriptor.label === 'd3d10:ps');
-    assert.deepEqual(fragmentLayout.descriptor.entries,
-        [{ binding: 0, visibility: 2, buffer: { type: 'uniform', minBindingSize: 16 } }]);
-    const groups = h.gpu.of('createBindGroup');
-    const fragmentGroup = groups.find((/** @type {any} */ call)=>
-        call.descriptor.layout === fragmentLayout.createBindGroupLayout);
-    assert.ok(fragmentGroup, 'the pixel stage got a group');
-    const entry = fragmentGroup.descriptor.entries[0];
-    assert.equal(entry.binding, 0);
-    assert.equal(entry.resource.size, 16);
-    assert.deepEqual([...queuedBytes(h, entry.resource.buffer)], [...floatBytes([1, 0.5, 0, 1])],
+    assert.deepEqual(fragmentLayout.descriptor.entries, [{ binding: 0, visibility: 2,
+        buffer: { type: 'uniform', minBindingSize: 16, hasDynamicOffset: true } }]);
+    assert.deepEqual(constantsRead(h), [[...floatBytes([1, 0.5, 0, 1])]],
         'the bytes written through the map are the ones the draw reads');
     assert.deepEqual(h.gpu.of('setBindGroup').map((/** @type {any} */ call)=>call.index), [0, 1]);
 });
 
-test('a default constant buffer updated between two draws of a frame is renamed: each draw'
-    + ' reads the bytes given before it', async()=>{
+test('a default constant buffer updated between two draws of a frame: each draw reads the bytes'
+    + ' given before it, by one bind group', async()=>{
     const h = harness();
     const { device } = h;
     bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
@@ -627,14 +628,9 @@ test('a default constant buffer updated between two draws of a frame is renamed:
     device.UpdateSubresource(constants.resource, 0, null, floatBytes([0, 1, 0, 1]), 16, 16);
     device.Draw(3, 0);
     await h.present();
-    const fragmentLayout = h.gpu.of('createBindGroupLayout').find((/** @type {any} */ call)=>
-        call.descriptor.label === 'd3d10:ps');
-    const read = h.gpu.of('createBindGroup').filter((/** @type {any} */ call)=>
-        call.descriptor.layout === fragmentLayout.createBindGroupLayout)
-        .map((/** @type {any} */ call)=>call.descriptor.entries[0].resource.buffer);
-    assert.equal(new Set(read).size, 2, 'two backings');
-    assert.deepEqual(read.map((/** @type {any} */ buffer)=>[...queuedBytes(h, buffer)]),
+    assert.deepEqual(constantsRead(h),
         [[...floatBytes([1, 0, 0, 1])], [...floatBytes([0, 1, 0, 1])]]);
+    assert.equal(h.gpu.of('createBindGroup').length, 2, 'one a stage');
 });
 
 test('vertices and indices nobody maps, rewritten in part between draws that still wait for their'
@@ -805,6 +801,41 @@ test('a vertex slot the layout reads with nothing bound reads zeros: WebGPU refu
         'the empty slot was given zeros');
 });
 
+test('constants never written again are read right when the frames\' uniforms have gone round, by'
+    + ' the groups of the first frame', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {any} */
+    const out = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 1), dclConstantBuffer(1, 1024), dclOutput(o(0)),
+            mov(o(0), cb(0, 0)), mov(o(0), cb(1, 1023)), ret()],
+    }), out), S_OK);
+    device.PSSetShader(out.shader);
+    const [still, large] = [16, 16384].map(ByteWidth=>{
+        assert.equal(device.CreateBuffer({ ByteWidth, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+        { pSysMem: new Uint8Array(ByteWidth).fill(0xa5) }, out), S_OK);
+        return out.resource;
+    });
+    device.PSSetConstantBuffers(0, [still, large]);
+    // The uniforms' ring is 4 MiB: 256 of the large ones go round it.
+    for (let frame = 0; frame < 300; frame++)
+    {
+        device.UpdateSubresource(large, 0, null, new Uint8Array(16384).fill(frame), 16384, 16384);
+        device.Draw(3, 0);
+        await h.present();
+        assert.deepEqual(constantsRead(h).at(-1), new Array(16).fill(0xa5), `frame ${frame}`);
+        h.gpu.calls.length = 0;
+    }
+    assert.deepEqual(h.gpu.errors, []);
+    const { created } = h.backend.diagnostics().bindGroups;
+    assert.ok(created <= 6, `${created} groups in 300 frames: a stage's for each page of the ring`);
+});
+
 test('a constant buffer the GPU filled keeps those bytes where a shader declares more than it'
     + ' holds', async()=>{
     const h = harness();
@@ -834,8 +865,8 @@ test('a constant buffer the GPU filled keeps those bytes where a shader declares
         [...new Array(16).fill(2), ...new Array(16).fill(0)]);
 });
 
-test('a constant buffer smaller than the shader declares is bound whole, padded with zeros to'
-    + ' the declaration: WebGPU refuses the frame over a smaller binding', async()=>{
+test('a constant buffer smaller than the shader declares is read as the declaration, zeros past'
+    + ' its end: WebGPU refuses the frame over a smaller binding', async()=>{
     const h = harness();
     const { device } = h;
     bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
@@ -860,23 +891,9 @@ test('a constant buffer smaller than the shader declares is bound whole, padded 
     device.PSSetConstantBuffers(0, [null]);
     device.Draw(3, 0);
     await h.present();
-    const layout = h.gpu.of('createBindGroupLayout').find((/** @type {any} */ call)=>
-        call.descriptor.label === 'd3d10:ps');
-    const entries = h.gpu.of('createBindGroup').filter((/** @type {any} */ call)=>
-        call.descriptor.layout === layout.createBindGroupLayout)
-        .map((/** @type {any} */ call)=>call.descriptor.entries[0]);
-    assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.resource.size), [32, 32],
-        'the buffer, and nothing bound, are both read as the two registers declared');
-    // A GPU buffer is made zeroed: past the buffer's own bytes nothing is written.
-    assert.deepEqual([...queuedBytes(h, entries[0].resource.buffer)].slice(0, 16),
-        [...floatBytes([1, 0.5, 0, 1])], 'its own bytes');
-    const made = h.gpu.of('createBuffer').find((/** @type {any} */ call)=>
-        call.createBuffer === entries[0].resource.buffer);
-    assert.ok(made.descriptor.size >= 32, 'room for the two registers');
-    const outgrown = h.gpu.of('createBuffer').find((/** @type {any} */ call)=>
-        /^d3d10:buffer#16#/.test(call.descriptor.label));
-    await h.present();
-    assert.ok(outgrown.createBuffer.destroyed, 'the copy it outgrew is given back');
+    assert.deepEqual(h.gpu.errors, []);
+    assert.deepEqual(constantsRead(h), [[...floatBytes([1, 0.5, 0, 1, 0, 0, 0, 0])],
+        new Array(32).fill(0)], 'the buffer, and nothing bound');
 });
 
 test('a constant buffer read at a computed register reaches as far as the buffer bound, past'
