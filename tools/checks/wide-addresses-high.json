@@ -60,6 +60,6 @@
   "ntdll.dll!_ui64tow": "argument 3 a pointer: threw nothing low, GUEST_ACCESS high",
   "ntdll.dll!_ultoa": "argument 2 a pointer: threw nothing low, GUEST_ACCESS high",
   "ntdll.dll!_ultow": "argument 2 a pointer: threw nothing low, GUEST_ACCESS high",
-  "ole32.dll!CoCreateGuid": "argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c - random: each call makes another UUID, at either base",
+  "ole32.dll!CoCreateGuid": "argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c - random: each call makes another UUID, at either base"
  }
 }
