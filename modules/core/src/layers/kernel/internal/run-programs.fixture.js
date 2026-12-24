@@ -120,22 +120,25 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
     };
     /** Told of each call into the host, as the scheduler asked to be (`beforeTrap`). */
     let crossing = /** @type {(() => void) | null} */ (null);
-    let stopped = false;
-    /** @type {any} */
-    const cpu = { ...oneExecutorCpu, beforeTrap: (/** @type {() => void} */ told)=>{
+    const slice = { stopped: false };
+    const noteCrossing = (/** @type {() => void} */ told)=>{
         crossing = told;
-    }, stop: ()=>{
-        stopped = true;
+    };
+    const stop = ()=>{
+        slice.stopped = true;
         picks.push('stopped');
-    }, captureContext: ()=>({ saved: true }), restoreContext(){},
+    };
+    /** @type {any} */
+    const cpu = { ...oneExecutorCpu, beforeTrap: noteCrossing, stop,
+        captureContext: ()=>({ saved: true }), restoreContext(){},
         newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
         processors: ()=>executors,
         runSlice: (/** @type {number} */ asked)=>{
             const self = sched.current();
             picks.push(`e0 ${self.name} of ${sched.readyCount()} ${sched.threadReady()}`);
-            stopped = false;
+            slice.stopped = false;
             // Calls into the host, some long: the scheduler ends the slice at one of them.
-            for (let calls = below(3) * 200; calls > 0 && !stopped; calls--)
+            for (let calls = below(3) * 200; calls > 0 && !slice.stopped; calls--)
             {
                 wall += 1 / 512;
                 crossing?.();
