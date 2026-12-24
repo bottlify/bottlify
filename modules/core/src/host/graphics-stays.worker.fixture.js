@@ -6,7 +6,8 @@
 
 /**
  * A graphics worker that takes the canvas and draws nothing. But where it `leaves` it does not come
- * out of its run: it keeps the end of a lending open. One told to `die` is gone by then.
+ * out of its run: it keeps the end of a lending open. One told to `die` is gone by then, and one
+ * that `refuses` has no GPU to open; its card is the `vendor`'s.
  */
 
 import { workerData } from 'node:worker_threads';
@@ -17,7 +18,14 @@ import {
 const here = await joined({
     left: ()=>void (workerData.leaves && lender.close()),
     handlers: { graphics: {
-        open: ()=>({ vendor: 'fake', architecture: '', description: '' }),
+        open(){
+            if (workerData.refuses)
+            {
+                throw new Error('no GPU adapter answered requestAdapter in the graphics worker');
+            }
+            return { vendor: workerData.vendor ?? 'worker\'s', architecture: '', description: '',
+                features: [] };
+        },
         takesCanvas: ()=>true,
         canvas(){},
         die: ()=>void setImmediate(()=>process.exit(0)),

@@ -365,7 +365,8 @@ async function rig(version, way, caps = {}){
             };
             close = carried.close;
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
         {
@@ -408,7 +409,8 @@ async function rig(version, way, caps = {}){
                 receiver.close();
             };
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,

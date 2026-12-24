@@ -122,6 +122,95 @@ test('a range is its kind, address and length: one let go is not found again', (
         'each pushing out the next drawn longest ago');
 });
 
+test('a new range is kept in a record long let go, with nothing of the range it held', ()=>{
+    const keep = createKeptRanges(port, ()=>true);
+    const half = KEPT_BYTES / 2;
+    /** @type {Map<any, number>} */
+    const letGo = new Map();
+    let taken = 0;
+    for (let k = 0; k < 400; k++)
+    {
+        const entry = keep('indices', k * 4, half);
+        assert.equal(entry.address, k * 4);
+        assert.equal(entry.bytes, entry, 'its bytes are read at its own address');
+        assert.deepEqual([entry.buffer, entry.drop, entry.watch, entry.stale, entry.min, entry.max],
+            [null, null, undefined, false, 0, 0], 'nothing of the range before');
+        const since = letGo.get(entry);
+        if (since !== undefined)
+        {
+            taken++;
+            assert.ok(k - since > 32, 'a draw of 32 ranges still reads the first it kept');
+        }
+        Object.assign(entry, { buffer: {}, watch: 7, stale: true, min: 3, max: 9 });
+        entry.drop = range=>letGo.set(range, k);
+    }
+    assert.ok(taken > 300, `${taken} of 400 were kept in a record let go`);
+});
+
+test('ranges by the thousand are each found by kind, address and length, as a plain list has '
+    + 'them', ()=>{
+    const keep = createKeptRanges(port, ()=>false);
+    /** Drawn longest ago first. @type {Map<string, any>} */
+    const model = new Map();
+    let held = 0;
+    let seed = 7;
+    const next = (/** @type {number} */ below)=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 16) % below;
+    };
+    let found = 0;
+    for (let step = 0; step < 40_000; step++)
+    {
+        const kind = next(2) === 0 ? 'v' : 'indices';
+        const address = (next(3000) * 4096 + next(3)) >>> 0;
+        const length = 8192 + next(2) * 4096;
+        const key = `${kind} ${address} ${length}`;
+        const entry = keep(kind, address, length);
+        const known = model.get(key);
+        if (known)
+        {
+            found++;
+            assert.equal(entry.mark, known, `step ${step}: ${key}`);
+            model.delete(key);
+        }
+        else
+        {
+            entry.mark = { step };
+            held += length;
+        }
+        model.set(key, entry.mark);
+        for (const [oldest] of model)
+        {
+            if (held <= KEPT_BYTES)
+            {
+                break;
+            }
+            held -= Number(oldest.split(' ')[2]);
+            model.delete(oldest);
+        }
+    }
+    assert.ok(model.size > 2000 && found > 3000, `${model.size} kept, ${found} found again`);
+});
+
+test('a program whose lists move every frame has them kept with nothing made', async()=>{
+    const keep = createKeptRanges(port, ()=>true);
+    const length = KEPT_BYTES / 1024;
+    let at = 0;
+    const draws = ()=>{
+        for (let k = 0; k < 2000; k++)
+        {
+            at = (at + 0x3000) & 0x3ffffff;
+            keep('indices', at, length);
+        }
+    };
+    for (let k = 0; k < 10; k++)
+    {
+        draws();
+    }
+    const made = await bytesMadeIn('opengl/kept-ranges.js', draws, { windows: 5, interval: 128 });
+    assert.ok(made / 2000 < 8, `${(made / 2000).toFixed(1)} bytes a range new to the list`);
+});
+
 test('ranges watched past the bytes watched, each new one in a record another let go, are '
     + 'each watched from their own first ask, by their own watch', ()=>{
     const length = KEPT_BYTES / 8;

@@ -33,6 +33,7 @@
  */
 
 import { GL } from './constants.js';
+import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 
 /**
@@ -208,6 +209,8 @@ export class Level
         {
             this.heldCompressed = value;
         }
+        // Whether a level has blocks decides its texture's format on the device.
+        textureEdits++;
     }
 }
 
@@ -368,11 +371,12 @@ const ownsBytes = (level, bytes)=>level !== undefined && LEVEL_KINDS.some(kind=>
  */
 
 /**
- * Every change to any texture's levels or parameters made through a `TextureMap`, counted:
- * a texture's completeness is asked of every bound texture on every draw, and is
- * found again only after some texture changed (`isTextureComplete`).
+ * Every change to any texture's levels or parameters made through a `TextureMap`, and to a
+ * level's blocks, counted: what a draw asks of each texture it samples is found again only
+ * after some texture changed (`knownOf`, and the device's copy of it). Texels are not: what
+ * is written to upload is `dirty`.
  */
-let textureEdits = 0;
+export let textureEdits = 0;
 
 /**
  * A texture's levels or parameters: a map whose every change is counted (`textureEdits`).
@@ -448,8 +452,13 @@ export class TextureLevels extends TextureMap
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
- * @property {number} [completeAt]  the count of texture edits its completeness was found at
- * @property {boolean} [complete]  what it was found
+ * @property {number} knownAt  the count of texture edits the five below were found at:
+ *           read through `knownOf`
+ * @property {boolean} complete  whether it can be sampled at all
+ * @property {number} baseLevel  GL_TEXTURE_BASE_LEVEL
+ * @property {import('./formats.js').SizedFormat | null | undefined} baseSized  its base level's
+ * @property {string} swizzle  as `swizzleCode`
+ * @property {boolean} compares  whether its comparison is on (GL_TEXTURE_COMPARE_MODE)
  * @property {{ buffer: number, internal: number, offset: number, size: number | null,
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
  *           are, in which format, over which range (null: to its end), and the
@@ -712,8 +721,12 @@ export function createTextureObject(name, target){
         borderColour: [0, 0, 0, 0],
         levels: new TextureLevels(),
         dirty: new Map(),
-        completeAt: -1,
+        knownAt: -1,
         complete: false,
+        baseLevel: 0,
+        baseSized: null,
+        swizzle: '',
+        compares: false,
     };
 }
 
@@ -805,6 +818,36 @@ export function createBufferObject(name){
 }
 
 /**
+ * A texture with what a draw asks of its levels and parameters as they stand: kept until any
+ * texture changes.
+ *
+ * @param {TextureObject} texture
+ * @returns {TextureObject}  itself
+ */
+export function knownOf(texture){
+    // Kept where every change to what it reads is counted: its own maps, or a view's
+    // levels, which are its root's.
+    if (texture.knownAt === textureEdits && texture.parameters instanceof TextureMap
+        && (texture.levels instanceof TextureMap || texture.view !== undefined))
+    {
+        return texture;
+    }
+    texture.knownAt = textureEdits;
+    texture.complete = completeNow(texture);
+    texture.baseLevel = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
+    texture.baseSized = baseLevelOf(texture)?.sized;
+    texture.swizzle = swizzleCode(texture.parameters);
+    texture.compares = texture.parameters.get(TEX.TEXTURE_COMPARE_MODE)
+        === TEX.COMPARE_REF_TO_TEXTURE;
+    return texture;
+}
+
+/** Whether a texture can be sampled at all, kept (`knownOf`). @param {TextureObject} texture */
+export function isTextureComplete(texture){
+    return knownOf(texture).complete;
+}
+
+/**
  * Whether a texture can be sampled at all (2.1 section 3.8.10): its base
  * level, GL_TEXTURE_BASE_LEVEL, defined; a cube's six base images square, of
  * one size, internal format and border; and, where the minification filter
@@ -816,25 +859,6 @@ export function createBufferObject(name){
  * @param {TextureObject} texture
  * @returns {boolean}
  */
-export function isTextureComplete(texture){
-    // Kept where every change to what it reads is counted: its own maps, or a view's
-    // levels, which are its root's.
-    const counted = texture.parameters instanceof TextureMap
-        && (texture.levels instanceof TextureMap || texture.view !== undefined);
-    if (counted && texture.completeAt === textureEdits)
-    {
-        return /** @type {boolean} */ (texture.complete);
-    }
-    const complete = completeNow(texture);
-    if (counted)
-    {
-        texture.completeAt = textureEdits;
-        texture.complete = complete;
-    }
-    return complete;
-}
-
-/** @param {TextureObject} texture */
 function completeNow(texture){
     const target = texture.target;
     const faces = target === GL.TEXTURE_CUBE_MAP ? 6 : 1;

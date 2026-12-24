@@ -267,7 +267,7 @@ export function createDiagnostics(state){
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
-        evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
+        evictedRegions: 0, crossingsGone: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -673,6 +673,8 @@ export function createDiagnostics(state){
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
+            ...settings.heldDigests ? { heldDigests: heldDigests(rt.heldModules.values(),
+                rt.keyOfInstance, record=>rt.facts.spans(record.facts)) } : {},
             ...spanned ? heldWeight(rt.heldModules.values(),
                 record=>rt.facts.spans(record.facts)) : {},
             entered: rt.entered.report(),
@@ -689,7 +691,9 @@ export function createDiagnostics(state){
             // to let go (`overdraw`).
             chargeRefused: counts.chargeRefused,
             overdrawnBytes: counts.overdrawnBytes,
-            broughtBack: counts.broughtBack,
+            broughtBack: rt.goneRegions.report().regions,
+            // Those by the seconds they were gone, up to each, and by the time it was.
+            returns: rt.goneRegions.report(),
             // The id of the layout translations are made for: the process's shared one
             // on every executor of a process of several.
             emitLayout: emitLayout.id,
@@ -984,6 +988,40 @@ export function heldKinds(held){
         kind.regions += records.size;
     }
     return kinds;
+}
+
+/**
+ * The held modules by their bytes' digest and the regions by entry, guest bytes' hash and x87
+ * top, each with its wasm bytes (`heldDigests`): a region's share of its module's is by guest
+ * code.
+ *
+ * @param {Iterable<import('./state.js').Held>} held
+ * @param {(instance: WebAssembly.Instance) => string | undefined} keyOfInstance
+ * @param {(record: RegionRecord) => Iterable<[number, number]>} spansOf
+ * @returns {{ modules: [string, number][], regions: [string, number][] }}
+ */
+export function heldDigests(held, keyOfInstance, spansOf){
+    /** @type {[string, number][]} */
+    const modules = [];
+    /** @type {[string, number][]} */
+    const regions = [];
+    for (const { instance, bytes, functions, records } of held)
+    {
+        modules.push([keyOfInstance(instance) ?? '', bytes]);
+        const sizes = [...records].map(record=>{
+            let size = 0;
+            for (const [start, end] of spansOf(record))
+            {
+                size += end - start;
+            }
+            return size;
+        });
+        const live = functions > 0 ? bytes * Math.min(1, records.size / functions) : bytes;
+        const total = sizes.reduce((sum, size)=>sum + size, 0) || 1;
+        [...records].forEach(({ entry, hash, entryTop }, i)=>regions.push([
+            `${entry.toString(16)}/${hash}/${entryTop}`, Math.round(live * sizes[i] / total)]));
+    }
+    return { modules, regions };
 }
 
 /**

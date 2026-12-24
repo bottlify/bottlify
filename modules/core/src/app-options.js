@@ -380,6 +380,8 @@
  *           has finished and its process has stopped. On by default; a
  *           nonzero code is the page's error report instead.
  * @property {any} [device]          The GPU to draw on, when there is one.
+ * @property {import('./layers/graphics/webgpu/features.js').GpuFacts} [gpu]  Of the GPU that
+ *     draws, what programs are told: the run's own to fill, from who draws.
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
  *     guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,

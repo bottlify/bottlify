@@ -83,8 +83,12 @@ function framebufferStatus(fbo){
         return fbo.defaults.width > 0 && fbo.defaults.height > 0 ? GL.FRAMEBUFFER_COMPLETE
             : GL.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
     }
-    /** @type {{ width: number, height: number }[]} */
-    const sizes = [];
+    // Asked for every draw: no list is made.
+    let width = -1;
+    let height = -1;
+    let differ = false;
+    let coloured = false;
+    let layered = 0;
     for (const [point, attachment] of fbo.attachments)
     {
         const image = attachmentImage(attachment);
@@ -110,7 +114,14 @@ function framebufferStatus(fbo){
             // renders none), a slice of a 3D texture.
             return GL.FRAMEBUFFER_UNSUPPORTED;
         }
-        sizes.push(image);
+        if (width < 0)
+        {
+            width = image.width;
+            height = image.height;
+        }
+        differ ||= image.width !== width || image.height !== height;
+        coloured ||= isColour(point);
+        layered += attachment.kind === 'texture' && attachment.layered ? 1 : 0;
     }
     for (const buffer of fbo.drawBuffers)
     {
@@ -119,18 +130,16 @@ function framebufferStatus(fbo){
             return GL.FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER;
         }
     }
-    if (fbo.readBuffer !== GL.NONE && !fbo.attachments.has(fbo.readBuffer)
-        && [...fbo.attachments.keys()].some(isColour))
+    if (fbo.readBuffer !== GL.NONE && !fbo.attachments.has(fbo.readBuffer) && coloured)
     {
         return GL.FRAMEBUFFER_INCOMPLETE_READ_BUFFER;
     }
     // Layered attachments (3.2 section 9.4.2) are all or none of them.
-    const layered = [...fbo.attachments.values()].map(a=>a.kind === 'texture' && !!a.layered);
-    if (layered.some(on=>on !== layered[0]))
+    if (layered !== 0 && layered !== fbo.attachments.size)
     {
         return GL.FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS;
     }
-    if (sizes.some(size=>size.width !== sizes[0].width || size.height !== sizes[0].height))
+    if (differ)
     {
         return GL.FRAMEBUFFER_UNSUPPORTED;
     }

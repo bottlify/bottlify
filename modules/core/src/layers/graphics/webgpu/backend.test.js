@@ -280,13 +280,14 @@ test('two draws in one pass with different uniform blocks share a group at two o
     assert.equal(gpu.count('createBindGroup'), 1);
 });
 
-test('a pipeline with an automatic bind-group layout is refused', ()=>{
+test('a pipeline with an automatic bind-group layout is refused', async()=>{
     const { backend } = harness();
 
-    assert.throws(()=>backend.createRenderPipeline({ layout: 'auto', vertex: {} }), /explicit/);
-    assert.throws(()=>backend.createRenderPipeline({ vertex: {} }), /explicit/);
+    await assert.rejects(backend.createRenderPipelineAsync({ layout: 'auto', vertex: {} }),
+        /explicit/);
+    await assert.rejects(backend.createRenderPipelineAsync({ vertex: {} }), /explicit/);
     const layout = backend.createPipelineLayout({ bindGroupLayouts: [] });
-    assert.ok(backend.createRenderPipeline({ layout, vertex: {} }));
+    assert.ok(await backend.createRenderPipelineAsync({ layout, vertex: {} }));
 });
 
 test('dirty buffers are uploaded once, before the frame is submitted', ()=>{
