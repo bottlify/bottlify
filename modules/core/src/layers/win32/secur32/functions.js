@@ -24,7 +24,7 @@
 
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
-import { signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 const SEC_E_OK = 0;
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
@@ -56,11 +56,12 @@ const LSA_HANDLE = 0x5e000004;
  */
 
 /**
- * An export that answers the same status whatever it is given.
+ * Exports that answer the same status whatever they are given.
  *
- * @param {number} argBytes @param {number} status
+ * @param {number} status @param {string[]} signatures
  */
-const answers = (argBytes, status)=>({ argBytes, handler: ()=>status });
+const answering = (status, signatures)=>Object.fromEntries(signatures.map(sig=>
+    [partsOf(sig).name, { sig, handler: ()=>status }]));
 
 /** @param {SecurityHost} host */
 export function createSecur32Functions(host){
@@ -75,7 +76,8 @@ export function createSecur32Functions(host){
      * @param {boolean} wide
      */
     const userNameEx = wide=>({
-        argBytes: 12,
+        sig: 'BOOLEAN GetUserNameEx(EXTENDED_NAME_FORMAT NameFormat, LPSTR lpNameBuffer, '
+            + 'PULONG nSize)',
         /** @param {number[]} args */
         handler: ([format, buffer, size])=>{
             const name = (format >>> 0) === NAME_SAM_COMPATIBLE ? `${COMPUTER_NAME}\\${USER_NAME}`
@@ -107,7 +109,8 @@ export function createSecur32Functions(host){
      * name, and NULL is written where its record would go.
      */
     const packageInfo = {
-        argBytes: 8,
+        sig: 'SECURITY_STATUS QuerySecurityPackageInfo(LPSTR pszPackageName, '
+            + 'PSecPkgInfoA *ppPackageInfo)',
         /** @param {number[]} args */
         handler: ([, out])=>{
             if (out !== 0)
@@ -120,7 +123,8 @@ export function createSecur32Functions(host){
 
     /** EnumerateSecurityPackages in either width: none, and no array to free. */
     const enumeratePackages = {
-        argBytes: 8,
+        sig: 'SECURITY_STATUS EnumerateSecurityPackages(unsigned long *pcPackages, '
+            + 'PSecPkgInfoA *ppPackageInfo)',
         /** @param {number[]} args */
         handler: ([count, out])=>{
             if (count !== 0)
@@ -136,38 +140,61 @@ export function createSecur32Functions(host){
     };
 
     return {
-        AcquireCredentialsHandleA: answers(36, SEC_E_SECPKG_NOT_FOUND),
-        AcquireCredentialsHandleW: answers(36, SEC_E_SECPKG_NOT_FOUND),
-        InitializeSecurityContextA: answers(48, SEC_E_INVALID_HANDLE),
-        InitializeSecurityContextW: answers(48, SEC_E_INVALID_HANDLE),
-        AcceptSecurityContext: answers(36, SEC_E_INVALID_HANDLE),
-        CompleteAuthToken: answers(8, SEC_E_INVALID_HANDLE),
-        ApplyControlToken: answers(8, SEC_E_INVALID_HANDLE),
-        DeleteSecurityContext: answers(4, SEC_E_INVALID_HANDLE),
-        FreeCredentialsHandle: answers(4, SEC_E_INVALID_HANDLE),
-        QueryContextAttributesA: answers(12, SEC_E_INVALID_HANDLE),
-        QueryContextAttributesW: answers(12, SEC_E_INVALID_HANDLE),
-        SetContextAttributesA: answers(16, SEC_E_INVALID_HANDLE),
-        SetContextAttributesW: answers(16, SEC_E_INVALID_HANDLE),
-        EncryptMessage: answers(16, SEC_E_INVALID_HANDLE),
-        DecryptMessage: answers(16, SEC_E_INVALID_HANDLE),
-        MakeSignature: answers(16, SEC_E_INVALID_HANDLE),
-        VerifySignature: answers(16, SEC_E_INVALID_HANDLE),
+        ...answering(SEC_E_SECPKG_NOT_FOUND, [
+            'SECURITY_STATUS AcquireCredentialsHandleA(LPSTR pszPrincipal, LPSTR pszPackage, '
+                + 'unsigned long fCredentialUse, void *pvLogonId, void *pAuthData, '
+                + 'SEC_GET_KEY_FN pGetKeyFn, void *pvGetKeyArgument, PCredHandle phCredential, '
+                + 'PTimeStamp ptsExpiry)',
+            'SECURITY_STATUS AcquireCredentialsHandleW(LPWSTR pszPrincipal, LPWSTR pszPackage, '
+                + 'unsigned long fCredentialUse, void *pvLogonId, void *pAuthData, '
+                + 'SEC_GET_KEY_FN pGetKeyFn, void *pvGetKeyArgument, PCredHandle phCredential, '
+                + 'PTimeStamp ptsExpiry)',
+        ]),
+        ...answering(SEC_E_INVALID_HANDLE, [
+            'SECURITY_STATUS InitializeSecurityContextA(PCredHandle phCredential, '
+                + 'PCtxtHandle phContext, SEC_CHAR *pszTargetName, unsigned long fContextReq, '
+                + 'unsigned long Reserved1, unsigned long TargetDataRep, PSecBufferDesc pInput, '
+                + 'unsigned long Reserved2, PCtxtHandle phNewContext, PSecBufferDesc pOutput, '
+                + 'unsigned long *pfContextAttr, PTimeStamp ptsExpiry)',
+            'SECURITY_STATUS InitializeSecurityContextW(PCredHandle phCredential, '
+                + 'PCtxtHandle phContext, SEC_WCHAR *pszTargetName, unsigned long fContextReq, '
+                + 'unsigned long Reserved1, unsigned long TargetDataRep, PSecBufferDesc pInput, '
+                + 'unsigned long Reserved2, PCtxtHandle phNewContext, PSecBufferDesc pOutput, '
+                + 'unsigned long *pfContextAttr, PTimeStamp ptsExpiry)',
+            'SECURITY_STATUS AcceptSecurityContext(PCredHandle phCredential, '
+                + 'PCtxtHandle phContext, PSecBufferDesc pInput, unsigned long fContextReq, '
+                + 'unsigned long TargetDataRep, PCtxtHandle phNewContext, PSecBufferDesc pOutput, '
+                + 'unsigned long *pfContextAttr, PTimeStamp ptsExpiry)',
+            'SECURITY_STATUS CompleteAuthToken(PCtxtHandle phContext, PSecBufferDesc pToken)',
+            'SECURITY_STATUS ApplyControlToken(PCtxtHandle phContext, PSecBufferDesc pInput)',
+            'SECURITY_STATUS DeleteSecurityContext(PCtxtHandle phContext)',
+            'SECURITY_STATUS FreeCredentialsHandle(PCredHandle phCredential)',
+            'SECURITY_STATUS QueryContextAttributesA(PCtxtHandle phContext, '
+                + 'unsigned long ulAttribute, void *pBuffer)',
+            'SECURITY_STATUS QueryContextAttributesW(PCtxtHandle phContext, '
+                + 'unsigned long ulAttribute, void *pBuffer)',
+            'SECURITY_STATUS SetContextAttributesA(PCtxtHandle phContext, '
+                + 'unsigned long ulAttribute, void *pBuffer, unsigned long cbBuffer)',
+            'SECURITY_STATUS SetContextAttributesW(PCtxtHandle phContext, '
+                + 'unsigned long ulAttribute, void *pBuffer, unsigned long cbBuffer)',
+            'SECURITY_STATUS EncryptMessage(PCtxtHandle phContext, unsigned long fQOP, '
+                + 'PSecBufferDesc pMessage, unsigned long MessageSeqNo)',
+            'SECURITY_STATUS DecryptMessage(PCtxtHandle phContext, PSecBufferDesc pMessage, '
+                + 'unsigned long MessageSeqNo, unsigned long *pfQOP)',
+            'SECURITY_STATUS MakeSignature(PCtxtHandle phContext, unsigned long fQOP, '
+                + 'PSecBufferDesc pMessage, unsigned long MessageSeqNo)',
+            'SECURITY_STATUS VerifySignature(PCtxtHandle phContext, PSecBufferDesc pMessage, '
+                + 'unsigned long MessageSeqNo, unsigned long *pfQOP)',
+        ]),
         // Nothing here hands out a buffer to free, and freeing NULL is fine.
-        FreeContextBuffer: answers(4, SEC_E_OK),
+        ...answering(SEC_E_OK, ['SECURITY_STATUS FreeContextBuffer(PVOID pvContextBuffer)']),
         QuerySecurityPackageInfoA: packageInfo,
         QuerySecurityPackageInfoW: packageInfo,
         EnumerateSecurityPackagesA: enumeratePackages,
         EnumerateSecurityPackagesW: enumeratePackages,
 
-        GetUserNameExA: signed(
-            'BOOLEAN GetUserNameExA(EXTENDED_NAME_FORMAT NameFormat, '
-                + 'LPSTR lpNameBuffer, PULONG nSize)',
-            userNameEx(false)),
-        GetUserNameExW: signed(
-            'BOOLEAN GetUserNameExW(EXTENDED_NAME_FORMAT NameFormat, '
-                + 'LPSTR lpNameBuffer, PULONG nSize)',
-            userNameEx(true)),
+        GetUserNameExA: userNameEx(false),
+        GetUserNameExW: userNameEx(true),
 
         /**
          * The computer's name in the directory: a machine in no domain has no
@@ -217,16 +244,18 @@ export function createSecur32Functions(host){
             },
         },
 
-        LsaLookupAuthenticationPackage: signed(
-            'NTSTATUS LsaLookupAuthenticationPackage(HANDLE, '
-                + 'PLSA_STRING, PULONG)',
-            answers(12, STATUS_NO_SUCH_PACKAGE)),
-        /** NTSTATUS LsaLogonUser(...), fourteen arguments: no package to log on through. */
-        LsaLogonUser: answers(56, STATUS_NO_SUCH_PACKAGE),
-        /** Nothing is ever returned to free. */
-        LsaFreeReturnBuffer: signed(
-            'NTSTATUS LsaFreeReturnBuffer(PVOID)',
-            answers(4, STATUS_SUCCESS)),
+        // No package to log on through, and nothing ever returned to free.
+        ...answering(STATUS_NO_SUCH_PACKAGE, [
+            'NTSTATUS LsaLookupAuthenticationPackage(HANDLE LsaHandle, PLSA_STRING PackageName, '
+                + 'PULONG AuthenticationPackage)',
+            'NTSTATUS LsaLogonUser(HANDLE LsaHandle, PLSA_STRING OriginName, '
+                + 'SECURITY_LOGON_TYPE LogonType, ULONG AuthenticationPackage, '
+                + 'PVOID AuthenticationInformation, ULONG AuthenticationInformationLength, '
+                + 'PTOKEN_GROUPS LocalGroups, PTOKEN_SOURCE SourceContext, PVOID *ProfileBuffer, '
+                + 'PULONG ProfileBufferLength, PLUID LogonId, PHANDLE Token, '
+                + 'PQUOTA_LIMITS Quotas, PNTSTATUS SubStatus)',
+        ]),
+        ...answering(STATUS_SUCCESS, ['NTSTATUS LsaFreeReturnBuffer(PVOID Buffer)']),
     };
 }
 
@@ -252,20 +281,42 @@ export function createNcryptFunctions(host){
                 return NTE_NOT_SUPPORTED;
             },
         },
-        NCryptCreatePersistedKey: answers(24, NTE_INVALID_HANDLE),
-        NCryptOpenKey: answers(20, NTE_INVALID_HANDLE),
-        NCryptFinalizeKey: answers(8, NTE_INVALID_HANDLE),
-        NCryptDeleteKey: answers(8, NTE_INVALID_HANDLE),
-        NCryptFreeObject: answers(4, NTE_INVALID_HANDLE),
-        NCryptSetProperty: answers(20, NTE_INVALID_HANDLE),
-        NCryptGetProperty: answers(24, NTE_INVALID_HANDLE),
-        NCryptExportKey: answers(32, NTE_INVALID_HANDLE),
-        NCryptImportKey: answers(32, NTE_INVALID_HANDLE),
-        NCryptSignHash: answers(32, NTE_INVALID_HANDLE),
-        NCryptDecrypt: answers(32, NTE_INVALID_HANDLE),
-        NCryptEncrypt: answers(32, NTE_INVALID_HANDLE),
-        NCryptIsKeyHandle: answers(4, 0),
-        // Nothing allocated here for a caller to free.
-        NCryptFreeBuffer: answers(4, 0),
+        ...answering(NTE_INVALID_HANDLE, [
+            'SECURITY_STATUS NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE hProvider, '
+                + 'NCRYPT_KEY_HANDLE *phKey, LPCWSTR pszAlgId, LPCWSTR pszKeyName, '
+                + 'DWORD dwLegacyKeySpec, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptOpenKey(NCRYPT_PROV_HANDLE hProvider, '
+                + 'NCRYPT_KEY_HANDLE *phKey, LPCWSTR pszKeyName, DWORD dwLegacyKeySpec, '
+                + 'DWORD dwFlags)',
+            'SECURITY_STATUS NCryptFinalizeKey(NCRYPT_KEY_HANDLE hKey, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptDeleteKey(NCRYPT_KEY_HANDLE hKey, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptFreeObject(NCRYPT_HANDLE hObject)',
+            'SECURITY_STATUS NCryptSetProperty(NCRYPT_HANDLE hObject, LPCWSTR pszProperty, '
+                + 'PBYTE pbInput, DWORD cbInput, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptGetProperty(NCRYPT_HANDLE hObject, LPCWSTR pszProperty, '
+                + 'PBYTE pbOutput, DWORD cbOutput, DWORD *pcbResult, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptExportKey(NCRYPT_KEY_HANDLE hKey, '
+                + 'NCRYPT_KEY_HANDLE hExportKey, LPCWSTR pszBlobType, '
+                + 'NCryptBufferDesc *pParameterList, PBYTE pbOutput, DWORD cbOutput, '
+                + 'DWORD *pcbResult, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptImportKey(NCRYPT_PROV_HANDLE hProvider, '
+                + 'NCRYPT_KEY_HANDLE hImportKey, LPCWSTR pszBlobType, '
+                + 'NCryptBufferDesc *pParameterList, NCRYPT_KEY_HANDLE *phKey, PBYTE pbData, '
+                + 'DWORD cbData, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptSignHash(NCRYPT_KEY_HANDLE hKey, VOID *pPaddingInfo, '
+                + 'PBYTE pbHashValue, DWORD cbHashValue, PBYTE pbSignature, DWORD cbSignature, '
+                + 'DWORD *pcbResult, DWORD dwFlags)',
+            'SECURITY_STATUS NCryptDecrypt(NCRYPT_KEY_HANDLE hKey, PBYTE pbInput, DWORD cbInput, '
+                + 'VOID *pPaddingInfo, PBYTE pbOutput, DWORD cbOutput, DWORD *pcbResult, '
+                + 'DWORD dwFlags)',
+            'SECURITY_STATUS NCryptEncrypt(NCRYPT_KEY_HANDLE hKey, PBYTE pbInput, DWORD cbInput, '
+                + 'VOID *pPaddingInfo, PBYTE pbOutput, DWORD cbOutput, DWORD *pcbResult, '
+                + 'DWORD dwFlags)',
+        ]),
+        // No key is one, and nothing allocated here for a caller to free.
+        ...answering(0, [
+            'BOOL NCryptIsKeyHandle(NCRYPT_KEY_HANDLE hKey)',
+            'SECURITY_STATUS NCryptFreeBuffer(PVOID pvInput)',
+        ]),
     };
 }

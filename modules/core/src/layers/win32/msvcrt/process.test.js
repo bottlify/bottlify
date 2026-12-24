@@ -53,6 +53,12 @@ test('signal refuses a number it does not know, and the runtime\'s own actions',
     }
 });
 
+test('at 64 bits signal\'s SIG_ERR is a pointer of -1 whole', ()=>{
+    const fns = createProcessFunctions({ errno: ()=>{},
+        guest: /** @type {any} */ ({ pointerSize: 8 }) });
+    assert.equal(fns.signal.handler([9, 0]), 2n ** 64n - 1n);
+});
+
 test('system: there is no interpreter, and a command is ENOENT', ()=>{
     const { fns, errno, said } = build();
     assert.equal(fns.system.handler([0]), 0, 'system(NULL): no command interpreter');

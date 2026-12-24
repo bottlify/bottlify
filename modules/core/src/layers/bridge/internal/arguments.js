@@ -5,17 +5,16 @@
  */
 
 /**
- * An x86-64 call's arguments decoded by their declared kind, one parameter at
- * a time, into what every handler takes: the dwords of the 32-bit signature
- * (`args`) and each slot's high dword beside its first (`args.high`).
+ * A call's arguments decoded by their declared kind, one parameter at a time, into what every
+ * handler takes: the dwords of the 32-bit signature (`args`), each the value its type says -
+ * an address, a DWORD and a handle unsigned, a WORD its sixteen bits, an int by its sign -
+ * whichever width called, and a 64-bit caller's high dwords beside them (`args.high`).
  *
- * A function's declaration says what its arguments are beyond a dword
- * (`quadwords`, `floats`, `structs`, `addresses`, `sizes`; the last from the
- * signature comments, system/signature.js); `argumentPlan` turns it into one
- * kind per x64 slot once, at registration, and `readLongArguments` reads each
- * slot as its kind reads: the one place a 64-bit argument is decoded, which
- * the dispatcher, and every test that calls a handler as a 64-bit caller does,
- * goes through.
+ * A function's declaration says what its arguments are (`shapeOf`, system/signature.js);
+ * `argumentPlan` turns it into one kind per slot once, at registration. `valueOf` is the one
+ * place a kind is read: `readLongArguments` gives it an x86-64 call's slots,
+ * `typedArguments` a 32-bit call's stack, and a test's or a check's call goes through
+ * `typedArguments` too, its high dwords given.
  */
 
 /**
@@ -38,14 +37,25 @@ export const ArgumentKind = Object.freeze({
     IPTR: 7,
     /** An unsigned one. */
     UPTR: 8,
+    /** An unsigned dword, a handle among them. */
+    U32: 9,
+    U16: 10,
+    I16: 11,
+    U8: 12,
+    I8: 13,
 });
+
+/** A dword's kinds as a declaration names them (`Shape.dwords`). */
+const DWORD_KINDS = Object.freeze({ u32: ArgumentKind.U32, handle: ArgumentKind.U32,
+    u16: ArgumentKind.U16, i16: ArgumentKind.I16, u8: ArgumentKind.U8, i8: ArgumentKind.I8 });
 
 /**
  * A function's slots, in order: each one's kind, the first of its dwords in
- * the 32-bit signature, and how many those are.
+ * the 32-bit signature, and how many those are; `typed`, the slots a 32-bit
+ * caller's dword is not the value of as it stands, null for none.
  *
  * @typedef {{ kinds: Uint8Array, word: Uint16Array, words: Uint8Array,
- *     count: number }} ArgumentPlan
+ *     count: number, typed: Uint8Array | null }} ArgumentPlan
  */
 
 /**
@@ -54,8 +64,17 @@ export const ArgumentKind = Object.freeze({
  *
  * @typedef {{ quadwords?: number[] | null, floats?: Record<number, 'f32' | 'f64'> | null,
  *     structs?: Record<number, number> | null, addresses?: number[] | null,
- *     sizes?: number[] | null, numbers?: Record<number, 'iptr' | 'uptr'> | null }} Declared
+ *     sizes?: number[] | null, numbers?: Record<number, 'iptr' | 'uptr'> | null,
+ *     dwords?: Record<number, keyof typeof DWORD_KINDS> | null }} Declared
  */
+
+/**
+ * The kinds whose dwords on a 32-bit stack are the value already: signed, or bits of a wider one.
+ *
+ * @type {ReadonlySet<number>}
+ */
+const AS_THEY_STAND = new Set([ArgumentKind.WORD, ArgumentKind.QUAD, ArgumentKind.F32,
+    ArgumentKind.F64, ArgumentKind.STRUCT, ArgumentKind.IPTR]);
 
 /**
  * The slots of a signature of `count` dwords, by what it declares: a
@@ -66,7 +85,7 @@ export const ArgumentKind = Object.freeze({
  * @returns {ArgumentPlan}
  */
 export function argumentPlan(count, declared){
-    const { quadwords, floats, structs, addresses, sizes, numbers } = declared;
+    const { quadwords, floats, structs, addresses, sizes, numbers, dwords } = declared;
     /** @type {number[][]} */
     const slots = [];
     for (let word = 0; word < count;)
@@ -81,11 +100,14 @@ export function argumentPlan(count, declared){
                             : sizes?.includes(word) ? [ArgumentKind.SIZE, 1]
                                 : numbers?.[word] === 'iptr' ? [ArgumentKind.IPTR, 1]
                                     : numbers?.[word] === 'uptr' ? [ArgumentKind.UPTR, 1]
-                                        : [ArgumentKind.WORD, 1];
+                                        : dwords?.[word] ? [DWORD_KINDS[dwords[word]], 1]
+                                            : [ArgumentKind.WORD, 1];
         slots.push([kind, word, words]);
         word += words;
     }
+    const typed = slots.flatMap(([kind], slot)=>(AS_THEY_STAND.has(kind) ? [] : [slot]));
     return {
+        typed: typed.length > 0 ? Uint8Array.from(typed) : null,
         kinds: Uint8Array.from(slots, slot=>slot[0]),
         word: Uint16Array.from(slots, slot=>slot[1]),
         words: Uint8Array.from(slots, slot=>slot[2]),
@@ -94,7 +116,7 @@ export function argumentPlan(count, declared){
 }
 
 /** The high halves an address can have: user space ends below 2^53 (and Windows' below 2^47). */
-export const ADDRESS_HIGH = 2 ** 21;
+const ADDRESS_HIGH = 2 ** 21;
 
 /**
  * Where an x86-64 call's first four arguments are when the trap reads them:
@@ -103,22 +125,13 @@ export const ADDRESS_HIGH = 2 ** 21;
 const REGISTERS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
 
 /**
- * An address as a slot holds it: whole where its high half names one past
- * 4 GiB, its low dword where the high half is zero, a sign's ones or an
- * integer's leftover - what every handler has always had.
+ * An address as a slot holds it, unsigned: whole where its high half names one past 4 GiB, its
+ * low dword where the high half is zero, a sign's ones or an integer's leftover.
  *
  * @param {number} low @param {number} high
  */
 const addressOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH
-    ? high * 2 ** 32 + (low >>> 0) : low | 0);
-
-/**
- * A pointer the bridge follows itself, unsigned: whole past 4 GiB as
- * `addressOf` takes one.
- *
- * @param {number} low  unsigned @param {number} high
- */
-const pointerOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH ? high * 2 ** 32 + low : low);
+    ? high * 2 ** 32 + (low >>> 0) : low >>> 0);
 
 /**
  * A pointer-sized integer as a slot holds it: a number, or a bigint where a number would drop
@@ -131,6 +144,65 @@ const numberOf = (low, high, signed)=>{
     return Number.isSafeInteger(value) ? value
         : BigInt(signed ? high | 0 : high >>> 0) << 32n | BigInt(low >>> 0);
 };
+
+/**
+ * The value a slot of a kind holds, from its two dwords.
+ *
+ * @param {number} kind @param {number} low @param {number} high  0 from a 32-bit caller
+ * @returns {number | bigint}
+ */
+function valueOf(kind, low, high){
+    switch (kind)
+    {
+        case ArgumentKind.PTR:
+            return addressOf(low, high);
+        case ArgumentKind.U32:
+            return low >>> 0;
+        case ArgumentKind.SIZE:
+            // A size past a dword is the largest one: a handler clamps, never wraps.
+            return high !== 0 ? 0xffffffff : low >>> 0;
+        case ArgumentKind.UPTR:
+            return numberOf(low, high, false);
+        case ArgumentKind.IPTR:
+            return numberOf(low, high, true);
+        case ArgumentKind.U16:
+            return low & 0xffff;
+        case ArgumentKind.I16:
+            return low << 16 >> 16;
+        case ArgumentKind.U8:
+            return low & 0xff;
+        case ArgumentKind.I8:
+            return low << 24 >> 24;
+        default:
+            return low | 0;
+    }
+}
+
+/**
+ * Makes each argument read as a dword the value its kind says, in place: a 32-bit call's, or a
+ * 64-bit one's whose high dwords its caller lays out itself (a test, a check).
+ *
+ * @param {ArgumentPlan} plan @param {any[]} args @param {number[]} [high]
+ */
+export function typedArguments(plan, args, high){
+    const { typed, kinds, word } = plan;
+    if (high !== undefined)
+    {
+        for (let slot = 0; slot < kinds.length; slot++)
+        {
+            const at = word[slot];
+            args[at] = valueOf(kinds[slot], args[at], high[at]);
+        }
+    }
+    else if (typed !== null)
+    {
+        for (let i = 0; i < typed.length; i++)
+        {
+            const at = word[typed[i]];
+            args[at] = valueOf(kinds[typed[i]], args[at], 0);
+        }
+    }
+}
 
 /**
  * Reads an x86-64 call's arguments as the x64 convention passes them - the
@@ -160,9 +232,9 @@ export function readLongArguments(plan, cpu, memory, rsp, args, high){
             // 4 GiB, and a copy the caller keeps past it is read there.
             const value = slot < 4 ? cpu.readReg64(REGISTERS[slot]) : null;
             const at = value !== null
-                ? pointerOf(Number(BigInt.asUintN(32, value)),
+                ? addressOf(Number(BigInt.asUintN(32, value)),
                     Number(BigInt.asUintN(32, value >> 32n)))
-                : pointerOf(memory.readU32(stack) >>> 0, memory.readU32(stack + 4) >>> 0);
+                : addressOf(memory.readU32(stack), memory.readU32(stack + 4) >>> 0);
             for (let k = 0; k < words && word + k < count; k++)
             {
                 args[word + k] = at === 0 ? 0 : memory.readU32(at + k * 4) | 0;
@@ -193,48 +265,13 @@ export function readLongArguments(plan, cpu, memory, rsp, args, high){
             upper = memory.readU32(stack + 4) >>> 0;
         }
         high[word] = upper;
-        args[word] = kind === ArgumentKind.PTR ? addressOf(low, upper)
-            // A size past a dword is the largest one: a handler clamps, never wraps.
-            : kind === ArgumentKind.SIZE && upper !== 0 ? -1
-                : kind === ArgumentKind.IPTR || kind === ArgumentKind.UPTR
-                    ? numberOf(low, upper, kind === ArgumentKind.IPTR) : low;
+        args[word] = valueOf(kind, low, upper);
         if (words === 2 && word + 1 < count)
         {
             args[word + 1] = upper | 0;
         }
     }
 }
-
-/**
- * Makes each declared address argument whole where its high half names an
- * address past 4 GiB: for a caller that lays out `args` and `high` itself, as
- * a test that calls a handler as a 64-bit caller does.
- *
- * @param {number[] | null} addresses @param {any[]} args @param {number[]} high
- */
-export const wholeAddresses = (addresses, args, high)=>{
-    for (const at of addresses ?? [])
-    {
-        const upper = high[at];
-        if (upper !== 0 && upper < ADDRESS_HIGH)
-        {
-            args[at] = upper * 2 ** 32 + (args[at] >>> 0);
-        }
-    }
-};
-
-/**
- * The same of each declared pointer-sized integer: the number the slot holds, by its sign.
- *
- * @param {Record<number, 'iptr' | 'uptr'> | null | undefined} numbers
- * @param {any[]} args @param {number[]} high
- */
-export const wholeNumbers = (numbers, args, high)=>{
-    for (const [at, kind] of Object.entries(numbers ?? {}))
-    {
-        args[+at] = numberOf(args[+at], high[+at], kind === 'iptr');
-    }
-};
 
 /** Result kinds whose dword answer RAX takes zero-extended: an address, an unsigned integer. */
 const ZERO_EXTENDED = new Set(['pointer', 'ptr', 'u8', 'u16', 'u32']);

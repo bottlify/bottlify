@@ -10,6 +10,9 @@ import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { createLocaleFunctions } from '../kernel32/locale.js';
+import { longCall } from '../common/long-call.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
+import { STRRET } from '../common/strret.js';
 import { byteSize, kbSize, timeInterval } from './strings.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -170,22 +173,24 @@ test('StrDup copies into the heap, and an absent string is an empty one', ()=>{
     }
 });
 
-test('SHStrDup makes a wide copy from either spelling; no string is E_INVALIDARG', ()=>{
-    // Wine's test_SHStrDupN.
-    for (const [suffix, wide] of WIDTHS)
-    {
-        const m = shlwapiMachine();
-        const out = m.count(0xdeadbeef);
-        assert.equal(m.fns[`SHStrDup${suffix}`].handler([m.put('GPU-Z', wide), out]), 0);
-        const copy = m.dwordAt(out);
-        assert.notEqual(copy, 0);
-        assert.equal(m.read(copy, true), 'GPU-Z', 'wide whichever spelling it came in');
-        assert.equal(m.fns[`SHStrDup${suffix}`].handler([0, out]) >>> 0, 0x80070057);
-        assert.equal(m.dwordAt(out), 0);
-        assert.equal(m.fns[`SHStrDup${suffix}`].handler([m.put('x', wide), 0]) >>> 0,
-            0x80070057);
-    }
-});
+testAtWidths('SHStrDup makes a wide copy from either spelling; no string is E_INVALIDARG',
+    pointerSize=>{
+        // Wine's test_SHStrDupN.
+        for (const [suffix, wide] of WIDTHS)
+        {
+            const m = shlwapiMachine({ pointerSize });
+            const out = m.count(0);
+            m.memory.fill(0xcc, out, out + 8);
+            assert.equal(m.fns[`SHStrDup${suffix}`].handler([m.put('GPU-Z', wide), out]), 0);
+            const copy = m.base.guest.ptr(out);
+            assert.notEqual(copy, 0);
+            assert.equal(m.read(copy, true), 'GPU-Z', 'wide whichever spelling it came in');
+            assert.equal(m.fns[`SHStrDup${suffix}`].handler([0, out]) >>> 0, 0x80070057);
+            assert.equal(m.base.guest.ptr(out), 0);
+            assert.equal(m.fns[`SHStrDup${suffix}`].handler([m.put('x', wide), 0]) >>> 0,
+                0x80070057);
+        }
+    });
 
 test('StrStr finds a string, case and all, and never an empty one', ()=>{
     // Wine's test_StrStrA and test_StrStrW.
@@ -222,45 +227,49 @@ test('StrStrI finds a string whatever its case, and never an empty one', ()=>{
     }
 });
 
-test('StrRetToBuf reads each kind of STRRET, frees a wide one, and cuts to the buffer', ()=>{
-    // Wine's test_StrXXX_overflows: XP's answer to a string cut short is S_OK.
-    const m = shlwapiMachine();
-    const strret = m.put('', false, 0x200);
-    const long = '0123456789'.repeat(52);
-    const out = m.put('', true, 0x800);
+testAtWidths('StrRetToBuf reads each kind of STRRET, frees a wide one, and cuts to the buffer',
+    pointerSize=>{
+        // Wine's test_StrXXX_overflows: XP's answer to a string cut short is S_OK.
+        const m = shlwapiMachine({ pointerSize });
+        const { pOleStr, uOffset, cStr } = STRRET.at(pointerSize);
+        const strret = m.put('', false, 0x200);
+        const long = '0123456789'.repeat(52);
+        const out = m.put('', true, 0x800);
 
-    m.memory.fill(0xbf, out, out + 0x800);
-    const owned = m.put(long, true, 0x800);
-    m.view.setUint32(strret, 0, true);
-    m.view.setUint32(strret + 4, owned, true);
-    assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]), S_OK);
-    assert.equal(m.read(out, true), '012345678');
-    assert.equal(m.view.getUint16(out + 20, true), 0xbfbf);
-    assert.deepEqual(m.freed, [owned], 'the string is the call\'s to free');
+        m.memory.fill(0xbf, out, out + 0x800);
+        const owned = m.put(long, true, 0x800);
+        m.view.setUint32(strret, 0, true);
+        m.base.guest.setPtr(strret + pOleStr, owned);
+        assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]), S_OK);
+        assert.equal(m.read(out, true), '012345678');
+        assert.equal(m.view.getUint16(out + 20, true), 0xbfbf);
+        assert.deepEqual(m.freed, [owned], 'the string is the call\'s to free');
 
-    m.view.setUint32(strret, 2, true);
-    m.memory.set(new TextEncoder().encode(`${long.slice(0, 259)}\0`), strret + 4);
-    assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]), S_OK);
-    assert.equal(m.read(out, true), '012345678', 'STRRET_CSTR');
+        m.view.setUint32(strret, 2, true);
+        m.memory.set(new TextEncoder().encode(`${long.slice(0, 259)}\0`), strret + cStr);
+        assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]), S_OK);
+        assert.equal(m.read(out, true), '012345678', 'STRRET_CSTR');
 
-    m.view.setUint32(strret, 0, true);
-    m.view.setUint32(strret + 4, 0, true);
-    m.memory.fill(0xbf, out, out + 0x800);
-    assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]) >>> 0, E_FAIL, 'no string');
-    assert.equal(m.read(out, true), '');
-    m.view.setUint32(strret, 3, true);
-    assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]) >>> 0, E_FAIL, 'no such kind');
+        m.view.setUint32(strret, 0, true);
+        m.base.guest.setPtr(strret + pOleStr, 0);
+        m.memory.fill(0xbf, out, out + 0x800);
+        assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]) >>> 0, E_FAIL, 'no string');
+        assert.equal(m.read(out, true), '');
+        m.view.setUint32(strret, 3, true);
+        assert.equal(m.fns.StrRetToBufW.handler([strret, 0, out, 10]) >>> 0, E_FAIL,
+            'no such kind');
 
-    const item = m.put('\0\0name.txt', false);
-    m.view.setUint32(strret, 1, true);
-    m.view.setUint32(strret + 4, 2, true);
-    const narrow = m.put('', false);
-    assert.equal(m.fns.StrRetToBufA.handler([strret, item, narrow, 260]), S_OK, 'STRRET_OFFSET');
-    assert.equal(m.read(narrow), 'name.txt');
-    assert.equal(m.fns.StrRetToBufA.handler([strret, 0, narrow, 260]) >>> 0, E_FAIL,
-        'an offset into no item');
-    assert.equal(m.fns.StrRetToBufA.handler([strret, item, 0, 260]) >>> 0, E_FAIL);
-});
+        const item = m.put('\0\0name.txt', false);
+        m.view.setUint32(strret, 1, true);
+        m.view.setUint32(strret + uOffset, 2, true);
+        const narrow = m.put('', false);
+        assert.equal(m.fns.StrRetToBufA.handler([strret, item, narrow, 260]), S_OK,
+            'STRRET_OFFSET');
+        assert.equal(m.read(narrow), 'name.txt');
+        assert.equal(m.fns.StrRetToBufA.handler([strret, 0, narrow, 260]) >>> 0, E_FAIL,
+            'an offset into no item');
+        assert.equal(m.fns.StrRetToBufA.handler([strret, item, 0, 260]) >>> 0, E_FAIL);
+    });
 
 test('each string function declares the arguments it pops', ()=>{
     const { fns } = shlwapiMachine();
@@ -478,6 +487,24 @@ test('wvnsprintf formats as wnsprintf does, its arguments read from the list it 
     assert.equal(m.read(wide, true), '42 y');
 });
 
+test('a 64-bit caller\'s variadic arguments are a slot of eight bytes each, passed or listed',
+    async()=>{
+        // %llu took the argument after it for its upper half, and the %s then read no pointer.
+        const m = shlwapiMachine({ pointerSize: 8 });
+        const buffer = m.put('', false, 0x80);
+        const given = [-2, (1n << 40n) + 10n, m.put('end', false), 7];
+        const format = m.put('%d|%llu|%s|%d', false);
+        const list = m.put('', false, 0x200);
+        given.forEach((value, at)=>m.view.setBigInt64(list + at * 8, BigInt(value), true));
+        for (const [name, args] of /** @type {[string, (number | bigint)[]][]} */ ([
+            ['wnsprintfA', given], ['wvnsprintfA', [list]]]))
+        {
+            m.memory.fill(0, buffer, buffer + 0x80);
+            assert.equal(await longCall(m.fns[name], [buffer, 0x80, format, ...args]), 22n, name);
+            assert.equal(m.read(buffer, false), '-2|1099511627786|end|7', name);
+        }
+    });
+
 test('the C-locale comparisons order by character code, the I ones with case folded', ()=>{
     // Wine's string test (test_StrCmpC...): 'a' after 'B' by code, equal folded.
     const m = shlwapiMachine();
@@ -529,22 +556,28 @@ test('StrNCat, StrRChrI, StrSpn and StrTrim work in place as documented', ()=>{
     }
 });
 
-test('StrRetToStr hands the text out in a block of the COM allocator', ()=>{
+testAtWidths('StrRetToStr hands the text out in a block of the COM allocator, StrRetToBSTR as a'
+    + ' BSTR, by an address of the program\'s width', pointerSize=>{
     /** @type {number[]} */
     const allocated = [];
-    const m = shlwapiMachine({ library: (/** @type {string} */ name)=>(name === 'ole32.dll' ? {
-        CoTaskMemAlloc: { handler: (/** @type {number[]} */ [size])=>{
-            allocated.push(size);
-            return 0x60000;
-        } },
-    } : undefined) });
+    /** @type {Record<string, Record<string, { handler: (args: number[]) => number }>>} */
+    const libraries = { 'ole32.dll': { CoTaskMemAlloc: { handler: ([size])=>{
+        allocated.push(size);
+        return 0x60000;
+    } } }, 'OLEAUT32.dll': { SysAllocString: { handler: ()=>0x61000 } } };
+    const m = shlwapiMachine({ pointerSize, library: name=>libraries[name] });
     const strret = m.put('', false, 0x120);
     m.view.setUint32(strret, 2, true);
-    m.memory.set(new TextEncoder().encode('name\0'), strret + 4);
+    m.memory.set(new TextEncoder().encode('name\0'), strret + STRRET.at(pointerSize).cStr);
     const out = m.count(0);
+    // What the caller's stack held there before.
+    m.memory.fill(0xcc, out, out + 8);
     assert.equal(m.fns.StrRetToStrW.handler([strret, 0, out]), S_OK);
-    assert.equal(m.dwordAt(out), 0x60000);
+    assert.equal(m.base.guest.ptr(out), 0x60000);
     assert.equal(m.read(0x60000, true), 'name');
     assert.deepEqual(allocated, [10]);
+    m.memory.fill(0xcc, out, out + 8);
+    assert.equal(m.fns.StrRetToBSTR.handler([strret, 0, out]), S_OK);
+    assert.equal(m.base.guest.ptr(out), 0x61000);
     assert.equal(m.fns.StrRetToStrA.handler([strret, 0, 0]) >>> 0, 0x80070057);
 });

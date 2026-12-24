@@ -27,10 +27,9 @@ export function createFlatScrollBarFunctions(host){
      * The standard call a flat one defers to, its arguments as they came; a
      * build without user32 behind it answers the failure the call has.
      *
-     * @param {string} name @param {number} argBytes
+     * @param {string} name
      */
-    const deferred = (name, argBytes)=>({
-        argBytes,
+    const deferred = name=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>host.user32?.(name)?.handler(args) ?? 0,
     });
@@ -51,33 +50,33 @@ export function createFlatScrollBarFunctions(host){
         FlatSB_EnableScrollBar: signed(
             'BOOL FlatSB_EnableScrollBar(HWND hwnd, '
                 + 'int wSBflags, UINT wArrows)',
-            deferred('EnableScrollBar', 12)),
+            deferred('EnableScrollBar')),
         FlatSB_ShowScrollBar: signed(
             'BOOL FlatSB_ShowScrollBar(HWND hwnd, int code, '
                 + 'BOOL fShow)',
-            deferred('ShowScrollBar', 12)),
+            deferred('ShowScrollBar')),
         FlatSB_GetScrollRange: signed(
             'BOOL FlatSB_GetScrollRange(HWND hwnd, int code, '
                 + 'LPINT lpMinPos, LPINT lpMaxPos)',
-            deferred('GetScrollRange', 16)),
+            deferred('GetScrollRange')),
         FlatSB_GetScrollInfo: signed(
             'BOOL FlatSB_GetScrollInfo(HWND hwnd, int code, '
                 + 'LPSCROLLINFO lpsi)',
-            deferred('GetScrollInfo', 12)),
+            deferred('GetScrollInfo')),
         FlatSB_GetScrollPos: signed(
             'int FlatSB_GetScrollPos(HWND hwnd, int code)',
-            deferred('GetScrollPos', 8)),
+            deferred('GetScrollPos')),
         FlatSB_SetScrollPos: signed(
             'int FlatSB_SetScrollPos(HWND hwnd, int code, int pos, '
                 + 'BOOL fRedraw)',
-            deferred('SetScrollPos', 16)),
+            deferred('SetScrollPos')),
         FlatSB_SetScrollInfo: signed(
             'int FlatSB_SetScrollInfo(HWND hwnd, int code, '
                 + 'LPSCROLLINFO psi, BOOL fRedraw)',
-            deferred('SetScrollInfo', 16)),
+            deferred('SetScrollInfo')),
         FlatSB_SetScrollRange: signed(
             'int FlatSB_SetScrollRange(HWND hwnd, int code, '
                 + 'int min, int max, BOOL fRedraw)',
-            deferred('SetScrollRange', 20)),
+            deferred('SetScrollRange')),
     };
 }

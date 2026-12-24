@@ -23,7 +23,7 @@ import { restoreFloatGroups, writeFloatGroups } from './fpu-context.js';
 import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
 import { wholeAddress } from '../common/pointers.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 import { guestExport } from '../msvcrt/guest-code.js';
 import { COMPILED } from './inguest.calls.js';
 
@@ -198,12 +198,11 @@ const FILETIME_EPOCH_MS = 11644473600000;
 export const WAIT_WITH_INPUT = Symbol('wait with input');
 
 /**
- * Builds the function table: name -> { argBytes, handler } for a trap, or
- * { argBytes, guest } for guest code, with a `handler` beside it where a
+ * Builds the function table: name -> { sig, handler } for a trap, or
+ * { sig, guest } for guest code, with a `handler` beside it where a
  * 64-bit process takes the call as a trap.
  *
- * `argBytes` is the size of the argument list the guest compiled against; all of
- * these are stdcall, the bridge's default, so none of them says so.
+ * All of these are stdcall, the bridge's default, so none of them says so.
  *
  * @param {SyncHost} host
  */
@@ -314,14 +313,16 @@ export function createSyncFunctions(host){
      * program's dword (`interlocked.js`), with nothing to trap into; in a
      * 64-bit process its x86-64 (`long`).
      *
-     * @param {keyof typeof INTERLOCKED | keyof typeof INTERLOCKED_64} name
+     * @param {string} sig
      */
-    const interlockedExport = name=>{
+    const interlockedExport = sig=>{
+        const name = /** @type {keyof typeof INTERLOCKED | keyof typeof INTERLOCKED_64} */ (
+            partsOf(sig).name);
         const spec = name in INTERLOCKED
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
         const { long } = spec;
-        return { argBytes: argBytesOf(spec), guest: ()=>interlockedAt(name), long: ()=>long };
+        return { sig, guest: ()=>interlockedAt(name), long: ()=>long };
     };
 
     /**
@@ -941,8 +942,7 @@ export function createSyncFunctions(host){
         }),
 
         /**
-         * VOID ReinitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection):
-         * the section made new again, as InitializeCriticalSection makes it,
+         * The section made new again, as InitializeCriticalSection makes it,
          * whatever was waiting on it forgotten with it.
          */
         ReinitializeCriticalSection: {
@@ -1090,28 +1090,18 @@ export function createSyncFunctions(host){
         // for the other three. The two families disagree on purpose: a
         // reference count that answered the value before would release an
         // object one call early, a long way from here.
-        InterlockedIncrement: signed(
-            'LONG InterlockedIncrement(LONG volatile *Addend)',
-            interlockedExport('InterlockedIncrement')),
-        InterlockedDecrement: signed(
-            'LONG InterlockedDecrement(LONG volatile *Addend)',
-            interlockedExport('InterlockedDecrement')),
-        InterlockedExchange: signed(
-            'LONG InterlockedExchange(LONG volatile *Target, '
-                + 'LONG Value)',
-            interlockedExport('InterlockedExchange')),
-        InterlockedExchangeAdd: signed(
-            'LONG InterlockedExchangeAdd(LONG volatile *Addend, '
-                + 'LONG Value)',
-            interlockedExport('InterlockedExchangeAdd')),
-        InterlockedCompareExchange: signed(
-            'LONG InterlockedCompareExchange(LONG volatile *Destination, '
-                + 'LONG Exchange, LONG Comparand)',
-            interlockedExport('InterlockedCompareExchange')),
-        InterlockedCompareExchange64: signed(
-            'LONGLONG InterlockedCompareExchange64(LONGLONG volatile *Destination, '
-                + 'LONGLONG Exchange, LONGLONG Comparand)',
-            interlockedExport('InterlockedCompareExchange64')),
+        InterlockedIncrement: interlockedExport(
+            'LONG InterlockedIncrement(LONG volatile *Addend)'),
+        InterlockedDecrement: interlockedExport(
+            'LONG InterlockedDecrement(LONG volatile *Addend)'),
+        InterlockedExchange: interlockedExport(
+            'LONG InterlockedExchange(LONG volatile *Target, LONG Value)'),
+        InterlockedExchangeAdd: interlockedExport(
+            'LONG InterlockedExchangeAdd(LONG volatile *Addend, LONG Value)'),
+        InterlockedCompareExchange: interlockedExport('LONG InterlockedCompareExchange('
+            + 'LONG volatile *Destination, LONG Exchange, LONG Comparand)'),
+        InterlockedCompareExchange64: interlockedExport('LONGLONG InterlockedCompareExchange64('
+            + 'LONGLONG volatile *Destination, LONGLONG Exchange, LONGLONG Comparand)'),
 
         WaitForMultipleObjects: {
             sig: 'DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, '

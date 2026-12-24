@@ -6,11 +6,11 @@
 
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
+    argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
-import { placesByHand, shapeOf } from '../../../system/signature.js';
+import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js';
 
 /**
  * A trap becomes a host call.
@@ -64,6 +64,10 @@ import { placesByHand, shapeOf } from '../../../system/signature.js';
  * @property {Record<number, 'iptr' | 'uptr'>} [numbers]  The dwords that carry any other
  *     pointer-sized integer (a LONG_PTR, a WPARAM), by its sign: a 64-bit caller's comes
  *     whole, a bigint where a number would drop its low bits.
+ * @property {import('../../../system/signature.js').Shape['dwords']} [dwords]  Each dword that is
+ *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
+ *     sixteen bits, whatever the caller left above them.
+ * @property {boolean} [undeclared]  Its arguments are known by their bytes alone.
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -160,9 +164,8 @@ import { placesByHand, shapeOf } from '../../../system/signature.js';
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
  * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
  *     dwords of `args` it fills (`argumentPlan`).
- * @property {Set<number> | null} cutSkip  Its dwords that are no address of their own
- *     (`skippedWords`), made at its first watched call.
- * @property {boolean} cutSaid  An address past 4 GiB it took as its low dword was said.
+ * @property {boolean} undeclared  Nothing is known of its arguments but their bytes, and no
+ *     64-bit caller of it was said yet.
  */
 
 /**
@@ -329,29 +332,6 @@ const chainCounts = chains=>[...chains].flatMap(([first, below])=>[...below].map
         : `0x${first.toString(16)}${second === 0 ? '' : `<0x${second.toString(16)}`}`, count])));
 
 /**
- * The dwords of a 64-bit call that are not an address in their own slot: every
- * dword of a slot declared as more than a dword - an address or a size read
- * as one, a quadword's, a float's or a structure's, which hold their high half
- * or their bits as their own. The slot after one is its own.
- *
- * @param {Entry} entry
- * @returns {Set<number>}
- */
-const skippedWords = entry=>{
-    const { kinds, word, words } = entry.plan;
-    /** @type {Set<number>} */
-    const skipped = new Set();
-    for (let slot = 0; slot < kinds.length; slot++)
-    {
-        for (let k = 0; kinds[slot] !== ArgumentKind.WORD && k < words[slot]; k++)
-        {
-            skipped.add(word[slot] + k);
-        }
-    }
-    return skipped;
-};
-
-/**
  * Give a call exactly its argument words. A non-number first
  * keeps V8 from turning the whole list into doubles on a high address
  * and boxing every argument a handler reads.
@@ -466,8 +446,8 @@ const NO_ERROR = ()=>0;
  *        is the only way to see a string a program built on its own stack,
  *        which by the end of a run is somebody else's stack.
  * @param {(api: string, detail: string, kind?: string) => void} [deps.divergence]
- *        Where a call that lost part of what it was handed is said: an address
- *        past 4 GiB a handler took as its low dword (`watchCut`).
+ *        Where a 64-bit call to a function with no signature is said, once: an
+ *        address past 4 GiB among its arguments is taken as its low dword.
  * @param {(name: string) => boolean} [deps.wantsCall]
  *        Whether `onCall` wants the calls of a function, asked once for each
  *        and again only when the journal's revision moves (`revisionCell`):
@@ -499,9 +479,13 @@ function declare(fn){
     {
         return;
     }
+    const { spec, name } = fn;
     // `library!export`: a C++ export's decorated name is a declaration.
-    Object.assign(fn, shapeOf(fn.spec, { thiscall: fn.convention === Convention.THISCALL,
-        name: fn.name.slice(fn.name.indexOf('!') + 1) }));
+    const form = { thiscall: fn.convention === Convention.THISCALL,
+        name: name.slice(name.indexOf('!') + 1) };
+    Object.assign(fn, shapeOf(spec, form));
+    // The engine's own traps, which no program's name reaches, aside.
+    fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
     fn.spec = undefined;
 }
 
@@ -558,15 +542,8 @@ class Dispatcher {
 
         /** @type {Parameters<typeof createDispatcher>[0]['journal'] | null} */
         this.journal = deps.journal ?? null;
-        /** Where a lost argument is said (`watchCut`). */
+        /** Where a 64-bit call to a function that does not declare its arguments is said. */
         this.divergence = deps.divergence ?? null;
-        /**
-         * The call whose arguments past 4 GiB are watched while its handler runs:
-         * those it was handed, by index, and the ones it read whole.
-         *
-         * @type {{ entry: Entry, at: number[], read: Set<number>, high: number[] } | null}
-         */
-        this.cutWatch = null;
 
         /** The clock the call rates are measured by (`chatty`). */
         this.now = deps.now ?? (()=>performance.now());
@@ -1140,72 +1117,16 @@ class Dispatcher {
      *     past 4 GiB is not its low dword
      */
     readLongCall(entry, rsp){
+        if (entry.undeclared)
+        {
+            entry.undeclared = false;
+            this.divergence?.(entry.name, 'has no signature: a 64-bit caller\'s arguments are'
+                + ' taken as dwords, an address past 4 GiB as its low one');
+        }
         const args = entry.args;
         const high = args.high ??= argumentArray(entry.plan.count);
         readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
-        this.watchCut(entry, args, high, entry.plan.count);
         return this.longReturn(rsp);
-    }
-
-    /**
-     * An argument whose high half names an address past 4 GiB that the function
-     * does not declare whole (`addresses`, `sizes`, a quadword's slot): its
-     * handler reads it whole through `args.high` (`pointerArg`), or takes the
-     * low dword, which is other memory - a block a space gave out past
-     * 4 GiB read or written 4 GiB below. Such a call's `args.high` is watched
-     * while the handler runs, and a high half it never read is a loss said once
-     * a function (`settleCut`). A call with none costs a look at its halves.
-     *
-     * @param {Entry} entry @param {any} args @param {number[]} high @param {number} count
-     */
-    watchCut(entry, args, high, count){
-        if (this.divergence === null || entry.cutSaid)
-        {
-            return;
-        }
-        /** @type {number[] | null} */
-        let at = null;
-        for (let i = 0; i < count; i++)
-        {
-            const upper = high[i];
-            if (upper !== 0 && upper < ADDRESS_HIGH && args[i] !== -1 && args[i] < 2 ** 32
-                && !(entry.cutSkip ??= skippedWords(entry)).has(i))
-            {
-                (at ??= []).push(i);
-            }
-        }
-        if (at === null)
-        {
-            return;
-        }
-        /** @type {Set<number>} */
-        const read = new Set();
-        this.cutWatch = { entry, at, read, high };
-        args.high = new Proxy(high, {
-            get: (target, key)=>{
-                if (typeof key === 'string')
-                {
-                    read.add(Number(key));
-                }
-                return target[/** @type {any} */ (key)];
-            },
-        });
-    }
-
-    /** The watched call's handler is done: a high half it did not read is said. */
-    settleCut(){
-        const watch = /** @type {NonNullable<Dispatcher['cutWatch']>} */ (this.cutWatch);
-        this.cutWatch = null;
-        watch.entry.args.high = watch.high;
-        const lost = watch.at.filter(i=>!watch.read.has(i));
-        if (lost.length > 0)
-        {
-            watch.entry.cutSaid = true;
-            const i = lost[0];
-            /** @type {NonNullable<Dispatcher['divergence']>} */ (this.divergence)(watch.entry.name,
-                `argument ${i}, 0x${(watch.high[i] * 2 ** 32 + (watch.entry.args[i] >>> 0))
-                    .toString(16)}, an address past 4 GiB taken as its low dword`, 'loss');
-        }
     }
 
     /**
@@ -1445,6 +1366,10 @@ class Dispatcher {
             : entry.site
                 ? this.readSite(entry, pushed, esp)
                 : this.readCall(entry, regs, pushed, esp);
+        if (!long)
+        {
+            typedArguments(entry.plan, args);
+        }
 
         this.callCount++;
         const at = this.ringSkip.has(id) ? CALL_RING : this.ringCount++ & CALL_RING - 1;
@@ -1600,10 +1525,6 @@ class Dispatcher {
             // the mutable object built above, not `args` (which stays the
             // pristine reading a fallthrough restores from).
             result = entry.handler(entry.site ? entry.registers : args, frame);
-            if (this.cutWatch !== null)
-            {
-                this.settleCut();
-            }
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && entry.hookStats !== null)
             {
                 entry.hookStats.ms += hookClock() - hookStart;
@@ -1843,7 +1764,7 @@ class Dispatcher {
         this.pending[id] = undefined;
         declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, words } = this.shape(fn);
+            addresses, sizes, numbers, dwords, words } = this.shape(fn);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1871,12 +1792,11 @@ class Dispatcher {
             sizes,
             zeroExtends: zeroExtendsOf(fn),
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
-                numbers }),
+                numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
-            cutSkip: null,
-            cutSaid: false,
+            undeclared: fn.undeclared === true && words > 0,
             writer: this.memory.writer(fn.name),
             raisesLate: null,
             sinkRevision: -1,
@@ -1979,7 +1899,7 @@ class Dispatcher {
             }
         }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, words };
+            addresses, sizes, numbers, dwords: fn.dwords ?? null, words };
     }
 
     /** @param {number} id */

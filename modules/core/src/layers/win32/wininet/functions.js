@@ -38,7 +38,6 @@ import { createFtpFunctions } from './ftp.js';
 import { numberAt } from '../common/pointers.js';
 import { createRefusals } from '../common/refusal.js';
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -407,7 +406,7 @@ function parseHeaders(text){
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * All stdcall, the bridge's default, so none of them says so.
  *
@@ -1781,7 +1780,8 @@ export function createWininetFunctions(host){
      * forms differ only in the strings the callback would be handed.
      */
     const setStatusCallback = {
-        argBytes: 8,
+        sig: 'INTERNET_STATUS_CALLBACK InternetSetStatusCallback(HINTERNET hInternet, '
+            + 'INTERNET_STATUS_CALLBACK lpfnInternetCallback)',
         /** @param {number[]} args */
         handler: ([handle, callback])=>{
             const target = resolve(handle);
@@ -1859,7 +1859,7 @@ export function createWininetFunctions(host){
     };
 
     /**
-     * InternetTimeToSystemTime(LPCTSTR lpszTime, SYSTEMTIME *pst, DWORD dwReserved)
+     * InternetTimeToSystemTime.
      *
      * @param {boolean} wide
      */
@@ -1876,11 +1876,8 @@ export function createWininetFunctions(host){
     };
 
     /**
-     * InternetGetCookie(LPCTSTR lpszUrl, LPCTSTR lpszCookieName,
-     *   LPTSTR lpszCookieData, LPDWORD lpdwSize)
-     *
-     * The name is not looked at, as on Windows: every cookie for the URL comes
-     * back. Sizes are characters with the terminator -- except that the wide
+     * InternetGetCookie. The name is not looked at, as on Windows: every cookie
+     * for the URL comes back. Sizes are characters with the terminator - except that the wide
      * form asks for its room in bytes, which is what its callers allocate.
      * No buffer is a question about the size, and answered as a success.
      *
@@ -1919,7 +1916,7 @@ export function createWininetFunctions(host){
     };
 
     /**
-     * InternetSetCookie(LPCTSTR lpszUrl, LPCTSTR lpszCookieName, LPCTSTR lpszCookieData)
+     * InternetSetCookie.
      *
      * @param {boolean} wide
      */
@@ -2000,7 +1997,6 @@ export function createWininetFunctions(host){
             sig: 'HINTERNET InternetOpenUrlW(HINTERNET hInternet, LPCSTR lpszUrl, '
                 + 'LPCSTR lpszHeaders, DWORD dwHeadersLength, DWORD dwFlags, '
                 + 'DWORD_PTR dwContext)',
-            argBytes: 24,
             handler: openUrl(true),
         },
 
@@ -2100,7 +2096,6 @@ export function createWininetFunctions(host){
         HttpQueryInfoW: {
             sig: 'BOOL HttpQueryInfoW(HINTERNET, DWORD dwInfoLevel, '
             + 'LPVOID lpBuffer, LPDWORD lpdwBufferLength, LPDWORD lpdwIndex)',
-            argBytes: 20,
             handler: queryInfo(true),
         },
 
@@ -2335,10 +2330,7 @@ export function createWininetFunctions(host){
             handler: setOption(true),
         },
 
-        InternetSetStatusCallback: signed(
-            'INTERNET_STATUS_CALLBACK InternetSetStatusCallback(HINTERNET, '
-                + 'INTERNET_STATUS_CALLBACK lpfnInternetCallback)',
-            setStatusCallback),
+        InternetSetStatusCallback: setStatusCallback,
         InternetSetStatusCallbackA: setStatusCallback,
         InternetSetStatusCallbackW: setStatusCallback,
 
@@ -2446,10 +2438,26 @@ export function createWininetFunctions(host){
             handler: timeToSystemTime(true),
         },
 
-        InternetGetCookieA: { argBytes: 16, handler: getCookie(false) },
-        InternetGetCookieW: { argBytes: 16, handler: getCookie(true) },
-        InternetSetCookieA: { argBytes: 12, handler: setCookie(false) },
-        InternetSetCookieW: { argBytes: 12, handler: setCookie(true) },
+        InternetGetCookieA: {
+            sig: 'BOOL InternetGetCookieA(LPCSTR lpszUrl, LPCSTR lpszCookieName, '
+                + 'LPSTR lpszCookieData, LPDWORD lpdwSize)',
+            handler: getCookie(false),
+        },
+        InternetGetCookieW: {
+            sig: 'BOOL InternetGetCookieW(LPCWSTR lpszUrl, LPCWSTR lpszCookieName, '
+                + 'LPWSTR lpszCookieData, LPDWORD lpdwSize)',
+            handler: getCookie(true),
+        },
+        InternetSetCookieA: {
+            sig: 'BOOL InternetSetCookieA(LPCSTR lpszUrl, LPCSTR lpszCookieName, '
+                + 'LPCSTR lpszCookieData)',
+            handler: setCookie(false),
+        },
+        InternetSetCookieW: {
+            sig: 'BOOL InternetSetCookieW(LPCWSTR lpszUrl, LPCWSTR lpszCookieName, '
+                + 'LPCWSTR lpszCookieData)',
+            handler: setCookie(true),
+        },
 
         /**
          * Kept for the run, by host; COOKIE_STATE_UNKNOWN forgets the site.
@@ -2566,13 +2574,11 @@ export function createWininetFunctions(host){
          * transport's connections are not ours to inspect, so no certificate
          * is known for any URL.
          */
-        InternetShowSecurityInfoByURLW: signed(
-            'BOOL InternetShowSecurityInfoByURLW(LPWSTR lpszURL, '
-                + 'HWND hwndParent)',
-            refuse('InternetShowSecurityInfoByURLW', {
-                argBytes: 8, answer: FALSE, lastError: ERROR_INTERNET_ITEM_NOT_FOUND,
+        InternetShowSecurityInfoByURLW: refuse(
+            'BOOL InternetShowSecurityInfoByURLW(LPWSTR lpszURL, HWND hwndParent)', {
+                answer: FALSE, lastError: ERROR_INTERNET_ITEM_NOT_FOUND,
                 why: 'no server certificate is known here',
-            })),
+            }),
 
         /** Proxy discovery is the transport's; there is nothing here to load. */
         InternetInitializeAutoProxyDll: {

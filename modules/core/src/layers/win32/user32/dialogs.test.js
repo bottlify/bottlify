@@ -262,6 +262,26 @@ test('a template is walked into a dialog and the controls it names', ()=>{
     assert.equal(fns.GetDlgItem.handler([dialog, 999]), 0);
 });
 
+test('a template past 4 GiB is read where it lies', ()=>{
+    const { memory, fns } = setup();
+    putTemplate(memory, [{ id: 100, x: 4, y: 8, cx: 20, cy: 6, title: 'OK' }]);
+    // The same bytes seen four GiB up, where alone the template is given.
+    const FAR = 2 ** 32;
+    const guest = /** @type {any} */ (memory.guest);
+    for (const read of ['u16', 'i16', 'u32', 'wstr'])
+    {
+        const near = guest[read].bind(guest);
+        guest[read] = (/** @type {number} */ at, /** @type {any[]} */ ...rest)=>(at >= FAR
+            ? near(at - FAR, ...rest)
+            : at >= TEMPLATE && at < TEMPLATE + 0x40 ? 0 : near(at, ...rest));
+    }
+    for (const name of ['CreateDialogIndirectParamA', 'CreateDialogIndirectParamW'])
+    {
+        const dialog = fns[name].handler([HINSTANCE, FAR + TEMPLATE, 0, DIALOGPROC, 0]);
+        assert.notEqual(fns.GetDlgItem.handler([dialog, 100]), 0, name);
+    }
+});
+
 test('a control is a child of its dialog whatever its template says, its border a sunken edge',
     ()=>{
         // The dialog test's TEST_DLG_CHILD_POPUP: a control with WS_POPUP in

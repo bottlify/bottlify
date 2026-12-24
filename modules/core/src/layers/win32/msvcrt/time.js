@@ -687,10 +687,10 @@ export function createTimeFunctions(host){
             return pointer === 0 ? '' : guest.cstr(pointer, 256);
         }));
 
-    /** strftime, msvcrt's or with C99's conversions. @param {boolean} standard */
-    const strftimeEntry = standard=>({
+    /** strftime, msvcrt's or with C99's conversions. @param {string} sig @param {boolean} standard */
+    const strftimeEntry = (sig, standard)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 16,
         /** @param {number[]} args */
         handler: ([destination, max, format, block])=>{
             const text = wholeAddress(format) === 0 ? null
@@ -700,10 +700,10 @@ export function createTimeFunctions(host){
         },
     });
 
-    /** wcsftime, likewise. @param {boolean} standard */
-    const wcsftimeEntry = standard=>({
+    /** wcsftime, likewise. @param {string} sig @param {boolean} standard */
+    const wcsftimeEntry = (sig, standard)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 16,
         /** @param {number[]} args */
         handler: ([destination, max, format, block])=>{
             const text = wholeAddress(format) === 0 ? null
@@ -713,10 +713,10 @@ export function createTimeFunctions(host){
         },
     });
 
-    /** _Strftime, likewise. @param {boolean} standard */
-    const namedStrftimeEntry = standard=>({
+    /** _Strftime, likewise. @param {string} sig @param {boolean} standard */
+    const namedStrftimeEntry = (sig, standard)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 20,
         /** @param {number[]} args */
         handler: ([destination, max, format, block, timeNames])=>{
             const text = wholeAddress(format) === 0 ? null
@@ -918,14 +918,12 @@ export function createTimeFunctions(host){
      * A conversion into the static struct tm, from a time_t read through a
      * pointer: null for no pointer or a time refused.
      *
-     * @param {(pointer: number) => number} read
+     * @param {string} sig @param {(pointer: number) => number} read
      * @param {(seconds: number) => BrokenDown | null} convert
      */
-    const intoStatic = (read, convert)=>({
-        returns: 'pointer',
+    const intoStatic = (sig, read, convert)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
             const tm = wholeAddress(pointer) === 0 ? null : convert(read(pointer));
@@ -942,13 +940,12 @@ export function createTimeFunctions(host){
      * The secure form, into the caller's struct tm: EINVAL for no struct, and
      * for no time or a time refused with every field -1.
      *
-     * @param {(pointer: number) => number} read
+     * @param {string} sig @param {(pointer: number) => number} read
      * @param {(seconds: number) => BrokenDown | null} convert
      */
-    const intoCaller = (read, convert)=>({
+    const intoCaller = (sig, read, convert)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 8,
-        addresses: [0, 1],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [block, pointer])=>{
             if (wholeAddress(block) === 0)
@@ -1008,14 +1005,12 @@ export function createTimeFunctions(host){
      * shares with asctime; null for a time localtime refuses. `wide`: _wctime's,
      * UTF-16 into the buffer it shares with _wasctime.
      *
-     * @param {(pointer: number) => number} read
+     * @param {string} sig @param {(pointer: number) => number} read
      * @param {boolean} [wide]
      */
-    const ctime = (read, wide = false)=>({
-        returns: 'pointer',
+    const ctime = (sig, read, wide = false)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
             const tm = wholeAddress(pointer) === 0 ? null : localtimeOf(read(pointer));
@@ -1034,12 +1029,11 @@ export function createTimeFunctions(host){
     /**
      * The secure ctime: into a buffer of at least 26 bytes.
      *
-     * @param {(pointer: number) => number} read
+     * @param {string} sig @param {(pointer: number) => number} read
      */
-    const ctimeInto = read=>({
+    const ctimeInto = (sig, read)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 12,
-        addresses: [0, 2],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size, pointer])=>{
             if (wholeAddress(buffer) === 0 || (size >>> 0) === 0)
@@ -1070,12 +1064,11 @@ export function createTimeFunctions(host){
      * _strdate_s and _strtime_s: nine bytes at least, the buffer emptied and
      * ERANGE where fewer are given.
      *
-     * @param {string} format
+     * @param {string} sig @param {string} format
      */
-    const stampInto = format=>({
+    const stampInto = (sig, format)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 8,
-        addresses: [0],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size])=>{
             if (wholeAddress(buffer) === 0 || (size >>> 0) === 0)
@@ -1095,12 +1088,11 @@ export function createTimeFunctions(host){
     /**
      * An accessor of a zone variable: its export's own address, or its cell.
      *
-     * @param {string} name
+     * @param {string} sig @param {string} name
      */
-    const accessor = name=>({
+    const accessor = (sig, name)=>({
+        sig,
         convention: 'cdecl',
-        returns: 'pointer',
-        argBytes: 0,
         handler: ()=>{
             startZone();
             return home(name);
@@ -1110,12 +1102,11 @@ export function createTimeFunctions(host){
     /**
      * _get_timezone and its kin: the variable through a pointer, EINVAL for none.
      *
-     * @param {string} name
+     * @param {string} sig @param {string} name
      */
-    const getter = name=>({
+    const getter = (sig, name)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [out])=>{
             if (wholeAddress(out) === 0)
@@ -1132,9 +1123,8 @@ export function createTimeFunctions(host){
     const seconds = ()=>Math.floor(host.systemTimeMs() / 1000);
 
     const time32 = {
+        sig: '__time32_t _time32(__time32_t *destTime)',
         convention: 'cdecl',
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination])=>{
             const now = seconds();
@@ -1146,11 +1136,11 @@ export function createTimeFunctions(host){
         },
     };
 
-    /** double difftime(time_t later, time_t earlier) -- only with the FPU seam */
-    const difftime = host.fpu
+    // Only with the FPU seam.
+    const difftime32 = host.fpu
         ? {
+            sig: 'double _difftime32(__time32_t timer1, __time32_t timer0)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [later, earlier])=>{
                 // Signed: a caller subtracts in the order it chose, and a
@@ -1162,12 +1152,10 @@ export function createTimeFunctions(host){
         }
         : null;
 
-    /** double _difftime64(__time64_t later, __time64_t earlier) -- only with the FPU seam */
     const difftime64 = host.fpu
         ? {
+            sig: 'double _difftime64(__time64_t timer1, __time64_t timer0)',
             convention: 'cdecl',
-            argBytes: 16,
-            quadwords: [0, 2],
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [laterLow, laterHigh, earlierLow, earlierHigh])=>{
                 host.fpu?.setResult(((laterHigh | 0) - (earlierHigh | 0)) * 0x100000000
@@ -1180,13 +1168,12 @@ export function createTimeFunctions(host){
     /**
      * `_ftime` for a 32- or 64-bit time_t.
      *
-     * @param {boolean} wide
+     * @param {string} sig @param {boolean} wide
      */
-    function timeb(wide){
+    function timeb(sig, wide){
         return {
+            sig,
             convention: 'cdecl',
-            argBytes: 4,
-            addresses: [0],
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [result])=>{
                 const milliseconds = host.systemTimeMs();
@@ -1244,8 +1231,9 @@ export function createTimeFunctions(host){
         : {};
 
     return {
-        ...(difftime ? { difftime } : {}),
-        ...(difftime64 ? { _difftime64: difftime64, _difftime32: difftime } : {}),
+        // A 32-bit runtime's time_t is the 32-bit one.
+        ...(difftime32 && difftime64
+            ? { difftime: difftime32, _difftime32: difftime32, _difftime64: difftime64 } : {}),
         ...sixtyFour,
 
         time: signed('time_t time(time_t *destination)', time32),
@@ -1257,29 +1245,37 @@ export function createTimeFunctions(host){
             handler: ()=>Math.floor(host.now()) | 0,
         },
 
-        /** struct tm *localtime(const time_t *), and the 32- and 64-bit spellings */
-        localtime: {
-            sig: 'struct tm * localtime(const time_t *)',
-            ...intoStatic(time32At, localtimeOf),
-        },
-        _localtime32: intoStatic(time32At, localtimeOf),
-        _localtime64: intoStatic(time64At, localtimeOf),
-        /** errno_t _localtime32_s(struct tm *, const __time32_t *), and the 64-bit one */
-        _localtime32_s: signed(
-            'errno_t _localtime32_s(struct tm *, const __time32_t *)',
-            intoCaller(time32At, localtimeOf)),
-        _localtime64_s: intoCaller(time64At, localtimeOf),
+        localtime: intoStatic(
+            'struct tm *localtime(const time_t *sourceTime)',
+            time32At, localtimeOf),
+        _localtime32: intoStatic(
+            'struct tm *_localtime32(const __time32_t *sourceTime)',
+            time32At, localtimeOf),
+        _localtime64: intoStatic(
+            'struct tm *_localtime64(const __time64_t *sourceTime)',
+            time64At, localtimeOf),
+        _localtime32_s: intoCaller(
+            'errno_t _localtime32_s(struct tm *tmDest, const __time32_t *sourceTime)',
+            time32At, localtimeOf),
+        _localtime64_s: intoCaller(
+            'errno_t _localtime64_s(struct tm *tmDest, const __time64_t *sourceTime)',
+            time64At, localtimeOf),
 
-        /** struct tm *gmtime(const time_t *), and the 32- and 64-bit spellings */
-        gmtime: { sig: 'struct tm * gmtime(const time_t *)', ...intoStatic(time32At, gmtime32) },
-        _gmtime32: intoStatic(time32At, gmtime32),
-        _gmtime64: intoStatic(time64At, gmtime64),
-        _gmtime32_s: intoCaller(time32At, gmtime32),
-        _gmtime64_s: intoCaller(time64At, gmtime64),
+        gmtime: intoStatic('struct tm *gmtime(const time_t *sourceTime)', time32At, gmtime32),
+        _gmtime32: intoStatic(
+            'struct tm *_gmtime32(const __time32_t *sourceTime)',
+            time32At, gmtime32),
+        _gmtime64: intoStatic(
+            'struct tm *_gmtime64(const __time64_t *sourceTime)',
+            time64At, gmtime64),
+        _gmtime32_s: intoCaller(
+            'errno_t _gmtime32_s(struct tm *tmDest, const __time32_t *sourceTime)',
+            time32At, gmtime32),
+        _gmtime64_s: intoCaller(
+            'errno_t _gmtime64_s(struct tm *tmDest, const __time64_t *sourceTime)',
+            time64At, gmtime64),
 
         /**
-         * time_t mktime(struct tm *broken), and _mktime32
-         *
          * Normalising is the part that gets used: a caller adds thirty to
          * tm_mday and expects the month to roll over.
          */
@@ -1290,14 +1286,13 @@ export function createTimeFunctions(host){
             handler: (/** @type {number[]} */ [block])=>mktime32(block) | 0,
         },
         _mktime32: {
+            sig: '__time32_t _mktime32(struct tm *timeptr)',
             convention: 'cdecl',
-            argBytes: 4,
-            addresses: [0],
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [block])=>mktime32(block) | 0,
         },
 
-        /** Mktime in UTC, whatever tm_isdst says. */
+        /** mktime in UTC, whatever tm_isdst says. */
         _mkgmtime: {
             sig: 'time_t _mkgmtime(struct tm *broken)',
             convention: 'cdecl',
@@ -1305,26 +1300,25 @@ export function createTimeFunctions(host){
             handler: (/** @type {number[]} */ [block])=>mkgmtime32(block) | 0,
         },
         _mkgmtime32: {
+            sig: '__time32_t _mkgmtime32(struct tm *timeptr)',
             convention: 'cdecl',
-            argBytes: 4,
-            addresses: [0],
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [block])=>mkgmtime32(block) | 0,
         },
 
-        /** char *ctime(const time_t *), and the 32- and 64-bit spellings */
-        ctime: { sig: 'char * ctime(const time_t *)', ...ctime(time32At) },
-        _ctime32: ctime(time32At),
-        _ctime64: ctime(time64At),
-        /** wchar_t *_wctime(const time_t *), and the 32- and 64-bit spellings */
-        _wctime: { sig: 'wchar_t * _wctime(const time_t *)', ...ctime(time32At, true) },
-        _wctime32: ctime(time32At, true),
-        _wctime64: ctime(time64At, true),
-        /** errno_t _ctime32_s(char *, size_t, const __time32_t *), and the 64-bit one */
-        _ctime32_s: signed(
-            'errno_t _ctime32_s(char *, size_t, const __time32_t *)',
-            ctimeInto(time32At)),
-        _ctime64_s: ctimeInto(time64At),
+        ctime: ctime('char *ctime(const time_t *sourceTime)', time32At),
+        _ctime32: ctime('char *_ctime32(const __time32_t *sourceTime)', time32At),
+        _ctime64: ctime('char *_ctime64(const __time64_t *sourceTime)', time64At),
+        _wctime: ctime('wchar_t *_wctime(const time_t *sourceTime)', time32At, true),
+        _wctime32: ctime('wchar_t *_wctime32(const __time32_t *sourceTime)', time32At, true),
+        _wctime64: ctime('wchar_t *_wctime64(const __time64_t *sourceTime)', time64At, true),
+        _ctime32_s: ctimeInto(
+            'errno_t _ctime32_s(char *buffer, size_t numberOfElements, '
+                + 'const __time32_t *sourceTime)', time32At),
+        _ctime64_s: ctimeInto(
+            'errno_t _ctime64_s(char *buffer, size_t numberOfElements, '
+                + 'const __time64_t *sourceTime)',
+            time64At),
 
         /** Null and EINVAL for a struct it refuses */
         asctime: {
@@ -1350,47 +1344,43 @@ export function createTimeFunctions(host){
          * cannot tell an overflow from an empty format, which is a defect in
          * the interface rather than here.
          */
-        strftime: {
-            sig: 'size_t strftime(char *dest, size_t max, const char *format, '
-                + 'const struct tm *broken)',
-            ...strftimeEntry(false),
-        },
+        strftime: strftimeEntry(
+            'size_t strftime(char *dest, size_t max, const char *format, const struct tm *broken)',
+            false),
 
         /**
          * strftime's text in UTF-16, `max` in characters, and an empty string
          * when it does not fit.
          */
-        wcsftime: {
-            sig: 'size_t wcsftime(wchar_t *dest, size_t max, const wchar_t *format, '
+        wcsftime: wcsftimeEntry(
+            'size_t wcsftime(wchar_t *dest, size_t max, const wchar_t *format, '
                 + 'const struct tm *broken)',
-            ...wcsftimeEntry(false),
-        },
+            false),
 
         /**
          * strftime with the names of an `__lc_time_data` -- one `_Gettnames`
          * made, say -- in place of the current locale's; null is the current
          * locale's.
          */
-        _Strftime: {
-            sig: 'size_t _Strftime(char *dest, size_t max, const char *format, '
-                + 'const struct tm *broken, void *timeNames)',
-            ...namedStrftimeEntry(false),
-        },
+        _Strftime: namedStrftimeEntry(
+            'size_t _Strftime(char *dest, size_t max, const char *format, const struct tm *broken, '
+                + 'void *timeNames)',
+            false),
 
         // The universal runtime's, which knows C99's conversions too.
         [STANDARD_TIME_FORMATS]: {
-            strftime: signed(
+            strftime: strftimeEntry(
                 'size_t strftime(char *dest, size_t max, const char *format, '
                     + 'const struct tm *broken)',
-                strftimeEntry(true)),
-            wcsftime: signed(
-                'size_t wcsftime(wchar_t *dest, size_t max, '
-                    + 'const wchar_t *format, const struct tm *broken)',
-                wcsftimeEntry(true)),
-            _Strftime: signed(
+                true),
+            wcsftime: wcsftimeEntry(
+                'size_t wcsftime(wchar_t *dest, size_t max, const wchar_t *format, '
+                    + 'const struct tm *broken)',
+                true),
+            _Strftime: namedStrftimeEntry(
                 'size_t _Strftime(char *dest, size_t max, const char *format, '
                     + 'const struct tm *broken, void *timeNames)',
-                namedStrftimeEntry(true)),
+                true),
         },
 
         /**
@@ -1405,9 +1395,8 @@ export function createTimeFunctions(host){
                 .map((name, at)=>`:${name}:${C_TIME_NAMES.days[at]}`).join('')),
         },
         _Getmonths: {
-            returns: 'pointer',
+            sig: 'char *_Getmonths(void)',
             convention: 'cdecl',
-            argBytes: 0,
             handler: ()=>publishText(C_TIME_NAMES.shortMonths
                 .map((name, at)=>`:${name}:${C_TIME_NAMES.months[at]}`).join('')),
         },
@@ -1484,9 +1473,10 @@ export function createTimeFunctions(host){
             },
         },
 
-        /** errno_t _strdate_s(char *buffer, size_t size) / _strtime_s */
-        _strdate_s: signed('errno_t _strdate_s(char *buffer, size_t size)', stampInto('%m/%d/%y')),
-        _strtime_s: stampInto('%H:%M:%S'),
+        _strdate_s: stampInto('errno_t _strdate_s(char *buffer, size_t size)', '%m/%d/%y'),
+        _strtime_s: stampInto(
+            'errno_t _strtime_s(char *buffer, size_t numberOfElements)',
+            '%H:%M:%S'),
 
         /**
          * struct _timeb is { time_t time; unsigned short millitm; short
@@ -1494,13 +1484,13 @@ export function createTimeFunctions(host){
          * shorts, and the compiler pads the tail to twelve bytes. The zone's
          * minutes west and whether it is in daylight time now.
          */
-        _ftime: signed('void _ftime(struct _timeb *result)', timeb(false)),
+        _ftime: timeb('void _ftime(struct _timeb *result)', false),
 
         /**
          * `_ftime` with the seconds an __int64: the shorts follow at 8, and
          * the whole is padded to sixteen bytes.
          */
-        _ftime64: signed('void _ftime64(struct __timeb64 *result)', timeb(true)),
+        _ftime64: timeb('void _ftime64(struct __timeb64 *result)', true),
 
         /** The zone from TZ, or the machine's. */
         _tzset: {
@@ -1513,21 +1503,19 @@ export function createTimeFunctions(host){
         },
 
         /**
-         * long *__p__timezone(void), int *__p__daylight(void),
-         * long *__p__dstbias(void), char **__p__tzname(void), and the
-         * later spellings without the __p
+         * The zone's variables, and the later spellings without the __p.
          */
-        __p__timezone: { sig: 'long * __p__timezone(void)', ...accessor('_timezone') },
-        __p__daylight: accessor('_daylight'),
-        __p__dstbias: signed('long * __p__dstbias(void)', accessor('_dstbias')),
-        __p__tzname: accessor('_tzname'),
-        __timezone: accessor('_timezone'),
-        __daylight: accessor('_daylight'),
-        __dstbias: accessor('_dstbias'),
+        __p__timezone: accessor('long *__p__timezone(void)', '_timezone'),
+        __p__daylight: accessor('int *__p__daylight(void)', '_daylight'),
+        __p__dstbias: accessor('long *__p__dstbias(void)', '_dstbias'),
+        __p__tzname: accessor('char **__p__tzname(void)', '_tzname'),
+        __timezone: accessor('long *__timezone(void)', '_timezone'),
+        __daylight: accessor('int *__daylight(void)', '_daylight'),
+        __dstbias: accessor('long *__dstbias(void)', '_dstbias'),
 
-        _get_timezone: signed('errno_t _get_timezone(long *)', getter('_timezone')),
-        _get_daylight: getter('_daylight'),
-        _get_dstbias: getter('_dstbias'),
+        _get_timezone: getter('errno_t _get_timezone(long *seconds)', '_timezone'),
+        _get_daylight: getter('errno_t _get_daylight(int *hours)', '_daylight'),
+        _get_dstbias: getter('errno_t _get_dstbias(long *seconds)', '_dstbias'),
 
         /**
          * long _timezone, int _daylight, long _dstbias, char *_tzname[2]
@@ -1548,17 +1536,13 @@ export function createTimeFunctions(host){
         // 64-bit forms, as its msvcrt exports them (Wine's msvcrt.spec, its
         // win64 entries), and a 32-bit time read there was half of one.
         ...pointerSize === 8 ? {
-            localtime: {
-                sig: 'struct tm * localtime(const time_t *)',
-                ...intoStatic(time64At, localtimeOf),
-            },
-            gmtime: {
-                sig: 'struct tm * gmtime(const time_t *)',
-                ...intoStatic(time64At, gmtime64),
-            },
-            ctime: { sig: 'char * ctime(const time_t *)', ...ctime(time64At) },
-            _wctime: { sig: 'wchar_t * _wctime(const time_t *)', ...ctime(time64At, true) },
-            _ftime: signed('void _ftime(struct _timeb *result)', timeb(true)),
+            localtime: intoStatic(
+                'struct tm *localtime(const time_t *sourceTime)',
+                time64At, localtimeOf),
+            gmtime: intoStatic('struct tm *gmtime(const time_t *sourceTime)', time64At, gmtime64),
+            ctime: ctime('char *ctime(const time_t *sourceTime)', time64At),
+            _wctime: ctime('wchar_t *_wctime(const time_t *sourceTime)', time64At, true),
+            _ftime: timeb('void _ftime(struct _timeb *result)', true),
             ...difftime64 ? { difftime: difftime64 } : {},
             ...host.setRegisters ? {
                 time: sixtyFour._time64,
