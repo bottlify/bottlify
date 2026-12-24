@@ -35,8 +35,8 @@ const HELD = 1;
 const HOSTS = 2;
 const PLACE_SHIFT = 3;
 const COUNT_MASK = -64;
-/** A place some thread has; one unlocked holds a state. */
-const TAKEN = 1;
+/** A place some thread has; one unlocked holds a state, whose low bits are `HELD`. */
+const TAKEN = 2;
 /** DSBLOCK_ENTIREBUFFER. */
 const ENTIRE = 2;
 /** Counts past which the guest finds a row too old (`inguest.js`). */

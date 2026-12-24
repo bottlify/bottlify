@@ -335,7 +335,7 @@ test('Lock and Unlock in the guest answer and write as their JavaScript at both 
         for (let one = 0; one < 8; one++)
         {
             const at = 0x200 + /** @type {any} */ (ROW).PLACES + one * 12;
-            view.setUint32(at, one === place ? 1 : full || one < place ? next() % 3 * 64 + 1 : 0,
+            view.setUint32(at, one === place ? 2 : full || one < place ? next() % 3 * 64 + 1 : 0,
                 true);
             view.setUint32(at + 4, heldAt, true);
             view.setUint32(at + 8, heldFor, true);
@@ -520,4 +520,46 @@ test('what was unlocked is with the device before a Play is, with no pump betwee
     p.buffer.play(DSBPLAY_LOOPING);
     p.rows.answered(p.buffer);
     assert.ok(p.pass(1, 0)[0].every(value=>value > 0), 'the first block is the new sound');
+});
+
+test('the count of locks goes over its end: a range given back there is not taken for a place'
+    + ' some thread has', ()=>{
+    // The state is then the smallest there is, place 0 of count 0, by the guest's Unlock and by
+    // the host's.
+    for (const byHost of [false, true])
+    {
+        const p = played();
+        p.rows.answered(p.buffer);
+        const at = p.row + /** @type {any} */ (ROW).STATE;
+        p.guest.set32(at, 0xffffffc0);
+        const OUT = 0x80;
+        for (let lock = 0; lock < 3; lock++)
+        {
+            const [answer, first, firstBytes] = p.call('Lock',
+                [0, 0, OUT, OUT + 4, OUT + 8, OUT + 12, 2], true);
+            assert.equal(answer, 0, `lock ${lock}`);
+            assert.equal(p.guest.u32(at), lock * 64 + 1, 'over the end, and on');
+            p.samples.fill(0x20 + lock);
+            if (byHost)
+            {
+                // It takes the guest's lock over, place and all, and then unlocks it.
+                p.rows.asked(p.buffer, true);
+            }
+            assert.equal(p.call('Unlock', [first, firstBytes, 0, 0], !byHost)[0], 0);
+            if (byHost)
+            {
+                p.rows.answered(p.buffer);
+            }
+            p.rows.pumped(p.buffer);
+            assert.deepEqual(Array.from({ length: 8 }, (_, place)=>
+                p.guest.u32(p.row + ROW.PLACES + place * 12)), new Array(8).fill(0),
+            `lock ${lock}: every place free, the range with the device`);
+            assert.equal(p.buffer.locked, false);
+        }
+        p.rows.asked(p.buffer, false);
+        p.buffer.play(DSBPLAY_LOOPING);
+        p.rows.answered(p.buffer);
+        const [block] = p.pass(1, 0);
+        assert.ok(block.length > 0 && block.every(value=>value > 0), 'what was written is heard');
+    }
 });

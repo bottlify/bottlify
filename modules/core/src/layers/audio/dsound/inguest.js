@@ -51,8 +51,9 @@ const HELD = 1;
 /** Above them the lock's place, and a count of the locks given, so that no state comes twice. */
 const PLACE_SHIFT = 3;
 const NEXT_LOCK = 64;
-/** A place taken by a thread, before its lock is published and after its unlock is. */
-const TAKEN = 1;
+/** A place taken by a thread, before its lock is published and after its unlock is: no state of a
+ * lock given, whose low bits are `HELD`, over the end of its count too. */
+const TAKEN = 2;
 /** DSBLOCK_ENTIREBUFFER. */
 const ENTIRE = 2;
 /** Counts past which a row is too old to answer from: 10 ms at 3000 a microsecond. */
