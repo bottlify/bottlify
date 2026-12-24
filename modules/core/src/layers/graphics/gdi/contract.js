@@ -121,10 +121,10 @@
  * @property {number} cellWidth    Advance from one character origin to the next.
  * @property {number} cellHeight   Full line height, ascent plus descent.
  * @property {number} ascent       Baseline offset from the top of the cell.
- * @property {<T, A>(code: number, read: (glyph: import("./fonts.js").Glyph, arg: A) => T,
- *     arg?: A) => T | null} [glyphs]
- *           The font engine's glyphs for the selected font, read in place
- *           (`fonts.js` `GlyphReader`), when there is an engine: each carries
+ * @property {<A>(text: string, read: (glyph: import("./fonts.js").Glyph, arg: A) => void,
+ *     arg: A) => void} [glyphs]
+ *           The font engine's glyphs of a string in the selected font, one after another, read
+ *           in place (`fonts.js` `StringReader`), when there is an engine: each carries
  *           its own advance, and `cellWidth` is then only an average.
  */
 

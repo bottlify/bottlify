@@ -162,6 +162,15 @@ const taken = glyph=>[glyph.advance, glyph.left, glyph.top, glyph.width, glyph.h
     .join(':');
 
 /**
+ * A string's glyphs asked for one at a time, which is what `string` has to equal.
+ *
+ * @param {import('./fonts.js').FontEngine} engine @param {any} font
+ */
+const oneByOne = (engine, font)=>(/** @type {string} */ text, /** @type {any} */ read,
+    /** @type {any} */ arg)=>[...text].forEach(one=>engine.glyph(one.charCodeAt(0), font, read,
+    arg));
+
+/**
  * One seeded program: everything it observed, in order.
  *
  * @param {number} seed @param {'none' | 'cache' | 'small'} where  pages kept nowhere, in
@@ -216,17 +225,25 @@ async function run(seed, where, { mutate = false } = {}){
         const measured = /** @type {import('./fonts.js').FontMetrics} */ (engine.metrics(font));
         const metrics = { cellWidth: measured.aveCharWidth, cellHeight: measured.height,
             ascent: measured.ascent,
-            glyphs: (/** @type {number} */ code, /** @type {any} */ read, /** @type {any} */ arg)=>
-                engine.glyph(code, font, read, arg) };
-        seen.push(`extent ${textExtent(text, metrics)}`);
+            glyphs: where === 'none' ? oneByOne(engine, font)
+                : (/** @type {string} */ string, /** @type {any} */ read, /** @type {any} */ arg)=>
+                    engine.string(string, font, read, arg) };
+        // Advances of the program's own: none, for all of it, or for its beginning.
+        const given = next() % 3;
+        const dx = given === 0 ? undefined : Array.from({ length: given === 1 ? text.length
+            : next() % text.length }, ()=>next() % 20);
+        seen.push(`extent ${textExtent(text, metrics)}, ${textExtent(text, metrics, dx)}`);
         const surface = createSurface({ width: 160, height: 48 });
         clearSurface(surface, 0x00203040);
         const clipped = next() % 3 === 0;
         const result = extTextOut(createPainter(surface), {
             x: next() % 40 - 8, y: next() % 16 - 4, text, metrics,
             textColor: next() & 0xffffff, bkColor: next() & 0xffffff,
-            bkMode: next() % 2 === 0 ? OPAQUE : TRANSPARENT,
-            ...clipped ? { rect: { left: 10, top: 4, right: 120, bottom: 40 }, flags: 4 } : {},
+            bkMode: next() % 2 === 0 ? OPAQUE : TRANSPARENT, dx,
+            align: [0, 2, 6][next() % 3] | [0, 8, 24][next() % 3],
+            ...clipped ? { rect: { left: 10, top: 4, right: 120, bottom: 40 },
+                flags: [2, 4, 6][next() % 3] }
+                : {},
         });
         seen.push(JSON.stringify(result), [...surface.bytes].join(','));
         // Idle long enough for the cache to let pages go: drawn again later.
@@ -277,4 +294,35 @@ test('the gate sees a wrong read of a page in the run\'s cache', { timeout: 300_
         differed += wrong.seen.some((answer, at)=>answer !== plain.seen[at]) ? 1 : 0;
     }
     assert.equal(differed, 3, 'every program reads a page wrong');
+});
+
+test('a string looks a page up once for as many characters in a row as it has', async()=>{
+    const cache = await testCache({});
+    const inner = cache.space('glyphs');
+    let looks = 0;
+    const engine = createFontEngine({ scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas(),
+        space: { ...inner, put: inner.put.bind(inner), with: (key, read, options)=>{
+            looks++;
+            return inner.with(key, read, options);
+        } } });
+    const font = { faceName: 'Tahoma', height: -11, weight: 0, italic: 0, underline: 0,
+        strikeOut: 0 };
+    /** @param {string} text */
+    const count = text=>{
+        /** @type {number[]} */
+        const read = [];
+        engine.string(text, font, (glyph, into)=>into.push(glyph.advance), read);
+        looks = 0;
+        const again = /** @type {number[]} */ ([]);
+        engine.string(text, font, (glyph, into)=>into.push(glyph.advance), again);
+        assert.deepEqual(again, read);
+        assert.equal(read.length, text.length);
+        return looks;
+    };
+    assert.equal(count(''), 0);
+    assert.equal(count('lowercase'), 1, 'one page');
+    assert.equal(count('1234.50'), 1);
+    // The capital, its word, a space, a word: four stretches.
+    assert.equal(count('Save changes'), 4);
+    assert.equal(count('ABCabc'), 2);
 });

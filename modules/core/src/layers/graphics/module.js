@@ -1440,7 +1440,7 @@ export function createGraphicsModule(){
                     cellWidth: measured.aveCharWidth,
                     cellHeight: measured.height,
                     ascent: measured.ascent,
-                    glyphs: (code, read, arg)=>fonts.glyph(code, font, read, arg),
+                    glyphs: (text, read, arg)=>fonts.string(text, font, read, arg),
                 } : null;
             };
 
