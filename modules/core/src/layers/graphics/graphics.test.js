@@ -784,6 +784,7 @@ test('GDI drawing binds a memory context to the bytes of its bitmap in guest mem
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
         window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
     }));
     const gdi = api.gdiDrawing();
     const bitmap = { width: 4, height: 2, bitCount: 32, bits: 0x100, topDown: true };
@@ -825,6 +826,7 @@ async function composingHost(ram, tops){
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
         window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
     });
     let next = 0x1000;
     const win32 = host.requireApi('win32');
@@ -1036,7 +1038,8 @@ test('a window\'s surface survives guest memory growing under it', async()=>{
     let ram = new Uint8Array(memory.buffer);
     const tops = [{ hwnd: 0x10, rect: { left: 0, top: 0, right: 8, bottom: 4 }, shown: true }];
     const host = await composingHost(ram, tops);
-    host.requireApi('memory').window = (/** @type {number} */ at, /** @type {number} */ n)=>
+    const lent = host.requireApi('memory');
+    lent.window = lent.contiguous = (/** @type {number} */ at, /** @type {number} */ n)=>
         ram.subarray(at, at + n);
     const api = await graphicsModule.create(
         { screen: { width: 8, height: 4, bitsPerPixel: 32 } }, host);
@@ -1084,6 +1087,7 @@ test('dispose releases this machine\'s backend and leaves the run\'s presenter u
             readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
             writeBytes: ()=>{},
             window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+            contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
         });
         const api = await graphicsModule.create({ presenter, device }, host);
         assert.equal(presenter.diagnostics().disposed, false);
@@ -1124,6 +1128,7 @@ test('a child\'s machine that goes leaves its parent drawing from its own memory
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
         window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
     });
     const parentRam = new Uint8Array(0x100);
     parentRam.set([0x56, 0x34, 0x12, 0xff]);
