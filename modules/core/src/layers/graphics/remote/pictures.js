@@ -331,7 +331,7 @@ export const sendFrames = (link, ...held)=>{
          *     format: string }} frame */
         send: ({ pixels, width, height, bytesPerRow, format })=>pictures.send(pixels,
             serial=>tellOpen(link, 'surfaces', 'frame', [pixels.byteOffset, pixels.length, width,
-                height, bytesPerRow, format, serial])),
+                height, bytesPerRow, format, serial, sharedNow()])),
         figures: pictures.figures,
     };
 };

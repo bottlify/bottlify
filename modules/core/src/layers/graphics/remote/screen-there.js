@@ -14,6 +14,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
+import { sharedNow } from './channel.js';
 import { bitmapMaker, handPictures } from './pictures.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 
@@ -51,7 +52,8 @@ export async function surfacesThere(run, link, source){
         at,
         handlers: {
             /** @param {any[]} frame */
-            frame: (...frame)=>void tellOpen(link, 'graphics', 'surface', [source, ...frame]),
+            frame: (...frame)=>void tellOpen(link, 'graphics', 'surface',
+                [source, source, ...frame]),
             drain: ()=>shown.serial(),
         },
         dispose: ()=>void tellOpen(link, 'graphics', 'surfacesGone', [source]),
@@ -80,10 +82,10 @@ export async function displayThere(run, worker, link, source, windows, count, ho
     return {
         bytes: pictures.bytes,
         /** @param {{ pixels: Uint8Array, width: number, height: number, bytesPerRow: number,
-         *     format: string }} frame */
-        send: ({ pixels, width, height, bytesPerRow, format })=>pictures.send(pixels, serial=>
-            tell('surface', [source, pixels.byteOffset, pixels.length, width, height, bytesPerRow,
-                format, serial])),
+         *     format: string, source?: number }} frame  `source` whose, where not this one's */
+        send: ({ pixels, width, height, bytesPerRow, format, source: of = source })=>
+            pictures.send(pixels, serial=>tell('surface', [source, of, pixels.byteOffset,
+                pixels.length, width, height, bytesPerRow, format, serial, sharedNow()])),
         figures: pictures.figures,
         screen: {
             keeps: true,
@@ -96,7 +98,7 @@ export async function displayThere(run, worker, link, source, windows, count, ho
             show({ surface, frameIndex, source: from = source }){
                 const bitmap = toBitmap(device, surface);
                 worker.postMessage({ type: 'picture', bitmap, frameIndex, format: surface.format,
-                    source: from }, [bitmap]);
+                    source: from, at: sharedNow() }, [bitmap]);
             },
             uploadLayer: undefined,
             /**
@@ -104,7 +106,7 @@ export async function displayThere(run, worker, link, source, windows, count, ho
              * @param {Rect[]} rects @param {Uint8Array} bytes
              */
             veil: (of, { width, height }, rects, bytes)=>pictures.send(bytes, serial=>
-                tell('veil', [of, bytes.byteOffset, bytes.length, width, height,
+                tell('veil', [source, of, bytes.byteOffset, bytes.length, width, height,
                     rects.flatMap(rect=>[rect.left, rect.top, rect.right, rect.bottom]),
                     serial])),
             /** @param {number} of */
@@ -114,8 +116,9 @@ export async function displayThere(run, worker, link, source, windows, count, ho
             /** @param {import('../webgpu/internal/run-screen.js').GammaRamp | null} ramp */
             ramp: ramp=>void tell('ramp', [ramp
                 && [ramp.red, ramp.green, ramp.blue].map(channel=>Array.from(channel))]),
-            // Each frame's times and labels are the graphics thread's, in its own figures.
-            presented: ()=>({ count: count(), history: null }),
+            // Each frame's time and label are not kept there: said, so that none reads as none.
+            presented: ()=>({ count: count(), history: null,
+                notRecorded: 'the frames are shown on the graphics thread' }),
             shown: ()=>({ count: count(), by: {} }),
             figures: ()=>({ shown: count(), composes: true, on: 'graphics worker' }),
             dispose(){},
