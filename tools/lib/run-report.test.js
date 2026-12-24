@@ -11,8 +11,8 @@ import {
     describeRelinkTook, describeRelinkWave, describeRelinked, describeClosing, describeOpening,
     describeShare, describeTaken, describeCauses,
     describeLinks,
-    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice,
-    describeMade, describeMappings,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
+    describeMappings, describeMemoryRoad,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces,
     describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
@@ -502,4 +502,13 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
         { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
         + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+});
+
+test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
+    assert.equal(describeMemoryRoad({ oneRun: true }), 'memory: oneRun true, read at a constant');
+    const slow = describeMemoryRoad({ oneRun: false, noRunFor: 'the bottle has too few places' });
+    assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
+    assert.match(slow, /under 640 MB/);
+    assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
+    assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
 });

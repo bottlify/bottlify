@@ -30,6 +30,7 @@ import {
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
+import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
 import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
@@ -275,6 +276,8 @@ class Lost {
 }
 
 const E_FAIL = 0x80004005;
+/** What a call lost to a full memory answers a program that waits for it. */
+const E_OUTOFMEMORY = 0x8007000e;
 /** @param {any} answer  a call's */
 const isRefusal = answer=>typeof answer === 'number' && answer >>> 31 !== 0;
 /** A played side given nobody to tell of a loss ends at it. @param {string} detail */
@@ -478,6 +481,7 @@ function visit(value, bind){
  *     has the answer as it is read, before what the played side did after it
  * @property {() => boolean} [ended]  whether the root has gone and nothing is recorded
  * @property {() => any} [reported]  what the played side's diagnostics said last
+ * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
@@ -2139,6 +2143,12 @@ export function createRecording(options){
             {
                 return afterEnd(target, name, method, args);
             }
+            if (name === 'diagnostics' && transport.stopped?.())
+            {
+                // A report is asked of every device: one that stopped says so in its part, where
+                // a call of the program's on it throws.
+                return { ...transport.reported?.() ?? {}, stopped: transport.stopped() };
+            }
             // A poll of an occlusion count already asked is answered here and
             // recorded nowhere: the played side has nothing to do with it, and
             // a program polls hundreds of thousands of times a minute.
@@ -3162,7 +3172,8 @@ const viewsInto = (value, buffer)=>{
  *     call describes are the caller's, made in the program's memory already
  * @param {import('./counted.js').Counting} [options.counting]  as the recording's
  * @param {(detail: string) => void} [options.lose]  told of an object one side made and the other
- *     did not; with nobody to tell, the played side ends there
+ *     did not, and of calls lost to a full memory; with nobody to tell, the played side ends there
+ * @param {number} [options.lostAnswer]  what a call lost so answers
  * @returns {{ play: (call: import('./wire.js').ReadCall) => any, allocate: () => number,
  *     object: (number: number) => any, counts: () => OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -3178,7 +3189,9 @@ const viewsInto = (value, buffer)=>{
  *     at the objects at a count of zero took when the batch made one;
  *     `spent` gives a read batch's buffer back once nothing played from it needs it
  */
-export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLost }){
+export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLost,
+    lostAnswer = E_OUTOFMEMORY })
+{
     /** @param {number} slot @param {number} address @param {number} length */
     const ahead = (slot, address, length)=>lend.ahead(slot, address, length);
     /** @param {number} slot @param {number} address @param {number} length */
@@ -3404,6 +3417,15 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         settled.then(done, done);
     };
 
+    /** What came of a call later was refused its room: its loss is told, and answered as one. */
+    const lostLater = (/** @type {any} */ e)=>{
+        if (!refusedRoom(e))
+        {
+            throw e;
+        }
+        lose(`a call not made: ${e.message}`);
+        return lostAnswer;
+    };
     /**
      * What a call answered later hands back. Apart from `play`: the closure there would cost
      * every call played a context.
@@ -3414,8 +3436,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
      */
     const toCome = (answer, args, counted)=>{
         const outs = args.slice();
-        return answer.then(value=>(counted ? { answer: value, outs, counts: heldCounts() }
-            : { answer: value, outs }));
+        return answer.catch(lostLater).then(value=>(counted
+            ? { answer: value, outs, counts: heldCounts() } : { answer: value, outs }));
     };
 
     /**
@@ -3540,6 +3562,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             const outerReplied = replied;
             active = call;
             allocated = replied = 0;
+            playedCall();
             let answer;
             let remaining;
             try
@@ -3549,8 +3572,19 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
                     : target[playing](...args);
                 remaining = call.allocCount - allocated;
             }
+            catch (e){
+                loseToRoom(e);
+                // The program was answered already, or is told what a full memory answers it.
+                answer = lostAnswer;
+                remaining = 0;
+            }
             finally
             {
+                const lost = lostCalls();
+                if (lost !== null)
+                {
+                    lose(`${playing} of object ${call.t}: ${lost}`);
+                }
                 active = outer;
                 allocated = outerAllocated;
                 replied = outerReplied;
@@ -3594,7 +3628,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
                 {
                     return settled;
                 }
-                return call.wait === WAIT.PACED ? answer : undefined;
+                return call.wait === WAIT.PACED ? answer.catch(lostLater) : undefined;
             }
             // An unwaited call's answer is what a carrier that is asked for
             // it after the call -- what a device says of itself -- passes on.
@@ -3721,8 +3755,9 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  * @param {{ write: (address: number, bytes: Uint8Array) => void, takesIn?: boolean,
  *     borrower?: import('./lending.js').Borrower, pointerSize?: 4 | 8,
  *     counting?: import('./counted.js').Counting,
- *     lose?: (detail: string) => void }} options
- *     `lose`, told of what one side made and the other did not;
+ *     lose?: (detail: string) => void, lostAnswer?: number }} options
+ *     `lose`, told of what one side made and the other did not, and of calls lost to a full
+ *     memory, which answer `lostAnswer`;
  *     `write`, where what the device writes outside a call goes (pixels read back,
  *     which the program waits for); `borrower`, the lending's reading side, which
  *     reads the run's memory: both required, so nothing is dropped or copied;
@@ -3734,7 +3769,7 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     counts: () => OcclusionCount[] }}
  */
 export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn = false,
-    counting = D3D_COUNTS, lose = neverLost })
+    counting = D3D_COUNTS, lose = neverLost, lostAnswer = E_OUTOFMEMORY })
 {
     if (typeof write !== 'function')
     {
@@ -3769,7 +3804,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
             sizes.delete(address);
         },
     });
-    const live = createPlayer({ root, lend: memory, counting, lose });
+    const live = createPlayer({ root, lend: memory, counting, lose, lostAnswer });
     player = live;
     return {
         root,

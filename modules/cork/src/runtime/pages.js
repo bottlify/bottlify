@@ -350,6 +350,13 @@ export function createPageTable(memory, layout, shared = null){
                     Atomics.and(flags(), page, ~PageFlag.HAS_CODE);
                 }
                 Atomics.store(pairs(), page, none ? 0 : from | to << 8);
+                if (shared?.heldElsewhere(own))
+                {
+                    // One that waited for this longer than it does marked its code meanwhile,
+                    // which of the page's granules is lost.
+                    Atomics.store(pairs(), page, 4096 >>> GRANULE << 8);
+                    Atomics.or(flags(), page, PageFlag.HAS_CODE);
+                }
             }
             if (alone)
             {

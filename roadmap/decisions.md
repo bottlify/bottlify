@@ -3414,3 +3414,9 @@ and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and
 when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
 it at each call. The program is not told, the report is. Without a worker, and for a buffer the
 program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+
+**A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
+IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
+`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
+64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*

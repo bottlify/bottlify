@@ -2221,6 +2221,22 @@ export function createCpuModule(){
                 },
 
                 /**
+                 * The guest's clock as the time-stamp counter has it, in milliseconds: never
+                 * behind a count the program was told, as the clock last credited may be. For
+                 * what the program reads both by a call and by `rdtsc`.
+                 *
+                 * @param {Float64Array} into @param {number} at  where it is put
+                 */
+                readTimeStamp(into, at){
+                    if (state.host?.readTimeStamp)
+                    {
+                        state.host.readTimeStamp(into, at);
+                        return;
+                    }
+                    into[at] = state.guestClock?.() ?? 0;
+                },
+
+                /**
                  * Where the guest's memory counts the milliseconds of its clock: moved on
                  * by whichever executor reads the time-stamp counter.
                  *
