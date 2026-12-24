@@ -551,9 +551,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             viewport = canvas ?? viewport;
             frameClock = null;
             presented.length = 0;
-            const opened = viewport ? await openDevice(options) : null;
-            device = opened?.device ?? null;
-            const adapter = opened?.adapter ?? { vendor: '', architecture: '', description: '' };
             const { graphicsWorker = true, ...deviceKnobs } = options.device ?? {};
             if (viewport && canvasGiven && (!drawing || !graphicsWorker
                 || graphicsWorker === 'pixels'))
@@ -564,6 +561,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     : 'the graphics worker that had this canvas is gone: a program needs a'
                         + ' canvas of its own'), { reason: 'gpu' });
             }
+            const opened = viewport ? await openDevice(options) : null;
+            device = opened?.device ?? null;
+            const adapter = opened?.adapter ?? { vendor: '', architecture: '', description: '' };
             // The canvas is the graphics worker's once that has answered with a device; asked
             // for a context here it could not be sent there any more.
             const waits = viewport && (graphicsWorker === true || graphicsWorker === 'canvas')

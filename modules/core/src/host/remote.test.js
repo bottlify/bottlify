@@ -6,6 +6,8 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { Worker as NodeWorker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createApp } from './create.js';
 import { createRemoteApp } from './remote.js';
@@ -364,7 +366,9 @@ function openTestKeeper(){
  * @param {Partial<import('./messages.js').StartOptions>} [options]
  * @param {{ threaded?: boolean, now?: () => number, gpu?: any,
  *     journal?: { capacity?: number },
- *     duringBuild?: (app: any) => void, on?: Record<string, (event: any) => void> }} [deps]
+ *     screenOf?: any,
+ *     duringBuild?: (app: any) => void | Promise<void>,
+ *     on?: Record<string, (event: any) => void> }} [deps]
  */
 async function connect(options = {}, { journal, duringBuild, on, ...deps } = {}){
     const channel = new MessageChannel();
@@ -389,7 +393,7 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
             // What `buildApp` does for real: emit before the `start` request's
             // answer is even posted back, let alone before a page's `on()` for
             // that name can run.
-            duringBuild?.(app);
+            await duringBuild?.(app);
             return app;
         },
     });
@@ -1641,3 +1645,71 @@ test('dense ranges and shared buffers keep their boundaries when rebuilt on the 
     assert.equal(received.pieces[0].buffer, received.pieces[5].buffer);
     assert.deepEqual([...received.bytes], [21, 2, 5, 6, 7, 8, 9, 10, 0, 0, 3, 4]);
 });
+
+for (const { how, dies, said } of [
+    { how: 'keeps a part of its run open', dies: false,
+        said: /did not leave its run, and is ended with the canvas: .*an end of a lending/ },
+    { how: 'died', dies: true, said: /did not leave its run, and is ended with the canvas: / },
+])
+{
+    test(`a graphics worker with the canvas that ${how} is ended, and the next start says why`,
+        async t=>{
+            const run = await createMemory({ memory: { hot: 16 << 20 } });
+            t.after(()=>run.close());
+            /** @type {NodeWorker[]} */
+            const threads = [];
+            /** @type {Record<string, any>} */
+            const globals = globalThis;
+            const before = { Worker: globals.Worker, OffscreenCanvas: globals.OffscreenCanvas };
+            t.after(()=>Object.assign(globals, before));
+            globals.Worker = class extends NodeWorker {
+                constructor(){
+                    super(new URL('./graphics-stays.worker.fixture.js', import.meta.url));
+                    threads.push(this);
+                }
+
+                /** The canvas here is no transferable. @param {any} message @param {any} [moved] */
+                postMessage(message, moved){
+                    if (message?.type !== 'canvas')
+                    {
+                        super.postMessage(message, moved);
+                    }
+                }
+            };
+            globals.OffscreenCanvas = class {
+                static [Symbol.hasInstance] = ()=>true;
+            };
+            /** @type {any} */
+            let drawing = null;
+            const { remote, worker, app, requested } = await connect({}, { screenOf: undefined,
+                duringBuild: async built=>{
+                    drawing = await built.options.device.openWorker(run);
+                } });
+            assert.equal(drawing.shows, true, 'it has the canvas');
+            if (dies)
+            {
+                const gone = once(threads[0], 'exit');
+                drawing.link.link.tell('graphics', 'die', []);
+                await gone;
+            }
+            const exited = dies ? Promise.resolve() : once(threads[0], 'exit');
+            const error = t.mock.method(console, 'error', ()=>{});
+            await remote.dispose();
+            await exited;
+            assert.equal(app.disposed, 1);
+            const lines = error.mock.calls.map(call=>String(call.arguments[0]));
+            assert.equal(lines.filter(line=>said.test(line)).length, 1, lines.join('\n'));
+            assert.equal(run.figures().workers, 0, 'the run has no worker left');
+
+            // The engine goes on: it answers, and refuses for the reason there is.
+            const devices = requested.length;
+            const keeper = openTestKeeper();
+            opened.push(()=>keeper.close());
+            await assert.rejects(createRemoteApp({ worker, canvas: null, keeper: keeper.port,
+                options: { executable: Uint8Array.of(0x4d, 0x5a), imagePath: 'C:\\App\\a.exe',
+                    bundle: { url: 'http://bundle/b.btl', id: 'b', store: null } } }),
+            /the graphics worker that had this canvas is gone: a program needs a canvas of its own/);
+            assert.equal(requested.length, devices, 'no device asked for in vain');
+            assert.equal(threads.length, 1);
+        });
+}
