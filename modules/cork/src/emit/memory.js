@@ -2622,6 +2622,66 @@ function smallOf(value){
     return (value | 0) === value ? value | 0 : value;
 }
 
+/** The tests of an address's low bits a block remembers (`alignedAlready`). */
+const ALIGNED_KEPT = 8;
+/** By register, what it holds against the start of the block being emitted, and what of the
+ * block was followed; the addresses found on a 16-byte boundary, by what they are made of. */
+const ALIGNED = {
+    values: { sym: new Int32Array(16), delta: new Float64Array(16), next: { n: 0 } },
+    upTo: 0, count: 0, base: new Int32Array(ALIGNED_KEPT), index: new Int32Array(ALIGNED_KEPT),
+    form: new Int32Array(ALIGNED_KEPT), low: new Float64Array(ALIGNED_KEPT),
+};
+
+/** A block's code begins: nothing is known of what its registers hold. */
+export function forgetAligned(){
+    ALIGNED.upTo = -1;
+}
+
+/**
+ * Whether a long-mode operand's address is known to lie on a 16-byte boundary: one of the same
+ * registers, moved since by a known amount or not at all, was tested before in this block and
+ * went on. If not, the test about to be made is remembered.
+ *
+ * @param {E} e @param {import('../decode/decoder.js').Operand} operand
+ */
+export function alignedAlready(e, operand){
+    const { instructions } = e.region.blocks[e.blockIndex];
+    const { values, base: bases, index: indexes, form: forms, low } = ALIGNED;
+    if (ALIGNED.upTo < 0)
+    {
+        values.next.n = 0;
+        freshValues(values);
+        ALIGNED.upTo = 0;
+        ALIGNED.count = 0;
+    }
+    for (; ALIGNED.upTo < e.at; ALIGNED.upTo++)
+    {
+        effect(instructions[ALIGNED.upTo], values, false, 8);
+    }
+    const { base = -1, index = -1, scale = 1, disp = 0, segment = -1 } = operand;
+    const { sym, delta } = values;
+    const from = base < 0 ? -1 : sym[base];
+    const by = index < 0 ? -1 : sym[index];
+    // In long mode FS and GS alone have a base.
+    const form = index < 0 ? 0 : scale;
+    const own = segment === 4 || segment === 5 ? segment << 4 : 0;
+    const at = (base < 0 ? 0 : delta[base]) + (index < 0 ? 0 : delta[index] * scale) + disp;
+    for (let k = 0; k < Math.min(ALIGNED.count, ALIGNED_KEPT); k++)
+    {
+        if (bases[k] === from && indexes[k] === by && forms[k] === (form | own)
+            && (at - low[k]) % 16 === 0)
+        {
+            return true;
+        }
+    }
+    const k = ALIGNED.count++ % ALIGNED_KEPT;
+    bases[k] = from;
+    indexes[k] = by;
+    forms[k] = form | own;
+    low[k] = at;
+    return false;
+}
+
 /** Operations that write no general register. */
 const FLAGS_ONLY = new Set(['cld', 'std', 'clc', 'stc', 'cmc', 'sahf']);
 /** By operation, whether `effect` knows what it writes from the operation alone. */

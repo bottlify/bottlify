@@ -2002,7 +2002,7 @@ function swapQuad(e, reg){
  *
  * @param {E} e @param {Operand} operand
  */
-function fixedAddress(e, operand){
+export function fixedAddress(e, operand){
     if ((operand.base ?? -1) >= 0 || (operand.index ?? -1) >= 0 || operand.addressSize === 16
         || operand.segment === 4 || operand.segment === 5)
     {
