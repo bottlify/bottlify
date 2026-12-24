@@ -28,7 +28,7 @@
  * predication, and multisampling.
  */
 
-import { createHeldBy, heldKind } from './held-bytes.js';
+import { createHeldByHolder, heldKind } from './held-bytes.js';
 import { noteRead, putBytes, putRows } from '../internal/guest-span.js';
 import {
     D3D10_BIND, D3D10_MAP,
@@ -1266,7 +1266,7 @@ export function createRenderer(services){
     const offsetIn = (backing, view)=>view.byteOffset - backing.bytes.byteOffset;
 
     /** The bytes held now by what holds them (`heldKind`), for the report. */
-    const heldBy = createHeldBy();
+    const heldBy = createHeldByHolder();
 
     /**
      * @param {any} resource

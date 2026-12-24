@@ -53,6 +53,7 @@ import { writeRecords } from '../../../system/records.js';
 import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { BUFFERS_BY_POOL, TEXTURES_BY_POOL } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
@@ -1279,15 +1280,23 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * of four targets, 22 MB, every frame of a view toward the sea, and the
      * program's thread cleared all of them each time.
      *
-     * @param {number} usage @param {boolean} [lockable]
+     * @param {number} usage @param {number} pool @param {boolean} [lockable]
      * @returns {(bytes: number) => number}
      */
-    const storageFor = (usage, lockable = false)=>(!lockable
-        && (usage & D3DUSAGE.RENDERTARGET) !== 0
-        && (services.renderedElsewhere === true || services.drawsNothing === true)
-        ? unread : allocate);
+    const storageFor = (usage, pool, lockable = false)=>{
+        if ((usage & D3DUSAGE.RENDERTARGET) === 0)
+        {
+            return TEXTURE_STORAGE[pool] ?? TEXTURE_STORAGE[0];
+        }
+        return !lockable && (services.renderedElsewhere === true || services.drawsNothing === true)
+            ? unread : cleared;
+    };
+    const TEXTURE_STORAGE = TEXTURES_BY_POOL.map(kind=>(/** @type {number} */ bytes)=>
+        allocate(bytes, true, kind));
     /** @param {number} bytes */
-    const unread = bytes=>allocate(bytes, false);
+    const cleared = bytes=>allocate(bytes, true, 'target');
+    /** @param {number} bytes */
+    const unread = bytes=>allocate(bytes, false, 'target');
 
     /** What a surface answers `describe` in. @type {{ desc?: any }} */
     const described = {};
@@ -1613,7 +1622,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const createBuffer = options=>{
         // Its storages go back when the last reference does, the program's or
         // the device's binding, whichever is later.
-        const storages = [allocate(options.length)];
+        const storages = [allocate(options.length, true, BUFFERS_BY_POOL[options.pool])];
         const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
             options.length);
         const locks = createBufferLocks({
@@ -1687,8 +1696,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate: bytes=>storage.whole(()=>allocate(bytes), 0), renderer,
-                left: services.leftStorage }));
+            { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
+                BUFFERS_BY_POOL[options.pool]), 0), renderer,
+            left: services.leftStorage }));
         return buffer;
     };
 
@@ -2465,7 +2475,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             count: ()=>textureCount(spec.pool, spec.usage,
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
-            allocate: spec.allocate ?? storageFor(spec.usage),
+            allocate: spec.allocate ?? storageFor(spec.usage, spec.pool),
             free: spec.free ?? free,
             // This version refuses a lock rectangle that is not one.
             rejectsMalformedRects: true,
@@ -2886,7 +2896,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         figures: ()=>renderer?.figures() ?? null,
 
         diagnostics(){
-            return renderer ? renderer.diagnostics() : null;
+            return renderer
+                ? Object.assign(renderer.diagnostics(), { held: storage.held() }) : null;
         },
 
         /**
@@ -4532,7 +4543,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
                 count: ()=>textureCount(pool, usage,
-                    chainBytes(format, width, height, depth, chain)), allocate, free,
+                    chainBytes(format, width, height, depth, chain)),
+                allocate: storageFor(0, pool), free,
             });
             renderer?.trackTexture?.(texture,
                 { width, height, depth, format, levels: chain, usage });
@@ -4568,7 +4580,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 pool: D3DPOOL.DEFAULT,
                 usage: D3DUSAGE.RENDERTARGET | usage,
                 lockable,
-                base: storageFor(D3DUSAGE.RENDERTARGET, lockable)(
+                base: storageFor(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT, lockable)(
                     surfaceBytes(format, width, height)),
                 count: explicitCount(D3DPOOL.DEFAULT, ()=>retireSurface(surface),
                     surfaceBytes(format, width, height)),
