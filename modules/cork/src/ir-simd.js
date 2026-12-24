@@ -165,6 +165,22 @@ export function storeVector(at, width, value, memory){
     }
 }
 
+/** The line a `maskmov` stores to, which its encoding does not name: rewritten a use. */
+const line = { kind: /** @type {const} */ ('mem'), size: 16, base: 7, index: -1, segment: -1,
+    addressSize: /** @type {16 | 32 | 64} */ (32) };
+
+/**
+ * [edi], or [rdi] in long mode, as an operand like any other: an override of the segment or of
+ * the address's size is its own.
+ *
+ * @param {{ segment: number, address: boolean }} prefixes @param {boolean} long
+ */
+function lineOperand(prefixes, long){
+    line.segment = prefixes.segment;
+    line.addressSize = long ? (prefixes.address ? 32 : 64) : prefixes.address ? 16 : 32;
+    return line;
+}
+
 // --- lane access ---
 
 const scratch = new DataView(new ArrayBuffer(8));
@@ -1376,14 +1392,11 @@ function executeSimd(instruction, state, address){
         }
         case 'maskmovq': case 'maskmovdqu':
         {
-            if (instruction.prefixes.segment >= 0)
-            {
-                return false;
-            }
             const width = op === 'maskmovdqu' ? 16 : 8;
             const data = readVector(state, dst, 16, address);
             const mask = readVector(state, src, 16, address);
-            const at = state.reg[lowWord(state, 7)] >>> 0;
+            const at = address(lineOperand(instruction.prefixes, lowWord(state, 1) === 2));
+            state.memory.probeStore?.(at, width);
             for (let i = 0; i < width; i++)
             {
                 const old = state.memory.read(at + i, 1);

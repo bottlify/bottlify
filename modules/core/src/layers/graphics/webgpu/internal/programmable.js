@@ -303,13 +303,14 @@ export function samplerDimension(type){
 /**
  * What a translated shader's sampler binds: its dimension (`samplerDimension`),
  * or 'shadow' for a shadow map's, a depth texture and a comparison sampler
- * (`compared`, or the fixed stage's own 'shadow').
+ * (`compared`, or the fixed stage's own 'shadow'), or 'depth' for a depth texture read as
+ * it is, which no sampler filters (`depthValue`).
  *
- * @param {{ type: string, compared?: boolean }} entry
+ * @param {{ type: string, compared?: boolean, depthValue?: boolean }} entry
  * @returns {string}
  */
 const samplerBindingOf = entry=>(entry.compared === true || entry.type === 'shadow'
-    ? 'shadow' : samplerDimension(entry.type));
+    ? 'shadow' : entry.depthValue === true ? 'depth' : samplerDimension(entry.type));
 
 /**
  * A sampler group's texture and sampler entries for one binding kind
@@ -319,7 +320,9 @@ const samplerBindingOf = entry=>(entry.compared === true || entry.type === 'shad
  */
 const samplerLayoutOf = kind=>(kind === 'shadow'
     ? { texture: { sampleType: 'depth' }, sampler: { type: 'comparison' } }
-    : { texture: kind === '2d' ? {} : { viewDimension: kind }, sampler: {} });
+    : kind === 'depth'
+        ? { texture: { sampleType: 'unfilterable-float' }, sampler: { type: 'non-filtering' } }
+        : { texture: kind === '2d' ? {} : { viewDimension: kind }, sampler: {} });
 
 /** GPUShaderStage bits. */
 const VERTEX_STAGE = 1;
