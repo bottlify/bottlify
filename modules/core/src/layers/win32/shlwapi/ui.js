@@ -205,14 +205,14 @@ export function createUiFunctions(host, { A, W }){
             sig: 'UINT SHEnableMenuItem(HMENU hMenu, UINT wItemID, BOOL bEnable)',
             /** @param {number[]} args */
             handler: ([menu, id, enable])=>user32('EnableMenuItem', [menu, id,
-                (enable | 0) !== 0 ? MF_ENABLED : MF_GRAYED]),
+                enable !== 0 ? MF_ENABLED : MF_GRAYED]),
         },
 
         SHCheckMenuItem: {
             sig: 'DWORD SHCheckMenuItem(HMENU hMenu, UINT uID, BOOL bCheck)',
             /** @param {number[]} args */
             handler: ([menu, id, check])=>user32('CheckMenuItem', [menu, id,
-                (check | 0) !== 0 ? MF_CHECKED : MF_UNCHECKED]),
+                check !== 0 ? MF_CHECKED : MF_UNCHECKED]),
         },
 
         /** The submenu the item with that command id opens, or NULL. */
@@ -257,7 +257,7 @@ export function createUiFunctions(host, { A, W }){
         SHIsChildOrSelf: {
             sig: 'BOOL SHIsChildOrSelf(HWND hParent, HWND hChild)',
             /** @param {number[]} args */
-            handler: ([parent, child])=>((parent >>> 0) !== 0 && ((parent >>> 0) === (child >>> 0)
+            handler: ([parent, child])=>(parent !== 0 && (parent === child
                 || user32('IsChild', [parent, child]) !== 0) ? 0 : 1),
         },
 
@@ -272,7 +272,7 @@ export function createUiFunctions(host, { A, W }){
             handler: ([window, message, wParam, lParam, send])=>{
                 eachDescendant(window, child=>{
                     const wide = user32('IsWindowUnicode', [child]) !== 0;
-                    const name = `${(send | 0) !== 0 ? 'SendMessage' : 'PostMessage'}${wide ? 'W'
+                    const name = `${send !== 0 ? 'SendMessage' : 'PostMessage'}${wide ? 'W'
                         : 'A'}`;
                     user32(name, [child, message, wParam, lParam]);
                 });
@@ -329,7 +329,7 @@ export function createUiFunctions(host, { A, W }){
 
         /** The class registered unless the instance has it already. */
         ...both('ATOM SHRegisterClass(WNDCLASSA *wndclass)', (suffix, [wndclass])=>{
-            if ((wndclass >>> 0) === 0)
+            if (wndclass === 0)
             {
                 return 0;
             }
@@ -341,13 +341,13 @@ export function createUiFunctions(host, { A, W }){
 
         ...both('void SHUnregisterClasses(HINSTANCE hInst, LPCSTR *lppClasses, INT iCount)',
             (suffix, [instance, list, count])=>{
-                if ((list >>> 0) === 0)
+                if (list === 0)
                 {
                     return 0;
                 }
-                for (let at = 0; at < (count | 0); at++)
+                for (let at = 0; at < count; at++)
                 {
-                    user32(`UnregisterClass${suffix}`, [guest.ptr(wholeAddress(list)
+                    user32(`UnregisterClass${suffix}`, [guest.ptr(list
                 + at * guest.pointerSize), instance]);
                 }
                 return 0;
@@ -375,7 +375,7 @@ export function createUiFunctions(host, { A, W }){
             sig: 'BOOL IsOS(DWORD feature)',
             /** @param {number[]} args */
             handler: ([feature])=>{
-                const span = OS_YES.get(feature >>> 0);
+                const span = OS_YES.get(feature);
                 if (span === undefined)
                 {
                     return 0;
@@ -391,7 +391,7 @@ export function createUiFunctions(host, { A, W }){
             sig: 'HANDLE SHGlobalCounterCreate(REFGUID guid)',
             /** @param {number[]} args */
             handler: ([guid])=>{
-                if ((guid >>> 0) === 0)
+                if (guid === 0)
                 {
                     return 0;
                 }
@@ -444,14 +444,14 @@ export function createUiFunctions(host, { A, W }){
             sig: 'PVOID SHInterlockedCompareExchange(PVOID *dest, PVOID xchg, PVOID compare)',
             /** @param {number[]} args */
             handler: ([destination, exchange, compare])=>{
-                if (wholeAddress(destination) === 0)
+                if (destination === 0)
                 {
                     return 0;
                 }
                 const before = guest.ptr(destination);
-                if (before === wholeAddress(compare))
+                if (before === compare)
                 {
-                    guest.setPtr(destination, wholeAddress(exchange));
+                    guest.setPtr(destination, exchange);
                 }
                 return before;
             },
@@ -501,11 +501,11 @@ export function createUiFunctions(host, { A, W }){
         (suffix, [library, module, , resource, out, room])=>{
             const w = suffix === 'A' ? A : W;
             const name = w.read(resource);
-            if (name === null || (out >>> 0) === 0 || (room >>> 0) === 0)
+            if (name === null || out === 0 || room === 0)
             {
                 return E_INVALIDARG;
             }
-            const handle = (module >>> 0) !== 0 ? wholeAddress(module)
+            const handle = module !== 0 ? module
                 : kernel32(`GetModuleHandle${suffix}`, [library]);
             const path = handle === 0 ? null : scratch(520, at=>{
                 const length = kernel32('GetModuleFileNameW', [handle, at, 260]);
@@ -516,7 +516,7 @@ export function createUiFunctions(host, { A, W }){
                 return E_INVALIDARG;
             }
             const url = `res://${path}/${name}`;
-            if (url.length >= (room >>> 0))
+            if (url.length >= room)
             {
                 return E_INVALIDARG;
             }

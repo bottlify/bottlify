@@ -31,7 +31,6 @@ import { createStringFunctions } from './strings.js';
 import { createWidths } from './text.js';
 import { createUrlFunctions } from './url.js';
 import { createRefusals } from '../common/refusal.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
@@ -343,13 +342,13 @@ export function createShlwapiFunctions(host){
     const pathCombine = (read, encode)=>({
         /** @param {number[]} args */
         handler: ([destination, directory, file])=>{
-            if ((destination >>> 0) === 0)
+            if (destination === 0)
             {
                 return 0;
             }
             const result = combine(read(directory), read(file));
             guest.setBytes(destination, encode(result ?? ''));
-            return result === null ? 0 : wholeAddress(destination);
+            return result === null ? 0 : destination;
         },
     });
 
@@ -365,7 +364,7 @@ export function createShlwapiFunctions(host){
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const path = read(pointer);
-            return path === null ? 0 : wholeAddress(pointer) + extensionIndex(path) * unit;
+            return path === null ? 0 : pointer + extensionIndex(path) * unit;
         },
     });
 
@@ -389,7 +388,7 @@ export function createShlwapiFunctions(host){
                 host.divergence?.('PathCompactPath', 'no text measure: the path is left whole');
                 return 1;
             }
-            const text = compactPath(path, limit >>> 0, part=>measure(hdc >>> 0, part));
+            const text = compactPath(path, limit, part=>measure(hdc, part));
             if (text !== path)
             {
                 guest.setBytes(pointer, encode(text));
@@ -413,7 +412,7 @@ export function createShlwapiFunctions(host){
             {
                 return 0;
             }
-            return wholeAddress(pointer) + fileNameStart(path) * unit;
+            return pointer + fileNameStart(path) * unit;
         },
     });
 
@@ -618,8 +617,8 @@ export function createShlwapiFunctions(host){
         /** @param {number[]} args */
         handler: ([pointer, flags, out])=>{
             const text = read(pointer);
-            const value = text === null || (out >>> 0) === 0
-                ? null : leadingInteger(text, flags >>> 0);
+            const value = text === null || out === 0
+                ? null : leadingInteger(text, flags);
             if (value === null)
             {
                 return 0;
@@ -664,8 +663,7 @@ export function createShlwapiFunctions(host){
     const copyText = (read, encode, unit)=>({
         /** @param {number[]} args */
         handler: ([source, destination, room])=>{
-            const limit = room | 0;
-            if (limit <= 0 || (destination >>> 0) === 0)
+            if (room <= 0 || destination === 0)
             {
                 return 0;
             }
@@ -676,7 +674,7 @@ export function createShlwapiFunctions(host){
             for (const char of text)
             {
                 const piece = encode(char);
-                if (bytes.length + piece.length + unit > limit * unit)
+                if (bytes.length + piece.length + unit > room * unit)
                 {
                     break;
                 }
@@ -751,7 +749,7 @@ export function createShlwapiFunctions(host){
         SHAutoComplete: {
             ...unattached,
             /** @param {number[]} args */
-            handler: ([window])=>((window >>> 0) === 0 ? E_INVALIDARG : unattached.handler()),
+            handler: ([window])=>(window === 0 ? E_INVALIDARG : unattached.handler()),
         },
 
         StrToIntA: signed('int StrToIntA(LPCSTR pszSrc)', strToInt(pathAt)),
@@ -853,7 +851,7 @@ export function createShlwapiFunctions(host){
         DllGetVersion: {
             sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
-            handler: ([info])=>answerDllVersion(guest, wholeAddress(info), SHLWAPI_VERSION),
+            handler: ([info])=>answerDllVersion(guest, info, SHLWAPI_VERSION),
         },
 
         /**
@@ -1097,10 +1095,10 @@ export function createShlwapiFunctions(host){
             sig: 'COLORREF ColorAdjustLuma(COLORREF clrRGB, int n, BOOL fScale)',
             /** @param {number[]} args */
             handler: ([rgb, amount, scale])=>{
-                const scratch = (amount | 0) === 0 ? 0 : host.allocate?.(8) ?? 0;
+                const scratch = amount === 0 ? 0 : host.allocate?.(8) ?? 0;
                 if (!scratch)
                 {
-                    return wholeAddress(rgb);
+                    return rgb;
                 }
                 try
                 {
@@ -1108,9 +1106,9 @@ export function createShlwapiFunctions(host){
                     const hue = guest.u16(scratch);
                     const luminance = guest.u16(scratch + 2);
                     const saturation = guest.u16(scratch + 4);
-                    const base = (scale | 0) !== 0 ? luminance : HLSMAX;
+                    const base = scale !== 0 ? luminance : HLSMAX;
                     const moved = Math.max(0, Math.min(HLSMAX,
-                        luminance + Math.trunc(base * (amount | 0) / 1000)));
+                        luminance + Math.trunc(base * amount / 1000)));
                     return table.ColorHLSToRGB.handler([hue, moved, saturation]);
                 }
                 finally
