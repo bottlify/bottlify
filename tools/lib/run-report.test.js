@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
-    describeClosing, describeOpening, describeShare,
+    describeClosing, describeOpening, describeShare, describeTaken,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
@@ -214,11 +214,21 @@ test('the relinked functions line says whence each came, and the batch rooms lin
 
 test('the opening line says what held the engine\'s thread and what was taken ahead', ()=>{
     const opened = { ms: 533.2, heldMs: 2.14, heldBy: 'its setup sent' };
-    assert.equal(describeOpening({ opened, ahead: { asked: 674, regions: 670, ms: 180.4,
-        settled: true } }), 'opened in 533 ms, holding the engine\'s thread for 2.1 ms at most'
-        + ' (its setup sent); 670 regions taken of 674 the process ran, in 180 ms');
+    assert.equal(describeOpening({ opened, ahead: { asked: 674, bytes: 3 << 19, of: 900,
+        ofBytes: 5 << 19, regions: 670, ms: 180.4, settled: true } }),
+    'opened in 533 ms, holding the engine\'s thread for 2.1 ms at most (its setup sent);'
+        + ' 670 regions taken of 674 asked, 1.5 MiB of wasm (the process ran 900 lately, 2.5 MiB),'
+        + ' in 180 ms');
     assert.match(describeOpening({ opened, ahead: null }), /; no region taken ahead$/);
     assert.equal(describeOpening({}), 'its opening: not measured');
+});
+
+test('the line of what was taken says what of it ran, and when', ()=>{
+    const look = { regions: 10, bytes: 2 << 20, entered: 4, enteredBytes: 1 << 20 };
+    assert.equal(describeTaken([{ after: 10_000, ...look }, { ...look, entered: 5 }]),
+        'of what it took it ran 4 of 10 regions, 1.0 of 2.0 MiB, in 10 s;'
+        + ' 5 of 10 regions, 1.0 of 2.0 MiB, by its last report');
+    assert.equal(describeTaken(null), 'what ran of the regions taken: not measured');
 });
 
 test('the closing line says what held the engine\'s thread', ()=>{

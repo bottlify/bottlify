@@ -98,6 +98,8 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
          * @param {number} entry
          */
         lately: entry=>(marksOf(entry) & (everyMs > 0 ? 3 : 0xff)) !== 0,
+        /** Whether it was in both, so as a frame's code is. @param {number} entry */
+        steadily: entry=>(marksOf(entry) & 3) === 3,
         /**
          * The held regions and their wasm bytes by the windows since they were last entered,
          * each module's bytes shared out by the guest code its regions hold, what no region

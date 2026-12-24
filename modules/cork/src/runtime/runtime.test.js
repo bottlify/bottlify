@@ -408,6 +408,44 @@ test('a hot address becomes a region after translatePending, and runs under a bu
     assert.ok(d.translateMs > 0 && d.moduleBytes > 100, 'the cost of translating is reported');
 });
 
+test('what another executor takes is weighed in bytes, and what ran of it is told', async()=>{
+    const m = machine();
+    const starts = [CODE, CODE + 0x100, CODE + 0x200];
+    for (const at of starts)
+    {
+        m.write(at, COUNTDOWN);
+        m.runtime.noteHot(at);
+    }
+    m.setReg(4, 0x80000);
+    await m.runtime.translatePending();
+    const walk = ()=>{
+        const list = /** @type {any} */ (m.runtime).enteredLately();
+        assert.equal(list.more(1000), false);
+        return list;
+    };
+    assert.deepEqual(walk().taken(Infinity).keys, [], 'none ran');
+    starts.forEach(at=>m.runtime.run(m.runtime.entryOf(at), 10));
+    const all = walk().taken(Infinity);
+    assert.deepEqual([all.keys.length, all.of, all.bytes], [3, 3, all.ofBytes]);
+    assert.ok(all.bytes > 0);
+    const some = walk().taken(all.bytes * 0.7);
+    assert.deepEqual([some.keys.length, some.of, some.ofBytes], [2, 3, all.bytes]);
+    assert.ok(some.bytes <= all.bytes * 0.7);
+
+    const other = machine();
+    starts.forEach(at=>other.write(at, COUNTDOWN));
+    other.setReg(4, 0x80000);
+    const taking = /** @type {any} */ (other.runtime).takeAhead(some.keys);
+    await other.runtime.translatePending();
+    assert.equal(taking.settled(), true);
+    taking.end();
+    const { regions, entered, bytes, enteredBytes } = taking.entered();
+    assert.deepEqual([regions, entered, enteredBytes], [2, 0, 0]);
+    assert.ok(bytes > 0);
+    other.runtime.run(other.runtime.entryOf(Math.floor(some.keys[0] / 16)), 10);
+    assert.equal(taking.entered().entered, 1);
+});
+
 test('a runtime that ended still answers its diagnostics, with nothing of its regions', async()=>{
     const m = machine({ heldDigests: true });
     m.write(CODE, COUNTDOWN);

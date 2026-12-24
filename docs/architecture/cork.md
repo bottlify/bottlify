@@ -336,7 +336,9 @@ for the access keeps testing one window for several (`closedReached`).
     the run and builds its engine on its own thread; the process's thread lets go between the few
     parts it does itself. Before it is given a thread it looks at how the process's memory is laid
     out now, and takes the regions the process entered lately (`takeAhead`), from the run's store
-    or translated, their functions compiled off its thread. Given a thread with none, it ran it
+    or translated, their functions compiled off its thread. Those entered in both of the last
+    windows go first, up to a weight of wasm (`TAKEN_BYTES`), as it holds them beside the
+    process's own; the report says what of them it ran. Given a thread with none, it ran it
     interpreted and every frame waited. The report has what of the opening held the process's
     thread the longest.
   - **An executor of its own.** Each thread has an executor of its own, where its translations

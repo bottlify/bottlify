@@ -76,7 +76,7 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeClosing, describeHeldTwice, describeLinks, describeModuleLives, describeOpening,
     describePageFile, describeProcesses, describeRelinked, describeReturns, describeRunCache,
-    describeShare, describeStoreModules,
+    describeShare, describeStoreModules, describeTaken,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
     describeTabMemory, describeWriteWatch,
@@ -1379,6 +1379,7 @@ function describe(result, context, calls, symbols){
             const spent = one.spent;
             const lived = ()=>{
                 say(`      ${describeOpening(one)}`);
+                say(`      ${describeTaken(one.cork?.taken)}`);
                 one.closed && say(`      ${describeClosing(one)}`);
             };
             if (!spent || one.retired === null)
