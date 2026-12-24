@@ -372,7 +372,7 @@ export function describeBuffers(buffers){
     {
         return [`buffers: ${buffers.status} (${buffers.metrics?.reason ?? 'no reason given'})`];
     }
-    const { listed, bytes, unnamedBytes } = buffers.metrics;
+    const { listed, bytes, unnamedBytes, platform = [] } = buffers.metrics;
     // One line an owner and site, its buffers counted: a watch of small buffers lists
     // thousands, made by a few lines.
     /** @type {Map<string, { bytes: number, count: number, line: string }>} */
@@ -387,6 +387,9 @@ export function describeBuffers(buffers){
         bySite.set(line, kept);
     }
     return [`buffers listed: ${listed.length}, ${mib(bytes)} MiB, unnamed ${mib(unnamedBytes)} MiB`,
+        ...platform.map((/** @type {any} */ one)=>`  the platform made ${one.realm} ${one.made},`
+            + ` ${mib(one.bytes)} MiB in all; the most not collected at once ${mib(one.peak)} MiB,`
+            + ` now ${mib(one.held)} MiB`),
         ...[...bySite.values()].sort((a, b)=>b.bytes - a.bytes).slice(0, 60)
             .map(one=>`  ${mib(one.bytes).padStart(8)} MiB ${String(one.count).padStart(6)} x`
                 + `  ${one.line}`)];

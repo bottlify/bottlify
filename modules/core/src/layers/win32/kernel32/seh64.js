@@ -358,7 +358,8 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {() => any} currentThread
  * @property {{ exception: { entry: number }[], continue: { entry: number }[] }} [vectored]
  *     The process's vectored handlers, first in line first (`createSeh`'s).
- * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
+ * @property {(address: number, length: number) => boolean} writable  Whether the process may
+ *     write each page there: what a dispatch lays lies there.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
  * @property {() => number} [teb]  The running thread's block, which says where its stack is.
@@ -1110,12 +1111,11 @@ export function createSeh64(host){
                     faultContext.gpr[index].toString(16)}`).join(' ')} stack=${
                 stackWords(stackOf(faultContext))}` : ''}`);
         // No memory under the stack pointer for the record and the context: the thread
-        // ran off its stack, and nothing can be dispatched - the overflow, as Windows
-        // ends a process whose exception has no stack left.
+        // ran off its stack, and nothing can be dispatched - as Windows ends a process
+        // whose exception has no stack left. The stack grows for them first.
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
-        if (host.isMapped !== undefined && (!host.isMapped(scratch.record)
-            || !host.isMapped(scratch.pointers + 0xf))
-            || !stackGuard.roomFor(scratch.record, stackOf(faultContext)))
+        if (!stackGuard.roomFor(scratch.record, stackOf(faultContext))
+            || !host.writable(scratch.record, scratch.pointers + 0x10 - scratch.record))
         {
             host.stackOverflowed?.(stackOf(faultContext));
             return { handled: false };

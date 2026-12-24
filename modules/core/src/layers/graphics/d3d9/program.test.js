@@ -28,7 +28,7 @@ import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, HYBRID_LIGHTING, varyingLocation,
 } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { drawsOf } from '../webgpu/internal/shader-reads.fixture.js';
 import { GROUP_GENERATION } from '../webgpu/internal/bindings.js';
 import { multiplyMatrices } from '../d3d8/matrix.js';

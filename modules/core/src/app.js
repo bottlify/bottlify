@@ -108,6 +108,7 @@ import {
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
+import { takeId } from './layers/kernel/internal/processes.js';
 import { loadGuestCode } from './system/guest-code.js';
 import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
 
@@ -3242,6 +3243,7 @@ async function buildApp(options){
         const held = [
             process.peb + fields.LDR,
             process.peb + fields.PROCESS_HEAP,
+            process.peb + fields.LOADER_LOCK,
             // CSDVersion's UNICODE_STRING: its lengths and its buffer.
             process.peb + fields.CSD_VERSION,
             process.peb + fields.CSD_VERSION + 4,
@@ -4028,7 +4030,7 @@ async function startApp(options, onFailure){
      * objects, and the registry -- the first process's hive, the one each
      * later process is handed rather than a copy of it.
      *
-     * @type {{ namedObjects: Map<string, any>, registry: any, bundle: any, windows: any,
+     * @type {{ namedObjects: RunNames, registry: any, bundle: any, windows: any,
      *     cursors?: ReturnType<typeof createRunCursor>, sharedViews?: any,
      *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
      *     ids: { thread: number, process: number },
@@ -4038,7 +4040,7 @@ async function startApp(options, onFailure){
      */
     // A process in a worker of its own is handed the run's across a link
     // (`system-link.js`), and joins it rather than making one.
-    const system = options.system ?? { namedObjects: new RunNames(),
+    const system = options.system ?? { namedObjects: new RunNames(run),
         registry: null, bundle: null, windows: null,
         // The descriptors programs set on files (`named-security.js`).
         fileSecurity: new Map(),
@@ -4058,9 +4060,8 @@ async function startApp(options, onFailure){
      * parent was told of: a class's server, which COM starts.
      */
     const newProcessIds = ()=>{
-        const processId = system.ids.process;
         // Eight, as the kernel's process table steps: a process and its thread.
-        system.ids.process += 8;
+        const processId = takeId(system.ids, 'process', 8);
         return { processId, mainThreadId: processId + 1 };
     };
     /** @type {Map<string, string | number>} */
@@ -4667,7 +4668,6 @@ async function startApp(options, onFailure){
      *
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
      *     diagnostics: () => Promise<any>,
-     *     frames: (count: number) => Promise<any[] | null>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
@@ -4979,6 +4979,8 @@ async function startApp(options, onFailure){
          * @param {any} call
          */
         answerCall: (/** @type {any} */ call)=>mainLine.current.answerCall(call),
+        // Its parent's TerminateProcess: this process's, not a server's that stands beside it.
+        terminate: (/** @type {number} */ code)=>mainLine.current.terminate(code),
         /**
          * Every process standing, each with its image and its own diagnostics:
          * the facade speaks for one of them, and an install several processes

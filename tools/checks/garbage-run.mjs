@@ -20,7 +20,7 @@ import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixt
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
 import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
-    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
+    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
@@ -151,7 +151,7 @@ for (let window = 0; window < WINDOWS; window++)
     {
         // The fake GPU, the programs' fixtures and this script are no thread of the engine's.
         const found = heapSites(profile, { interval: INTERVAL, host: false,
-            without: /\/fake-device(\.fixture)?\.js$|\/tools\/(checks|fixtures|lib)\// });
+            without: /\/fake-device\.fixture\.js$|\/tools\/(checks|fixtures|lib)\// });
         (sites[kindOf(thread)] ??= []).push(...found.sites.map(one=>{
             const numbers = one.numbers ?? 0;
             const bytes = what === 'numbers' ? numbers : one.bytes - numbers;

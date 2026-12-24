@@ -6,18 +6,6 @@
     "count": 1,
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
-  },
-  "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
-   "ownedBuffer()": {
-    "count": 2,
-    "reason": "the fake device's texture and buffer bytes: the test device, not a run's memory; the owner decides (task 8)"
-   }
-  },
-  "modules/core/src/layers/graphics/webgpu/internal/uploadable.js": {
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "one reusable queue staging buffer for resizable ArrayBuffer or growable SharedArrayBuffer only. Fixed shared views pass directly (A299)"
-   }
   }
  }
 }

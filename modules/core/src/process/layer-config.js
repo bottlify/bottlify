@@ -919,6 +919,12 @@ export async function layerConfig(deps){
                 /** An instruction of the process's, read a byte at a time. */
                 instructionAt: (/** @type {(at: number) => number} */ read,
                     /** @type {number} */ address)=>core().api('cpu').instructionAt(read, address),
+                /** One of a 64-bit thread's, whole. @param {string} name */
+                read64: name=>core().api('cpu').readReg64(name),
+                /** @param {string} name @param {bigint} value */
+                write64: (name, value)=>core().api('cpu').writeReg64(name, value),
+                /** Where the running thread's stack is, whole at either width. */
+                stack: ()=>core().api('cpu').stackPointer(),
                 /** A long-mode thread's registers whole (`longState`). */
                 long: ()=>core().api('cpu').longState(),
                 /**

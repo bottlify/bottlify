@@ -16,7 +16,7 @@
  *
  * **Recorded commands.** What a GPU would do is checked by what it was asked to
  * do -- which draw, with which pipeline, in which pass, reading which buffer
- * generation -- through the recording device in `webgpu/internal/fake-device.js`.
+ * generation -- through the recording device in `webgpu/internal/fake-device.fixture.js`.
  * A real GPU cannot be held to a stored image: drivers differ in their
  * rasterisation rules, filtering and rounding. Nothing here judges a frame by
  * looking at it.
@@ -49,7 +49,7 @@ import {
 import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { viewportState } from '../webgpu/internal/viewport.js';
 import { pipelineDescriptor, pipelineKey } from '../webgpu/internal/pipeline.js';

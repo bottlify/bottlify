@@ -21,6 +21,7 @@ import { createImageLists } from './imagelist.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { testDirectory } from '../user32/directory.fixture.js';
 import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 export const MSG_BUFFER = 0x13000;
@@ -213,7 +214,7 @@ export function setupBars(gdiEngine){
         bitmapSize: bitmap=>gdi.bitmapSize(bitmap),
     });
 
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles,
         queue,

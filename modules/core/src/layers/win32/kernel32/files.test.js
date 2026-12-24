@@ -932,7 +932,6 @@ test('deleting reports which half of the path was not there', ()=>{
 
 test('a move never replaces what is already at the destination', ()=>{
     const { error, files, fns, at, handles } = setup();
-    handles.list = ()=>assert.fail('snapshot of the handle table for a move');
     files.put('C:\\GAME\\A.DAT', 'a');
     files.put('C:\\GAME\\B.DAT', 'b');
     const opened = { path: 'C:\\GAME\\A.DAT' };

@@ -23,7 +23,7 @@
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
-import { journalPlaces } from './keeper.js';
+import { journalPlaces } from './journal-places.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
@@ -718,6 +718,11 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 (/** @type {{ image: string, sequenceBase: number }} */ payload)=>{
                     publishJournal(payload.sequenceBase).catch(e=>emit('loss', {
                         api: 'journal', detail: describe(e).message }));
+                });
+            app.on('process-tables',
+                (/** @type {{ id: number, places: unknown }} */ { id, places })=>{
+                    pageLink?.link.call('page', 'process', [id, places]).catch(e=>emit('loss',
+                        { api: 'journal', detail: describe(e).message }));
                 });
             if (hooks && hooks.length > 0)
             {

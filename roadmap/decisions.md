@@ -2791,21 +2791,23 @@ and gave up ("Failed to synchronize with worker process because of timeout"). Su
 sat through in real time (`othersRunningWith` in kernel/module.js), which costs a waiter beside
 another process the shortcut a lone machine keeps. *2026-11-21.*
 
-**A285. A thread whose stack pointer leaves its stack for memory no stack of its own lies in stops
-its process.** Translated code writes through esp without testing the page (cork's `looseStacks`),
-so a thread's stack has no guard page a push can touch: a thread that ran out of stack pushed on
-through the stacks below it, the gap under the pool and the process's copy of the engine's tables,
-and the engine's thread hung in an entry hash the pushes had written over. The scheduler reads each
-thread's stack pointer before its turn (`watchStack`); one below the thread's stack that lies in
-nothing mapped, another thread's stack or memory the guest may not write stops the process on a
-`stack overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles. No
-handler of the program's sees it: there is no stack left to run one on. A stack the program made
-itself (a fiber's, in memory it allocated) runs on. The walk is seen a turn late, and a turn reaches
-no further than the gap above the engine's tables for a thread's stack in the pool; the main
-thread's stack, low in the space, is not covered, which wants an esp floor in cork's back edges.
-The engine's entry hash is probed at most once round (`insert`), so one written over fails with an
-error rather than holding the thread.
-*2026-11-21.*
+**A285. A thread that pushes past its stack stops its process, seen a turn late.** Translated
+code writes through esp without testing the page (cork's `looseStacks`), so a thread's stack has no
+guard page a push can touch: a thread that ran out of stack pushed on through the stacks below it,
+the gap under the pool and the process's copy of the engine's tables, and the engine's thread hung
+in an entry hash the pushes had written over. The scheduler reads each thread's stack pointer before
+its turn (`watchStack`). Off the thread's stack in no memory it may be a number the program keeps
+in esp, which Windows does not look at: every store through esp is tested from then on, for the
+process (`testStacks`), and a push there is an access violation with no stack to dispatch it on:
+the process ends as one nothing handles the exception of. Below its stack in another thread's, or
+in memory the guest may not write, the process stops at once on a `stack
+overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles: a program
+whose esp is by chance such a number is stopped too. A stack the program made itself (a fiber's, in
+memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
+thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
+an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
+so one written over fails with an error rather than holding the thread.
+*2026-11-21; a number in esp 2026-12-24.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -3015,19 +3017,21 @@ Found by `executors-parked-calls.itest.js`: on one executor, three workers sleep
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
 
-**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
+**A299. WebGPU uploads use fixed memory directly, and nothing the engine makes can grow in place.**
 In headless Chrome 159 on Apple GPU with cross-origin isolation, both
 `GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
 of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
 over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
-1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
-aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
-columns when even one row is too wide.
+The queue requires fixed capacity. A staging buffer served those two cases until no part of
+the engine made such a buffer: the run's memory is a WebAssembly.Memory, whose buffer is of a
+fixed length however it grows. `check-machine-buffer` fails on a new one, and the queue itself
+throws on a view of one.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
-the adapter. Repeat both direct calls and readback before removing the staging buffer.
-*2026-12-14.*
+the adapter.
+Firefox and Safari are not measured: whether their queues take a view of shared WebAssembly
+memory is not known here.
+*2026-12-14; the staging buffer went 2026-12-23.*
 
 **A300. The translation store requires Cellar's countNames.**
 Opening the store and reporting statistics count committed records in the shared

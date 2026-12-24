@@ -25,7 +25,6 @@ import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
 import { recordedDirect3D10 } from './d3d10.js';
-import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
 
 /**
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
@@ -356,7 +355,7 @@ function framePresenter(device, presentTo, refused){
         {
             // Held where there is no bitmap: a frame of neither is not presented.
             layout.bytesPerRow = bytesPerRow ?? width * 4;
-            writeTextureFrom(device.queue, surface.destination, /** @type {Uint8Array} */ (pixels),
+            device.queue.writeTexture(surface.destination, /** @type {Uint8Array} */ (pixels),
                 layout, surface.extent);
         }
         frames++;

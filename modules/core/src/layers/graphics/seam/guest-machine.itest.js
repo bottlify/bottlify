@@ -22,7 +22,7 @@ import { createGraphicsLibraries } from './exports.js';
 import { callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { guidBytes } from '../../../system/guid.js';
 import {

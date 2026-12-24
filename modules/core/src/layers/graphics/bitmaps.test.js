@@ -19,7 +19,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
 import { graphicsModule } from './module.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { createGdiFunctions } from '../win32/gdi32/functions.js';
 import { BITMAPINFOHEADER } from '../win32/gdi32/structs.js';
 import { graphicsWin32 } from './win32.fixture.js';

@@ -12,13 +12,13 @@ import {
     DEVMODE, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
 } from './structs.js';
 import { createWindowFunctions, endEllipsis, lowLevelLayout, watchDispatch } from './windows.js';
-import { createWindowDirectory } from './directory.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { intersectAreas } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { longCall } from '../common/long-call.fixture.js';
 import { paramsOf } from '../common/pointers.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const DEVMODEA = DEVMODE.at(4, 1);
 
@@ -286,7 +286,8 @@ function paintedHost(fills, presents, clips, scrolls = []){
  */
 function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
-    caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
+    caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [],
+    directory = testDirectory(),
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
     windowClass, registerProcedure, timeNow, readAt,
 } = {})
@@ -6431,7 +6432,7 @@ test('text ending just short of the end of its memory is read without reading pa
     assert.equal(memory.readCString(TEXT_BUFFER, 64), 'Ready');
 
     // A WM_SETTEXT for another program's window carries the text across.
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const first = setup({ directory, processId: 0x100,
         caller: { current: { name: 'main', id: 0x104 } } });
     const second = setup({ directory, processId: 0x200, heap: true,
@@ -6454,7 +6455,7 @@ test('text ending just short of the end of its memory is read without reading pa
 
 test('a queued cross-process message owns its text and data before the sender returns',
     async()=>{
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const sender = setup({ directory, processId: 0x100, memorySize: 0x40000,
             caller: { current: { name: 'main', id: 0x104 } } });
         const receiver = setup({ directory, processId: 0x200, heap: true, memorySize: 0x40000,
@@ -6503,7 +6504,7 @@ for (const [from, to] of /** @type {(4 | 8)[][]} */ ([[8, 8], [8, 4], [4, 8]]))
 {
     test(`WM_COPYDATA from a ${from * 8}-bit program is laid out for a ${to * 8}-bit one`,
         async()=>{
-            const directory = createWindowDirectory();
+            const directory = testDirectory();
             const sender = setup({ directory, processId: 0x100, pointerSize: from,
                 caller: { current: { name: 'main', id: 0x104 } } });
             const { memory, fns, dispatched } = setup({ directory, processId: 0x200, heap: true,
@@ -6534,7 +6535,7 @@ for (const [from, to] of /** @type {(4 | 8)[][]} */ ([[8, 8], [8, 4], [4, 8]]))
 
 test('a wide message crossing pages has a complete zero unit in the receiving process',
     async()=>{
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const sender = setup({ directory, processId: 0x100,
             caller: { current: { name: 'main', id: 0x104 } } });
         const receiver = setup({ directory, processId: 0x200, heap: true,
@@ -7788,7 +7789,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
                 state ^= state << 5;
                 return (state >>> 0) % below;
             };
-            const directory = createWindowDirectory();
+            const directory = testDirectory();
             const { memory, fns, service } = setup({ directory, memorySize: 0x14000 });
             putClass(memory);
             fns.RegisterClassA.handler([CLASS_STRUCT]);
@@ -7898,7 +7899,7 @@ test('another program\'s window taking the foreground is the run\'s, and both pr
     const WM_ACTIVATE = 0x0006;
     const WM_ACTIVATEAPP = 0x001c;
     const WA_INACTIVE = 0;
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     // Threads with identifiers, as the scheduler's are: a message from
     // another process waits in the queue of the thread it names.
     const first = setup({ directory, processId: 0x100, hookReply: ()=>1,
@@ -8355,7 +8356,7 @@ test('a window made the foreground one and destroyed hands the run\'s foreground
         // the window before it active again, and the run's keyboard goes there;
         // a run whose foreground and focus went with the popup sent no key to
         // anybody.
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const { memory, fns } = setup({ directory });
         putClass(memory);
         fns.RegisterClassA.handler([CLASS_STRUCT]);
@@ -8566,7 +8567,7 @@ test('a window goes inside another process\'s window, and both ask the tree acro
     // into a child another process made, and back out.
     const GA_PARENT = 1;
     const GA_ROOT = 2;
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const first = setup({ directory, processId: 0x100,
         caller: { current: { name: 'main', id: 0x104 } } });
     const second = setup({ directory, processId: 0x200,
@@ -8831,7 +8832,7 @@ test('a 64-bit window made by a class name past 4 GiB reads that name where it l
 });
 
 test('the run is told of a window only when a field of it changed', async()=>{
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     /** @type {any[]} */
     const told = [];
     const publish = directory.publish;

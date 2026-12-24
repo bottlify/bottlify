@@ -124,13 +124,16 @@ test('describeBuffers: the sum, then the buffers by owner and site, counted, lar
         metrics: { reason: 'off: the watchBuffers option' } }),
     ['buffers: off (off: the watchBuffers option)']);
     assert.deepEqual(describeBuffers({ status: 'ready', metrics: { bytes: 3 * 1048576,
-        unnamedBytes: 1048576, listed: [
+        unnamedBytes: 1048576, platform: [{ realm: 'thread of process 1', made: 40,
+            bytes: 8 * 1048576, held: 1048576, peak: 3 * 1048576 }], listed: [
             { realm: 'thread of process 1', layer: 'cpu', purpose: 'guest memory', kind: 'guest',
                 bytes: 2 * 1048576, shared: true, named: true },
             { realm: 'graphics worker', layer: 'graphics', purpose: 'unnamed', kind: null,
                 bytes: 1048576, shared: false, named: false, site: 'make (x.js:1:2)' },
         ] } }), [
         'buffers listed: 2, 3.0 MiB, unnamed 1.0 MiB',
+        '  the platform made thread of process 1 40, 8.0 MiB in all; the most not collected at'
+            + ' once 3.0 MiB, now 1.0 MiB',
         '       2.0 MiB      1 x  thread of process 1  cpu: guest memory [guest] shared',
         '       1.0 MiB      1 x  graphics worker  graphics: unnamed  at make (x.js:1:2)',
     ]);

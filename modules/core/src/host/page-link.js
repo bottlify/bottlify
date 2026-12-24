@@ -309,11 +309,15 @@ export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
  * @param {(name: string, payload: unknown) => void} event
  * @param {(text: string) => void} [said]
  * @param {(places: unknown, base: number) => Promise<void>} [journal]
+ * @param {(id: number, places: unknown) => Promise<void>} [process]
+ *     the tables of a process in a worker of its own, null as it goes
  */
-export function openPageEnd(end, event, said = console.error, journal = async()=>{}){
+export function openPageEnd(end, event, said = console.error, journal = async()=>{},
+    process = async()=>{})
+{
     // The page holds no part of the run's memory: it reads what the engine placed, and
     // gives it back through the engine.
-    const side = linkSide({ handlers: { page: { event, journal } }, lost: said });
+    const side = linkSide({ handlers: { page: { event, journal, process } }, lost: said });
     const link = side.open(openLink(end, side.handlers, { onTellFailure: (e, target, method)=>
         said(toldFailure(e, target, method)) }));
     link.serve().catch(e=>said(`the engine's link stopped: ${errorText(e)}`));

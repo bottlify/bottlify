@@ -24,7 +24,7 @@ import {
 import { defaultSwapChainDesc } from '../d3d10/dxgi.js';
 import { colouredPixelShader, colouredVertexShader } from '../d3d10/shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';

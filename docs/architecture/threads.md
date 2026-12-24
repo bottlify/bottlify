@@ -101,7 +101,9 @@ flowchart LR
   page reads the keeper's history over a Cellar link the engine places in the run's memory beside
   the page's. The keeper receives only its link end when it joins. Each journal, including
   the first, travels as offsets over both links. Readers use the run's current buffer and
-  retain the dictionary's WebAssembly.Memory across growth. Startup waits until the keeper
+  retain the dictionary's WebAssembly.Memory across growth. A process in a worker of its own hands
+  over where its tables lie the same way as its machine is built, and takes them back before it
+  goes, so a view that follows a run asks nothing of the program's thread. Startup waits until the keeper
   accepts the first journal. Subsequent reads follow replacements on the same link.
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
@@ -217,6 +219,13 @@ threads held is abandoned to the next waiter, and an object another process stil
 state and nothing of the gone process - not its memory, its scheduler or its link
 ([`core/src/system-objects.js`](../../modules/core/src/system-objects.js),
 [`kernel32/named-objects.js`](../../modules/core/src/layers/win32/kernel32/named-objects.js)).
+An object goes by the number its name was given, never another's in the run, and a process reads
+names and numbers in the run's memory without asking
+([`system/object-names.js`](../../modules/core/src/system/object-names.js)). A thread's wait on one
+goes by a word the run lends the link: the run writes the result there and then tells the thread,
+so a wait whose time ran out in that moment still finds it was handed the object
+([`system/wait-words.js`](../../modules/core/src/system/wait-words.js)). A wait on several of the
+run's objects is one wait there, ended for all of them at once by the first to come.
 A name is one key in that table whatever its spelling: kernel32's `Global\X`, `Local\X` and a
 native call's `\BaseNamedObjects\X` take the object namespace's one walk to the same object
 (decisions.md A271).

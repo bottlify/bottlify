@@ -315,9 +315,9 @@ export function createLibraryLoader(deps){
                 events.emit('guest-return', frame.named.length
                     ? { name: frame.label, strings: frame.named, result: answer }
                     : { name: frame.label, result: answer });
-                const esp = (cpu.readReg32('esp') >>> 0) - 4;
+                const esp = cpu.stackPointer() - 4;
                 memory.writeU32(esp, frame.returnTo);
-                cpu.writeReg32('esp', esp);
+                cpu.setStackPointer(esp);
                 return answer;
             },
         });

@@ -217,7 +217,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, onRegionsDr
      * which an access through rsp's low half would miss. `said`: the reason in
      * words, for the diagnostics.
      */
-    const stackCodeSeen = (/** @type {'stackCode' | 'stackFar'} */ why, /** @type {string} */ said)=>{
+    const stackCodeSeen = (/** @type {'stackCode' | 'stackFar' | 'stackLeft'} */ why, /** @type {string} */ said)=>{
         if (!loose)
         {
             return;

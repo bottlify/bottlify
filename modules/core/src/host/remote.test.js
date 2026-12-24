@@ -13,6 +13,7 @@ import {
     postAsItIs, serveEngine, watchFrom, WORKER_YIELD_MS,
 } from './serve.js';
 import { serveKeeper } from './keeper.js';
+import { journalPlaces } from './journal-places.js';
 import { openFrameClock } from './frame-clock.js';
 import { PAGE_YIELD_MS } from '../app.js';
 import { createEvents } from '../events.js';
@@ -88,9 +89,9 @@ const made = [];
  * reads them out of the same memory, and a fake in the middle would prove
  * nothing about that.
  *
- * @param {{ capacity?: number, run?: typeof testRun }} [how]
+ * @param {{ capacity?: number, run?: typeof testRun, now?: () => number }} [how]
  */
-function fakeApp({ capacity = 4096, run = testRun } = {}){
+function fakeApp({ capacity = 4096, run = testRun, now = ()=>0 } = {}){
     // The real registry, not a hand-rolled stand-in: the whole point of the
     // events tests below is that a late `on()` still catches what an early
     // `emit()` fired, and that is `events.js`'s contract to keep, not this
@@ -100,7 +101,7 @@ function fakeApp({ capacity = 4096, run = testRun } = {}){
     const registry = createMetrics(run);
     const own = registry.counters('log', ['rejected']);
     const profiler = createProfiler({
-        now: ()=>0,
+        now,
         tables: {
             frames: registry.table('log', 'frames', { rows: 8, columns: FRAME_COLUMNS }),
             phases: registry.table('log', 'phases',
@@ -236,15 +237,6 @@ function fakeApp({ capacity = 4096, run = testRun } = {}){
             /** @param {number} address @param {number} length */
             read: (address, length)=>Uint8Array.from({ length }, (_, i)=>(address + i) & 0xff),
             modules: ()=>[{ name: 'GAME.EXE', base: 0x400000, size: 0x1000 }],
-            /** What the process that presents answered, as a test sets it. @type {any} */
-            presenting: null,
-            /** @param {'frames' | 'profile'} read @param {number} arg */
-            presentingLog: async(read, arg)=>{
-                app.debug.asked.push([read, arg]);
-                return app.debug.presenting?.[read] ?? null;
-            },
-            /** @type {any[]} */
-            asked: [],
         },
         dispose(){
             app.disposed++;
@@ -1076,25 +1068,39 @@ test('the page reads the journal, the frames and the phases through the keeper',
     await remote.dispose();
 });
 
-test('with concurrency the frames, drops and profile are the presenting process\'s, and where'
-    + ' none presents they are not measured, never zeros', async()=>{
+test('with concurrency the frames, drops, profile and figures are the presenting process\'s,'
+    + ' read by the keeper, and where none presents they are not measured, never zeros', async()=>{
     const { remote, app } = await connect({ concurrency: 2 });
     // The run's block holds a frame of the system's own: not what is read.
     app.frame();
-    const game = [1, 2, 3].map(index=>({ index, ms: 16, byKind: { guest: 10, host: 4 } }));
-    app.debug.presenting = { frames: game, profile: { frames: 3, phases: [] } };
-    assert.deepEqual(await remote.log.frames(8), game);
-    const drops = /** @type {any} */ (await remote.log.drops(100));
-    assert.equal(drops.fps, 1000 / 16, 'the rate of the game\'s frames');
-    assert.equal((await remote.log.profile(2)).frames, 3);
-    assert.deepEqual(app.debug.asked, [['frames', 8], ['frames', 100], ['profile', 2]]);
-
-    app.debug.presenting = null;
     assert.deepEqual(await remote.log.frames(8), []);
+    assert.equal(await remote.log.live(), null);
+    const before = remote.traffic().request;
+    // A process is another app here: its tables in the run's memory, as its worker's are.
+    /** @param {number} id @param {ReturnType<typeof fakeApp> | null} one */
+    const process = (id, one)=>app.emit('process-tables',
+        { id, places: one && journalPlaces(one.log.memory()) });
+    let time = 0;
+    const game = fakeApp({ now: ()=>(time += 4) });
+    const helper = fakeApp();
+    [1, 2, 3].forEach(()=>game.frame());
+    helper.frame();
+    process(8, game);
+    process(16, helper);
+    await until(async()=>(await remote.log.frames(8)).length === 3);
+    assert.ok(/** @type {any} */ (await remote.log.drops(100)).fps > 0, 'the game\'s rate');
+    assert.equal((await remote.log.profile(2)).frames, 3);
+    assert.equal((await remote.log.live())?.phases[0].count, 3);
+    assert.equal((await remote.log.table('log', 'frames'))?.used, 3);
+    process(8, null);
+    await until(async()=>(await remote.log.frames(8)).length === 1);
+    process(16, null);
+    await until(async()=>(await remote.log.frames(8)).length === 0);
     const none = /** @type {any} */ (await remote.log.drops());
     assert.match(none.notMeasured, /^not measured/);
     assert.equal('fps' in none, false);
     assert.match((await remote.log.profile()).notMeasured, /^not measured/);
+    assert.equal(remote.traffic().request, before, 'nothing was asked of the engine');
     await remote.dispose();
 });
 

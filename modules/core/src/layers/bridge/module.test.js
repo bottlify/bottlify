@@ -23,6 +23,7 @@ import { bridgeModule } from './module.js';
 import { Level } from '../log/internal/journal.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
+import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
 
 /** Where a held thread spins. */
 const PARK = 0x00900000;
@@ -64,6 +65,7 @@ async function bridge(record = 0){
     const apis = {
         cpu: {
             bits: ()=>32,
+            ...stackByEsp,
             /** @param {string} which */
             readReg32: which=>regs[which] ?? 0,
             /** @param {string} which @param {number} value */

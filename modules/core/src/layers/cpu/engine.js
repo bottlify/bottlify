@@ -141,7 +141,7 @@ export function engineContractProblem(engineModule, url){
  * @property {string} id           A hash of every field above.
  */
 
-/** @typedef {(why: 'stackCode' | 'stackFar', said: string) => void} CheckStackStores
+/** @typedef {(why: 'stackCode' | 'stackFar' | 'stackLeft', said: string) => void} CheckStackStores
  *  `said`: the reason in words, for the diagnostics. */
 
 /**

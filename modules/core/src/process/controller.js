@@ -1445,8 +1445,7 @@ export function processController(deps){
             if (asked('buffers'))
             {
                 const graphics = tables.find(table=>table.name === 'graphics');
-                const across = graphics?.metrics?.worker?.buffers;
-                tables.push(buffersTable(Array.isArray(across) ? across : []));
+                tables.push(buffersTable(graphics?.metrics?.worker?.buffers ?? undefined));
             }
             return only === null ? withZones(tables) : tables;
         },

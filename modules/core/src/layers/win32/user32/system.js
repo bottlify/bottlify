@@ -55,7 +55,7 @@ import {
     CURSORINFO, HIGHCONTRAST, structIn,
 } from './structs.js';
 import { textAs } from './unicode.js';
-import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
+import { HWND_BROADCAST } from './directory.js';
 import { LOGFONT, logFontBytes, logFontWith, readLogFont } from '../gdi32/structs.js';
 import { ANY_WINDOW, threadIdOf } from './messages.js';
 import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
@@ -1043,10 +1043,10 @@ const SW_SHOWNA = 8;
  *     [options.elsewhere]
  *     A window of another process, as that process describes it.
  * @param {{ register: (name: string) => number, registeredName: (id: number) => string | null }}
- *     [options.names]  The run's registered messages and clipboard formats.
+ *     options.names  The run's registered messages and clipboard formats.
  */
 export function createSystemFunctions({ host, live, windows, elsewhere = ()=>null,
-    names = createWindowDirectory() })
+    names })
 {
     /** The structures at the process's width (`structs.js`). */
     const layouts = userLayouts(host.pointerSize);
