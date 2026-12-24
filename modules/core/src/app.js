@@ -63,6 +63,8 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
+import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
+import { growInSteps } from './system/memory-steps.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -3756,6 +3758,8 @@ export function flatBytesOf(hot){
 
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
+/** What the bottle grows by at least on JavaScriptCore (`growInSteps`). */
+const BOTTLE_STEP = 64 << 20;
 
 /**
  * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
@@ -3776,6 +3780,11 @@ export async function runMemoryOf(options){
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
+    const step = options.cork?.config?.bottleStep ?? (runsJavaScriptCore() ? BOTTLE_STEP : 0);
+    if (step > 0)
+    {
+        growInSteps(run.memory, step, run.hot);
+    }
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }
