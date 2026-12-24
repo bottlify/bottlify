@@ -108,58 +108,6 @@ const isShared = buffer=>typeof SharedArrayBuffer !== 'undefined'
     && buffer instanceof SharedArrayBuffer;
 
 /**
- * The chunks a relink moves its regions in, one a new module: the hot, busiest old modules first,
- * and apart from them the cold, as one hot region in a module holds all of it. An old module goes
- * with its last region, so its cold ones follow as soon as its last hot one is in a chunk: left to
- * the end, old and new stood side by side for the whole of it. Old modules with none hot are last.
- *
- * @template R
- * @param {R[]} hot @param {R[]} cold  those of an old module together
- * @param {{ from: (region: R) => unknown, hotSize: number, coldSize: number }} how  from: the old
- *     module a region leaves
- * @returns {R[][]}
- */
-export function relinkChunks(hot, cold, { from, hotSize, coldSize }){
-    /** @type {Map<unknown, R[]>} */
-    const follow = new Map();
-    for (const region of cold)
-    {
-        const module = from(region);
-        follow.get(module)?.push(region) ?? follow.set(module, [region]);
-    }
-    const lastOf = new Map(hot.map((region, at)=>[from(region), at]));
-    /** @type {R[][]} */
-    const chunks = [];
-    /** @type {R[]} */
-    let due = [];
-    /** Those due, in whole chunks, or to the last. @param {number} least */
-    const send = least=>{
-        while (due.length >= least)
-        {
-            chunks.push(due.slice(0, coldSize));
-            due = due.slice(coldSize);
-        }
-    };
-    for (let at = 0; at < hot.length; at += hotSize)
-    {
-        const chunk = hot.slice(at, at + hotSize);
-        chunks.push(chunk);
-        chunk.forEach((region, i)=>{
-            const module = from(region);
-            if (lastOf.get(module) === at + i)
-            {
-                due.push(...follow.get(module) ?? []);
-                follow.delete(module);
-            }
-        });
-        send(coldSize);
-    }
-    due.push(...[...follow.values()].flat());
-    send(1);
-    return chunks;
-}
-
-/**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  */
@@ -373,17 +321,17 @@ export function createRelink(state){
         return false;
     };
     /**
-     * Regions with those of one module together, the hottest modules first: a relink inflates a
-     * stored one once for all of its regions, and lets go of the one they leave with the last.
+     * Regions with those of one stored module together, the hottest modules first: a relink
+     * inflates a module once for all of its regions.
      * @param {RegionRecord[]} records
      */
     const byModule = records=>{
-        /** @type {Map<Held | undefined, { heat: number, records: RegionRecord[] }>} */
+        /** @type {Map<string | undefined, { heat: number, records: RegionRecord[] }>} */
         const modules = new Map();
         for (const record of records)
         {
-            const module = modules.get(record.held) ?? { heat: 0, records: [] };
-            modules.set(record.held, module);
+            const module = modules.get(record.moduleKey) ?? { heat: 0, records: [] };
+            modules.set(record.moduleKey, module);
             module.heat += record.heat ?? 0;
             module.records.push(record);
         }
@@ -517,10 +465,9 @@ export function createRelink(state){
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
             const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
             /** @param {(record: RegionRecord) => boolean} left */
-            const queue = left=>relinkChunks(byModule(hot.filter(left)),
-                byModule(cold.filter(left)), { from: record=>record.held,
-                    hotSize: Math.max(1, settings.relinkRegions),
-                    coldSize: Math.max(1, Math.min(settings.relinkCold, settings.relinkRegions)) });
+            const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
+                ...chunksOf(byModule(cold.filter(left)),
+                    Math.min(settings.relinkCold, settings.relinkRegions))];
             waveBegins(hot, cold);
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;
@@ -551,6 +498,17 @@ export function createRelink(state){
         // The next chunk's functions come back while this one is relinked.
         bringBack(relinkQueue?.[0], store);
         return relinkChunk(chunk, store);
+    };
+
+    /** @param {RegionRecord[]} records @param {number} size @returns {RegionRecord[][]} */
+    const chunksOf = (records, size)=>{
+        /** @type {RegionRecord[][]} */
+        const chunks = [];
+        for (let at = 0; at < records.length; at += Math.max(1, size))
+        {
+            chunks.push(records.slice(at, at + Math.max(1, size)));
+        }
+        return chunks;
     };
 
     /**
