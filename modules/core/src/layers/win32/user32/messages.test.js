@@ -11,6 +11,7 @@ import {
     ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, QS_MOUSEMOVE, QS_PAINT, QS_POSTMESSAGE, QS_TIMER,
     WM_QUIT, WM_TIMER, createMessageQueue,
 } from './messages.js';
+import { wholeWParam } from '../common/message.js';
 
 const WM_KEYDOWN = 0x0100;
 const WM_MOUSEMOVE = 0x0200;
@@ -213,12 +214,13 @@ test('a timer becomes a message only once it is due', ()=>{
 test('a timer\'s id is whole past a dword, a number or a bigint alike', ()=>{
     for (const id of [2 ** 32, 2 ** 32 + 7, 0xfedcba98_76543210n])
     {
-        const { clock, queue } = timed();
+        const clock = { at: 0 };
+        const queue = createMessageQueue({ now: ()=>clock.at, pointerSize: 8 });
         queue.setTimer(0x40, id, 50, 0);
         queue.setTimer(0x40, Number(BigInt(id) & 0xffffffffn), 1000, 0);
         clock.at = 50;
         const tick = queue.peek(ALL);
-        assert.equal(tick?.wide?.w, BigInt(id), `${id} ticks whole`);
+        assert.equal(BigInt(wholeWParam(/** @type {any} */ (tick))), BigInt(id), `${id} ticks whole`);
         assert.ok(queue.killTimer(0x40, BigInt(id)), 'and ends by its number');
         clock.at = 100;
         assert.equal(queue.peek(ALL), null, 'its low dword is another timer');

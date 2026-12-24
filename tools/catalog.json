@@ -768,18 +768,6 @@
    "kind": "instrument"
   },
   {
-   "path": "tools/checks/arg-bytes-audit.mjs",
-   "category": "checks",
-   "browser": false,
-   "question": "Do our stdcall entries pop the bytes Windows' do?",
-   "command": "node tools/checks/arg-bytes-audit.mjs <Wine spec directory> [--all]",
-   "tests": [],
-   "sample": "2641 stdcall entries checked, 0 pop a different number of bytes",
-   "source": "arg-bytes-audit.mjs dbg/wine-specs",
-   "read": "Every stdcall entry of the win32 layer against its Wine spec; a line per entry that pops another number of bytes, each one a caller's stack moved a call at a time. Run by hand: the specs are fetched once (import-audit --fetch-specs) and not kept in the repository.",
-   "kind": "instrument"
-  },
-  {
    "path": "tools/checks/loaded-source.mjs",
    "category": "checks",
    "browser": false,
@@ -1322,15 +1310,6 @@
    "tests": []
   },
   {
-   "path": "tools/checks/check-overlapped-layout.mjs",
-   "category": "checks",
-   "kind": "check",
-   "browser": false,
-   "question": "OVERLAPPED's offsets are written in one file",
-   "command": "npm run check:boundaries",
-   "tests": []
-  },
-  {
    "path": "tools/checks/check-struct-tables.mjs",
    "category": "checks",
    "kind": "check",
@@ -1508,17 +1487,6 @@
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-buffer-words.test.js"
-   ]
-  },
-  {
-   "path": "tools/checks/check-wide-arguments.mjs",
-   "category": "checks",
-   "kind": "check",
-   "browser": false,
-   "question": "A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole",
-   "command": "npm run check:boundaries",
-   "tests": [
-    "tools/checks/check-wide-arguments.test.js"
    ]
   },
   {
@@ -1705,17 +1673,6 @@
    "tests": [],
    "parts": [
     "tools/generators/x64-edges.s"
-   ]
-  },
-  {
-   "path": "tools/generators/sign-specs.mjs",
-   "category": "generators",
-   "kind": "generator",
-   "browser": false,
-   "question": "Move each signature comment over a host function into its spec as sig, and take out the fields the signature derives (--table <module> gives the specs an old table of address arguments knew by name theirs)",
-   "command": "node tools/generators/sign-specs.mjs [--write] [--table <module>] [path...]",
-   "tests": [
-    "tools/generators/sign-specs.test.js"
    ]
   },
   {

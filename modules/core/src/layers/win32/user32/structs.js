@@ -13,7 +13,7 @@
  * Reading and writing them lives here too, so that the layouts and the code
  * that uses them cannot drift apart.
  */
-import { carried, wideParams } from '../common/pointers.js';
+import { messageParams, wholeLParam, wholeWParam } from '../common/message.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import {
     POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS, fieldOf, highOf,
@@ -29,8 +29,8 @@ import {
  */
 const WNDCLASSEXA_LAYOUT = struct([['cbSize', 'u32'], ...WNDCLASS_FIELDS, ['hIconSm', 'handle']]);
 /** MSG. Its `pt` member is a POINT inlined at the end, hence two fields here. */
-const MSG_LAYOUT = struct([['hwnd', 'handle'], ['message', 'u32'], ['wParam', 'ptr'],
-    ['lParam', 'handle'], ['time', 'u32'], ['ptX', 'i32'], ['ptY', 'i32']]);
+const MSG_LAYOUT = struct([['hwnd', 'handle'], ['message', 'u32'], ['wParam', 'uptr'],
+    ['lParam', 'iptr'], ['time', 'u32'], ['ptX', 'i32'], ['ptY', 'i32']]);
 /**
  * PAINTSTRUCT. The trailing reserved bytes are part of the size a guest
  * allocated, so they are named here even though nothing writes them.
@@ -340,7 +340,7 @@ export function writeMouseHook(memory, address, layouts, entry, hit){
  * @property {number} time
  * @property {number} x
  * @property {number} y
- * @property {import('../common/pointers.js').WideParams} [wide]
+ * @property {import('../common/message.js').Params['whole']} [whole]
  */
 
 /**
@@ -361,19 +361,8 @@ export function writeMessage(memory, address, message, layouts = userLayouts(4))
     {
         memory.set32(address + layout.message + 4, 0);
     }
-    write(memory, address, layout, 'wParam', wide
-        ? carried(message.wParam, message.wide?.w) ?? message.wParam : message.wParam);
-    // A carried LPARAM supplies both words, even a zero high word for
-    // an address above 2 GiB. Only a lone dword widens like a handle.
-    const whole = wide ? carried(message.lParam, message.wide?.l) : undefined;
-    if (whole !== undefined)
-    {
-        memory.set64(address + layout.lParam, whole);
-    }
-    else
-    {
-        write(memory, address, layout, 'lParam', message.lParam);
-    }
+    write(memory, address, layout, 'wParam', wholeWParam(message));
+    write(memory, address, layout, 'lParam', wholeLParam(message));
     memory.set32(address + layout.time, message.time);
     memory.set32(address + layout.ptX, message.x);
     memory.set32(address + layout.ptY, message.y);
@@ -385,37 +374,25 @@ export function writeMessage(memory, address, message, layouts = userLayouts(4))
  * what a TIMERPROC takes in their place. The cursor position is the queue's
  * own bookkeeping and nothing here decides anything by it.
  *
- * A field of a 64-bit MSG is read by its low half; a WPARAM or an LPARAM whose
- * high half says more than the dword does is carried beside it (`wide`).
- *
  * @param {StructMemory} memory
  * @param {number} address
  * @param {UserLayouts} [layouts]  The process's width; a 32-bit one's by default.
  * @param {import('../common/text.js').Text} [text]  The caller's: a wide one's message says so.
- * @returns {{ hwnd: number, message: number, wParam: number, lParam: number, unicode?: true,
- *             time: number, wide?: import('../common/pointers.js').WideParams }}
+ * @returns {{ hwnd: number, message: number, time: number, unicode?: true }
+ *     & import('../common/message.js').Params}
  */
 export function readMessage(memory, address, layouts = userLayouts(4), text = undefined){
     const layout = layouts.MSG;
-    const wParam = memory.u32(address + layout.wParam);
-    const lParam = memory.u32(address + layout.lParam);
-    const wide = layouts.pointerSize === 8 ? wideParams(wParam,
-        memory.u32(address + layout.wParam + 4), lParam,
-        memory.u32(address + layout.lParam + 4)) : undefined;
     /** @type {ReturnType<typeof readMessage>} */
     const found = {
         hwnd: memory.u32(address + layout.hwnd),
         message: memory.u32(address + layout.message),
-        wParam,
-        lParam,
+        ...messageParams(read(memory, address, layout, 'wParam'),
+            read(memory, address, layout, 'lParam'), layouts.pointerSize),
         // What a TIMERPROC is handed as its tick count when DispatchMessage
         // calls it.
         time: memory.u32(address + layout.time),
     };
-    if (wide)
-    {
-        found.wide = wide;
-    }
     if (text?.wide)
     {
         found.unicode = true;

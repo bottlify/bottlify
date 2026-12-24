@@ -8,7 +8,7 @@
  * A call's arguments decoded by their declared kind, one parameter at a time, into what every
  * handler takes: the dwords of the 32-bit signature (`args`), each the value its type says -
  * an address, a DWORD and a handle unsigned, a WORD its sixteen bits, an int by its sign -
- * whichever width called, and a 64-bit caller's high dwords beside them (`args.high`).
+ * whichever width called.
  *
  * A function's declaration says what its arguments are (`shapeOf`, system/signature.js);
  * `argumentPlan` turns it into one kind per slot once, at registration. `valueOf` is the one
@@ -230,17 +230,15 @@ export function wholeArguments({ kinds, word }, values){
  * Reads an x86-64 call's arguments as the x64 convention passes them - the
  * first four slots in RCX, RDX (kept in R11), R8 and R9, a float among them in
  * its XMM register, the rest on the stack past the return address and the 32
- * bytes of home space - each slot by its kind (`argumentPlan`), into `args`
- * and its high dwords into `high`. An XMM register and a structure's copy
- * leave `high` as it was: they have no general register's high half.
+ * bytes of home space - each slot by its kind (`argumentPlan`), into `args`.
  *
  * @param {ArgumentPlan} plan
  * @param {{ readReg64(name: string): bigint, readXmm(index: number): ArrayLike<number> }} cpu
  * @param {{ readU32(address: number): number }} memory
  * @param {number} rsp  the trap's RSP, its return address there
- * @param {(number | bigint)[]} args @param {number[]} high
+ * @param {(number | bigint)[]} args
  */
-export function readLongArguments(plan, cpu, memory, rsp, args, high){
+export function readLongArguments(plan, cpu, memory, rsp, args){
     const { kinds, word: first, words: sizes, count } = plan;
     for (let slot = 0; slot < kinds.length; slot++)
     {
@@ -286,7 +284,6 @@ export function readLongArguments(plan, cpu, memory, rsp, args, high){
             low = memory.readU32(stack) | 0;
             upper = memory.readU32(stack + 4) >>> 0;
         }
-        high[word] = upper;
         args[word] = valueOf(kind, low, upper);
         if (words === 2 && word + 1 < count)
         {

@@ -163,7 +163,10 @@ function messageEntryText(guest, entry){
     return guest.text(entry + 4, wide, Math.max(0, guest.u16(entry) - 4));
 }
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
-import { paramsOf, recordAnswer, wholeAddress } from './common/pointers.js';
+import {
+    SUBCLASS_PROCEDURE, WINDOW_PROCEDURE, messageParams, numberOf, paramsOf,
+} from './common/message.js';
+import { wholeAddress } from './common/pointers.js';
 import { createEventSignals } from './event-signals.js';
 import { safeArrayLayout } from './common/safearray.js';
 import { utf16z } from './common/utf16.js';
@@ -1404,6 +1407,7 @@ export function createWin32Module(){
             /** @type {{ text: string | null, version: number }} */
             const pasteboard = { text: null, version: 0 };
             const queue = createMessageQueue({
+                pointerSize,
                 onThreadEnd: kernel.onThreadEnd,
                 now: ()=>kernel.clock.virtualTime(),
                 timeNow: ()=>kernel.timeNow(),
@@ -2956,10 +2960,10 @@ export function createWin32Module(){
                 if (apartmentClass === 0)
                 {
                     const procedure = bridge.register('<OleMainThreadWndProc>', {
-                        argBytes: 16,
+                        sig: WINDOW_PROCEDURE,
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>{
-                            const own = apartmentProcedures.get(hwnd >>> 0);
+                            const own = apartmentProcedures.get(hwnd);
                             if (own && message === 0x0400)
                             {
                                 return own(message);
@@ -2968,7 +2972,7 @@ export function createWin32Module(){
                             {
                                 // Detach first. A cancellation callback may open
                                 // another apartment window while this one closes.
-                                apartmentProcedures.delete(hwnd >>> 0);
+                                apartmentProcedures.delete(hwnd);
                                 const done = own(message);
                                 if (typeof done !== 'number')
                                 {
@@ -3795,7 +3799,7 @@ export function createWin32Module(){
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
                 procedure: (name, handler)=>bridge.register(`<${name}>`,
-                    { argBytes: 16, handler }),
+                    { sig: WINDOW_PROCEDURE, handler }),
                 findResource: (instance, type, name)=>
                     modules.findResource?.(instance, type, name) ?? null,
                 moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
@@ -5031,7 +5035,9 @@ export function createWin32Module(){
                         allocate: bytes=>heap.allocate(bytes),
                         release: address=>heap.free(address),
                         procedure: (name, handler)=>bridge.register(`<${name}>`,
-                            { argBytes: 16, handler }),
+                            { sig: WINDOW_PROCEDURE,
+                                /** @param {number[]} args */
+                                handler: args=>handler(args.map(numberOf)) }),
                     },
                     // The item dialogs' shell items, and the program's objects they call.
                     items: {
@@ -6034,32 +6040,22 @@ export function createWin32Module(){
                         }
                     },
                     dispatch: (wndProc, message, thread, guarded)=>{
-                        // The four arguments a window procedure declares, in
-                        // order: at 64 bits a WPARAM widens as the UINT it is
-                        // kept as, an LPARAM as the LONG (`callback.js`).
-                        // A value a 64-bit caller passed that a dword does not
-                        // say - a pointer past 2 GiB in an LPARAM, any past
-                        // 4 GiB - goes whole (`paramsOf`).
+                        // The four arguments a window procedure declares.
                         /** @type {(number | bigint)[]} */
-                        const args = [message.hwnd >>> 0, message.message >>> 0,
-                            ...paramsOf(message)];
+                        const args = [message.hwnd, message.message, ...paramsOf(message)];
                         if (guarded)
                         {
                             return callGuarded({ entry: wndProc,
                                 args: /** @type {any} */ (args), thread, failed: 0 });
                         }
                         const answer = bridge.callGuest({ entry: wndProc, args, thread });
-                        const { wide } = message;
-                        // An LRESULT a dword does not say, for the sender that
-                        // asked to be told (`wholeAnswer`).
-                        return wide === undefined ? answer : answer.then((
+                        // The LRESULT whole, a bigint where its dword does not say it.
+                        return pointerSize === 4 ? answer : answer.then((
                             /** @type {number} */ value)=>{
                             const { high } = /** @type {{ high?: number }} */ (answer);
-                            if (high !== undefined && high !== ((value | 0) < 0 ? 0xffffffff : 0))
-                            {
-                                recordAnswer(wide, BigInt(high) << 32n | BigInt(value >>> 0));
-                            }
-                            return value;
+                            return high === undefined || high === (value < 0 ? 0xffffffff : 0)
+                                ? value
+                                : BigInt.asIntN(64, BigInt(high) << 32n | BigInt(value >>> 0));
                         });
                     },
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -6201,11 +6197,10 @@ export function createWin32Module(){
                      *     lParam: number }) => number | Promise<number>} handler
                      */
                     registerProcedure: (name, handler)=>bridge.register(name, {
-                        argBytes: 16,
+                        sig: WINDOW_PROCEDURE,
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>handler({
-                            hwnd: hwnd >>> 0, message: message >>> 0,
-                            wParam: wParam >>> 0, lParam: lParam >>> 0,
+                            hwnd, message, ...messageParams(wParam, lParam, pointerSize),
                         }),
                     }),
                     // A class name under the thread's activation context: a
@@ -6257,7 +6252,7 @@ export function createWin32Module(){
                                 // comctl32's own SetWindowSubclass.
                                 subclassing: {
                                     procedure: (name, handler)=>bridge.register(`<${name}>`,
-                                        { argBytes: 24, handler }),
+                                        { sig: SUBCLASS_PROCEDURE, handler }),
                                     call: (name, args)=>calling(reached('COMCTL32.dll'))(
                                         'COMCTL32.dll', name, args) ?? 0,
                                     callerThread: ()=>bridge.callerThread(),

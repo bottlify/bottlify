@@ -48,8 +48,8 @@ const WINDOW_STRIDE = 4;
  *     without regard to case; null matches any. Zero for none.
  * @property {(hwnd: number) => WindowDescription | null} describe
  *     A live window of this process, or null.
- * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     wide?: import('../common/pointers.js').WideParams) => boolean} post
+ * @property {(hwnd: number, message: number, wParam: number, lParam: number)
+ *     => boolean} post
  *     Posts into the queue of the thread that made the window.
  * @property {(hwnd: number, request: SentRequest) => number | null} send
  *     Puts a message sent from another process in front of the thread that
@@ -78,8 +78,8 @@ const WINDOW_STRIDE = 4;
  *
  * @typedef {Object} SentRequest
  * @property {number} message
- * @property {number} wParam
- * @property {number} lParam
+ * @property {number | bigint} wParam
+ * @property {number | bigint} lParam
  * @property {boolean} unicode  Whether the text it carries is wide.
  * @property {boolean} wait     False for a notification, which nobody waits on.
  * @property {{ kind: 'copydata', data: number,
@@ -94,7 +94,7 @@ const WINDOW_STRIDE = 4;
 /**
  * @typedef {Object} SentAnswer
  * @property {boolean} replied
- * @property {number} [result]
+ * @property {number | bigint} [result]
  * @property {Uint8Array} [bytes]  What the procedure wrote into a buffer it was lent.
  */
 
@@ -514,16 +514,14 @@ export function createWindowDirectory({ cells = null } = {}){
          *
          * @param {number} asking @param {number} hwnd
          * @param {number} message @param {number} wParam @param {number} lParam
-         * @param {import('../common/pointers.js').WideParams} [wide]
          */
-        post(asking, hwnd, message, wParam, lParam, wide = undefined){
+        post(asking, hwnd, message, wParam, lParam){
             const found = endpointOf(hwnd);
             if (!found || found.owner === (asking >>> 0) || !found.endpoint)
             {
                 return false;
             }
-            return found.endpoint.post(hwnd >>> 0, message >>> 0, wParam >>> 0, lParam >>> 0,
-                wide);
+            return found.endpoint.post(hwnd >>> 0, message >>> 0, wParam, lParam);
         },
     };
 }

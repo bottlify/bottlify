@@ -65,9 +65,8 @@ import {
     bufferPort, guestFields, transformGuestRecords, verifyGuestRange,
 } from '../../../system/port.js';
 import { NO_ROOM, guestPut, readNamed, withFile } from '../kernel32/vfs.js';
-import {
-    halvesOf, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
-} from '../common/pointers.js';
+import { halvesOf, lowDword, numberAt, wholeAddress, wholeNumber } from '../common/pointers.js';
+import { messageParams } from '../common/message.js';
 import { downcaseName, foldName } from '../../../system/text.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
@@ -1383,18 +1382,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {number} lParam
      * @param {boolean} [unicode]  Whether the text the message carries is wide.
      * @param {number} [timeout]  How long to wait for another thread, in milliseconds.
-     * @param {import('../common/pointers.js').WideParams} [wide]  The WPARAM and LPARAM a
-     *     64-bit caller passed, where the dwords do not say them.
-     * @returns {number | Promise<number | null>} null when the timeout passed first
+     * @returns {any} the answer whole, or a promise of it; null when the timeout passed first
      */
-    const sendMessage = (hwnd, message, wParam, lParam, unicode = false, timeout = undefined,
-        wide = undefined)=>
+    const sendMessage = (hwnd, message, wParam, lParam, unicode = false, timeout = undefined)=>
         (host.sendAcross
-            ? host.sendAcross(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
-                host.callerThread?.(), unicode,
-                { ...timeout === undefined ? {} : { timeout }, ...wide ? { wide } : {} })
-            : host.send(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
-                host.callerThread?.(), unicode, wide));
+            ? host.sendAcross(hwnd, message, wParam, lParam, host.callerThread?.(), unicode,
+                timeout === undefined ? {} : { timeout })
+            : host.send(hwnd, message, wParam, lParam, host.callerThread?.(), unicode));
 
     /**
      * The character after the one at `at`, or `at` where the string ends.
@@ -1487,9 +1481,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return 0;
         }
-        // What a 64-bit caller passed that the dwords do not say, and a holder
-        // for a quadword the procedure answers (`wideOf`).
-        const wide = wideOf(args, 3, 4, true);
         // A system class's procedure lives on this side, and a program
         // that subclassed one calls it through here with its address. An
         // address is called as a procedure of the call's own encoding; a
@@ -1499,14 +1490,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const behind = host.procBehind?.(previous) ?? null;
         /** @type {boolean} */
         const reads = behind ? behind.unicode : host.entryReads?.(previous) ?? unicode;
-        return andThen(host.callProcedure(behind ? behind.address : wholeAddress(previous), {
-            hwnd: hwnd >>> 0,
-            message: message >>> 0,
-            wParam: lowDword(wParam),
-            lParam: lowDword(lParam),
+        return host.callProcedure(behind ? behind.address : wholeAddress(previous), {
+            hwnd, message, ...messageParams(wParam, lParam, guest.pointerSize),
             ...(behind ? unicode : reads) ? { unicode: true } : {},
-            ...wide ? { wide } : {},
-        }, host.callerThread?.(), reads), result=>wholeAnswer(result, wide));
+        }, host.callerThread?.(), reads);
     };
 
     /**
@@ -1521,33 +1508,28 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const sendMessageTimeout = (args, unicode)=>{
         const [hwnd, message, wParam, lParam, , timeout, result] = args;
-        const wide = wideOf(args, 2, 3, true);
         if ((hwnd >>> 0) !== HWND_BROADCAST && !live(hwnd) && !elsewhere(hwnd))
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
             return 0;
         }
-        /** @param {number | null} answer */
+        /** @param {number | bigint | null} answer */
         const report = answer=>{
             if (answer === null)
             {
                 host.setLastError?.(ERROR_TIMEOUT);
                 return 0;
             }
-            if ((result >>> 0) !== 0)
+            if (result !== 0)
             {
-                // A DWORD_PTR: the LRESULT whole at 64 bits, a dword widened
-                // by its sign where the procedure answered no more.
-                const whole = wholeAnswer(answer, wide);
-                guest.set32s(wholeAddress(result), host.pointerSize === 8
-                    ? typeof whole === 'bigint'
-                        ? [Number(whole & 0xffffffffn), Number(whole >> 32n & 0xffffffffn)]
-                        : [answer >>> 0, (answer | 0) < 0 ? 0xffffffff : 0]
-                    : [answer >>> 0]);
+                // A DWORD_PTR: the LRESULT whole at 64 bits, a dword of this
+                // side's own by its sign.
+                guest.setIptr(result, typeof answer === 'number' && answer < 2 ** 32
+                    ? answer | 0 : answer);
             }
             return 1;
         };
-        const answer = sendMessage(hwnd, message, wParam, lParam, unicode, timeout >>> 0, wide);
+        const answer = sendMessage(hwnd, message, wParam, lParam, unicode, timeout);
         return typeof (/** @type {any} */ (answer))?.then === 'function'
             ? /** @type {Promise<number | null>} */ (answer).then(report)
             : report(/** @type {number} */ (answer));
@@ -6231,11 +6213,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         SendMessage: {
             text: true,
             sig: 'LRESULT SendMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
-            handler: (args, text)=>{
-                const wide = wideOf(args, 2, 3, true);
-                return andThen(sendMessage(args[0], args[1], args[2], args[3], text.wide, undefined,
-                    wide), result=>wholeAnswer(result, wide));
-            },
+            handler: ([hwnd, message, wParam, lParam], text)=>
+                sendMessage(hwnd, message, wParam, lParam, text.wide),
         },
 
         /**

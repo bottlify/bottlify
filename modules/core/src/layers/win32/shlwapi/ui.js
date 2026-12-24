@@ -11,7 +11,7 @@
  * what these did.
  */
 
-import { passedOn, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { bothOf } from './text.js';
 
 const MF_BYPOSITION = 0x400;
@@ -319,11 +319,11 @@ export function createUiFunctions(host, { A, W }){
 
         /** The message to every top-level window, one that hangs passed over. */
         ...both('LRESULT SHSendMessageBroadcast(UINT uMsg, WPARAM wParam, LPARAM lParam)',
-            (suffix, args)=>scratch(8, at=>{
+            (suffix, [message, wParam, lParam])=>scratch(8, at=>{
                 // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
                 guest.fill(at, 0, 8);
-                user32(`SendMessageTimeout${suffix}`, passedOn([HWND_BROADCAST, 0, 0, 0,
-                    SMTO_ABORTIFHUNG, 15000, at], args, { 1: 0, 2: 1, 3: 2 }));
+                user32(`SendMessageTimeout${suffix}`, [HWND_BROADCAST, message, wParam, lParam,
+                    SMTO_ABORTIFHUNG, 15000, at]);
                 return guest.u32(at);
             }, 0)),
 

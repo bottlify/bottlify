@@ -6,7 +6,7 @@
 
 import { write } from '../../../system/layout.js';
 import { PROGRAM_WORD } from './structs.js';
-import { forwarded, lowDword, passedOn, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * comctl32's window subclassing: SetWindowSubclass (#410),
@@ -69,9 +69,6 @@ const PROPERTY = 'CC32SubclassInfo';
  * @property {number[]} running     The order of each subclass a message is in, innermost last.
  */
 
-/** A UINT_PTR as the bridge hands it whole, a 32-bit one unsigned. @param {number | bigint} value */
-const unsigned = value=>(value < 0 ? lowDword(value) : value);
-
 /** @param {unknown} value @param {(answer: any) => any} then */
 const andThen = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
     ? /** @type {Promise<unknown>} */ (value).then(then) : then(value));
@@ -118,12 +115,10 @@ export function createSubclassFunctions(host){
         const next = held.chain.filter(each=>each.order < below).at(-1);
         if (!next || !host.call)
         {
-            return user32('CallWindowProcW', passedOn(
-                [held.original, hwnd, args[1], 0, 0], args, { 3: 2, 4: 3 }));
+            return user32('CallWindowProcW', [held.original, ...args]);
         }
         held.running.push(next.order);
-        return andThen(host.call(next.proc,
-            [hwnd, args[1], forwarded(args, 2), forwarded(args, 3, true), next.id, next.ref],
+        return andThen(host.call(next.proc, [...args, next.id, next.ref],
             host.callerThread?.()), answer=>{
             held.running.pop();
             return answer;
@@ -157,20 +152,20 @@ export function createSubclassFunctions(host){
      */
     const dispatch = args=>{
         const [hwnd, message] = args;
-        const held = windows.get(hwnd >>> 0);
+        const held = windows.get(hwnd);
         if (!held)
         {
             return user32('DefWindowProcW', args);
         }
-        return andThen(runFrom(hwnd >>> 0, held, Infinity, args), answer=>{
+        return andThen(runFrom(hwnd, held, Infinity, args), answer=>{
             // A window being destroyed takes its subclasses with it.
-            if ((message >>> 0) === WM_NCDESTROY && held.running.length === 0)
+            if (message === WM_NCDESTROY && held.running.length === 0)
             {
-                property('RemovePropA', hwnd >>> 0);
-                windows.delete(hwnd >>> 0);
+                property('RemovePropA', hwnd);
+                windows.delete(hwnd);
                 return answer;
             }
-            settle(hwnd >>> 0, held);
+            settle(hwnd, held);
             return answer;
         });
     };
@@ -203,15 +198,15 @@ export function createSubclassFunctions(host){
                     property('SetPropA', hwnd, [1]);
                 }
                 const same = held.chain.find(each=>each.proc === proc
-                    && each.id === unsigned(id));
+                    && each.id === id);
                 if (same)
                 {
-                    same.ref = unsigned(ref);
+                    same.ref = ref;
                 }
                 else
                 {
-                    held.chain.push({ proc, id: unsigned(id),
-                        ref: unsigned(ref), order: ++installed });
+                    held.chain.push({ proc, id: id,
+                        ref: ref, order: ++installed });
                 }
                 return 1;
             },
@@ -228,7 +223,7 @@ export function createSubclassFunctions(host){
             handler: ([hwnd, proc, id, out])=>{
                 const found =
                     windows.get(hwnd)?.chain.find(each=>each.proc === proc
-                    && each.id === unsigned(id));
+                    && each.id === id);
                 if (out !== 0)
                 {
                     write(guest, out, PROGRAM_WORD.at(guest.pointerSize), 'value',
@@ -245,7 +240,7 @@ export function createSubclassFunctions(host){
             handler: ([hwnd, proc, id])=>{
                 const held = windows.get(hwnd);
                 const at = held?.chain.findIndex(each=>each.proc === proc
-                    && each.id === unsigned(id)) ?? -1;
+                    && each.id === id) ?? -1;
                 if (!held || at < 0)
                 {
                     return 0;

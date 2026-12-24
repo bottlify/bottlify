@@ -34,7 +34,7 @@ import { overlappedLayout, overlappedPosition, overlappedResult } from '../commo
 import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { TAKEN } from './named-objects.js';
-import { forwarded, lowDword, wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -83,17 +83,6 @@ const INVALID_HANDLE_VALUE = 0xffffffff;
  * worth naming.
  */
 const HANG_AFTER_MS = 10_000;
-
-/**
- * A pointer-sized integer argument as the program passed it, which comes back so:
- * a number, or a bigint where a number would lose some of it.
- *
- * @param {number[] & { high?: number[] }} args @param {number} index
- */
-const whole = (args, index)=>{
-    const value = /** @type {number | bigint} */ (forwarded(args, index));
-    return typeof value === 'bigint' ? value : wholeAddress(value);
-};
 
 /**
  * @typedef {Object} CompletionPacket
@@ -417,7 +406,7 @@ export function createIoCompletionPorts(host){
             handler: args=>{
                 const [file, existing] = args;
                 // The key comes back as it went in, all of a 64-bit caller's.
-                const key = whole(args, 2);
+                const key = args[2];
                 reportHangs();
                 const bindable = (file >>> 0) !== INVALID_HANDLE_VALUE && file !== 0;
                 if ((existing >>> 0) !== 0)
@@ -469,7 +458,7 @@ export function createIoCompletionPorts(host){
                 }
                 post(port, {
                     transferred: transferred >>> 0,
-                    key: whole(args, 2),
+                    key: args[2],
                     overlapped: wholeAddress(overlapped),
                 });
                 host.setLastError(ERROR_SUCCESS);
@@ -871,8 +860,8 @@ export function createIoCompletionPorts(host){
             return port;
         }
         const error = status >>> 30 === 3 ? toDosError(status) : 0;
-        post(port, { transferred: whole(args, from + 3), key: whole(args, from),
-            overlapped: whole(args, from + 1), status, ...error !== 0 ? { error } : {} });
+        post(port, { transferred: args[from + 3], key: args[from],
+            overlapped: args[from + 1], status, ...error !== 0 ? { error } : {} });
         return STATUS.SUCCESS;
     };
     /** @type {any} */ (table.CreateIoCompletionPort).natives = natives;

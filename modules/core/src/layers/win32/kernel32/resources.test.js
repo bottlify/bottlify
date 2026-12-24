@@ -294,17 +294,15 @@ test('the types of an image are enumerated once each, a string type placed for i
 });
 
 test('a 64-bit caller\'s context past a dword reaches each enumeration\'s callback whole', ()=>{
-    const past = 0x1_4000_0010n;
-    /** @param {number[]} args @param {number} at  the context's place among them */
-    const wide = (args, at)=>Object.assign(args, { high: args.map((_, i)=>(i === at ? 1 : 0)) });
+    const past = 0x1_4000_0010;
     const types = setup();
-    types.fns.EnumResourceTypesA.handler(wide([0, 0x401000, 0x40000010], 2));
+    types.fns.EnumResourceTypesA.handler([0, 0x401000, past]);
     assert.deepEqual(types.called.map(({ args })=>args.at(-1)), [past, past, past]);
     const names = setup();
-    names.fns.EnumResourceNamesA.handler(wide([0, RT_STRING, 0x401000, 0x40000010], 3));
+    names.fns.EnumResourceNamesA.handler([0, RT_STRING, 0x401000, past]);
     assert.deepEqual(names.called.map(({ args })=>args.at(-1)), [past, past]);
     const languages = setup();
-    languages.fns.EnumResourceLanguagesA.handler(wide([0, RT_STRING, 1, 0x401000, 0x40000010], 4));
+    languages.fns.EnumResourceLanguagesA.handler([0, RT_STRING, 1, 0x401000, past]);
     assert.ok(languages.called.length > 0);
     assert.deepEqual(languages.called.map(({ args })=>args.at(-1)),
         languages.called.map(()=>past));
@@ -350,9 +348,9 @@ test('resource name allocation and write failure never invoke the callback', ()=
     assert.deepEqual(freed, [at]);
 });
 
-test('a split callback address is forwarded whole and a name survives until its reply', async()=>{
+test('a callback past 4 GiB is called there and a name survives until its reply', async()=>{
     const names = setup({ reply: async()=>1 });
-    const args = Object.assign([0, RT_BITMAP, 0, 0], { high: [0, 0, 1, 0] });
+    const args = [0, RT_BITMAP, 2 ** 32, 0];
     const result = names.fns.EnumResourceNamesA.handler(args);
     assert.deepEqual(names.freed, []);
     assert.equal(names.called[0].entry, 2 ** 32);
@@ -395,18 +393,18 @@ test('language enumeration walks the image once and synchronous callbacks use a 
     });
 
 test('enumeration reads the full type and name addresses even with numeric low words', ()=>{
-    const type = BigInt(2 ** 32 + RT_STRING);
-    const name = 0x1_0000_0001n;
+    const type = 2 ** 32 + RT_STRING;
+    const name = 0x1_0000_0001;
     for (const wide of [false, true])
     {
         const { fns, called } = setup();
         const languages = wide ? fns.EnumResourceLanguagesW : fns.EnumResourceLanguagesA;
         const names = wide ? fns.EnumResourceNamesW : fns.EnumResourceNamesA;
-        const args = Object.assign([0, RT_STRING, 1, 0x401000, 0], { high: [0, 1, 1, 0, 0] });
+        const args = [0, type, name, 0x401000, 0];
         assert.equal(languages.handler(args), 1);
         assert.equal(called.length, 1);
         assert.deepEqual(called[0].args, [0, type, name, 1033, 0]);
-        const list = Object.assign([0, RT_STRING, 0x401000, 0], { high: [0, 1, 0, 0] });
+        const list = [0, type, 0x401000, 0];
         assert.equal(names.handler(list), 1);
         assert.equal(called.length, 2);
         assert.equal(called[1].args[1], type);

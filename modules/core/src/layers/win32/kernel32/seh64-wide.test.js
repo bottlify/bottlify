@@ -151,9 +151,8 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
     // What each declares, or its signature does where it declares nothing.
     /**
      * A call as the bridge's `readLongCall` makes it from a 64-bit caller's
-     * slots, one value each: a slot its dword with its high half beside it in
-     * `args.high`, a declared quadword two dwords of the 32-bit signature, and
-     * the declared addresses joined again (`typedArguments`).
+     * slots, one value each: a declared quadword two dwords of the 32-bit
+     * signature, any other the value its type says (`typedArguments`).
      *
      * @param {any} spec @param {number[]} slots
      */
@@ -176,7 +175,7 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
         }
         assert.equal(args.length, argBytesOf(spec) / 4, 'the slots fill the signature\'s dwords');
         typedArguments(argumentPlan(args.length, shapeOf(spec)), args, high);
-        return spec.handler(Object.assign(args, { high }));
+        return spec.handler(args);
     };
     const out = WIDE + 0xe000;
     assert.equal(await call(seh.table.RtlLookupFunctionEntry, [WIDE + 0x1020, out, 0]),

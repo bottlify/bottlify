@@ -2237,7 +2237,7 @@ export function createTokenFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [granted, desired])=>{
             const covered = (granted & desired) >>> 0;
-            return (all ? covered === (desired >>> 0) : covered !== 0) ? 1 : 0;
+            return (all ? covered === desired : covered !== 0) ? 1 : 0;
         },
     });
 

@@ -5,13 +5,12 @@
  */
 
 /**
- * A Win32 signature as its comment writes it (`RET Name(params)` in a doc
- * comment over a spec), read once for every tool and layer that needs its
- * types: each parameter's kind (`KINDS`, `parametersOf`), the 32-bit stack
- * layout the handlers are written in (`layoutOf`), the dwords that hold an
- * address (`pointersOf`, which tools/checks/check-pointer-arguments.mjs
- * writes into layers/win32/common/pointer-arguments.js), the pointers out
- * (`outsOf`) and how a result widens into RAX (`resultOf`, `resultKindOf`).
+ * A Win32 signature as a spec writes it (`sig: 'RET Name(params)'`), read
+ * once for every tool and layer that needs its types: each parameter's kind
+ * (`KINDS`, `parametersOf`), the 32-bit stack layout the handlers are written
+ * in (`layoutOf`), the dwords that hold an address (`pointersOf`), the
+ * pointers out (`outsOf`) and how a result widens into RAX (`resultOf`,
+ * `resultKindOf`).
  * Plain text in, plain data out: nothing here reads a file.
  */
 
@@ -287,7 +286,7 @@ const ENUMS = [
  * sign-extended, as INVALID_HANDLE_VALUE is -1 whole; a dword type's high half
  * the caller never reads.
  */
-export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWSTR', 'PTSTR',
+const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWSTR', 'PTSTR',
     'size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t', 'WPARAM',
     'HGLOBAL', 'HLOCAL', 'HMODULE', 'HINSTANCE', 'HDPA', 'HDSA',
     'FARPROC', 'HRSRC', 'BSTR', 'PSLIST_ENTRY',
@@ -378,27 +377,13 @@ export function returnsPointer(written){
 const NOT_POINTERS = new Set(['POINT', 'POINTL', 'POINTS', 'PROPVARIANT', 'PROPID', 'PROPERTYKEY',
     'PROCESS_DPI_AWARENESS', 'PDH_STATUS', 'LPARAM', ...ENUMS]);
 
-/**
- * Results typed as a handle that are, in Windows as here, the address of what
- * they name in the process's memory, by function name: a heap's handle is its
- * base, a timer queue's its block. Zero-extended like any address (`returns: 'pointer'`); every
- * other handle the host makes up is sign-extended, INVALID_HANDLE_VALUE -1 whole.
- */
-export const ADDRESS_HANDLES = new Map([
-    ['GetProcessHeap', 'a heap\'s handle is its base'],
-    ['HeapCreate', 'a heap\'s handle is its base'],
-    ['_get_heap_handle', 'the CRT heap\'s handle, its base'],
-    ['CreateTimerQueue', 'a timer queue is a block in the process\'s memory'],
-]);
-
 /** Pointer-sized types that are a size or a number, not an address: wide, but no pointer. */
 const SIZES = new Set(['size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t',
     'WPARAM', 'LOG_CONF', 'RES_DES', 'NCRYPT_HANDLE', 'NCRYPT_PROV_HANDLE', 'NCRYPT_KEY_HANDLE']);
 
 /**
  * The dwords of a signature's parameters, in the 32-bit layout, that hold an
- * address: what a 64-bit handler reads whole (`pointerArg`, the bridge's
- * `args.high`) once addresses pass 4 GiB. A wide argument before one moves it
+ * address: what a handler is given whole. A wide argument before one moves it
  * as `layoutOf` counts; a by-value structure is no address.
  *
  * @param {string} list  The text between the parentheses.
@@ -948,15 +933,3 @@ export const signed = (sig, spec)=>{
     // An absent spec stays absent (a library that has not the function).
     return /** @type {T & { sig: string }} */ (spec === undefined ? undefined : { ...spec, sig });
 };
-
-/**
- * Every spec a helper makes at once (`...both('PathIsUNC', 4, body)`: the A and
- * the W) given the one signature.
- *
- * @template {Record<string, any>} T
- * @param {string} sig  `RET Name(params)`
- * @param {T} specs
- * @returns {T}
- */
-export const signedAll = (sig, specs)=>/** @type {T} */ (Object.fromEntries(
-    Object.entries(specs).map(([name, spec])=>[name, signed(sig, spec)])));

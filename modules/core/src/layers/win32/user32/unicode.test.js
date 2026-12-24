@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { convertCharacter, textAs, translated } from './unicode.js';
-import { paramsOf, recordAnswer, wholeAnswer } from '../common/pointers.js';
+import { messageParams, paramsOf } from '../common/message.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 const WM_CREATE = 0x0001;
@@ -389,11 +389,10 @@ test('WM_CREATE converts an entire high MDI creation in guest memory in both dir
         guest.set64(child + 48, 0xabcdef0123456789n);
         guest.setText(name, 'Title', wide);
         guest.setText(cls, 'Class', wide);
-        const message = { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: 0,
-            wide: { l: BigInt(base) }, unicode: wide };
+        const message = { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: base,
+            unicode: wide };
         assert.equal(translated(host, message, !wide, got=>{
             assert.equal(got.lParam, lent);
-            assert.equal(paramsOf(got)[1], BigInt(lent));
             const mdi = guest.ptr(lent);
             assert.ok(mdi > lent && mdi % 8 === 0);
             assert.equal(guest.ptr(mdi), 0xc123);
@@ -420,34 +419,27 @@ test('a high text pointer with low word zero stays live through the awaited proc
         await Promise.resolve();
         assert.equal(live, true);
         assert.equal(guest.cstr(got.lParam), 'test');
-        assert.equal(paramsOf(got)[1], BigInt(got.lParam));
         throw new Error('procedure failed');
     });
     await assert.rejects(Promise.resolve(answer), /procedure failed/);
     assert.equal(live, false);
 });
 
-test('a generated x64 LPARAM above 2 GiB is an address and leaves the sender its answer', ()=>{
+test('a text\'s own address takes the LPARAM\'s place, and a quadword WPARAM goes on whole', ()=>{
     const base = 0x90000000;
     const guest = guestOver(new Uint8Array(0x10000), 8, [], 0, base);
     guest.writeWide(base, 'test');
     const address = base + 0x100;
     const host = { guest, allocate: ()=>address, release: ()=>{} };
-    /** @type {(import('../common/pointers.js').WideParams | undefined)[]} */
-    const senders = [undefined, {}, { w: 0x1_00000008n, l: BigInt(base) }];
-    for (const wide of senders)
+    for (const wParam of [8, 0x7ff8_0000_0000_0008n])
     {
-        const msg = { hwnd: 1, message: WM_SETTEXT, wParam: 8, lParam: base, unicode: true, wide };
+        const msg = { hwnd: 1, message: WM_SETTEXT, unicode: true,
+            ...messageParams(wParam, base, 8) };
         assert.equal(translated(host, msg, false, got=>{
-            const [w, l] = paramsOf(got);
-            assert.equal(l, BigInt(address));
-            assert.equal(w, wide?.w ?? 8);
+            assert.deepEqual(paramsOf(got), [wParam, address]);
             assert.equal(guest.cstr(got.lParam), 'test');
-            assert.ok(got.wide);
-            recordAnswer(got.wide, 0x1_00000007n);
             return 7;
         }), 7);
-        assert.equal(wholeAnswer(7, wide), wide ? 0x1_00000007n : 7);
-        assert.equal(paramsOf(msg)[1], wide?.l ?? (base | 0));
+        assert.deepEqual(paramsOf(msg), [wParam, base]);
     }
 });

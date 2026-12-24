@@ -69,10 +69,8 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import {
-    addressParams, addressed, halvesOf, messageAddress, messageOf, paramsOf, passedOn,
-    pointerWidth, wholeAddress, wideOf,
-} from '../common/pointers.js';
+import { halvesOf, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { messageParams, numberOf, wholeWParam, withParams } from '../common/message.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
@@ -737,8 +735,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {number} wParam
  * @property {number} lParam
  * @property {boolean} [unicode]  whether its text is wide (`unicode.js`)
- * @property {import('../common/pointers.js').WideParams} [wide]  its WPARAM and LPARAM as a 64-bit
- *     caller passed them, where the dwords do not say them
+ * @property {import('../common/message.js').Params['whole']} [whole]
  */
 
 /**
@@ -1529,17 +1526,14 @@ export function createWindowFunctions(host){
      * @param {number} hwnd @param {number} message @param {number} wParam @param {number} lParam
      * @param {unknown} [thread]
      * @param {boolean} [unicode]  whether the text the message carries is wide
-     * @param {import('../common/pointers.js').WideParams} [wide]  the WPARAM and LPARAM a
-     *     64-bit caller passed, where the dwords do not say them
-     * @returns {number | Promise<number>}
+     * @returns {any}  the procedure's LRESULT whole, or a promise of it
      */
-    const send = (hwnd, message, wParam, lParam, thread, unicode = false, wide = undefined)=>{
+    const sendWhole = (hwnd, message, wParam, lParam, thread, unicode = false)=>{
         const record = live(hwnd);
         if (!record || record.wndProc === 0)
         {
             return 0;
         }
-        const carries = addressed(wParam, lParam, wide);
         // What the window manager sends itself -- activation, destruction,
         // the messages a call it answers makes -- runs the procedure on the
         // thread that caused it, even for another thread's window, where
@@ -1552,21 +1546,28 @@ export function createWindowFunctions(host){
                 + 'thread\'s window runs on the thread that sent it');
         }
         return callProcedure(record.wndProc, {
-            hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0, lParam: lParam >>> 0,
-            ...unicode ? { unicode } : {}, ...carries ? { wide: carries } : {},
+            hwnd: record.hwnd, message: message >>> 0,
+            ...messageParams(wParam, lParam, guest.pointerSize), ...unicode ? { unicode } : {},
         }, thread);
     };
+    /**
+     * The same for the window manager's own sends, which reckon with the answer as a number.
+     *
+     * @type {(hwnd: number, message: number, wParam: number, lParam: number,
+     *     thread?: unknown, unicode?: boolean) => number | Promise<number>}
+     */
+    const send = (hwnd, message, wParam, lParam, thread, unicode)=>
+        andThen(sendWhole(hwnd, message, wParam, lParam, thread, unicode), numberOf);
 
     /**
      * A message sent to a window of another thread: it waits for that thread
      * to look at its queue, which runs the window's procedure on its own
      * thread and hands the answer back to the sender.
      *
-     * @typedef {{ hwnd: number, message: number, wParam: number, lParam: number,
-     *     unicode: boolean, kind: number, replied: boolean, result: number,
-     *     from: number | null, callback: number, data: number,
-     *     elsewhere?: number,
-     *     wide?: import('../common/pointers.js').WideParams }} SentMessage
+     * @typedef {{ hwnd: number, message: number, wParam: number | bigint,
+     *     lParam: number | bigint, unicode: boolean, kind: number, replied: boolean,
+     *     result: number | bigint, from: number | null, callback: number,
+     *     data: number | bigint, elsewhere?: number }} SentMessage
      *     `elsewhere`: the number another process asks for its answer by.
      */
 
@@ -1618,7 +1619,7 @@ export function createWindowFunctions(host){
      * Answers a sent message, once: an answer ReplyMessage gave early is the
      * one the sender reads, whatever the procedure returns after it.
      *
-     * @param {SentMessage} sent @param {number} result
+     * @param {SentMessage} sent @param {number | bigint} result
      */
     const reply = (sent, result)=>{
         if (sent.replied)
@@ -1694,8 +1695,8 @@ export function createWindowFunctions(host){
         }
         const inside = listOf(handling, id);
         inside.push(sent);
-        return andThen(send(sent.hwnd, sent.message, sent.wParam, sent.lParam, thread,
-            sent.unicode, sent.wide), result=>{
+        return andThen(sendWhole(sent.hwnd, sent.message, sent.wParam, sent.lParam, thread,
+            sent.unicode), result=>{
             inside.splice(inside.lastIndexOf(sent), 1);
             reply(sent, result);
             return receiveSent(thread);
@@ -1712,12 +1713,9 @@ export function createWindowFunctions(host){
      * @param {number} hwnd @param {number} message @param {number} wParam
      * @param {number} lParam @param {unknown} thread
      * @param {boolean} [unicode]
-     * @param {{ kind?: number, timeout?: number, callback?: number, data?: number,
-     *     wide?: import('../common/pointers.js').WideParams }} [how]
-     *     `timeout` in milliseconds, for SendMessageTimeout; `wide` the WPARAM
-     *     and LPARAM a 64-bit caller passed where the dwords do not say them.
-     * @returns {number | null | Promise<number | null>} the answer; null when
-     *     the timeout passed first
+     * @param {{ kind?: number, timeout?: number, callback?: number,
+     *     data?: number | bigint }} [how]  `timeout` in milliseconds, for SendMessageTimeout
+     * @returns {any} the answer whole, or a promise of it; null when the timeout passed first
      */
     const sendAcross = (hwnd, message, wParam, lParam, thread, unicode = false, how = {})=>{
         if ((hwnd >>> 0) === HWND_BROADCAST)
@@ -1733,15 +1731,13 @@ export function createWindowFunctions(host){
         const self = threadIdOf(thread);
         if (!record || owner === null || self === null || owner === self)
         {
-            return send(hwnd, message, wParam, lParam, thread, unicode, how.wide);
+            return sendWhole(hwnd, message, wParam, lParam, thread, unicode);
         }
-        const wide = addressed(wParam, lParam, how.wide);
         /** @type {SentMessage} */
         const sent = {
-            hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0,
-            lParam: lParam >>> 0, unicode, kind: how.kind ?? ISMEX_SEND, replied: false,
-            result: 0, from: self, callback: how.callback ?? 0, data: how.data ?? 0,
-            ...wide ? { wide } : {},
+            hwnd: record.hwnd, message: message >>> 0, wParam, lParam, unicode,
+            kind: how.kind ?? ISMEX_SEND, replied: false, result: 0, from: self,
+            callback: how.callback ?? 0, data: how.data ?? 0,
         };
         listOf(inbox, owner).push(sent);
         host.queue.sent?.(owner);
@@ -1889,13 +1885,14 @@ export function createWindowFunctions(host){
      * @param {number} hwnd @param {number} message @param {number} wParam
      * @param {number} lParam @param {unknown} thread @param {boolean} unicode
      * @param {{ kind?: number, timeout?: number }} how
-     * @returns {number | null | Promise<number | null>} null when the timeout passed first
+     * @returns {any} the answer, or a promise of it; null when the timeout passed first
      */
     const sendElsewhere = (hwnd, message, wParam, lParam, thread, unicode, how)=>{
         const wait = (how.kind ?? ISMEX_SEND) === ISMEX_SEND;
+        const given = messageParams(wParam, lParam, guest.pointerSize);
         const sent = directory.send(processId, hwnd, {
-            message: message >>> 0, wParam: wParam >>> 0, lParam: lParam >>> 0, unicode, wait,
-            carried: carriedOf(message >>> 0, wParam >>> 0, lParam >>> 0, unicode),
+            message: message >>> 0, wParam, lParam, unicode, wait,
+            carried: carriedOf(message >>> 0, given.wParam, given.lParam, unicode),
         });
         if (!sent)
         {
@@ -1921,7 +1918,7 @@ export function createWindowFunctions(host){
                 {
                     if (answer.bytes)
                     {
-                        guest.setBytes(wholeAddress(lParam), answer.bytes);
+                        guest.setBytes(given.lParam, answer.bytes);
                     }
                     return answer.result ?? 0;
                 }
@@ -3830,8 +3827,8 @@ export function createWindowFunctions(host){
      */
     const retrieved = (entry, unicode)=>(CHARACTER_MESSAGES.has(entry.message >>> 0)
         && (entry.unicode === true) !== unicode
-        ? { ...entry, wParam: convertCharacter(entry.wParam,
-            textAs(guest, entry.unicode === true), textAs(guest, unicode)), unicode }
+        ? { ...withParams(entry, { wParam: convertCharacter(entry.wParam,
+            textAs(guest, entry.unicode === true), textAs(guest, unicode)) }), unicode }
         : entry);
 
     /**
@@ -3864,9 +3861,9 @@ export function createWindowFunctions(host){
             // Only a procedure a live timer registered: anyone can post a
             // WM_TIMER, and its lParam is otherwise an address to call that
             // the poster chose. Windows drops such a message undispatched.
-            const [id, whole] = paramsOf(message);
-            const proc = typeof whole === 'bigint' ? Number(whole) : message.lParam >>> 0;
-            if (host.queue.isTimerProc && !host.queue.isTimerProc(message.hwnd, id, proc))
+            const proc = message.lParam;
+            if (host.queue.isTimerProc
+                && !host.queue.isTimerProc(message.hwnd, wholeWParam(message), proc))
             {
                 return 0;
             }
@@ -3874,13 +3871,10 @@ export function createWindowFunctions(host){
             // around the call: an exception the procedure does not take ends
             // the call answering zero (UOI_TIMERPROC_EXCEPTION_SUPPRESSION,
             // on by default).
-            return host.dispatch(proc, {
-                ...message,
-                // A TIMERPROC takes the tick count where a window procedure
-                // takes the lParam.
-                lParam: message.time ?? 0,
-                wide: typeof id === 'bigint' ? { w: id } : undefined,
-            }, thread, true);
+            // A TIMERPROC takes the tick count where a window procedure
+            // takes the lParam.
+            return host.dispatch(proc, withParams(message, { lParam: message.time ?? 0 }),
+                thread, true);
         }
         // Not `live`: a WM_DESTROY still has to reach the procedure of the
         // window it is telling about its own end.
@@ -4157,7 +4151,7 @@ export function createWindowFunctions(host){
         host.queue.lowLevel = {
             hooked: kind=>nextHook(typeOf(kind), null) !== null,
             show: (kind, message)=>lowLevelHook(typeOf(kind),
-                lowLevelMessage(kind, message.message), ()=>lowLevelStructure(kind, message),
+                lowLevelMessage(kind, message.message), ()=>lowLevelStructure(kind, /** @type {any} */ (message)),
                 null, true),
         };
     }
@@ -4752,7 +4746,6 @@ export function createWindowFunctions(host){
             /** @param {number} message */
             const tell = message=>callProcedure(record.wndProc, {
                 hwnd: record.hwnd, message, wParam: 0, lParam: create, unicode,
-                wide: addressParams(guest.pointerSize, create),
             }, thread);
             // Between the two, WM_NCCALCSIZE: where the client area is in it
             // (msg.c WmCreateOverlappedSeq).
@@ -6574,7 +6567,7 @@ export function createWindowFunctions(host){
                 return procReads(record) ? NFR_UNICODE : NFR_ANSI;
             case WM_NCCALCSIZE: {
                 // The client area inside the frame the style describes.
-                const at = messageAddress(message);
+                const at = message.lParam;
                 if (at !== 0)
                 {
                     const edges = geometry.styleFrame(record);
@@ -6588,7 +6581,7 @@ export function createWindowFunctions(host){
                 // lays itself out by: the client area's corner -- on the
                 // screen, or in the parent's client area for a child -- if it
                 // moved, and its size if that or the window's state changed.
-                const position = messageAddress(message);
+                const position = message.lParam;
                 const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
                 const client = geometry.clientRect(record);
                 const parent = isChild(record) ? live(record.parent) : null;
@@ -6768,7 +6761,7 @@ export function createWindowFunctions(host){
                     ? send(record.parent, WM_CONTEXTMENU, message.wParam, message.lParam, thread)
                     : 0;
             case WM_SETTEXT: {
-                const address = messageAddress(message);
+                const address = message.lParam;
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
@@ -6781,7 +6774,7 @@ export function createWindowFunctions(host){
             }
             case WM_GETTEXT: {
                 const room = message.wParam >>> 0;
-                const out = messageAddress(message);
+                const out = message.lParam;
                 if (room === 0 || out === 0)
                 {
                     return 0;
@@ -7313,7 +7306,8 @@ export function createWindowFunctions(host){
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
-        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
+        const taken = { hwnd, message,
+            ...messageParams(args[2], args[3], guest.pointerSize) };
         // An ANSI one is in the page already: no routine made for each, where a game has thousands.
         return wide ? translated(host, { ...taken, unicode: true }, false,
             ansi=>defWindowProc(record, ansi, thread)) : defWindowProc(record, taken, thread);
@@ -8198,9 +8192,7 @@ export function createWindowFunctions(host){
      * @param {boolean} unicode
      */
     const postTo = (args, unicode)=>{
-        const [hwnd, message] = args;
-        const { wParam, lParam, wide } = messageOf(args, 2, 3);
-        const target = wholeAddress(hwnd);
+        const [target, message, wParam, lParam] = args;
         if (target === HWND_BROADCAST)
         {
             for (const each of broadcastTargets())
@@ -8208,11 +8200,11 @@ export function createWindowFunctions(host){
                 if (live(each))
                 {
                     host.queue.post({ hwnd: each, message, wParam, lParam,
-                        ...unicode ? { unicode } : {}, ...wide ? { wide } : {} });
+                        ...unicode ? { unicode } : {} });
                 }
                 else
                 {
-                    directory.post(processId, each, message, wParam, lParam, wide);
+                    directory.post(processId, each, message, wParam, lParam);
                 }
             }
             return 1;
@@ -8224,12 +8216,11 @@ export function createWindowFunctions(host){
         {
             // Or it is another process's, which takes it into the queue of
             // the thread that made it.
-            return directory.post(processId, target, message, wParam, lParam, wide) ? 1 : 0;
+            return directory.post(processId, target, message, wParam, lParam) ? 1 : 0;
         }
         // No window is a message for the poster's own thread, as
         // PostThreadMessage to itself would post it.
         host.queue.post({ hwnd: target, message, wParam, lParam, ...unicode ? { unicode } : {},
-            ...wide ? { wide } : {},
             ...target === 0 ? { thread: threadIdOf(host.callerThread?.()) } : {} });
         return 1;
     };
@@ -8316,12 +8307,12 @@ export function createWindowFunctions(host){
                 parent: record.parent ?? 0, owner: record.owner ?? 0,
                 style: record.style >>> 0 } : null;
         },
-        post: (hwnd, message, wParam, lParam, wide)=>{
+        post: (hwnd, message, wParam, lParam)=>{
             if (!live(hwnd))
             {
                 return false;
             }
-            host.queue.post({ hwnd, message, wParam, lParam, ...wide ? { wide } : {} });
+            host.queue.post({ hwnd, message, wParam, lParam });
             return true;
         },
         send: receiveElsewhere,
@@ -8337,7 +8328,6 @@ export function createWindowFunctions(host){
      */
     const notify = (args, unicode)=>{
         const [hwnd, message, wParam, lParam] = args;
-        const wide = wideOf(args, 2, 3);
         if ((hwnd >>> 0) !== HWND_BROADCAST && !live(hwnd)
             && !directory.describe(hwnd, processId))
         {
@@ -8345,7 +8335,7 @@ export function createWindowFunctions(host){
             return 0;
         }
         return andThen(sendAcross(hwnd, message, wParam, lParam, host.callerThread?.(), unicode,
-            { kind: ISMEX_NOTIFY, ...wide ? { wide } : {} }), ()=>1);
+            { kind: ISMEX_NOTIFY }), ()=>1);
     };
 
     /**
@@ -8356,7 +8346,6 @@ export function createWindowFunctions(host){
      */
     const sendWithCallback = (args, unicode)=>{
         const [hwnd, message, wParam, lParam, callback, data] = args;
-        const wide = wideOf(args, 2, 3);
         const record = live(hwnd);
         if (!record)
         {
@@ -8369,12 +8358,11 @@ export function createWindowFunctions(host){
         if (owner !== null && self !== null && owner !== self)
         {
             return sendAcross(hwnd, message, wParam, lParam, thread, unicode,
-                { kind: ISMEX_CALLBACK, callback, data: data >>> 0,
-                    ...wide ? { wide } : {} });
+                { kind: ISMEX_CALLBACK, callback, data });
         }
-        return andThen(send(hwnd, message, wParam, lParam, thread, unicode, wide), result=>
-            andThen((callback >>> 0) !== 0 && host.call
-                ? host.call(callback, [record.hwnd, message >>> 0, data >>> 0, result],
+        return andThen(sendWhole(hwnd, message, wParam, lParam, thread, unicode), result=>
+            andThen(callback !== 0 && host.call
+                ? host.call(callback, [record.hwnd, message, data, result],
                     thread)
                 : 0, ()=>1));
     };
@@ -8392,9 +8380,7 @@ export function createWindowFunctions(host){
      * @param {boolean} unicode
      */
     const postToThread = (args, unicode)=>{
-        const [thread, message, wParam, lParam] = args;
-        const wide = wideOf(args, 2, 3);
-        const id = wholeAddress(thread);
+        const [id, message, wParam, lParam] = args;
         const known = host.threadExists ? host.threadExists(id) : id !== 0;
         if (!known)
         {
@@ -8402,7 +8388,7 @@ export function createWindowFunctions(host){
             return 0;
         }
         host.queue.post({ hwnd: 0, message, wParam, lParam, thread: id,
-            ...unicode ? { unicode } : {}, ...wide ? { wide } : {} });
+            ...unicode ? { unicode } : {} });
         return 1;
     };
 
@@ -9564,19 +9550,9 @@ export function createWindowFunctions(host){
         CallNextHookEx: {
             sig: 'LRESULT CallNextHookEx(HHOOK hhk, int nCode, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: args=>{
-                const [handle, code] = args;
-                const hook = hooks.find(each=>each.handle === (handle >>> 0));
-                if (!hook)
-                {
-                    return 0;
-                }
-                // The next hook is handed what this one passed on, whole: at
-                // 64 bits an LPARAM that names a structure past 2 GiB is not
-                // its dword widened by sign (decision A63 is the dword's case).
-                const passed = /** @type {number[]} */ (
-                    [code, args[2], args[3]]);
-                return callHook(hook.type, hook.handle, passed, host.callerThread?.());
+            handler: ([handle, ...passed])=>{
+                const hook = hooks.find(each=>each.handle === handle);
+                return hook ? callHook(hook.type, hook.handle, passed, host.callerThread?.()) : 0;
             },
         },
 
@@ -10279,7 +10255,7 @@ export function createWindowFunctions(host){
             sig: 'LRESULT DefFrameProc(HWND hWnd, HWND hWndMDIClient, UINT uMsg, WPARAM wParam, '
                 + 'LPARAM lParam)',
             handler: (args, text)=>mdi.defFrame(args, host.callerThread?.())
-                ?? defaultFor(passedOn([0, 0, 0, 0], args, { 0: 0, 1: 2, 2: 3, 3: 4 }), text.wide,
+                ?? defaultFor([args[0], ...args.slice(2)], text.wide,
                     host.callerThread?.()),
         },
 

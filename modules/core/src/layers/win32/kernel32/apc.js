@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * Asynchronous procedure calls: routines queued to a thread, run by that thread
@@ -252,7 +252,7 @@ export function createApcs(host){
             return 0;
         }
         // The parameter is the program's alone: whole to its routine.
-        queue(thread, routine, [forwarded(args, 2)]);
+        queue(thread, routine, [args[2]]);
         return 1;
     };
 
@@ -353,7 +353,7 @@ export function createApcs(host){
                             + 'ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
                         handler: args=>queueNative(args[0], args[1],
-                            [2, 3, 4].map(at=>forwarded(args, at))),
+                            [2, 3, 4].map(at=>args[at])),
                     },
 
                     /**
@@ -375,7 +375,7 @@ export function createApcs(host){
                                 : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
                                 : queueNative(handle, routine,
-                                    [3, 4, 5].map(at=>forwarded(args, at)), taken);
+                                    [3, 4, 5].map(at=>args[at]), taken);
                         },
                     },
 

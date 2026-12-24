@@ -284,16 +284,16 @@ function firstDifference(decode, plan, seed, cases){
         const d = declarationOf(next);
         const m = machineOf(next, d);
         const was = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
-        const is = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
+        const is = new Array(d.count).fill(0);
         oldDecode(d, m.cpu, m.memory, m.rsp, was.args, was.high);
         patched(d, was.args);
-        decode(plan(d.count, d), m.cpu, m.memory, m.rsp, is.args, is.high);
+        decode(plan(d.count, d), m.cpu, m.memory, m.rsp, is);
         for (let i = 0; i < d.count; i++)
         {
-            if (!Object.is(was.args[i], is.args[i]) || was.high[i] !== is.high[i])
+            if (!Object.is(was.args[i], is[i]))
             {
-                return `case ${n} dword ${i} of ${JSON.stringify(d)}: was ${was.args[i]}/${
-                    was.high[i]}, is ${is.args[i]}/${is.high[i]}`;
+                return `case ${n} dword ${i} of ${JSON.stringify(d)}: was ${was.args[i]}, is ${
+                    is[i]}`;
             }
         }
     }
@@ -358,6 +358,6 @@ test('a structure\'s copy past 4 GiB is read there, not 4 GiB below', ()=>{
     const cpu = { readReg64: ()=>BigInt(base), readXmm: ()=>[0, 0] };
     const memory = { readU32: (/** @type {number} */ at)=>(at >= 2 ** 32 ? at - base + 11 : 0) };
     const args = [0, 0, 0, 0];
-    readLongArguments(plan, cpu, memory, 0x10000, args, [0, 0, 0, 0]);
+    readLongArguments(plan, cpu, memory, 0x10000, args);
     assert.deepEqual(args, [11, 15, 19, 23]);
 });

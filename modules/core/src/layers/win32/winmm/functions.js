@@ -41,7 +41,7 @@ import { paired } from '../common/text.js';
 import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
-import { lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
@@ -1258,7 +1258,7 @@ export function createWinmmFunctions(host){
                     openedAs: id,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
-                    callbackTarget: pointerArg(args, 3),
+                    callbackTarget: args[3],
                     callbackInstance: args[4],
                     queue: [],
                     playedBytes: 0,

@@ -41,7 +41,7 @@ import { guestFields } from '../../../system/port.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
 import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** EXCEPTION_RECORD at 64 bits: the code and flags, then quadword fields. */
 const RECORD64 = Object.freeze({
@@ -1749,7 +1749,7 @@ export function createSeh64(host){
                         return STATUS_INVALID_PARAMETER;
                     }
                     writeQuad(wholeAddress(out), unwinder.addGrowable(wholeAddress(table),
-                        count >>> 0, max >>> 0, pointerArg(args, 4), pointerArg(args, 5)));
+                        count >>> 0, max >>> 0, args[4], args[5]));
                     return 0;
                 },
             },

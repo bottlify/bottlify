@@ -16,8 +16,9 @@ import { createWindowDirectory } from './directory.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { intersectAreas } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
-import { longCall } from '../common/long-call.fixture.js';
-import { paramsOf } from '../common/pointers.js';
+import { callArguments, longCall } from '../common/long-call.fixture.js';
+import { longAnswer } from '../../bridge/internal/arguments.js';
+import { paramsOf as paramsIn } from '../common/message.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const DEVMODEA = DEVMODE.at(4, 1);
@@ -301,7 +302,7 @@ function setup({
         } };
     }
     const handles = fakeHandles();
-    const queue = createMessageQueue(queueNow ? { now: queueNow } : {});
+    const queue = createMessageQueue({ pointerSize, ...queueNow ? { now: queueNow } : {} });
     /** @type {any[]} */
     const dispatched = [];
     /** @type {any[]} */
@@ -8766,6 +8767,8 @@ test('a 64-bit program\'s WPARAM and LPARAM reach its procedure whole, by every 
         const [WM_APP, HWND_BROADCAST, WS_POPUP] = [0x8000, 0xffff, 0x80000000];
         /** @type {Record<string, any>} */
         const table = fns;
+        const paramsOf = (/** @type {any} */ message)=>
+            paramsIn(message).map(value=>BigInt.asUintN(64, BigInt(value)));
         const call = (/** @type {string} */ name, /** @type {(number | bigint)[]} */ values)=>
             longCall(table[name], values);
         await call('SendMessageA', [hwnd, WM_APP, W, L]);
@@ -8796,6 +8799,89 @@ test('a 64-bit program\'s WPARAM and LPARAM reach its procedure whole, by every 
         assert.equal(await call('SetMessageExtraInfo', [W]), L);
         assert.equal(await call('GetMessageExtraInfo', []), W);
     });
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`what a ${pointerSize * 8}-bit program sends is what the procedure gets, and its answer`
+        + ' what the sender gets, seeded', async()=>{
+        const directory = createWindowDirectory();
+        /** @type {bigint} */
+        let answer = 1n;
+        const reply = ()=>(pointerSize === 8 && BigInt.asIntN(32, answer) !== answer ? answer
+            : Number(BigInt.asIntN(32, answer)));
+        const sender = setup({ directory, processId: 0x100, pointerSize,
+            caller: { current: { name: 'main', id: 0x104 } } });
+        const { fns, memory, dispatched, queue } = setup({ directory, processId: 0x200,
+            heap: true, pointerSize, reply, caller: { current: { name: 'other', id: 0x204 } } });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 8 ? [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE,
+            0, 0x11, 0, 0x22, 0, 0x33, 0, 0, 0, CLASS_NAME, 0]
+            : [0x0003, WNDPROC, 0, 0, HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const hwnd = await createWindow(fns, memory);
+        const OUT = 0x10700;
+        const bits = pointerSize * 8;
+        /** @param {any} table @param {string} name @param {(number | bigint)[]} values */
+        const call = async(table, name, values)=>{
+            const spec = table[name];
+            const result = await spec.handler(callArguments(spec, values, pointerSize));
+            return BigInt.asUintN(bits, longAnswer(result, null, false));
+        };
+        /** What reached the procedure, as its two registers or stack dwords hold it. */
+        const taken = ()=>{
+            const [w, l] = paramsIn(dispatched.at(-1));
+            return [w, l].map(value=>BigInt.asUintN(bits, BigInt(value)));
+        };
+        let seed = 20261223;
+        const next = ()=>{
+            seed = seed + 0x6d2b79f5 | 0;
+            const mixed = Math.imul(seed ^ seed >>> 15, 1 | seed);
+            return ((mixed ^ mixed >>> 14) >>> 0) / 2 ** 32;
+        };
+        /** @returns {bigint} */
+        const word = ()=>{
+            const pick = Math.floor(next() * 6);
+            const low = BigInt(Math.floor(next() * 2 ** 32));
+            return BigInt.asUintN(bits, pick === 0 ? BigInt(Math.floor(next() * 4)) - 2n
+                : pick === 1 ? low : pick === 2 ? low | 0x80000000n
+                    : pick === 3 ? 0x1_4000_0000n + low : BigInt(Math.floor(next() * 2 ** 32))
+                        << 32n | low);
+        };
+        const WM = 0x8001;
+        for (let n = 0; n < 200; n++)
+        {
+            const [w, l] = [word(), word()];
+            answer = BigInt.asIntN(bits, word());
+            const back = BigInt.asUintN(bits, answer);
+            const label = `${w.toString(16)} ${l.toString(16)}`;
+            for (const suffix of ['A', 'W'])
+            {
+                assert.equal(await call(fns, `SendMessage${suffix}`, [hwnd, WM, w, l]), back,
+                    label);
+                assert.deepEqual(taken(), [w, l], `sent ${label}`);
+                await call(fns, `CallWindowProc${suffix}`, [WNDPROC, hwnd, WM, w, l]);
+                assert.deepEqual(taken(), [w, l], `called ${label}`);
+                assert.equal(await call(fns, `SendMessageTimeout${suffix}`,
+                    [hwnd, WM, w, l, 0, 100, OUT]), 1n);
+                assert.equal(BigInt.asUintN(bits, memory.guest.u64(OUT)), back);
+                // Posted from here and from another process, and dispatched from its MSG.
+                for (const from of [fns, sender.fns])
+                {
+                    assert.equal(await call(from, `PostMessage${suffix}`, [hwnd, WM, w, l]), 1n);
+                    assert.equal(await call(fns, `PeekMessage${suffix}`,
+                        [MSG_BUFFER, hwnd, 0, 0, PM_REMOVE]), 1n);
+                    await call(fns, `DispatchMessage${suffix}`, [MSG_BUFFER]);
+                    assert.deepEqual(taken(), [w, l], `posted ${label}`);
+                }
+                assert.equal(await call(sender.fns, `SendNotifyMessage${suffix}`,
+                    [hwnd, WM, w, l]), 1n);
+                await call(fns, `PeekMessage${suffix}`, [MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+                assert.deepEqual(taken(), [w, l], `sent from another process ${label}`);
+            }
+        }
+        assert.equal(queue.peek({ hwnd, first: WM, last: WM, remove: false }), null);
+    });
+}
 
 test('window lists reuse a snapshot until a field or the layout changes', ()=>{
     const { fns, hwnd, service, memory } = withWindow();

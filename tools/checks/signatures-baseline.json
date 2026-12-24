@@ -22,8 +22,7 @@
         "dhcpcsvc.dll": 1
     },
     "patches": {
-        ">>> 0": 133,
-        "forwarded": 1,
+        ">>> 0": 126,
         "lowDword": 1,
         "wholeAddress": 109,
         "| 0": 35
