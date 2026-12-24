@@ -2070,7 +2070,6 @@
   "src/layers/win32/winmm/mmio.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
-   "guest -> host, string": 7,
    "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/winmm/player.js": {

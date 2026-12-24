@@ -832,6 +832,10 @@ export function createWinmmFunctions(host){
     /** Devices this build does not have. @param {number} argBytes @param {number} error */
     const noDevice = (argBytes, error)=>({ argBytes, handler: ()=>error });
 
+    /** The same of a call in both widths. @param {string} sig @param {number} error */
+    const noDevicePair = (sig, error)=>/** @type {const} */ ({ text: true, sig,
+        handler: ()=>error });
+
     /** @param {number} argBytes */
     const noDevices = argBytes=>({ argBytes, handler: ()=>0 });
 
@@ -1148,6 +1152,22 @@ export function createWinmmFunctions(host){
                     return putCaps(caps, size, text);
                 },
             },
+            /** Devices this build does not have: see each family below. */
+            waveInGetDevCaps: noDevicePair('MMRESULT waveInGetDevCaps(UINT_PTR uDeviceID, '
+                + 'LPWAVEINCAPSA/W pwic, UINT cbwic)', MMSYSERR_BADDEVICEID),
+            midiInGetDevCaps: noDevicePair('MMRESULT midiInGetDevCaps(UINT_PTR uDeviceID, '
+                + 'LPMIDIINCAPSA/W pmic, UINT cbmic)', MMSYSERR_BADDEVICEID),
+            midiOutGetDevCaps: noDevicePair('MMRESULT midiOutGetDevCaps(UINT_PTR uDeviceID, '
+                + 'LPMIDIOUTCAPSA/W pmoc, UINT cbmoc)', MMSYSERR_BADDEVICEID),
+            mixerGetDevCaps: noDevicePair('MMRESULT mixerGetDevCaps(UINT_PTR uMxId, '
+                + 'LPMIXERCAPSA/W pmxcaps, UINT cbmxcaps)', MMSYSERR_BADDEVICEID),
+            mixerGetLineInfo: noDevicePair('MMRESULT mixerGetLineInfo(HMIXEROBJ hmxobj, '
+                + 'LPMIXERLINEA/W pmxl, DWORD fdwInfo)', MMSYSERR_INVALHANDLE),
+            mixerGetLineControls: noDevicePair('MMRESULT mixerGetLineControls(HMIXEROBJ hmxobj, '
+                + 'LPMIXERLINECONTROLSA/W pmxlc, DWORD fdwControls)', MMSYSERR_INVALHANDLE),
+            mixerGetControlDetails: noDevicePair('MMRESULT mixerGetControlDetails('
+                + 'HMIXEROBJ hmxobj, LPMIXERCONTROLDETAILS pmxcd, DWORD fdwDetails)',
+            MMSYSERR_INVALHANDLE),
             /** The bare name is the one it had first. */
             PlaySound: {
                 text: true,
@@ -1464,8 +1484,6 @@ export function createWinmmFunctions(host){
          * handle nothing ever opened.
          */
         waveInGetNumDevs: { argBytes: 0, handler: ()=>0 },
-        waveInGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        waveInGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
         waveInOpen: noDevice(24, MMSYSERR_BADDEVICEID),
         waveInPrepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
         waveInUnprepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
@@ -1496,8 +1514,6 @@ export function createWinmmFunctions(host){
         /** Midi in: no port to record from. */
         midiInGetNumDevs: { argBytes: 0, handler: ()=>0 },
         midiInOpen: noDevice(20, MMSYSERR_BADDEVICEID),
-        midiInGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        midiInGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
         midiInClose: noDevice(4, MMSYSERR_INVALHANDLE),
         midiInStart: noDevice(4, MMSYSERR_INVALHANDLE),
         midiInStop: noDevice(4, MMSYSERR_INVALHANDLE),
@@ -1510,8 +1526,6 @@ export function createWinmmFunctions(host){
 
         /** Midi out: no synthesiser and no port. */
         midiOutGetNumDevs: { argBytes: 0, handler: ()=>0 },
-        midiOutGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        midiOutGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
         midiOutOpen: noDevice(20, MMSYSERR_BADDEVICEID),
         midiOutClose: noDevice(4, MMSYSERR_INVALHANDLE),
         midiOutReset: noDevice(4, MMSYSERR_INVALHANDLE),
@@ -1536,17 +1550,9 @@ export function createWinmmFunctions(host){
 
         /** The mixer, which a program uses to find the volume controls. */
         mixerGetNumDevs: noDevices(0),
-        mixerGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        mixerGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
         mixerOpen: noDevice(20, MMSYSERR_BADDEVICEID),
         mixerClose: noDevice(4, MMSYSERR_INVALHANDLE),
         mixerGetID: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineInfoA: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineInfoW: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineControlsA: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineControlsW: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetControlDetailsA: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetControlDetailsW: noDevice(12, MMSYSERR_INVALHANDLE),
         mixerSetControlDetails: noDevice(12, MMSYSERR_INVALHANDLE),
 
         /** The auxiliary output, an older way to the same volume. */
