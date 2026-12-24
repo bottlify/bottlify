@@ -1285,13 +1285,13 @@ export function createMsvcrtFunctions(host){
             [IOINFO_EXPORT]: (/** @type {import('./io.js').IoinfoLayout} */ layout)=>
                 ioinfoExport(descriptors, layout),
         } : {},
-        // The secure printers the 2005 runtime added over msvcrt.dll's, each `...`
-        // form the body of its `va_list` one over the caller's own slots.
         /** How many characters the text would take, its terminator left out. */
         _scprintf: { ...variadic('int _scprintf(const char *format, ...)', ([format], rest)=>
             narrowText(format, rest.slots()).length), noRoom: -1 },
         _scwprintf: { ...variadic('int _scwprintf(const wchar_t *format, ...)', ([format], rest)=>
             wideText(format, rest.slots()).length), noRoom: -1 },
+        // The secure printers the 2005 runtime added over msvcrt.dll's, each `...`
+        // form the body of its `va_list` one over the caller's own slots.
         [LATER_PRINTERS]: {
             _vsnprintf_s: signed(
                 'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
