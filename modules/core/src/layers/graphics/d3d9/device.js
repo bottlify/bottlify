@@ -54,6 +54,7 @@ import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
+import { TargetPictures } from '../internal/target-pictures.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
@@ -1245,6 +1246,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     // Made before the device's surfaces, which may find no room.
     storage.ifRefused(()=>renderer?.dispose?.());
 
+    const pictures = new TargetPictures();
+    /** Every target bound may be written on the GPU. */
+    const drewTargets = ()=>{
+        pictures.drew(renderTargets.get(0));
+        for (let index = 0; index < extraTargets.length; index++)
+        {
+            pictures.drew(extraTargets[index]);
+        }
+    };
+
     /**
      * How a lockable render target reaches its pixels: read back off the GPU
      * before the lock, uploaded after the unlock. Absent when the renderer
@@ -1254,18 +1265,28 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const targetPixels = ()=>{
         const { guest } = services;
+        const asked = (/** @type {any} */ surface)=>pictures.asked(surface);
+        const lost = (/** @type {any} */ surface)=>pictures.lost(surface);
+        if (services.renderedElsewhere === true)
+        {
+            // The played device reads it back where `asked` says so.
+            return { readBack: surface=>pictures.bring(surface, ()=>null), asked, lost,
+                written(){} };
+        }
         if (!renderer?.readSurface || !guest)
         {
             return undefined;
         }
         return {
-            readBack: surface=>renderer.readSurface(surface).then(
+            asked,
+            lost,
+            readBack: surface=>pictures.bring(surface, ()=>renderer.readSurface(surface).then(
                 (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
                     if (pixels)
                     {
                         writePixels(surface, pixels.data, guest);
                     }
-                }),
+                })),
             written: surface=>renderer.markDirty?.(surface),
         };
     };
@@ -2540,6 +2561,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         if (backBuffers.length > 1)
         {
             renderer?.rotateSurfaces?.(backBuffers);
+            // Another picture in each, with nothing drawn.
+            backBuffers.forEach(surface=>pictures.drew(surface));
         }
     };
 
@@ -3920,6 +3943,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
+            if ((flags & D3DCLEAR.TARGET) !== 0)
+            {
+                drewTargets();
+            }
             const cut = (renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
             renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
                 cut ? scissor : undefined);
@@ -3942,6 +3969,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             noteUndrawable();
+            drewTargets();
             if (services.drawsFrom)
             {
                 reportDynamicReads(services.drawsFrom, drawnStreams(), startVertex,
@@ -3983,6 +4011,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             noteUndrawable();
+            drewTargets();
             baseVertexIndex = base + bias;
             if (services.drawsFrom)
             {
@@ -4021,6 +4050,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             noteUndrawable();
+            drewTargets();
             renderer?.drawPrimitiveUp(model, type, primitiveCount, vertexData, stride);
             unbindStreamZero();
             return D3D_OK;
@@ -4052,6 +4082,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             noteUndrawable();
+            drewTargets();
             renderer?.drawIndexedPrimitiveUp(model, type, reach, primitiveCount, indexData,
                 indexFormat, vertexData, stride);
             unbindStreamZero();
@@ -4747,6 +4778,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
             }
+            pictures.drew(destination);
             deliverMoves([rectMove(source, rect, destination, at)], out);
             renderer?.markDirty?.(destination);
             return D3D_OK;
@@ -4901,6 +4933,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             deliverMoves(moves, out);
             for (const { other } of carried)
             {
+                pictures.drew(other);
                 renderer?.markDirty?.(other);
             }
             return D3D_OK;
@@ -5060,6 +5093,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             const from = describe(source);
             const to = describe(destination);
+            pictures.drew(destination);
             // Every refusal says why: a program told INVALIDCALL here carries on without the
             // copy, and the picture it meant to show is simply not there.
             const refuse = (/** @type {string} */ key, /** @type {string} */ why)=>{
@@ -5203,6 +5237,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
+            pictures.drew(surface);
             const area = rect ?? wholeOf(desc);
             if (!rectWithin(area, desc))
             {

@@ -71,7 +71,7 @@ export function answeredByRenderer(target, name, args){
     }
     if (name === 'LockRect' || name === 'GetDC')
     {
-        return isRenderTarget(target);
+        return isRenderTarget(target) && target.pixelsAsked !== false;
     }
     return name === 'CopyRects' && args[COPIED]?.readBack === true;
 }
