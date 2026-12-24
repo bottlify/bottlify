@@ -557,6 +557,25 @@ test('a run played between turns leaves its binds to no later one', async()=>{
     assert.equal(outcome.turned, 1, 'the bind played between turns');
 });
 
+for (const stands of [true, false])
+{
+    test(`a run played between turns leaves its binds out where its thread ${stands ? 'stands'
+        : 'runs, and makes them'}`, async()=>{
+        const bind = (/** @type {number} */ name)=>inRing('glBindTexture', GL.TEXTURE_2D, name);
+        const seen = [1, 2, 1, 2].flatMap(name=>[bind(name), atHost('glGetError')]);
+        const steps = [...seen, bind(1), bind(2), bind(1),
+            // Played here, then a run that writes into what the one before bound.
+            inRing('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP),
+            atHost('glGetError'), ...wrapOf(1), ...wrapOf(2)];
+        const outcome = await play(steps, false, 'worker',
+            at=>(at === seen.length + 3 ? 1 : 0), { stands });
+        assert.deepEqual(outcome.wrong, []);
+        assert.equal(outcome.turned, 1);
+        // The second time two names are seen, and the three between turns.
+        assert.equal(outcome.unbound, stands ? 5 : 2);
+    });
+}
+
 test('a list being compiled takes every call, and leaves what is bound', async()=>{
     const bound = [1, 2].flatMap(name=>[inRing('glBindTexture', GL.TEXTURE_2D, name),
         atHost('glGetError'), inRing('glBindTexture', GL.TEXTURE_2D, name),

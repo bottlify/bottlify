@@ -391,12 +391,14 @@ flowchart TB
   draws and clears, binds, pointers and array enables, which it takes from the block once the
   run is played (`takeBound`), and program parameters and uniforms, whose getters the worker
   answers. The binds are played where the run also writes into what is bound, or is played
-  between turns, when its thread may be past it. A doubtful run is played whole, so an error,
-  a new name and its object are found as they always were. A draw whose copied
-  indices the engine's write watch finds unwritten since before the ring was last read names
-  them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
-  that range, so a graphics worker is sent the copy once and the address after, until the
-  program writes the indices again. A run of the ring goes to the worker as one `commands`
+  between turns unless its thread is known to stand between two calls (`threadStands`): it runs
+  nowhere and stands inside no routine, where one waits that met a page not there. A doubtful
+  run is played whole, so an error, a new name and its object are found as they always were. A
+  draw whose copied indices the engine's write watch finds unwritten since before the ring was
+  last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
+  renderer keeps that range, so a graphics worker is sent the copy once and the address after,
+  until the program writes the indices again.
+  A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
   bytes with the cuts between them and their marks (`BytePieces`), which the worker reads

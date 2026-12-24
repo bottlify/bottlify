@@ -795,6 +795,13 @@ export function createKernelModule(){
                     }
                 },
                 /**
+                 * Whether the thread of a TEB runs nowhere and stands inside no `atomicCode`
+                 * routine (the scheduler's `standsOutside`).
+                 *
+                 * @param {number} teb
+                 */
+                standsOutside: teb=>live() && state.scheduler.standsOutside(teb),
+                /**
                  * How the guest's clock is brought up to the host's between turns,
                  * so a wait can come due inside a slice of many crossings.
                  *

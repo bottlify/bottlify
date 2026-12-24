@@ -496,6 +496,8 @@ const LIST_TYPES = new Map([
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
+ * @property {(teb: number) => boolean} [threadStands]  whether the thread of a TEB runs nowhere
+ *     now and stands inside no routine of the ring's; not given, any may run
  *           The calling thread's TEB, where the routines of the command ring
  *           find the block of the context current on it. Absent, every call
  *           is a trap.
@@ -791,11 +793,18 @@ export function createOpengl(services){
      * ring was last read: what the reader finds next was written after it (`playRing`).
      *
      * @type {WeakMap<any, import('./doubts.js').Doubted & { span: number, since: number,
-     *     unbound: boolean, pointers: Int32Array, reader: CommandReader }>}
+     *     pointers: Int32Array, reader: CommandReader }>}
      */
     const rings = new WeakMap();
     /** The context whose own thread is having its ring played, by a call into the host. */
     let settling = /** @type {any} */ (null);
+    /**
+     * Whether a context's block says what its ring's end does, though no call of its thread's is
+     * being made: a thread that runs nowhere and stands inside no routine is between two calls.
+     *
+     * @param {any} context
+     */
+    const stands = context=>services.threadStands?.(tebsOf.get(context) ?? 0) === true;
     /** What the routines say of errors, settled here (`doubts.js`). */
     const doubts = createDoubts({ guest, divergence: services.divergence });
     /** Calls the rings carried past the bridge, every context's. */
@@ -807,6 +816,8 @@ export function createOpengl(services){
     const ringIndices = { kept: 0, handed: 0, written: 0 };
     /** Of the ring's calls, those of runs in no doubt: played without what is `PASSED`. */
     let ringLeft = 0;
+    /** And of these, the ones of runs whose binds and pointers were left out too. */
+    let ringUnbound = 0;
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
     /** @param {any} context */
@@ -834,10 +845,15 @@ export function createOpengl(services){
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
                 const left = !services.remote || entry.reader.doubted() || context.listOpen ? null
-                    : settling === context ? PASSED.bound : PASSED.unread;
+                    : settling === context || stands(context) ? PASSED.bound : PASSED.unread;
                 const calls = playRing(context, records, entry.since, ringIndices, left);
-                entry.unbound = left === PASSED.bound;
-                if (!entry.unbound)
+                if (left === PASSED.bound)
+                {
+                    ringUnbound += calls;
+                    guest.i32s(block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
+                    context.takeBound(TAKEN, entry.pointers);
+                }
+                else
                 {
                     // The run made its pointer calls: what was taken before is not what is there.
                     entry.pointers.fill(0);
@@ -849,7 +865,7 @@ export function createOpengl(services){
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
         const entry = { span, block, reader, since: 0, epoch: 1, proved: false,
-            unsure: false, wrong: true, unbound: false,
+            unsure: false, wrong: true,
             pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
@@ -883,12 +899,6 @@ export function createOpengl(services){
             finally
             {
                 settling = null;
-            }
-            if (own?.unbound)
-            {
-                own.unbound = false;
-                guest.i32s(own.block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
-                context.takeBound(TAKEN, own.pointers);
             }
             if (own)
             {
@@ -3019,6 +3029,7 @@ export function createOpengl(services){
             commandCalls: ringCalls,
             ringIndices: { ...ringIndices },
             ringLeft,
+            ringUnbound,
             doubts: doubts.report(),
             storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is

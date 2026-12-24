@@ -19,7 +19,7 @@ import { leftBeforeMade } from '../d3d8/left-out.fixture.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { DATA, SIDE, f, u32, standOn } from '../../../gl-threads.fixture.js';
+import { DATA, SIDE, f, random, u32, standOn } from '../../../gl-threads.fixture.js';
 
 const { play } = standOn(cork);
 
@@ -249,6 +249,8 @@ for (let part = 0; part < PARTS; part++)
         const wrong = [];
         let left = 0;
         let pairs = 0;
+        let turned = 0;
+        const turns = random(part);
         const known = Object.keys(ALL).filter(name=>GL_COMMANDS.COMMANDS[name].knownFrom);
         const mine = known.filter((name, k)=>k % PARTS === part);
         const every = [...leftBeforeMade(GL_COMMANDS.COMMANDS, ALL)];
@@ -268,9 +270,12 @@ for (let part = 0; part < PARTS; part++)
                         atHost('glGetError'));
                 }
             }
-            const outcome = await play(steps, false, 'worker', null, true);
+            // One round in three is played in two, a turn of the engine's within it.
+            const outcome = await play(steps, false, 'worker', at=>(turns.below(9) === 0
+                && at > SETUP.length ? 1 : 0), { held: true });
             pairs += all.length;
             left += outcome.left;
+            turned += outcome.turned;
             wrong.push(...outcome.wrong.slice(0, 3).map(line=>{
                 const at = Number(/^step (\d+)/.exec(line)?.[1] ?? 0);
                 return `${name} before ${starts.filter(([from])=>from <= at).at(-1)?.[1]}: ${line}`;
@@ -278,5 +283,6 @@ for (let part = 0; part < PARTS; part++)
         }
         assert.deepEqual(wrong, []);
         assert.ok(left > pairs, `${left} calls in runs of no doubt, ${pairs} pairs`);
+        assert.ok(turned > pairs, `${turned} runs played between turns, ${pairs} pairs`);
     });
 }

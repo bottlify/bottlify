@@ -209,6 +209,26 @@ test('a slice that runs out inside an unbroken routine runs on to its end, on th
     assert.equal(asked.length, 5, 'whose slice ended outside any routine');
 });
 
+test('a thread that waits inside an unbroken routine is told from one between two calls', ()=>{
+    // One that met a page of the program's not there stops inside, past the steps it is run on.
+    let at = 0x5010;
+    const cpu = { ...fakeCpu(), eip: ()=>at, captureContext: ()=>({ eip: at }) };
+    const run = { ...cpu, runSlice: ()=>{
+        at = sched.current()?.name === 'a' ? 0x5010 : 0x7000;
+        return 1000;
+    } };
+    const sched = scheduled({ cpu: run, switcher: createSwitcher({ cpu: run }), quantum: 5000 });
+    sched.atomicCode(0x5000, 0x40);
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
+    const outside = ()=>[0xa000, 0xb000].map(teb=>sched.standsOutside(teb));
+
+    assert.equal(sched.runOnce().ran?.name, 'a');
+    assert.equal(outside()[0], false, 'on the processor, inside');
+    assert.equal(sched.runOnce().ran?.name, 'b');
+    assert.deepEqual(outside(), [false, true], 'a put away inside, b on the processor outside');
+});
+
 test('every turn restores the incoming thread onto its own TEB', ()=>{
     const { cpu, sched } = scheduler();
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
@@ -1452,6 +1472,8 @@ test('another executor\'s thread asking for the registers of the thread on this 
     };
     assert.equal(sched.runOnce().ran, main);
     assert.equal(sched.processorOf(worker), 1, 'the worker runs on the other executor');
+    assert.deepEqual([0xa000, 0xb000, 0].map(teb=>sched.standsOutside(teb)),
+        [true, false, false], 'main stands between turns, the worker runs, and no thread is 0');
     /** @type {boolean[]} */
     const answers = [];
     const saved = main.context;
