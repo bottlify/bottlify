@@ -610,6 +610,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
  * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
+ * @property {boolean} [keepSampled]  The renderer's, as well.
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {boolean} [drawsNothing]  Nothing is drawn on purpose (the graphics
  *     setting `draw: false`): an occlusion query without a renderer counts every
@@ -678,7 +679,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
     /** @type {DeviceCaps} */
@@ -692,7 +693,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
     {
@@ -1063,6 +1064,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     let drawStateVersion = 1;
     let bindingVersion = 0;
+    /** The bindings that were textures. */
+    let textureVersion = 0;
 
     /** @type {Map<number, Map<number, number>>} stage -> its states, made on first touch */
     let stageStates = new Map();
@@ -1226,6 +1229,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             verifyDynamic: services.verifyDynamic === true,
             compressedTextures: caps.compressedTextures,
             keepConstantBlocks: services.keepConstantBlocks,
+            keepSampled: services.keepSampled,
         })
         : null;
 
@@ -1853,6 +1857,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         },
         get stateVersionBesideTextures(){
             return drawStateVersion - bindingVersion;
+        },
+        get textureVersion(){
+            return textureVersion;
         },
         get material(){
             return material;
@@ -3215,6 +3222,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 textures.delete(stage);
             }
+            textureVersion++;
             return stateChanged(true);
         },
 

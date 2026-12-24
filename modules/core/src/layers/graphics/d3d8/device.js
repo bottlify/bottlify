@@ -317,6 +317,7 @@ function isTransformType(type){
  *     renderer's (`createRenderer`).
  * @property {boolean} [nanProbe]
  * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
+ * @property {boolean} [keepSampled]  The renderer's, as well.
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
@@ -467,7 +468,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
-        verifyDynamic, keepConstantBlocks, texelCache,
+        verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
         scratches, holds,
         ...caps
     } = options;
@@ -480,7 +481,7 @@ export function createDirect3D8(options = {}){
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
-        verifyDynamic, keepConstantBlocks, texelCache,
+        verifyDynamic, keepConstantBlocks, keepSampled, texelCache,
         scratches, holds,
     };
     if (backend && !guest)
@@ -920,6 +921,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             nanProbe: services.nanProbe === true,
             verifyDynamic: services.verifyDynamic === true,
             keepConstantBlocks: services.keepConstantBlocks,
+            keepSampled: services.keepSampled,
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
@@ -1598,6 +1600,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         },
         get stateVersionBesideTextures(){
             return drawStateVersion - textureBindingVersion;
+        },
+        get textureVersion(){
+            return textureBindingVersion;
         },
         get material(){
             return material;

@@ -45,8 +45,8 @@ import { IDENTITY, multiplyMatrices } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import {
-    NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey, textureDimensionOf,
-    variantsKey,
+    LastSampled, NO_ADDRESS_VARIANT, addressVariantOf, createSamplings, lodBiasOf, onesKey,
+    textureDimensionOf, variantsKey,
 } from './sampling.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -1890,6 +1890,8 @@ const INVERSE = new Float64Array(9);
  *     the shaders and the declaration -- so the part of a preparation's key
  *     that bindings do not reach is built once per such change rather than
  *     once per draw. Whoever keys a preparation by a binding names it apart.
+ * @property {number} [textureVersion]
+ *     Raised by every texture bound that `stateVersionBesideTextures` does not count.
  * @property {Material} material
  * @property {boolean} [normalsByWorld]
  *     A device of Direct3D 1 to 6: its normals move by the world matrix itself
@@ -3448,6 +3450,8 @@ const CLEAR_STRIDE = 20;
  * @property {boolean} [keepConstantBlocks]  Whether a draw whose uniform block holds the
  *     bits of the last draw's reads that one (the default) or every draw takes blocks of
  *     its own: the gate's second path.
+ * @property {boolean} [keepSampled]  Whether a shader draw that samples what the last did takes
+ *     its answers (`LastSampled`, the default) or works them out: the gate's second path.
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]
  *     The root's names in the run's cache (`channelSpace`), where the texels of an
  *     upload that waits for its frame's replay are kept (`uploadTexels`); none only
@@ -4019,6 +4023,8 @@ export function createRenderer(options){
          * counter somewhere raised by something that did not change.
          */
         prepared: { built: 0, reused: 0 },
+        /** Shader draws that sampled as the draw before: by its sampling, and what it bound. */
+        sampled: { samplings: 0, lists: 0 },
         /**
          * Preparations let go of: no frame drew with them for a while, or there
          * were too many. Near `prepared.built`, a program draws with new states all
@@ -7546,7 +7552,16 @@ export function createRenderer(options){
         // pieces are looked up by its values, as a fixed-function preparation
         // is.
         const version = model.stateVersionBesideTextures;
-        const sampling = samplingOf(model, program);
+        const stands = drawSampled.stands(model, program);
+        const sampling = stands && drawSampled.sampling || samplingOf(model, program);
+        if (stands)
+        {
+            counters.sampled.samplings++;
+        }
+        else
+        {
+            drawSampled.keepSampling(sampling);
+        }
         const last = programPieces;
         let pieces = version !== undefined && last.made !== null
             && last.version === version
@@ -7590,7 +7605,16 @@ export function createRenderer(options){
             counters.prepared.reused++;
         }
         const { pixel, vertex, samplerPlan } = pieces;
-        const samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
+        let samplerBindings = drawSampled.boundBy(samplerPlan, srgbHonoured.value, lodOf);
+        if (samplerBindings !== null)
+        {
+            counters.sampled.lists++;
+        }
+        else
+        {
+            samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
+            drawSampled.keepList(samplerBindings, samplerPlan, srgbHonoured.value, lodOf);
+        }
         const arena = ensureFrame().arena;
         // The fixed function's vertex stage reads the world, which no version tells.
         const vertexState = program.vertex ? version : undefined;
@@ -7794,6 +7818,7 @@ export function createRenderer(options){
     const keptVertex = keptConstants(keepConstantBlocks);
     const keptPixel = keptConstants(keepConstantBlocks);
     const keptFixed = new KeptBlock(keepConstantBlocks);
+    const drawSampled = new LastSampled(options.keepSampled !== false);
     /** What `samplerBindingsOf` worked out for each planned sampler of the draw. */
     /** @type {any[]} */
     const boundTextures = [];
@@ -12378,6 +12403,7 @@ export function createRenderer(options){
                 programmable: counters.programmable,
                 mipsGenerated: counters.mipsGenerated,
                 prepared: { ...counters.prepared },
+                sampled: { ...counters.sampled },
                 preparedDropped: counters.preparedDropped,
                 pipelineWaits: { frames: counters.pipelineWaits.frames,
                     ms: Math.round(counters.pipelineWaits.ms),

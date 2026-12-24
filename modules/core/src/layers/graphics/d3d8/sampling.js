@@ -425,3 +425,109 @@ export function createSamplings({ onesOf, compared }){
 
     return { samplingOf, samplingMade };
 }
+
+/**
+ * What the last shader draw sampled, for the draws after it that sample the same: its sampling
+ * and the list of what it bound. The sampling stands (`stands`) while these do:
+ *
+ * - `stateVersionBesideTextures`: any sampler or stage state, a state block, a Reset;
+ * - `textureVersion`: the texture bound at any sampler, a vertex shader's too;
+ * - the two shaders' facts, one object a shader.
+ *
+ * The list (`boundBy`) is of the pieces' plan too, and a texture's own part no version tells: it
+ * stands while each has the level of detail it was bound with and no texels waiting. Its GPU copy
+ * is its own while it is bound.
+ */
+export class LastSampled {
+    /** @param {boolean} keeps  false, nothing stands: a gate's second path */
+    constructor(keeps){
+        this.keeps = keeps;
+        this.state = -1;
+        this.textures = -1;
+        /** @type {object | null} */
+        this.pixel = null;
+        /** @type {object | null} */
+        this.vertex = null;
+        /** @type {Sampling | null} */
+        this.sampling = null;
+        /** @type {any[] | null} */
+        this.list = null;
+        /** The plan the list is of. @type {any[] | null} */
+        this.plan = null;
+        /** Whether its views were made with sRGB reads done (`srgbHonoured`). */
+        this.srgb = true;
+        /** @type {number[]} */
+        this.lods = [];
+    }
+
+    /**
+     * Whether the last draw's sampling is this one's; where it is not, what is asked is what
+     * `keepSampling` is of.
+     *
+     * @param {{ stateVersionBesideTextures?: number, textureVersion?: number }} model
+     * @param {Shaders} program
+     */
+    stands(model, program){
+        const { stateVersionBesideTextures: state, textureVersion: textures } = model;
+        if (this.sampling !== null && state === this.state && textures === this.textures
+            && program.pixel === this.pixel && program.vertex === this.vertex)
+        {
+            return true;
+        }
+        this.sampling = null;
+        this.list = null;
+        this.state = state ?? -1;
+        this.textures = textures ?? -1;
+        this.pixel = program.pixel;
+        this.vertex = program.vertex;
+        return false;
+    }
+
+    /** @param {Sampling} sampling */
+    keepSampling(sampling){
+        // A device that says no version is asked at every draw.
+        this.sampling = this.keeps && this.state >= 0 && this.textures >= 0 ? sampling : null;
+    }
+
+    /**
+     * The list the last draw bound where it is this one's too, else null. After `stands`, which
+     * lets go of a list of another state.
+     *
+     * @param {any[]} plan @param {boolean} srgb @param {(texture: any) => number} lodOf
+     */
+    boundBy(plan, srgb, lodOf){
+        const { list } = this;
+        if (list === null || plan !== this.plan || srgb !== this.srgb)
+        {
+            return null;
+        }
+        for (let index = 0; index < list.length; index++)
+        {
+            const { record, texture } = list[index];
+            if (record !== null
+                && (record.dirtyLevels.size > 0 || lodOf(texture) !== this.lods[index]))
+            {
+                return null;
+            }
+        }
+        return list;
+    }
+
+    /**
+     * @param {any[]} list @param {any[]} plan @param {boolean} srgb
+     * @param {(texture: any) => number} lodOf
+     */
+    keepList(list, plan, srgb, lodOf){
+        if (this.sampling === null)
+        {
+            return;
+        }
+        this.list = list;
+        this.plan = plan;
+        this.srgb = srgb;
+        for (let index = 0; index < list.length; index++)
+        {
+            this.lods[index] = lodOf(list[index].texture);
+        }
+    }
+}
