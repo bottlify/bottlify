@@ -37,7 +37,7 @@ import {
     stretchBlt, transparentBlt,
 } from './blit.js';
 import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
-import { pixelOperation } from './words.js';
+import { drawPixel } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
@@ -621,8 +621,15 @@ export function createGdiDrawing(options = {}){
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
-            clipped(context, ()=>pixelOperation(context.surface, rop2Table(context.state.rop2))(
-                x | 0, y | 0, pixel, 0));
+            clipped(context, ()=>{
+                const { surface, state } = context;
+                if (state.rop2 === R2_COPYPEN)
+                {
+                    surface.write(x | 0, y | 0, pixel);
+                    return;
+                }
+                drawPixel(surface, surface.toWord, rop2Table(state.rop2), x | 0, y | 0, pixel, 0);
+            });
             return pixelToColor(context.surface.nearest?.(pixel) ?? pixel);
         },
 

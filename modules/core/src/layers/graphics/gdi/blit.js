@@ -27,8 +27,8 @@
  *   pixel feeds several destination pixels.
  */
 
-import { combineRow, operationOf, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
-import { blitRows, pixelOperation } from './words.js';
+import { combineRow, combineWord, ropTable, ropUsesPattern, ropUsesSource } from './rop.js';
+import { blitRows, drawPixel, wordsOf } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import {
     MONOCHROME, colorToPixel, createSurface, intersectRect, isEmptyRect, surfaceBounds,
@@ -248,8 +248,7 @@ export function bitBlt(options){
                 continue;
             }
             src.readRow(y + shiftY, area.left + shiftX, run, row, 0);
-            const own = destWords.subarray(to, to + run);
-            combineRow(table, own, own, row, 0, run);
+            combineRow(table, destWords, row, row, 0, run, to);
         }
         return true;
     }
@@ -550,7 +549,6 @@ function stretchRows(options, mode, table = SRCCOPY_TABLE){
     let loadedTop = -1;
     let loadedCount = 0;
     const words = /** @type {Uint32Array} */ (dest.words);
-    const operate = operationOf(table);
     const pitchWords = dest.pitch >>> 2;
     for (let y = target.top; y < target.bottom; y++)
     {
@@ -585,7 +583,7 @@ function stretchRows(options, mode, table = SRCCOPY_TABLE){
             }
             const folded = foldBox(rows, count, from, toX[i], mode);
             words[base + i] = table === SRCCOPY_TABLE ? folded
-                : operate(0, folded, words[base + i]);
+                : combineWord(table, 0, folded, words[base + i]);
         }
     }
     return true;
@@ -671,7 +669,7 @@ export function stretchBlt(options){
             top: options.srcY, right: options.srcX + width, bottom: options.srcY + height }))
             && bitBlt(options);
     }
-    const operate = pixelOperation(dest, table);
+    const toWord = dest.toWord && wordsOf(dest);
     tookPixels(`stretch: ${declined}; to ${shapeOf(dest)}, from ${shapeOf(options.src)}`);
     return stretchEach(options, (x, y, src, left, top, right, bottom)=>{
         const p = usesPattern && pattern ? pattern(x, y) : 0;
@@ -680,7 +678,7 @@ export function stretchBlt(options){
             return;
         }
         const combined = combine(src, left, top, right, bottom, mode);
-        operate(x, y, p, convert ? convert(combined) : combined);
+        drawPixel(dest, toWord, table, x, y, p, convert ? convert(combined) : combined);
     });
 }
 

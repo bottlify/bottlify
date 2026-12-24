@@ -26,7 +26,7 @@
  */
 
 import { R2_COPYPEN, rop2Table } from './rop.js';
-import { pixelOperation } from './words.js';
+import { drawPixel } from './words.js';
 import { TRANSPARENT_PIXEL, solidPattern } from './brush.js';
 import { ellipseAt, strokeFigures } from '../../win32/gdi32/wide.js';
 import { colorToPixel, intersectRect, isEmptyRect, surfaceBounds } from './surface.js';
@@ -78,12 +78,13 @@ export const WINDING = 2;
 export function createPainter(surface, clip, rop2){
     const bounds = intersectRect(clip ?? surfaceBounds(surface), surfaceBounds(surface));
     const mode = rop2 ?? R2_COPYPEN;
-    const write = mode === R2_COPYPEN ? surface.write : pixelOperation(surface, rop2Table(mode));
+    const copies = mode === R2_COPYPEN;
+    const table = rop2Table(mode);
     return {
         surface,
         clip: bounds,
         /** Whether a pixel plotted replaces what is there, whatever it was. */
-        copies: mode === R2_COPYPEN,
+        copies,
         plot(x, y, pixel){
             if (pixel === TRANSPARENT_PIXEL)
             {
@@ -93,7 +94,12 @@ export function createPainter(surface, clip, rop2){
             {
                 return;
             }
-            write(x, y, pixel, 0);
+            if (copies)
+            {
+                surface.write(x, y, pixel);
+                return;
+            }
+            drawPixel(surface, surface.toWord, table, x, y, pixel, 0);
         },
         narrow(rect){
             return createPainter(surface, intersectRect(bounds, rect), mode);

@@ -28,7 +28,7 @@ import {
     SRCPAINT,
     WHITENESS,
     combineRow,
-    operationOf,
+    combineWord,
     rop2Table,
     ropTable,
     ropUsesPattern,
@@ -36,7 +36,7 @@ import {
 } from './rop.js';
 
 /** @param {number} table @param {number} p @param {number} s @param {number} d */
-const applyRop = (table, p, s, d)=>operationOf(table)(p, s, d);
+const applyRop = (table, p, s, d)=>combineWord(table, p, s, d) >>> 0;
 
 /** @param {number} rop @param {number} p @param {number} s @param {number} d */
 const rop3 = (rop, p, s, d)=>applyRop(ropTable(rop), p, s, d);
