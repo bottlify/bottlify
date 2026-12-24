@@ -4164,7 +4164,7 @@ export function createRenderer(services){
         }
         laid.slot = laidUniforms.reserve(declared >>> 2, laid.slot);
         gpu.copyInto(Math.min(backing.size, declared), laid.slot.page.bytes,
-            laid.slot.dynamicOffset);
+            laid.slot.at);
         laid.laidIn = laidIn;
         laid.changes = gpu.changes;
         laid.size = declared;
