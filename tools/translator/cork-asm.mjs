@@ -32,6 +32,8 @@
  *   --hash            entry hash and calls as wasm calls, as a game runs (on with --pe
  *                     and --image)
  *   --atomic          the variant several executors run
+ *   --flat            32-bit code flat over a space's one run, as a process has it, not through
+ *                     the frame table; with --processors 1, one on one executor
  *   --ram MB          the guest RAM the layout is made for (default 2048, the launcher's)
  *   --form-depth N    how many levels of callees a region forms in (the runtime's
  *                     `formDepth`, default 1)
@@ -531,6 +533,9 @@ if (args.includes('--expansion'))
 }
 
 const processors = Number(value('--processors') ?? 3);
+/** With --flat, the code over one run of the space's frames, as a 32-bit process has it. */
+const flatOption = args.includes('--flat')
+    ? { run: { at: 128 << 20, bytes: 2 ** 30 } } : {};
 /**
  * The module as the runner's own host emits it: an arm64 one's default NaN is positive, which
  * only `--exact-nan` (the runtime's `exactNaN`) has the float arithmetic fix up for x86's.
@@ -600,7 +605,7 @@ for (const entry of entries)
         atomic: args.includes('--atomic'), checked: false,
         wide: true, looseStacks: true, hostFeatures,
         processors, markBlocks: profile !== null,
-        form: formDepth === null ? {} : { formDepth }, bits, ...spaceOption });
+        form: formDepth === null ? {} : { formDepth }, bits, ...spaceOption, ...flatOption });
     const x86 = made.blocks.reduce((sum, block)=>sum + block.instructions, 0);
     const lines = machineCode(made.wasm, exportedIndex(made.wasm, 'region'));
     const { code: byBlock, marks } = profile === null ? { code: new Map(), marks: new Set() }
