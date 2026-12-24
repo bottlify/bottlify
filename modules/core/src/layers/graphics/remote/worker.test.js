@@ -25,6 +25,7 @@ import { connectGraphicsWorker } from './connect.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { liveDumpOf } from '../../../process/live-dump.js';
 import { linkedGraphics } from './worker.fixture.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
@@ -36,6 +37,8 @@ import { createBorrower, placeLending } from './lending.js';
 import { SHOWN_BYTES } from './shown.js';
 import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
+
+await bringDrawingApis();
 
 /** Room asked for and not waited for: -1 where there is none. */
 const NO_WAIT = Object.freeze({ wait: false });
