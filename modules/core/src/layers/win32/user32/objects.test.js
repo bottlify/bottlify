@@ -1824,6 +1824,21 @@ test('a monochrome icon is a mask twice its height, the colour in its lower half
         [1, 1, 255, 255, 255, 255], 'drawn white, opaque, at half the mask\'s height');
 });
 
+test('a standard icon is copied at the size asked for, an icon of its own', ()=>{
+    // Wine's comctl32 misc.c, test_LoadIconWithScaleDown: LoadIconMetric's of IDI_APPLICATION.
+    const { memory, fns } = setup();
+    const [IMAGE_ICON, IDI_APPLICATION] = [1, 32512];
+    for (const size of [16, 32, 42])
+    {
+        const copy = fns.CopyImage.handler([IDI_APPLICATION, IMAGE_ICON, size, size, 0]);
+        assert.ok(copy !== 0 && copy !== IDI_APPLICATION);
+        assert.equal(fns.GetIconInfo.handler([copy, OUT]), 1);
+        assert.deepEqual([0, 4, 8].map(at=>memory.u32(OUT + at)), [1, size >> 1, size >> 1]);
+        assert.equal(fns.DestroyIcon.handler([copy]), 1);
+    }
+    assert.equal(fns.CopyImage.handler([0, IMAGE_ICON, 16, 16, 0]), 0);
+});
+
 test('CopyIcon is a new handle to the same picture, and a standard icon copies too', ()=>{
     /** @type {number[]} */
     const errors = [];

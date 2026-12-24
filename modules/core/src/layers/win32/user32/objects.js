@@ -557,6 +557,17 @@ const iconBits = (object, picture = object.picture)=>object.bits
     ?? (picture?.bgra ? bitsFromPicture(picture)
         : blankBits(object.width ?? 32, object.height ?? 32));
 
+/** IDI_APPLICATION and IDC_ARROW, the first of winuser.h's; IDC_PERSON, the last. */
+const [FIRST_STANDARD, LAST_STANDARD] = [32512, 32672];
+
+/**
+ * What a copy of a standard icon or cursor begins as: it is its own number, in no table.
+ *
+ * @param {number} raw
+ */
+const standardImage = raw=>(raw >= FIRST_STANDARD && raw <= LAST_STANDARD
+    ? { standard: raw, width: 32, height: 32, hotSpot: { x: 16, y: 16 } } : null);
+
 class IconPlanes extends ByteRange {
     references = 0;
 }
@@ -3128,11 +3139,10 @@ export function createObjectFunctions(options){
                         return host.handles.open('icon', { ...object });
                     }
                 }
-                // A standard icon is its own number and in no table.
-                if (kind === null && raw !== 0 && raw < MAX_INTEGER_RESOURCE)
+                const standard = kind === null ? standardImage(raw) : null;
+                if (standard)
                 {
-                    return host.handles.open('icon', { standard: raw, width: 32, height: 32,
-                        hotSpot: { x: 16, y: 16 } });
+                    return host.handles.open('icon', standard);
                 }
                 host.setLastError?.(ERROR_INVALID_CURSOR_HANDLE);
                 return 0;
@@ -3182,7 +3192,8 @@ export function createObjectFunctions(options){
                     }
                 };
                 // LoadIcon and LoadCursor make the same picture; either kind is taken.
-                const object = held(kind) ?? held(kind === 'icon' ? 'cursor' : 'icon');
+                const object = held(kind) ?? held(kind === 'icon' ? 'cursor' : 'icon')
+                    ?? standardImage(wholeAddress(handle));
                 if (!object)
                 {
                     return 0;
