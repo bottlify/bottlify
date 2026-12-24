@@ -270,8 +270,12 @@ export const placedRecords = (records, length, into)=>{
     {
         return records.guest.placedWords(records.address, Math.floor(length / 4), into);
     }
+    if (records.byteOffset % 4 !== 0)
+    {
+        throw new RangeError(`command records at byte ${records.byteOffset}, on no whole word`);
+    }
     into.words = intsOf(records.buffer);
-    into.at = Math.floor(records.byteOffset / 4);
+    into.at = records.byteOffset / 4;
     return true;
 };
 

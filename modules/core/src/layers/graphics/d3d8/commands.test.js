@@ -35,3 +35,8 @@ test('records at the end of a memory of 4 GiB are read as those of any other', (
         assert.fail(name), records.byteOffset, buffer.byteLength), 1);
     assert.ok(seen);
 });
+
+test('records on no whole word of their buffer are refused, not read from the word below', ()=>{
+    assert.throws(()=>D3D8_COMMANDS.runCommands({}, new Uint8Array(new ArrayBuffer(32), 6, 16), [],
+        ()=>{}), /byte 6, on no whole word/);
+});

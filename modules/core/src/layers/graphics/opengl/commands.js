@@ -625,7 +625,8 @@ export const RING_KEPT = 1;
 export const RING_HANDED = 2;
 
 /**
- * The words of the shortest record whose indices are kept and named by address. A list goes
+ * The words of the shortest record whose indices are kept and named by address: of bytes, so
+ * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A list goes
  * with its record already, and a shorter one costs the worker less to take from there than it
  * costs the engine to look for it, watch its pages and cut the run around it: some 2.5 us a
  * draw at 100 and 300 indices. At 1500 the two threads come out even; at 4000 the worker took
