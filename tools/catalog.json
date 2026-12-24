@@ -1146,6 +1146,17 @@
    "tests": []
   },
   {
+   "path": "tools/lib/view-lengths.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.",
+   "command": "",
+   "tests": [
+    "tools/lib/view-lengths.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/copy-guard.mjs",
    "category": "lib",
    "kind": "library",

@@ -866,7 +866,7 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
             link.link.tell('graphics', 'root', [{ ...root,
-                memory: lending && memory ? { at: memory.byteOffset, length: memory.length }
+                memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
                 lending: lending && { at: lending.at, slots: lending.slots,
                     stash: lending.stash, ...tableShape },
@@ -913,7 +913,7 @@ export function connectGraphicsWorker(options){
                         // link it goes as its place there. As a view it would span the link's
                         // own stash, which the link copies rather than names.
                         link.link.tell('graphics', 'memory',
-                            [id, now.byteOffset, now.length, grown]);
+                            [id, now.byteOffset, now.byteLength, grown]);
                         sender.grew(grown);
                     }
                 });

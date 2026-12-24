@@ -638,7 +638,7 @@ export function markRing(records, since, keep){
     }
     const all = walkWords(records, WALKED);
     const base = wordBase(records);
-    const words = records.length >>> 2;
+    const words = records.byteLength >>> 2;
     for (let at = 0; at < words;)
     {
         const length = commandWord(all, base + at + 1) >>> 2;
@@ -771,14 +771,14 @@ function ringRun(context, records, since, named){
     if (marks === 0)
     {
         cuts[0] = 0;
-        cuts[1] = records.length;
+        cuts[1] = records.byteLength;
         kinds[0] = 0;
         pieces.count = 1;
         return context.commands(pieces, null);
     }
     const all = walkWords(records, WALKED);
     const base = wordBase(records);
-    const words = records.length >>> 2;
+    const words = records.byteLength >>> 2;
     /** @type {number[]} */
     const whole = nested ? [] : RUN.whole;
     let count = 0;
@@ -818,7 +818,7 @@ function ringRun(context, records, since, named){
     {
         kinds[count] = 0;
         cuts[count * 2] = from * 4;
-        cuts[count * 2 + 1] = records.length;
+        cuts[count * 2 + 1] = records.byteLength;
         count++;
     }
     pieces.count = count;

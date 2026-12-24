@@ -2240,7 +2240,7 @@ export function createCorkHost(config){
                 ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);
             }
             else if (fits && ramBuffers.has(into.buffer)
-                && into.byteOffset + at + length <= wholeMemory.length)
+                && into.byteOffset + at + length <= wholeMemory.byteLength)
             {
                 wholeMemory.copyWithin(into.byteOffset + at + offset, ramFrom + from,
                     ramFrom + from + size);
@@ -2439,9 +2439,8 @@ export function createCorkHost(config){
     };
     /**
      * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
-     * `holds` is, not to the view's length: in a record of a game on a machine of 2 GiB V8's
-     * Maglev (13.6) found a place in it past that length, and hot code's bytes were kept as
-     * zeros. No small program shows it yet.
+     * `holds` is, not to the view's length, which V8 13.6 can take for a negative number from
+     * 2 GiB on (`tools/lib/view-lengths.mjs`): hot code's bytes were kept as zeros.
      * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
      */
     const codePiece = (out, offset, size, at)=>{

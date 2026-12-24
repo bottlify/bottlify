@@ -201,7 +201,7 @@ function trace(name, all, at, data, copied, hr){
 /** @param {ByteSource} records @returns {CommandWords} */
 export function commandWords(records){
     return records instanceof GuestSpan ? records
-        : new Uint32Array(records.buffer, records.byteOffset, records.length >>> 2);
+        : new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
 }
 
 /** @param {CommandWords} all @param {number} index */
@@ -299,7 +299,7 @@ export function commandSet(slots, table){
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
         const all = walkWords(records, WALKED);
         const base = wordBase(records);
-        const last = base + (records.length >>> 2);
+        const last = base + (records.byteLength >>> 2);
         let count = 0;
         let at = base;
         // `each` and `copiedObjects` read the arguments of the record they were called for,
@@ -348,7 +348,7 @@ export function commandSet(slots, table){
      */
     const tokensApplied = records=>{
         const all = walkWords(records, WALKED);
-        const last = wordBase(records) + (records.length >>> 2);
+        const last = wordBase(records) + (records.byteLength >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
         let at = wordBase(records);
@@ -391,7 +391,7 @@ export function commandSet(slots, table){
      * @param {number} [to]  and where it ends
      * @returns {number} how many calls were made
      */
-    const runCommands = (device, records, objects, refused, from = 0, to = records.length)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength)=>{
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
@@ -474,7 +474,7 @@ export function commandSet(slots, table){
         const base = wordBase(records);
         // No further than the run: a ring's is cut into one between each two of its draws.
         const all = records instanceof GuestSpan
-            ? run.near.lay(records.guest, records.address, Math.min(to, records.length))
+            ? run.near.lay(records.guest, records.address, Math.min(to, records.byteLength))
             : recordWords(records);
         run.all = all;
         run.records = records;
@@ -483,7 +483,7 @@ export function commandSet(slots, table){
         const call = run.call;
         let made = 0;
         let at = base + (from >>> 2);
-        const last = base + (Math.min(to, records.length) >>> 2);
+        const last = base + (Math.min(to, records.byteLength) >>> 2);
         while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];

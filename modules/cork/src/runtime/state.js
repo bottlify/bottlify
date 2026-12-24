@@ -216,13 +216,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         const start = layout.ramBase + physical;
         const stop = start + (end - address);
         // A shared memory that grew keeps its old buffer whole, only shorter
-        // than the memory now is: taken again once a range reaches past it.
+        // than the memory now is: taken again once a range reaches past it. By `byteLength`:
+        // V8 13.6 can take a `length` of 2 GiB for a negative one.
         if (cachedBytes === null || cachedBytes.buffer.byteLength === 0
-            || cachedBytes.length < stop)
+            || cachedBytes.byteLength < stop)
         {
             cachedBytes = new Uint8Array(ramOf.buffer);
         }
-        return cachedBytes.length < stop ? null : cachedBytes.subarray(start, stop);
+        return cachedBytes.byteLength < stop ? null : cachedBytes.subarray(start, stop);
     };
     const counterWord = ()=>view().getUint32(layout.counter, true);
     /** Whether every block counts its executions (`blockProfile`). */

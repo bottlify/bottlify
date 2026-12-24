@@ -858,7 +858,7 @@ export function serveGraphics(scope, deps){
                 return -1;
             }
             const at = placeOf(memory, table, ramStart, address, length, entryBytes, frameCount);
-            return at >= 0 && at + length <= memory.length ? at : -1;
+            return at >= 0 && at + length <= memory.byteLength ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
@@ -884,7 +884,7 @@ export function serveGraphics(scope, deps){
          * @param {number} block @param {number} measurement @param {number} count
          */
         let words = memory
-            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.length / 4))
+            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.byteLength / 4))
             : null;
         /**
          * Whether the count the renderer settled last landed in its block:
@@ -1093,7 +1093,7 @@ export function serveGraphics(scope, deps){
                 memoryNumber = Math.max(memoryNumber, number);
                 words = memory
                     ? new Int32Array(memory.buffer, memory.byteOffset,
-                        Math.floor(memory.length / 4))
+                        Math.floor(memory.byteLength / 4))
                     : null;
                 if (waitingFor > 0 && waitingFor <= memoryNumber)
                 {
