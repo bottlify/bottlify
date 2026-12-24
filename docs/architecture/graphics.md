@@ -27,6 +27,12 @@ flowchart TB
   SC -->|"OffscreenCanvas"| CV
 ```
 
+- **What a process loads.** Of the drawing APIs' code nothing at its start. It is in four parts
+  ([`api-code.js`](../../modules/core/src/layers/graphics/api-code.js): DirectDraw and Direct3D
+  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), what records its devices for the graphics
+  thread included, and bringing a drawing library brings its part, as any library's code is
+  brought (`docs/architecture/win32.md`). gdi32's pixel-format calls and SwapBuffers wait for
+  OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
@@ -146,7 +152,9 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted.
+  once the frames that read them are submitted. The bytes of the worker's
+  buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
+  zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
   cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
   asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
@@ -188,7 +196,9 @@ flowchart TB
   cache and reused by the next level, so a texture written every frame grows them once; on a
   root drawn in the graphics worker they are held under the root's names there, a root that
   lends guest memory too (the program's thread waits on the worker only for a lend being read,
-  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the call fails. Direct3D 10's
+  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the
+  call fails, and where the graphics worker plays it, it alone - or the one record of a ring - is
+  not made and is a loss (`internal/lost-rooms.js`), as the program has gone on. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
   DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it

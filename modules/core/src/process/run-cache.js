@@ -116,6 +116,9 @@ function inParts(part){
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
 
+/** The spaces counted as their bodies come and go: the keeper counts 30 prefixes at the most. */
+const COUNTED_SPACES = 24;
+
 /**
  * What the bundles' blocks hold in memory at most, those read last. A level's loading reads
  * faster than idle bodies go, and the memory it filled meanwhile (194 MiB of Doom 3's demo)
@@ -338,8 +341,11 @@ export async function openRunCache(opened = {}){
         const slash = name.indexOf('/');
         if (slash > 0 && !knownSpace(name))
         {
+            const head = name.slice(0, slash + 1);
             spaces.add(name.slice(0, slash));
-            spaceHeads.push(name.slice(0, slash + 1));
+            // Counted as its bodies come and go: the figures of a run look at no record for it.
+            // Past the prefixes the keeper counts at once, a space is walked.
+            spaceHeads.push(head) <= COUNTED_SPACES && keeper.countUnder(head);
         }
         return keeper.reserve(name, length, flags, place, owner, writer);
     };
@@ -736,6 +742,16 @@ export async function openRunCache(opened = {}){
          */
         under: (/** @type {string} */ prefix)=>keeper.under(prefix),
 
+        /** A body that must not leave for nowhere until it is needed no more, by its name. */
+        need: (/** @type {string} */ name)=>keeper.need(name),
+        needNoMore: (/** @type {string} */ name)=>keeper.needNoMore(name),
+
+        /**
+         * What the memory of each space's bodies is held for (Cellar's `inMemoryFor`): kept by
+         * a reader, or last read within 10, 30, 60 s and longer. A walk of every body.
+         */
+        heldFor: ()=>keeper.inMemoryFor(),
+
         /**
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
@@ -744,6 +760,10 @@ export async function openRunCache(opened = {}){
          * (`spacesPeak`, with `spacesPeakAt` bytes placed).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
+            // What came back from the disk, each space's by how long before it was read: null
+            // for a space past those counted.
+            spacesBack: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.broughtBackUnder(`${space}/`)])),
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()

@@ -10,8 +10,9 @@ import assert from 'node:assert/strict';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { HOST_MIRRORS, commandPlacement, createCommandReader, createDeviceRings,
-    createShadow, syncedMethods } from './shadow.js';
+import { commandPlacement } from './placement.js';
+import { HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods } from
+    './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,

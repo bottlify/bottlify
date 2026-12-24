@@ -1,0 +1,41 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A GPU for the shipped build that takes every call and draws nothing, as `--fake-gpu` is for the
+ * sources: a module a page or worker imports before its own code, which puts the test device
+ * in `navigator.gpu` and gives a canvas a plain texture to draw into.
+ */
+
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { CANVAS_ON_TEXTURE } from './canvas-texture.mjs';
+import { REPO_ROOT } from './common.mjs';
+
+const DEVICE = resolve(REPO_ROOT,
+    'modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js');
+
+/** The device keeps no log and no texels: those would be the GPU's memory, not the tab's. */
+const PLACED = `import { createFakeDevice } from ${JSON.stringify(DEVICE)};
+const made = createFakeDevice({ quiet: true, empty: true,
+    features: ['texture-compression-bc'] });
+const features = new Set(['texture-compression-bc']);
+Object.assign(made.device, { queue: made.queue, features,
+    createSampler: descriptor => ({ kind: 'sampler', descriptor }) });
+const adapter = { features, limits: made.device.limits ?? {}, info: { vendor: 'fake' },
+    requestDevice: async () => made.device };
+Object.defineProperty(navigator, 'gpu', { configurable: true, value: {
+    requestAdapter: async () => adapter, wgslLanguageFeatures: new Set(),
+    getPreferredCanvasFormat: () => 'bgra8unorm' } });
+${CANVAS_ON_TEXTURE}`;
+
+/** @returns {Promise<string>} the module's text */
+export async function fakeGpuModule(){
+    const { outputFiles } = await build({ bundle: true, write: false, format: 'esm',
+        platform: 'browser', target: 'es2022', logLevel: 'error',
+        stdin: { contents: PLACED, resolveDir: REPO_ROOT, loader: 'js' } });
+    return outputFiles[0].text;
+}

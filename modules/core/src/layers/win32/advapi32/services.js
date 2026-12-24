@@ -1554,6 +1554,7 @@ export function createServiceFunctions(host){
         NotifyServiceStatusChangeW: {
             sig: 'DWORD NotifyServiceStatusChangeW(SC_HANDLE hService, DWORD dwNotifyMask, '
                 + 'PSERVICE_NOTIFYW pNotifyBuffer)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([service])=>{
                 const object = holding(service, 'service', SERVICE_QUERY_STATUS);

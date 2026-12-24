@@ -69,19 +69,22 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  * @param {{ imports: Record<string, string[]>, data?: Record<string, number | number[]>,
  *     text?: Record<string, string>,
  *     routines?: Record<string, { args: number, answers?: number,
- *     body: (w: Writer) => void }> }} what
+ *     body: (w: Writer) => void }>, reserve?: number, high?: boolean }} what
  *     `data`: bytes by name, or how many zeros; `routines`: a procedure the program makes
  *     threads of or hands on, its address taken as `at(name)`, which returns `answers`, or 0,
- *     and pops its arguments.
+ *     and pops its arguments. `reserve`, `high`: `buildExe`'s.
  * @param {(w: Writer) => void} main
  */
-export function widthProgram(bits, { imports, data = {}, text = {}, routines = {} }, main){
+export function widthProgram(bits, { imports, data = {}, text = {}, routines = {}, reserve = 0,
+    high = false }, main)
+{
     const long = bits === 64;
     const ROUTINES_AT = 0x8000;
     const ROUTINE = 0x800;
     const names = Object.keys(routines);
     return buildExe({
-        bits, imports, codeSize: ROUTINES_AT + names.length * ROUTINE,
+        bits, imports, reserve, high, codeSize: ROUTINES_AT + names.length * ROUTINE
+            + (reserve > 0 || high ? ROUTINE : 0),
         data: { ...Object.fromEntries(Object.entries(data)
             .map(([name, bytes])=>[name, typeof bytes === 'number'
                 ? new Array(bytes).fill(0) : bytes])),

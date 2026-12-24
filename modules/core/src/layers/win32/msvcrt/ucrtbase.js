@@ -28,9 +28,8 @@
 import { INVALID_PARAMETERS, createInvalidParameterRuntime, watchedExports }
     from './invalid-parameter.js';
 import { addSecondNames, UCRTBASE_SECOND_NAMES } from './second-names.js';
-import { scanStandardDecimal, STANDARD_NUMBERS } from './convert.js';
+import { longLongReadings, STANDARD_NUMBERS } from './convert.js';
 import { SYSTEM_ERRORS } from './errors.js';
-import { setSingle } from './float.js';
 import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
@@ -698,43 +697,7 @@ export function createUcrtbaseFunctions(crt, host){
             },
         },
 
-        /**
-         * Strtod's reading, rounded
-         * to a float, ERANGE for one past a float's range.
-         */
-        ...host.fpu ? {
-            strtof: {
-                sig: 'float strtof(const char *str, char **end)',
-                convention: 'cdecl',
-                /** @param {number[]} args */
-                handler: ([text, end])=>{
-                    const scanned = wholeAddress(text) === 0 ? null
-                        : scanStandardDecimal(guest.cstr(text, 1024));
-                    if (wholeAddress(end) !== 0)
-                    {
-                        guest.setPtr(end, scanned ? text + scanned.end : text);
-                    }
-                    const value = Math.fround(scanned?.value ?? 0);
-                    // Past a float's range from a finite double; an infinity or
-                    // a NaN read as such is none.
-                    if (scanned && (scanned.range
-                        || Number.isFinite(scanned.value) && !Number.isFinite(value)
-                        || value === 0 && scanned.value !== 0))
-                    {
-                        fail(ERANGE);
-                    }
-                    setSingle(/** @type {import('./float.js').FloatHost} */ (host.fpu), value);
-                    return 0;
-                },
-            },
-        } : {},
-
-        /**
-         * C99's names for the 64-bit readings.
-         */
-        strtoll: crt._strtoi64,
-        strtoull: crt._strtoui64,
-        ...crt._wcstoi64 ? { wcstoll: crt._wcstoi64, wcstoull: crt._wcstoui64 } : {},
+        ...longLongReadings(crt),
 
         /** The locale never changes here. */
         _lock_locales: { sig: 'void _lock_locales(void)', convention: 'cdecl', handler: ()=>0 },

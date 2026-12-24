@@ -21,6 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { traced } from './ring-trace.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -30,6 +31,7 @@ import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DRS, D3DUSAGE }
 import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
+import { loseToRoom } from '../internal/lost-rooms.js';
 import { sizedList } from '../internal/sized-list.js';
 import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
@@ -182,31 +184,6 @@ export function commandRefusals(report){
  */
 
 /**
- * The calls command rings carried, kept while asked for: a debugging switch
- * on a running program, since the guest makes these calls without crossing
- * to the host one by one, and no call log shows them otherwise.
- */
-/** @type {{ limit: number, lines: string[] }} */
-const traced = { limit: 0, lines: [] };
-
-/**
- * Starts keeping the last `count` ring calls (a fresh list), or with 0 stops;
- * answers what was kept either way, oldest first.
- *
- * @param {number} [count]  absent, only answers
- * @returns {string[]}
- */
-export function ringTrace(count){
-    const kept = traced.lines;
-    if (count !== undefined)
-    {
-        traced.limit = Math.max(0, count | 0);
-        traced.lines = [];
-    }
-    return kept;
-}
-
-/**
  * Keeps a call made in `traced`: its arguments, then the first words of what its record
  * carries besides them (a viewport's rectangle, a matrix). Apart from the run, whose
  * every call would otherwise make a context for what this reads.
@@ -335,8 +312,14 @@ const argOf = index=>commandWord(READ.all, READ.at + index);
  * @param {Readonly<Record<string, CommandEntry>>} table
  */
 export function commandSet(slots, table){
+    /** Each method's slot, the first of a name. @type {Map<string, number>} */
+    const slotOf = new Map();
+    for (let i = slots.length - 1; i >= 0; i--)
+    {
+        slotOf.set(slots[i][0], 3 + i);
+    }
     /** @param {string} name */
-    const commandSlot = name=>3 + slots.findIndex(([entry])=>entry === name);
+    const commandSlot = name=>slotOf.get(name) ?? 2;
     /** @type {(CommandEntry | undefined)[]} */
     const bySlot = [];
     /** Of each slot, whether a recording device leaves it out: 2 where an argument says. */
@@ -598,29 +581,37 @@ export function commandSet(slots, table){
                     : Math.min(length - ARGS, own.length), own);
             }
             /** @type {number | void} */
-            let hr;
-            if (entry.play !== undefined)
+            let hr = undefined;
+            try
             {
-                hr = entry.play(device, own, args);
+                if (entry.play !== undefined)
+                {
+                    hr = entry.play(device, own, args);
+                }
+                else
+                {
+                    // An inline vector and a copied one go to the same words, read once.
+                    const head = entry.args - (entry.inline ?? 0);
+                    const copied = length - ARGS - head;
+                    const count = entry.kept ? 0 : Math.min(copied, ints.length);
+                    // Word by word: a view of the run made per record costs more than the copy.
+                    for (let i = 0; i < head; i++)
+                    {
+                        run.argInts[i] = own[args + i];
+                    }
+                    for (let i = 0; i < count; i++)
+                    {
+                        ints[i] = own[args + head + i];
+                    }
+                    run.data = at + ARGS + head;
+                    call.bytes = copied * 4;
+                    hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device,
+                        call);
+                }
             }
-            else
-            {
-                // An inline vector and a copied one go to the same words, read once.
-                const head = entry.args - (entry.inline ?? 0);
-                const copied = length - ARGS - head;
-                const count = entry.kept ? 0 : Math.min(copied, ints.length);
-                // Word by word: a view of the run made per record costs more than the copy.
-                for (let i = 0; i < head; i++)
-                {
-                    run.argInts[i] = own[args + i];
-                }
-                for (let i = 0; i < count; i++)
-                {
-                    ints[i] = own[args + head + i];
-                }
-                run.data = at + ARGS + head;
-                call.bytes = copied * 4;
-                hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device, call);
+            catch (e){
+                // The objects it names are read by now, as every call's arguments are.
+                loseToRoom(e);
             }
             made++;
             if (counting !== null)

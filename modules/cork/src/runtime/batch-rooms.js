@@ -11,7 +11,7 @@
  * no put reads it. An array of its own is made where no page is to spare.
  */
 
-import { PAGE_BYTES } from '@bottlify/cellar';
+import { PAGE_BYTES, bufferReaching } from '@bottlify/cellar';
 import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
 
 /** @typedef {import('../emit/workspace.js').WorkspaceRun} WorkspaceRun */
@@ -133,7 +133,8 @@ export function createBatchRooms(run, refused, clock = ()=>0){
                     continue;
                 }
                 lent.set(at, { end: at + length * PAGE_BYTES, reads: [] });
-                ranges.push(new Uint8Array(run.memory.buffer, at, length * PAGE_BYTES));
+                const size = length * PAGE_BYTES;
+                ranges.push(new Uint8Array(bufferReaching(run.memory, at + size), at, size));
                 counts.ranges++;
                 counts.bytes += length * PAGE_BYTES;
                 first ||= length;

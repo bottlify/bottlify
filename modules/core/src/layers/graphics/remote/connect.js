@@ -21,10 +21,7 @@ import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LOW_FRAMES, placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
-import { recordedDirect3D } from './direct3d.js';
-import { recordedDirect3D7 } from './d3d7.js';
-import { recordedOpengl } from './opengl.js';
-import { recordedDirect3D10 } from './d3d10.js';
+import { apiCode } from '../api-code.js';
 import { framePresenter } from './pictures.js';
 
 /**
@@ -43,16 +40,15 @@ import { framePresenter } from './pictures.js';
 const BATCH_GAP_MS = 1;
 
 /**
- * The roots whose worker side keeps something in the run's cache, each under
- * names of its own, by the kind of names: the texels it holds past a call
- * (`internal/texel-store.js`), or a Direct3D 10 device's resource bytes, held
- * for each resource's life (`d3d10/render.js`). Every one of them holds its
- * scratches there too.
+ * What each root's worker side keeps in the run's cache, under names of its own, by the kind of
+ * names: the texels it holds past a call (`internal/texel-store.js`), or a Direct3D 10 device's
+ * resource bytes, held for each resource's life (`d3d10/render.js`). Every one of them holds
+ * its scratches there too, a draw's uniforms among them.
  *
  * @type {Readonly<Record<string, string>>}
  */
-const OWNS_NAMES = Object.freeze({ opengl: 'texels', d3d8: 'texels', d3d9: 'texels',
-    d3d10: 'resources' });
+export const OWNS_NAMES = Object.freeze({ opengl: 'texels', d3d7: 'texels', d3d8: 'texels',
+    d3d9: 'texels', d3d10: 'resources' });
 
 /**
  * What of a root's services crosses to its twin: the plain values -- the
@@ -85,7 +81,7 @@ function plainOf(services){
 /**
  * @typedef {Object} GraphicsWorkerEnd
  * @property {(api: 'd3d7' | 'd3d8' | 'd3d9' | 'd3d10' | 'opengl', factory: (services: any) => any,
- *     services: any, cache?: { join: import('../../cache/module.js').Join,
+ *     services: any, cache: { join: import('../../cache/module.js').Join,
  *     serve: import('../../cache/module.js').Serve } | null) => any} root
  *     a root the program is given, whose twin the worker plays; `cache`, the run's,
  *     which the worker side keeps what no draw needs in
@@ -767,19 +763,21 @@ export function connectGraphicsWorker(options){
         /**
          * @param {string} api @param {any} factory @param {any} services
          * @param {{ join: import('../../cache/module.js').Join,
-         *     serve: import('../../cache/module.js').Serve } | null} [cache]  the run's cache,
+         *     serve: import('../../cache/module.js').Serve } | null} cache  the run's cache,
          *     which the worker side of a root keeps its texels (OpenGL's idle levels,
-         *     Direct3D 8 and 9's uploads waiting for their frame), its resources' bytes
-         *     (Direct3D 10) and its scratches in, names of its own (`OWNS_NAMES`)
+         *     Direct3D 7 to 9's uploads waiting for their frame), its resources' bytes
+         *     (Direct3D 10) and its scratches in, names of its own (`OWNS_NAMES`); null where
+         *     there is none, said and never left out: with none a root holds no room, and
+         *     loses every frame that draws
          */
-        root(api, factory, services, cache = null){
+        root(api, factory, services, cache){
             // Numbered across every connection on this thread's worker, as
             // its messages name the root.
             const id = ++rootsMade;
             roots++;
             // Joined to the run's cache, its one memory handed on by message. The
             // root is the owner of its names, let go of when it goes.
-            const served = api in OWNS_NAMES ? cache?.serve(OWNS_NAMES[api]) ?? null : null;
+            const served = cache?.serve(OWNS_NAMES[api]) ?? null;
             const joined = served === null ? null : cache?.join() ?? null;
             const memory = sharedMemory?.() ?? null;
             const table = framesAt?.() ?? -1;
@@ -839,19 +837,19 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                    return recordedOpengl(factory, services, sender,
+                    return apiCode.get('opengl').recordedOpengl(factory, services, sender,
                         lending ? holdPages : undefined);
                 case 'd3d7':
-                    return recordedDirect3D7(services.ddraw,
+                    return apiCode.get('direct3d').recordedDirect3D7(services.ddraw,
                         { ...services, gone: letGo,
                             holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
-                    return recordedDirect3D10(factory,
+                    return apiCode.get('direct3d10').recordedDirect3D10(factory,
                         { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 default:
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
-                    return recordedDirect3D(factory,
+                    return apiCode.get('direct3d').recordedDirect3D(factory,
                         { ...services,
                             gone: letGo,
                             countsInGuest: Boolean(lending) && countsInGuest,
@@ -899,6 +897,10 @@ export function connectGraphicsWorker(options){
                 latency: latencyOf(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
+                // The same device's bytes as the root that presented last heard them: read, not
+                // asked for.
+                deviceBytes: senders.map(sender=>sender.deviceBytes()).reduce((last, one)=>
+                    (one !== null && (last === null || one.at > last.at) ? one : last), null),
                 // What it took of DXT blocks, as the first root that said.
                 blockCompression: senders.map(sender=>sender.blockCompression())
                     .find(took=>took) ?? null,
