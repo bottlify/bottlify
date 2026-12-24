@@ -43,7 +43,6 @@ import {
     COMBOBOXEXITEM, NMCBEENDEDITA, NMCBEENDEDITW, NMCOMBOBOXEX, fieldsIn,
 } from './structs.js';
 import { userLayouts } from '../user32/structs.js';
-import { encodeAnsi } from '../kernel32/locale.js';
 import { readText as readString, textPointer, writeText as writeString } from './strings.js';
 import { messageAddress, wholeAddress } from '../common/pointers.js';
 
@@ -331,19 +330,19 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
     };
 
     /**
-     * A string in guest memory while a call to the combo box needs it.
+     * A string in guest memory while a call to the combo box needs it, in UTF-16: the calls
+     * say so, and a letter of no code page stays one.
      *
      * @param {string} text @param {(address: number) => any} use
      */
     const withString = (text, use)=>{
-        const bytes = encodeAnsi(text);
-        const at = host.allocate?.(bytes.length + 1) ?? 0;
+        const at = host.allocate?.(2 * text.length + 2) ?? 0;
         if (at === 0)
         {
             host.divergence?.('ComboBoxEx32', 'no memory for an item\'s text: the list shows none');
             return use(0);
         }
-        guest.setBytes(at, Uint8Array.from([...bytes, 0]));
+        writeText(at, text.length + 1, text, true);
         return after(use(at), answer=>{
             host.release?.(at);
             return answer;
@@ -373,7 +372,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         store(address, item, wide);
         held.items.splice(index, 0, item);
         return after(withString(shownText(item), at=>(held.combo !== 0
-            ? host.send(held.combo, CB_INSERTSTRING, index, at, thread) : 0)),
+            ? host.send(held.combo, CB_INSERTSTRING, index, at, thread, true) : 0)),
         ()=>after(tellItem(record, CBEN_INSERTITEM, index, item, thread), ()=>index));
     };
 
@@ -402,13 +401,13 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
      */
     const editText = (record, thread)=>{
         const held = state(record);
-        const at = held.edit !== 0 ? host.allocate?.(CBEMAXSTRLEN) ?? 0 : 0;
+        const at = held.edit !== 0 ? host.allocate?.(2 * CBEMAXSTRLEN) ?? 0 : 0;
         if (at === 0)
         {
             return shownText(held.editItem);
         }
-        return after(host.send(held.edit, WM_GETTEXT, CBEMAXSTRLEN, at, thread), ()=>{
-            const text = guest.cstr(at, CBEMAXSTRLEN);
+        return after(host.send(held.edit, WM_GETTEXT, CBEMAXSTRLEN, at, thread, true), ()=>{
+            const text = readText(at, true);
             host.release?.(at);
             return text;
         });
@@ -563,12 +562,13 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
                 return 1;
             }
             const edit = held.edit;
-            return withString(shownText(item), at=>after(host.send(edit, WM_SETTEXT, 0, at, thread),
-                ()=>after(host.send(edit, EM_SETSEL, 0, 0, thread),
-                    ()=>after(host.send(edit, EM_SETSEL, 0, -1, thread), ()=>{
-                        held.changed = false;
-                        return 1;
-                    }))));
+            return after(withString(shownText(item),
+                at=>host.send(edit, WM_SETTEXT, 0, at, thread, true)),
+            ()=>after(host.send(edit, EM_SETSEL, 0, 0, thread),
+                ()=>after(host.send(edit, EM_SETSEL, 0, -1, thread), ()=>{
+                    held.changed = false;
+                    return 1;
+                })));
         }
         if (shownText(item) === before || held.combo === 0)
         {
@@ -580,7 +580,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         return after(host.send(combo, CB_GETCURSEL, 0, 0, thread), selected=>after(
             host.send(combo, CB_DELETESTRING, index, 0, thread), ()=>after(
                 withString(shownText(item),
-                    at=>host.send(combo, CB_INSERTSTRING, index, at, thread)),
+                    at=>host.send(combo, CB_INSERTSTRING, index, at, thread, true)),
                 ()=>after((selected | 0) === index
                     ? host.send(combo, CB_SETCURSEL, index, 0, thread) : 0, ()=>1))));
     };
@@ -911,7 +911,8 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
             case WM_GETTEXT:
             case WM_GETTEXTLENGTH:
                 // The box's text is its edit's, as its combo box's is.
-                return held.edit !== 0 ? host.send(held.edit, id, wParam, lParam, thread)
+                return held.edit !== 0
+                    ? host.send(held.edit, id, wParam, lParam, thread, message.unicode === true)
                     : tk.common(record, message, thread);
             case WM_ENABLE:
                 return after(held.combo !== 0 ? host.send(held.combo, WM_ENABLE, wParam, 0,
@@ -1042,8 +1043,8 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
                 // The rest of the combo box's messages are the combo box's.
                 if (id >= CB_GETEDITSEL && id <= CB_LAST)
                 {
-                    return held.combo !== 0 ? host.send(held.combo, id, wParam, lParam, thread)
-                        : CB_ERR;
+                    return held.combo !== 0 ? host.send(held.combo, id, wParam, lParam, thread,
+                        message.unicode === true) : CB_ERR;
                 }
                 return tk.common(record, message, thread);
         }

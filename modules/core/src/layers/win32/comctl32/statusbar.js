@@ -308,7 +308,7 @@ export function createStatusBarProcedure(host, tk){
                 return tk.painting(record, message, (/** @type {number} */ hdc)=>paintBar(record, hdc));
             case WM_SETTEXT:
                 (held.simple ? held.simplePart : held.parts[0]).text
-                    = readText(lParam, record.unicode);
+                    = readText(lParam, message.unicode === true);
                 host.invalidate(record);
                 return 1;
             case WM_GETTEXT: {
