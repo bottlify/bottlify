@@ -1999,7 +1999,7 @@ export function createOleFunctions(host){
                     }
                     const made = await runningObjects.register(unknown,
                         moniker,
-                        flags >>> 0, host.callerThread?.());
+                        flags, host.callerThread?.());
                     if (made.hr >= 0)
                     {
                         guest.set32(cookieOut, made.cookie);
@@ -2008,7 +2008,7 @@ export function createOleFunctions(host){
                 } },
                 { sig: 'HRESULT Revoke(DWORD dwRegister)',
                     name: 'Revoke',
-                    invoke: (_object, [cookie])=>runningObjects.revoke(cookie >>> 0,
+                    invoke: (_object, [cookie])=>runningObjects.revoke(cookie,
                         host.callerThread?.()) },
                 { sig: 'HRESULT IsRunning(IMoniker *pmkObjectName)',
                     name: 'IsRunning',
@@ -2040,7 +2040,7 @@ export function createOleFunctions(host){
                         {
                             return E_INVALIDARG;
                         }
-                        return runTable.rotNoteChange(cookie >>> 0,
+                        return runTable.rotNoteChange(cookie,
                             [guest.u32(time),
                                 guest.u32(time + 4)]) ? S_OK : E_INVALIDARG;
                     } },
@@ -2104,7 +2104,7 @@ export function createOleFunctions(host){
                         name: 'Next',
                         invoke: async(_object, [count, into, fetchedOut])=>{
                             let fetched = 0;
-                            for (; fetched < (count >>> 0) && next < monikers.length; fetched++)
+                            for (; fetched < count && next < monikers.length; fetched++)
                             {
                                 const moniker = monikers[next++];
                                 await callMethod(moniker, SLOT_ADD_REF, [], host.callerThread?.());
@@ -2114,12 +2114,12 @@ export function createOleFunctions(host){
                             {
                                 guest.set32(fetchedOut, fetched);
                             }
-                            return fetched === (count >>> 0) ? S_OK : S_FALSE;
+                            return fetched === count ? S_OK : S_FALSE;
                         } },
                     { sig: 'HRESULT Skip(ULONG celt)',
                         name: 'Skip',
                         invoke: (_object, [count])=>{
-                            next = Math.min(monikers.length, next + (count >>> 0));
+                            next = Math.min(monikers.length, next + count);
                             return next < monikers.length ? S_OK : S_FALSE;
                         } },
                     { sig: 'HRESULT Reset(void)',
@@ -2389,7 +2389,7 @@ export function createOleFunctions(host){
                 invoke: (_object, [stream, riid, pointer, , , flags])=>{
                     const iid = guidAt(riid);
                     return iid === null ? E_INVALIDARG : standardMarshal(stream,
-                        iid, pointer, flags >>> 0, host.callerThread?.());
+                        iid, pointer, flags, host.callerThread?.());
                 } },
                 { sig: 'HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
                     name: 'UnmarshalInterface',
@@ -2456,7 +2456,7 @@ export function createOleFunctions(host){
                             + 'dwDestContext, void *pvDestContext, DWORD mshlflags, CLSID *pCid)',
                     name: 'GetUnmarshalClass',
                     invoke: (_object, [, , context, , , out])=>{
-                        guest.setGuid(out, inProcess(context >>> 0)
+                        guest.setGuid(out, inProcess(context)
                             ? CLSID_IN_PROC_FREE_MARSHALER : CLSID_STD_MARSHAL);
                         return S_OK;
                     } },
@@ -2466,7 +2466,7 @@ export function createOleFunctions(host){
                     name: 'GetMarshalSizeMax',
                     invoke: (_object, [, , context, , , out])=>{
                         guest.set32(out,
-                            inProcess(context >>> 0) ? FREE_THREADED_BYTES
+                            inProcess(context) ? FREE_THREADED_BYTES
                                 : OBJREF_BYTES);
                         return S_OK;
                     } },
@@ -2480,11 +2480,11 @@ export function createOleFunctions(host){
                         {
                             return E_INVALIDARG;
                         }
-                        if (!inProcess(context >>> 0))
+                        if (!inProcess(context))
                         {
                             return standardMarshal(stream, iid,
                                 pointer,
-                                flags >>> 0, thread);
+                                flags, thread);
                         }
                         const found = await queryPointer(pointer, iid, thread);
                         if (found === 0)
@@ -2498,7 +2498,7 @@ export function createOleFunctions(host){
                         }
                         const bytes = new Uint8Array(FREE_THREADED_BYTES);
                         const view = new DataView(bytes.buffer);
-                        view.setUint32(0, flags >>> 0, true);
+                        view.setUint32(0, flags, true);
                         view.setBigUint64(4, BigInt(wholeAddress(found)), true);
                         return writeStream(stream, bytes, thread);
                     } },
@@ -2881,7 +2881,7 @@ export function createOleFunctions(host){
         CoInitializeEx: {
             sig: 'HRESULT CoInitializeEx(LPVOID pvReserved, DWORD dwCoInit)',
             /** @param {number[]} args */
-            handler: ([, mode])=>spiedEnter(mode >>> 0),
+            handler: ([, mode])=>spiedEnter(mode),
         },
 
         /**
@@ -2893,7 +2893,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoIncrementMTAUsage(CO_MTA_USAGE_COOKIE *pCookie)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
-                if (wholeAddress(cookie) === 0 || !host.registry?.mtaUsage)
+                if (cookie === 0 || !host.registry?.mtaUsage)
                 {
                     return E_INVALIDARG;
                 }
@@ -2907,7 +2907,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoDecrementMTAUsage(CO_MTA_USAGE_COOKIE cookie)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
-                if ((cookie >>> 0) === 0 || !host.registry?.mtaUsage?.users)
+                if (cookie === 0 || !host.registry?.mtaUsage?.users)
                 {
                     return E_INVALIDARG;
                 }
@@ -2928,7 +2928,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetApartmentType(APTTYPE *pAptType, APTTYPEQUALIFIER *pAptQualifier)',
             /** @param {number[]} args */
             handler: ([type, qualifier])=>{
-                if (wholeAddress(type) === 0 || wholeAddress(qualifier) === 0)
+                if (type === 0 || qualifier === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2948,7 +2948,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetCurrentLogicalThreadId(GUID *pguid)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2967,7 +2967,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetObjectContext(REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([iid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -2978,7 +2978,7 @@ export function createOleFunctions(host){
                     return CO_E_NOTINITIALIZED;
                 }
                 const wanted = guidAt(iid) ?? '';
-                return whenContextReady(()=>handOutContext(context, wanted, wholeAddress(out)));
+                return whenContextReady(()=>handOutContext(context, wanted, out));
             },
         },
 
@@ -2996,7 +2996,7 @@ export function createOleFunctions(host){
                 {
                     return CO_E_NOTINITIALIZED;
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return whenContextReady(()=>E_POINTER);
                 }
@@ -3023,7 +3023,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetDefaultContext(APTTYPE aptType, REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([type, iid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -3050,7 +3050,7 @@ export function createOleFunctions(host){
                     return CO_E_NOTINITIALIZED;
                 }
                 const asked = guidAt(iid) ?? '';
-                return whenContextReady(()=>handOutContext(context, asked, wholeAddress(out)));
+                return whenContextReady(()=>handOutContext(context, asked, out));
             },
         },
 
@@ -3103,13 +3103,13 @@ export function createOleFunctions(host){
         CoLoadLibrary: {
             sig: 'HINSTANCE CoLoadLibrary(LPOLESTR lpszLibName, BOOL bAutoFree)',
             /** @param {number[]} args */
-            handler: ([name])=>host.libraries?.load(wholeAddress(name)) ?? 0,
+            handler: ([name])=>host.libraries?.load(name) ?? 0,
         },
         CoFreeLibrary: {
             sig: 'void CoFreeLibrary(HINSTANCE hInst)',
             /** @param {number[]} args */
             handler: ([module])=>{
-                host.libraries?.free(wholeAddress(module));
+                host.libraries?.free(module);
                 return 0;
             },
         },
@@ -3129,12 +3129,12 @@ export function createOleFunctions(host){
                 + 'ULARGE_INTEGER *puliCookie)',
             /** @param {number[]} args */
             handler: async([spy, cookie])=>{
-                if (wholeAddress(spy) === 0 || wholeAddress(cookie) === 0)
+                if (spy === 0 || cookie === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.currentThread();
-                const held = await queryPointer(wholeAddress(spy), IID_IINITIALIZESPY,
+                const held = await queryPointer(spy, IID_IINITIALIZESPY,
                     host.callerThread?.());
                 if (held === 0)
                 {
@@ -3176,7 +3176,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoRegisterMallocSpy(LPMALLOCSPY pMallocSpy)',
             /** @param {number[]} args */
             handler: async([spy])=>{
-                if (wholeAddress(spy) === 0)
+                if (spy === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -3184,7 +3184,7 @@ export function createOleFunctions(host){
                 {
                     return CO_E_OBJISREG;
                 }
-                const held = await queryPointer(wholeAddress(spy), IID_IMALLOCSPY,
+                const held = await queryPointer(spy, IID_IMALLOCSPY,
                     host.callerThread?.());
                 if (held === 0)
                 {
@@ -3248,11 +3248,11 @@ export function createOleFunctions(host){
             sig: 'HRESULT RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)',
             /** @param {number[]} args */
             handler: ([window, target])=>{
-                if (wholeAddress(target) === 0)
+                if (target === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((window >>> 0) === 0 || !host.isWindow?.(window >>> 0))
+                if (window === 0 || !host.isWindow?.(window))
                 {
                     return DRAGDROP_E_INVALIDHWND;
                 }
@@ -3260,17 +3260,17 @@ export function createOleFunctions(host){
                 {
                     return oleStarted ? CO_E_NOTINITIALIZED : E_OUTOFMEMORY;
                 }
-                if (dropTargets.has(window >>> 0))
+                if (dropTargets.has(window))
                 {
                     return DRAGDROP_E_ALREADYREGISTERED;
                 }
-                if (!dropTargetProperty(window >>> 0, wholeAddress(target)))
+                if (!dropTargetProperty(window, target))
                 {
                     return E_OUTOFMEMORY;
                 }
-                dropTargets.set(window >>> 0, wholeAddress(target));
+                dropTargets.set(window, target);
                 return host.call
-                    ? callMethod(wholeAddress(target), SLOT_ADD_REF, [], host.callerThread?.())
+                    ? callMethod(target, SLOT_ADD_REF, [], host.callerThread?.())
                         .then(()=>S_OK)
                     : S_OK;
             },
@@ -3280,20 +3280,20 @@ export function createOleFunctions(host){
             sig: 'HRESULT RevokeDragDrop(HWND hwnd)',
             /** @param {number[]} args */
             handler: ([window])=>{
-                const target = dropTargets.get(window >>> 0);
-                if ((window >>> 0) === 0 || !host.isWindow?.(window >>> 0))
+                const target = dropTargets.get(window);
+                if (window === 0 || !host.isWindow?.(window))
                 {
                     // The window went without revoking, and its handle may
                     // come back as another window's.
-                    dropTargets.delete(window >>> 0);
+                    dropTargets.delete(window);
                     return DRAGDROP_E_INVALIDHWND;
                 }
                 if (target === undefined)
                 {
                     return DRAGDROP_E_NOTREGISTERED;
                 }
-                dropTargets.delete(window >>> 0);
-                dropTargetProperty(window >>> 0, null);
+                dropTargets.delete(window);
+                dropTargetProperty(window, null);
                 return host.call
                     ? callMethod(target, SLOT_RELEASE, [], host.callerThread?.()).then(()=>S_OK)
                     : S_OK;
@@ -3341,14 +3341,14 @@ export function createOleFunctions(host){
                 }
                 const thread = host.callerThread?.();
                 const held = apartment.messageFilter ?? 0;
-                apartment.messageFilter = wholeAddress(filter);
-                if (wholeAddress(previous) !== 0)
+                apartment.messageFilter = filter;
+                if (previous !== 0)
                 {
                     guest.setPtr(previous, held);
                 }
-                const taken = wholeAddress(filter) !== 0
-                    ? callMethod(wholeAddress(filter), SLOT_ADD_REF, [], thread) : S_OK;
-                return andThen(taken, ()=>(held !== 0 && wholeAddress(previous) === 0
+                const taken = filter !== 0
+                    ? callMethod(filter, SLOT_ADD_REF, [], thread) : S_OK;
+                return andThen(taken, ()=>(held !== 0 && previous === 0
                     ? callMethod(held, SLOT_RELEASE, [], thread).then(()=>S_OK) : S_OK));
             },
         },
@@ -3364,11 +3364,11 @@ export function createOleFunctions(host){
                 + 'LPOLEINPLACEACTIVEOBJECT lpActiveObj)',
             /** @param {number[]} args */
             handler: ([holemenu, frame])=>{
-                if ((holemenu >>> 0) === 0)
+                if (holemenu === 0)
                 {
                     return S_OK;
                 }
-                if (!host.isWindow?.(frame >>> 0))
+                if (!host.isWindow?.(frame))
                 {
                     return E_INVALIDARG;
                 }
@@ -3404,18 +3404,18 @@ export function createOleFunctions(host){
                 + 'DWORD dwClsCtx, COSERVERINFO *pServerInfo, DWORD dwCount, MULTI_QI *pResults)',
             /** @param {number[]} args */
             handler: ([classId, outer, context, server, count, results])=>{
-                if ((count >>> 0) === 0 || wholeAddress(results) === 0)
+                if (count === 0 || results === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(server) !== 0 && guest.u32(server + 4) !== 0)
+                if (server !== 0 && guest.u32(server + 4) !== 0)
                 {
                     host.divergence?.('CoCreateInstanceEx',
                         'the server a program names is made on this machine');
                 }
                 /** @param {number} index */
-                const entry = index=>wholeAddress(results) + index * multi.size;
-                for (let index = 0; index < (count >>> 0); index++)
+                const entry = index=>results + index * multi.size;
+                for (let index = 0; index < count; index++)
                 {
                     guest.set32(entry(index) + multi.itf, 0);
                     guest.set32(entry(index) + multi.hr, E_NOINTERFACE);
@@ -3426,7 +3426,7 @@ export function createOleFunctions(host){
                     first + multi.itf]), (/** @type {number} */ made)=>{
                     if ((made | 0) < 0)
                     {
-                        for (let index = 0; index < (count >>> 0); index++)
+                        for (let index = 0; index < count; index++)
                         {
                             guest.set32(entry(index) + multi.hr, made);
                         }
@@ -3436,14 +3436,14 @@ export function createOleFunctions(host){
                     const object = guest.u32(first + multi.itf);
                     /** @param {number} index @returns {number | Promise<number>} */
                     const ask = index=>{
-                        if (index >= (count >>> 0))
+                        if (index >= count)
                         {
                             let found = 0;
-                            for (let at = 0; at < (count >>> 0); at++)
+                            for (let at = 0; at < count; at++)
                             {
                                 found += guest.u32(entry(at) + multi.hr) === S_OK ? 1 : 0;
                             }
-                            return found === (count >>> 0) ? S_OK
+                            return found === count ? S_OK
                                 : found === 0 ? E_NOINTERFACE : CO_S_NOTALLINTERFACES;
                         }
                         return callMethod(object, SLOT_QUERY_INTERFACE,
@@ -3468,12 +3468,11 @@ export function createOleFunctions(host){
                 + 'COSERVERINFO *pServerInfo, REFIID riid, LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([classId, context, , interfaceId, ppv])=>{
-                const out = wholeAddress(ppv);
-                if (out === 0)
+                if (ppv === 0)
                 {
                     return E_POINTER;
                 }
-                guest.setPtr(out, 0);
+                guest.setPtr(ppv, 0);
                 const clsid = guidAt(classId);
                 const iid = guidAt(interfaceId);
                 if (clsid === null || iid === null)
@@ -3485,7 +3484,7 @@ export function createOleFunctions(host){
                 if (registered)
                 {
                     return callMethod(registered.object, SLOT_QUERY_INTERFACE,
-                        [wholeAddress(interfaceId), out], thread);
+                        [interfaceId, ppv], thread);
                 }
                 const found = ()=>{
                     if (host.registry.isRegistered(clsid) && host.makeObject)
@@ -3524,15 +3523,15 @@ export function createOleFunctions(host){
                         {
                             return E_OUTOFMEMORY;
                         }
-                        guest.setPtr(out, pointer);
+                        guest.setPtr(ppv, pointer);
                         return S_OK;
                     }
                     const channel = outOfProcess(clsid, context) ? remote() : null;
                     if (channel)
                     {
-                        return channel.activate(clsid, iid, out, localServer(clsid), 'classobject');
+                        return channel.activate(clsid, iid, ppv, localServer(clsid), 'classobject');
                     }
-                    const served = fromServer(clsid, classId, interfaceId, out, thread);
+                    const served = fromServer(clsid, classId, interfaceId, ppv, thread);
                     return served ?? REGDB_E_CLASSNOTREG;
                 };
                 return host.registry.bring?.(clsid)?.then(found) ?? found();
@@ -3556,19 +3555,19 @@ export function createOleFunctions(host){
                     return CO_E_NOTINITIALIZED;
                 }
                 const clsid = guidAt(classId);
-                if (clsid === null || wholeAddress(object) === 0 || wholeAddress(cookieOut) === 0)
+                if (clsid === null || object === 0 || cookieOut === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const cookie = nextCookie++;
-                classObjects.set(cookie, { clsid, object: wholeAddress(object), thread });
+                classObjects.set(cookie, { clsid, object, thread });
                 guest.set32(cookieOut, cookie);
-                const held = callMethod(wholeAddress(object), SLOT_ADD_REF, [],
+                const held = callMethod(object, SLOT_ADD_REF, [],
                     host.callerThread?.());
                 // Served to other processes too, through the run's table.
                 const channel = (context & CLSCTX_LOCAL_SERVER) !== 0 ? remote() : null;
                 return andThen(held, ()=>(channel
-                    ? channel.registerClass(clsid, wholeAddress(object), flags >>> 0, cookie)
+                    ? channel.registerClass(clsid, object, flags, cookie)
                         .then(()=>S_OK)
                     : S_OK));
             },
@@ -3578,7 +3577,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoRevokeClassObject(DWORD dwRegister)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
-                const released = revoke(cookie >>> 0, host.callerThread?.());
+                const released = revoke(cookie, host.callerThread?.());
                 return released === null ? CO_E_OBJNOTREG : andThen(released, ()=>S_OK);
             },
         },
@@ -3644,13 +3643,13 @@ export function createOleFunctions(host){
                 {
                     return CO_E_NOTINITIALIZED;
                 }
-                if (wholeAddress(object) === 0)
+                if (object === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const channel = remote();
                 return channel
-                    ? channel.lockExternal(wholeAddress(object), lock !== 0,
+                    ? channel.lockExternal(object, lock !== 0,
                         lastUnlockReleases !== 0)
                         .then(()=>S_OK)
                     : S_OK;
@@ -3666,17 +3665,17 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoDisconnectObject(LPUNKNOWN pUnk, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([object, reserved])=>{
-                if (wholeAddress(object) === 0)
+                if (object === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread?.();
-                return queryPointer(wholeAddress(object), IID_IMARSHAL,
+                return queryPointer(object, IID_IMARSHAL,
                     thread).then(async marshal=>{
                     if (marshal !== 0)
                     {
                         const hr = (await callMethod(marshal, SLOT_MARSHAL_DISCONNECT,
-                            [reserved >>> 0], thread)) | 0;
+                            [reserved], thread)) | 0;
                         await callMethod(marshal, SLOT_RELEASE, [], thread);
                         return hr;
                     }
@@ -3684,7 +3683,7 @@ export function createOleFunctions(host){
                     {
                         return CO_E_NOTINITIALIZED;
                     }
-                    await remote()?.disconnect(wholeAddress(object), thread);
+                    await remote()?.disconnect(object, thread);
                     return S_OK;
                 });
             },
@@ -3725,7 +3724,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetCallContext(REFIID riid, void **ppInterface)',
             /** @param {number[]} args */
             handler: ([iid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -3746,7 +3745,7 @@ export function createOleFunctions(host){
                     return E_INVALIDARG;
                 }
                 return publishHostObject(CLSID_CALL_CONTEXT, serverSecurity(), wanted,
-                    wholeAddress(out));
+                    out);
             },
         },
 
@@ -3792,7 +3791,7 @@ export function createOleFunctions(host){
                 + 'DWORD *pImpLevel, RPC_AUTH_IDENTITY_HANDLE *pAuthInfo, DWORD *pCapabilites)',
             /** @param {number[]} args */
             handler: ([proxy, ...outs])=>{
-                if (!remote()?.isProxy(wholeAddress(proxy)))
+                if (!remote()?.isProxy(proxy))
                 {
                     return E_NOINTERFACE;
                 }
@@ -3804,17 +3803,17 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoCopyProxy(IUnknown *pProxy, IUnknown **ppCopy)',
             /** @param {number[]} args */
             handler: ([proxy, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (!remote()?.isProxy(wholeAddress(proxy)))
+                if (!remote()?.isProxy(proxy))
                 {
                     return E_NOINTERFACE;
                 }
-                return callMethod(wholeAddress(proxy), SLOT_ADD_REF, [],
+                return callMethod(proxy, SLOT_ADD_REF, [],
                     host.callerThread?.()).then(()=>{
-                    guest.setPtr(out, wholeAddress(proxy));
+                    guest.setPtr(out, proxy);
                     return S_OK;
                 });
             },
@@ -3870,13 +3869,13 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoRegisterChannelHook(REFGUID ExtensionUuid, IChannelHook *pChannelHook)',
             /** @param {number[]} args */
             handler: ([extension, hook])=>{
-                if (guidAt(extension) === null || wholeAddress(hook) === 0)
+                if (guidAt(extension) === null || hook === 0)
                 {
                     return E_INVALIDARG;
                 }
                 host.divergence?.('CoRegisterChannelHook',
                     'a channel hook is kept but never called');
-                return andThen(callMethod(wholeAddress(hook), SLOT_ADD_REF, [],
+                return andThen(callMethod(hook, SLOT_ADD_REF, [],
                     host.callerThread?.()),
                 ()=>S_OK);
             },
@@ -3894,7 +3893,7 @@ export function createOleFunctions(host){
                     return E_OUTOFMEMORY;
                 }
                 guest.set32(block, hresult >>> 0);
-                return callMethod(wholeAddress(stream), SLOT_STREAM_WRITE, [block, 4, 0], thread)
+                return callMethod(stream, SLOT_STREAM_WRITE, [block, 4, 0], thread)
                     .then(hr=>{
                         host.heap.free(block);
                         return hr;
@@ -3911,9 +3910,9 @@ export function createOleFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                return callMethod(wholeAddress(stream), SLOT_STREAM_READ, [block, 4, 0], thread)
+                return callMethod(stream, SLOT_STREAM_READ, [block, 4, 0], thread)
                     .then(hr=>{
-                        if ((hr | 0) >= 0 && wholeAddress(out) !== 0)
+                        if ((hr | 0) >= 0 && out !== 0)
                         {
                             guest.set32(out, guest.u32(block));
                         }
@@ -3937,16 +3936,16 @@ export function createOleFunctions(host){
                 + 'ULONG cHandles, LPHANDLE pHandles, LPDWORD lpdwindex)',
             /** @param {number[]} args */
             handler: ([flags, timeout, count, handles, indexOut])=>{
-                if (wholeAddress(indexOut) === 0)
+                if (indexOut === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.set32(indexOut, 0);
-                if (wholeAddress(handles) === 0)
+                if (handles === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((count >>> 0) === 0)
+                if (count === 0)
                 {
                     return RPC_E_NO_SYNC;
                 }
@@ -3980,9 +3979,9 @@ export function createOleFunctions(host){
                 };
                 if (thread?.ole32?.model !== COINIT_APARTMENTTHREADED)
                 {
-                    return andThen(waits.objects(caller, count >>> 0, wholeAddress(handles),
+                    return andThen(waits.objects(caller, count, handles,
                         waitAll,
-                        timeout >>> 0), settle);
+                        timeout), settle);
                 }
                 return (async()=>{
                     const started = waits.tickCount() >>> 0;
@@ -3998,17 +3997,17 @@ export function createOleFunctions(host){
                         for (;;)
                         {
                             const elapsed = ((waits.tickCount() >>> 0) - started) >>> 0;
-                            if ((timeout >>> 0) !== INFINITE && elapsed > (timeout >>> 0))
+                            if (timeout !== INFINITE && elapsed > timeout)
                             {
                                 return RPC_S_CALLPENDING;
                             }
-                            const left = (timeout >>> 0) === INFINITE ? INFINITE
-                                : (timeout >>> 0) - elapsed;
-                            const answer = (await waits.messages(caller, count >>> 0,
-                                wholeAddress(handles), left,
+                            const left = timeout === INFINITE ? INFINITE
+                                : timeout - elapsed;
+                            const answer = (await waits.messages(caller, count,
+                                handles, left,
                                 QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT,
                                 waitAll)) >>> 0;
-                            if (answer !== WAIT_OBJECT_0 + (count >>> 0))
+                            if (answer !== WAIT_OBJECT_0 + count)
                             {
                                 return settle(answer);
                             }
@@ -4043,8 +4042,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoCreateGuid(GUID *pguid)',
             /** @param {number[]} args */
             handler: ([pguid])=>{
-                const address = wholeAddress(pguid);
-                if (address === 0)
+                if (pguid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4055,7 +4053,7 @@ export function createOleFunctions(host){
                 // Data3 is little-endian, so its high byte is the eighth.
                 bytes[7] = (bytes[7] & 0x0f) | 0x40;
                 bytes[8] = (bytes[8] & 0x3f) | 0x80;
-                guest.setBytes(address, bytes);
+                guest.setBytes(pguid, bytes);
                 return S_OK;
             },
         },
@@ -4065,7 +4063,7 @@ export function createOleFunctions(host){
             /** @param {number[]} args */
             // A zero-byte request still yields a pointer that is not NULL, which
             // is what the caller tests for.
-            handler: ([bytes])=>host.heap.allocate(bytes >>> 0),
+            handler: ([bytes])=>host.heap.allocate(bytes),
         },
 
         /**
@@ -4076,15 +4074,15 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetMalloc(DWORD dwMemContext, LPMALLOC *ppMalloc)',
             /** @param {number[]} args */
             handler: ([context, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const pointer = (context >>> 0) === MEMCTX_TASK
+                const pointer = context === MEMCTX_TASK
                     ? host.taskAllocator?.pointer() ?? 0
                     : 0;
                 guest.setPtr(out, pointer);
-                if ((context >>> 0) !== MEMCTX_TASK)
+                if (context !== MEMCTX_TASK)
                 {
                     return E_INVALIDARG;
                 }
@@ -4096,11 +4094,10 @@ export function createOleFunctions(host){
             sig: 'void CoTaskMemFree(LPVOID pv)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const address = wholeAddress(pointer);
                 // Documented as a no-op for NULL, so wrappers can pass it on.
-                if (address !== 0)
+                if (pointer !== 0)
                 {
-                    host.heap.free(address);
+                    host.heap.free(pointer);
                 }
                 return 0;
             },
@@ -4116,15 +4113,14 @@ export function createOleFunctions(host){
             sig: 'int StringFromGUID2(REFGUID rguid, LPOLESTR lpsz, int cchMax)',
             /** @param {number[]} args */
             handler: ([rguid, lpsz, cchMax])=>{
-                const out = wholeAddress(lpsz);
                 const guid = guidAt(rguid);
                 // The count includes the terminator, so a buffer of exactly 38
                 // characters is one short and nothing is written into it.
-                if (guid === null || out === 0 || (cchMax | 0) <= GUID_STRING_LENGTH)
+                if (guid === null || lpsz === 0 || cchMax <= GUID_STRING_LENGTH)
                 {
                     return 0;
                 }
-                writeOleString(out, guid);
+                writeOleString(lpsz, guid);
                 return GUID_STRING_LENGTH + 1;
             },
         },
@@ -4197,8 +4193,8 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetTreatAsClass(REFCLSID clsidOld, LPCLSID pClsidNew)',
             /** @param {number[]} args */
             handler: ([oldClass, out])=>{
-                const old = (oldClass >>> 0) === 0 ? null : guidAt(oldClass);
-                if (old === null || wholeAddress(out) === 0)
+                const old = oldClass === 0 ? null : guidAt(oldClass);
+                if (old === null || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4226,13 +4222,12 @@ export function createOleFunctions(host){
             sig: 'HRESULT ProgIDFromCLSID(REFCLSID clsid, LPOLESTR *lplpszProgID)',
             /** @param {number[]} args */
             handler: ([rclsid, out])=>{
-                const slot = wholeAddress(out);
                 const guid = guidAt(rclsid);
-                if (guid === null || slot === 0)
+                if (guid === null || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(slot, 0);
+                guest.setPtr(out, 0);
                 const root = host.hive?.root(HKEY_CLASSES_ROOT);
                 const key = root ? host.hive?.open(root, `CLSID\\${guid}\\ProgID`) : null;
                 const value = key ? host.hive?.getValue(key, '') : null;
@@ -4251,7 +4246,7 @@ export function createOleFunctions(host){
                     return E_OUTOFMEMORY;
                 }
                 writeOleString(block, progId);
-                guest.setPtr(slot, block);
+                guest.setPtr(out, block);
                 return S_OK;
             },
         },
@@ -4265,13 +4260,12 @@ export function createOleFunctions(host){
             sig: 'HRESULT CLSIDFromProgID(LPCOLESTR lpszProgID, LPCLSID lpclsid)',
             /** @param {number[]} args */
             handler: ([lpszProgID, lpclsid])=>{
-                const out = wholeAddress(lpclsid);
-                if (out === 0 || wholeAddress(lpszProgID) === 0)
+                if (lpclsid === 0 || lpszProgID === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setGuid(out, GUID_NULL);
-                const progId = readOleString(wholeAddress(lpszProgID), MAX_PROGID);
+                guest.setGuid(lpclsid, GUID_NULL);
+                const progId = readOleString(lpszProgID, MAX_PROGID);
                 const root = host.hive?.root(HKEY_CLASSES_ROOT);
                 const key = root && progId.length > 0
                     ? host.hive?.open(root, `${progId}\\CLSID`)
@@ -4290,7 +4284,7 @@ export function createOleFunctions(host){
                     }
                     text += String.fromCharCode(byte);
                 }
-                return guest.setGuid(out, text) ? S_OK : CO_E_CLASSSTRING;
+                return guest.setGuid(lpclsid, text) ? S_OK : CO_E_CLASSSTRING;
             },
         },
 
@@ -4310,13 +4304,13 @@ export function createOleFunctions(host){
             handler: ([stream, riid, unknown, context, contextData, flags])=>{
                 const thread = host.callerThread?.();
                 const iid = guidAt(riid);
-                if (wholeAddress(stream) === 0 || wholeAddress(unknown) === 0 || iid === null)
+                if (stream === 0 || unknown === 0 || iid === null)
                 {
                     return E_INVALIDARG;
                 }
-                return marshalInterface(wholeAddress(stream), wholeAddress(riid), iid,
-                    wholeAddress(unknown),
-                    [context >>> 0, wholeAddress(contextData), flags >>> 0], thread);
+                return marshalInterface(stream, riid, iid,
+                    unknown,
+                    [context, contextData, flags], thread);
             },
         },
 
@@ -4332,13 +4326,12 @@ export function createOleFunctions(host){
             /** @param {number[]} args */
             handler: ([stream, riid, ppv])=>{
                 const thread = host.callerThread?.();
-                const out = wholeAddress(ppv);
-                if (out === 0 || wholeAddress(stream) === 0)
+                if (ppv === 0 || stream === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(out, 0);
-                return unmarshalInterface(wholeAddress(stream), wholeAddress(riid), out, thread);
+                guest.setPtr(ppv, 0);
+                return unmarshalInterface(stream, riid, ppv, thread);
             },
         },
 
@@ -4358,31 +4351,30 @@ export function createOleFunctions(host){
             /** @param {number[]} args */
             handler: ([riid, unknown, ppStm])=>{
                 const thread = host.callerThread?.();
-                const out = wholeAddress(ppStm);
                 const iid = guidAt(riid);
-                if (out === 0)
+                if (ppStm === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(out, 0);
-                if (wholeAddress(unknown) === 0 || iid === null)
+                guest.setPtr(ppStm, 0);
+                if (unknown === 0 || iid === null)
                 {
                     return E_INVALIDARG;
                 }
-                const made = functions.CreateStreamOnHGlobal.handler([0, 1, out]) | 0;
-                const stream = guest.ptr(out);
+                const made = functions.CreateStreamOnHGlobal.handler([0, 1, ppStm]) | 0;
+                const stream = guest.ptr(ppStm);
                 if (made < 0 || stream === 0)
                 {
                     return made < 0 ? made : E_OUTOFMEMORY;
                 }
                 return (async()=>{
-                    const hr = await marshalInterface(stream, wholeAddress(riid), iid,
-                        wholeAddress(unknown),
+                    const hr = await marshalInterface(stream, riid, iid,
+                        unknown,
                         [MSHCTX_INPROC, 0, 0], thread);
                     if (hr < 0)
                     {
                         await callMethod(stream, SLOT_RELEASE, [], thread);
-                        guest.setPtr(out, 0);
+                        guest.setPtr(ppStm, 0);
                         return hr;
                     }
                     await callMethod(stream, SLOT_STREAM_SEEK, [...noOffset, STREAM_SEEK_SET, 0],
@@ -4401,17 +4393,16 @@ export function createOleFunctions(host){
             /** @param {number[]} args */
             handler: ([stream, riid, ppv])=>{
                 const thread = host.callerThread?.();
-                const out = wholeAddress(ppv);
-                if (out === 0 || wholeAddress(stream) === 0)
+                if (ppv === 0 || stream === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(out, 0);
+                guest.setPtr(ppv, 0);
                 return (async()=>{
-                    const hr = await unmarshalInterface(wholeAddress(stream), wholeAddress(riid),
-                        out,
+                    const hr = await unmarshalInterface(stream, riid,
+                        ppv,
                         thread);
-                    await callMethod(wholeAddress(stream), SLOT_RELEASE, [], thread);
+                    await callMethod(stream, SLOT_RELEASE, [], thread);
                     return hr;
                 })();
             },
@@ -4426,29 +4417,29 @@ export function createOleFunctions(host){
                 + 'DWORD dwDestContext, void *pvDestContext, DWORD mshlflags)',
             /** @param {number[]} args */
             handler: ([size, riid, unknown, context, contextData, flags])=>{
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.set32(size, OBJREF_BYTES);
                 // Nothing to ask of an object that is none, or a proxy.
-                if (wholeAddress(unknown) === 0 || remote()?.isProxy(wholeAddress(unknown)))
+                if (unknown === 0 || remote()?.isProxy(unknown))
                 {
                     return S_OK;
                 }
                 return (async()=>{
                     const thread = host.callerThread?.();
                     const own =
-                        wholeAddress(unknown) === 0 || remote()?.isProxy(wholeAddress(unknown)) ? 0
-                            : await queryPointer(wholeAddress(unknown), IID_IMARSHAL, thread);
+                        unknown === 0 || remote()?.isProxy(unknown) ? 0
+                            : await queryPointer(unknown, IID_IMARSHAL, thread);
                     guest.set32(size, OBJREF_BYTES);
                     if (own === 0)
                     {
                         return S_OK;
                     }
-                    const args = [wholeAddress(riid), wholeAddress(unknown), context >>> 0,
-                        wholeAddress(contextData),
-                        flags >>> 0];
+                    const args = [riid, unknown, context,
+                        contextData,
+                        flags];
                     const block = host.heap.allocate(GUID_SIZE + 4);
                     let hr = S_OK;
                     if (block !== 0)
@@ -4481,14 +4472,14 @@ export function createOleFunctions(host){
                 + 'LPVOID pvDestContext, DWORD mshlflags, LPMARSHAL *ppMarshal)',
             /** @param {number[]} args */
             handler: ([, unknown, , , , out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
                 return publishHostObject(CLSID_STD_MARSHAL_OBJECT,
-                    standardMarshaler(wholeAddress(unknown)),
-                    IID_IMARSHAL, wholeAddress(out));
+                    standardMarshaler(unknown),
+                    IID_IMARSHAL, out);
             },
         },
 
@@ -4501,13 +4492,13 @@ export function createOleFunctions(host){
                 + 'LPUNKNOWN *ppunkMarshal)',
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
                 return publishHostObject(CLSID_FREE_MARSHALER_OBJECT, freeThreadedMarshaler(),
-                    IID_IUNKNOWN, wholeAddress(out));
+                    IID_IUNKNOWN, out);
             },
         },
 
@@ -4521,12 +4512,12 @@ export function createOleFunctions(host){
             /** @param {number[]} args */
             handler: ([stream])=>{
                 const thread = host.callerThread?.();
-                if (wholeAddress(stream) === 0)
+                if (stream === 0)
                 {
                     return E_INVALIDARG;
                 }
                 return (async()=>{
-                    const packet = await readObjref(wholeAddress(stream), thread);
+                    const packet = await readObjref(stream, thread);
                     if (packet?.kind === 'custom')
                     {
                         const unmarshaler = await unmarshalerFor(packet.clsid, thread);
@@ -4535,7 +4526,7 @@ export function createOleFunctions(host){
                             return REGDB_E_CLASSNOTREG;
                         }
                         const hr = (await callMethod(unmarshaler, SLOT_MARSHAL_RELEASE_DATA,
-                            [wholeAddress(stream)], thread)) | 0;
+                            [stream], thread)) | 0;
                         await callMethod(unmarshaler, SLOT_RELEASE, [], thread);
                         return hr;
                     }
@@ -4584,7 +4575,7 @@ export function createOleFunctions(host){
             handler: ([riid, pclsid])=>{
                 const iid = guidAt(riid);
                 const clsid = iid === null ? null : proxyStubs.classOf(iid);
-                if (wholeAddress(pclsid) === 0)
+                if (pclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4610,12 +4601,12 @@ export function createOleFunctions(host){
             sig: 'HRESULT GetRunningObjectTable(DWORD reserved, LPRUNNINGOBJECTTABLE *pprot)',
             /** @param {number[]} args */
             handler: ([reserved, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if ((reserved >>> 0) !== 0)
+                if (reserved !== 0)
                 {
                     return E_UNEXPECTED;
                 }
@@ -4652,16 +4643,16 @@ export function createOleFunctions(host){
             /** @param {number[]} args */
             handler: async([unknown, clsid, flags, cookieOut])=>{
                 const thread = host.callerThread?.();
-                const moniker = await activeObjectMoniker(wholeAddress(clsid));
+                const moniker = await activeObjectMoniker(clsid);
                 if (moniker === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                const made = await runningObjects.register(wholeAddress(unknown), moniker,
-                    (flags >>> 0) === ACTIVEOBJECT_WEAK ? 0 : ROTFLAGS_REGISTRATIONKEEPSALIVE,
+                const made = await runningObjects.register(unknown, moniker,
+                    flags === ACTIVEOBJECT_WEAK ? 0 : ROTFLAGS_REGISTRATIONKEEPSALIVE,
                     thread);
                 await callMethod(moniker, SLOT_RELEASE, [], thread);
-                if (made.hr >= 0 && wholeAddress(cookieOut) !== 0)
+                if (made.hr >= 0 && cookieOut !== 0)
                 {
                     guest.set32(cookieOut, made.cookie);
                 }
@@ -4671,19 +4662,19 @@ export function createOleFunctions(host){
         RevokeActiveObject: {
             sig: 'HRESULT RevokeActiveObject(DWORD dwRegister, void *pvReserved)',
             /** @param {number[]} args */
-            handler: ([cookie])=>runningObjects.revoke(cookie >>> 0, host.callerThread?.()),
+            handler: ([cookie])=>runningObjects.revoke(cookie, host.callerThread?.()),
         },
         GetActiveObject: {
             sig: 'HRESULT GetActiveObject(REFCLSID rclsid, void *pvReserved, IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: async([clsid, , out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
                 const thread = host.callerThread?.();
-                const moniker = await activeObjectMoniker(wholeAddress(clsid));
+                const moniker = await activeObjectMoniker(clsid);
                 if (moniker === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -4712,7 +4703,7 @@ export function createOleFunctions(host){
                 + 'void **ppv)',
             /** @param {number[]} args */
             handler: ([name, options, iid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -4731,10 +4722,10 @@ export function createOleFunctions(host){
                         {
                             return E_OUTOFMEMORY;
                         }
-                        if (wholeAddress(options) !== 0)
+                        if (options !== 0)
                         {
                             const set = (await callMethod(context.value, SLOT_BIND_SET_OPTIONS,
-                                [wholeAddress(options)], thread)) | 0;
+                                [options], thread)) | 0;
                             if (set < 0)
                             {
                                 return set;
@@ -4746,15 +4737,15 @@ export function createOleFunctions(host){
                         const moniker = guest.u32(work + 4);
                         if (parsed < 0 || moniker === 0)
                         {
-                            if (wholeAddress(name) !== 0)
+                            if (name !== 0)
                             {
                                 host.divergence?.('CoGetObject', `no moniker binds ${JSON.stringify(
-                                    readOleString(wholeAddress(name), MAX_PROGID))}`);
+                                    readOleString(name, MAX_PROGID))}`);
                             }
                             return parsed < 0 ? parsed : E_FAIL;
                         }
                         const bound = (await callMethod(moniker, SLOT_MONIKER_BIND_TO_OBJECT,
-                            [context.value, 0, wholeAddress(iid), wholeAddress(out)], thread)) | 0;
+                            [context.value, 0, iid, out], thread)) | 0;
                         await callMethod(moniker, SLOT_RELEASE, [], thread);
                         return bound;
                     }
@@ -4796,17 +4787,16 @@ export function createOleFunctions(host){
             sig: 'HRESULT CLSIDFromString(LPCOLESTR lpsz, LPCLSID pclsid)',
             /** @param {number[]} args */
             handler: ([lpsz, pclsid])=>{
-                const out = wholeAddress(pclsid);
-                if (out === 0)
+                if (pclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setGuid(out, GUID_NULL);
-                if (wholeAddress(lpsz) === 0)
+                guest.setGuid(pclsid, GUID_NULL);
+                if (lpsz === 0)
                 {
                     return S_OK;
                 }
-                return guest.setGuid(out, readOleString(wholeAddress(lpsz)))
+                return guest.setGuid(pclsid, readOleString(lpsz))
                     ? S_OK
                     : CO_E_CLASSSTRING;
             },
@@ -4820,17 +4810,16 @@ export function createOleFunctions(host){
             sig: 'HRESULT IIDFromString(LPCOLESTR lpsz, LPIID lpiid)',
             /** @param {number[]} args */
             handler: ([lpsz, lpiid])=>{
-                const out = wholeAddress(lpiid);
-                if (out === 0)
+                if (lpiid === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setGuid(out, GUID_NULL);
-                if (wholeAddress(lpsz) === 0)
+                guest.setGuid(lpiid, GUID_NULL);
+                if (lpsz === 0)
                 {
                     return S_OK;
                 }
-                return guest.setGuid(out, readOleString(wholeAddress(lpsz)))
+                return guest.setGuid(lpiid, readOleString(lpsz))
                     ? S_OK
                     : E_INVALIDARG;
             },
@@ -4876,7 +4865,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoFileTimeNow(FILETIME *lpFileTime)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4896,12 +4885,12 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoAllowSetForegroundWindow(IUnknown *pUnk, LPVOID lpvReserved)',
             /** @param {number[]} args */
             handler: async([unknown, reserved])=>{
-                if (wholeAddress(reserved) !== 0 || wholeAddress(unknown) === 0)
+                if (reserved !== 0 || unknown === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread?.();
-                const transfer = await queryPointer(wholeAddress(unknown), IID_IFOREGROUNDTRANSFER,
+                const transfer = await queryPointer(unknown, IID_IFOREGROUNDTRANSFER,
                     thread);
                 if (transfer === 0)
                 {
@@ -4926,11 +4915,11 @@ export function createOleFunctions(host){
                 const state = threadState(host.currentThread());
                 const thread = host.callerThread?.();
                 const previous = state.state;
-                if (wholeAddress(pv) !== 0)
+                if (pv !== 0)
                 {
-                    await callMethod(wholeAddress(pv), SLOT_ADD_REF, [], thread);
+                    await callMethod(pv, SLOT_ADD_REF, [], thread);
                 }
-                state.state = wholeAddress(pv);
+                state.state = pv;
                 if (previous !== 0)
                 {
                     await callMethod(previous, SLOT_RELEASE, [], thread);
@@ -4942,7 +4931,7 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoGetState(IUnknown **ppv)',
             /** @param {number[]} args */
             handler: async([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4966,13 +4955,13 @@ export function createOleFunctions(host){
             sig: 'HRESULT CoSwitchCallContext(IUnknown *pNewObject, IUnknown **ppOldObject)',
             /** @param {number[]} args */
             handler: ([context, old])=>{
-                if (wholeAddress(old) === 0)
+                if (old === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const state = threadState(host.currentThread());
                 guest.setPtr(old, state.callContext);
-                state.callContext = wholeAddress(context);
+                state.callContext = context;
                 return S_OK;
             },
         },

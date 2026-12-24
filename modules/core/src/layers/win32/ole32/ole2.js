@@ -1190,8 +1190,8 @@ export function createOle2Functions(env){
         OleRun: {
             sig: 'HRESULT OleRun(LPUNKNOWN pUnknown)',
             /** @param {number[]} args */
-            handler: ([unknown])=>(wholeAddress(unknown) === 0 ? E_INVALIDARG
-                : throughRunnable(wholeAddress(unknown), RUNNABLE.RUN, [0], S_OK)),
+            handler: ([unknown])=>(unknown === 0 ? E_INVALIDARG
+                : throughRunnable(unknown, RUNNABLE.RUN, [0], S_OK)),
         },
 
         /**
@@ -1201,16 +1201,16 @@ export function createOle2Functions(env){
         OleIsRunning: {
             sig: 'BOOL OleIsRunning(LPOLEOBJECT pObject)',
             /** @param {number[]} args */
-            handler: async([object])=>(wholeAddress(object) === 0 ? 0
-                : ((await throughRunnable(wholeAddress(object), RUNNABLE.IS_RUNNING, [], 1)) !== 0
+            handler: async([object])=>(object === 0 ? 0
+                : ((await throughRunnable(object, RUNNABLE.IS_RUNNING, [], 1)) !== 0
                     ? 1 : 0)),
         },
 
         OleLockRunning: {
             sig: 'HRESULT OleLockRunning(LPUNKNOWN pUnknown, BOOL fLock, BOOL fLastUnlockCloses)',
             /** @param {number[]} args */
-            handler: ([unknown, lock, closes])=>(wholeAddress(unknown) === 0 ? E_INVALIDARG
-                : throughRunnable(wholeAddress(unknown), RUNNABLE.LOCK_RUNNING, [lock, closes],
+            handler: ([unknown, lock, closes])=>(unknown === 0 ? E_INVALIDARG
+                : throughRunnable(unknown, RUNNABLE.LOCK_RUNNING, [lock, closes],
                     S_OK)),
         },
 
@@ -1221,8 +1221,8 @@ export function createOle2Functions(env){
         OleSetContainedObject: {
             sig: 'HRESULT OleSetContainedObject(LPUNKNOWN pUnknown, BOOL fContained)',
             /** @param {number[]} args */
-            handler: ([unknown, contained])=>(wholeAddress(unknown) === 0 ? E_INVALIDARG
-                : throughRunnable(wholeAddress(unknown), RUNNABLE.SET_CONTAINED, [contained],
+            handler: ([unknown, contained])=>(unknown === 0 ? E_INVALIDARG
+                : throughRunnable(unknown, RUNNABLE.SET_CONTAINED, [contained],
                     S_OK)),
         },
 
@@ -1234,12 +1234,12 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleDraw(LPUNKNOWN pUnk, DWORD dwAspect, HDC hdcDraw, LPCRECT lprcBounds)',
             /** @param {number[]} args */
             handler: async([unknown, aspect, hdc, bounds])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const view = await env.queryPointer(wholeAddress(unknown), IID_IVIEWOBJECT, thread);
+                const view = await env.queryPointer(unknown, IID_IVIEWOBJECT, thread);
                 if (view === 0)
                 {
                     return DV_E_NOIVIEWOBJECT;
@@ -1259,16 +1259,16 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleSave(LPPERSISTSTORAGE pPS, LPSTORAGE pStg, BOOL fSameAsLoad)',
             /** @param {number[]} args */
             handler: async([persist, storage, same])=>{
-                if (wholeAddress(persist) === 0 || wholeAddress(storage) === 0)
+                if (persist === 0 || storage === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
                 const classed = await withScratch(GUID_SIZE, async block=>{
-                    const hr = (await env.callMethod(wholeAddress(persist), PERSIST.GET_CLASS_ID,
+                    const hr = (await env.callMethod(persist, PERSIST.GET_CLASS_ID,
                         [block], thread)) | 0;
                     return hr < 0 ? hr
-                        : (await env.callMethod(wholeAddress(storage), SLOT.STORAGE_SET_CLASS,
+                        : (await env.callMethod(storage, SLOT.STORAGE_SET_CLASS,
                             [block],
                             thread)) | 0;
                 }) ?? E_OUTOFMEMORY;
@@ -1276,13 +1276,13 @@ export function createOle2Functions(env){
                 {
                     return classed;
                 }
-                const saved = (await env.callMethod(wholeAddress(persist), PERSIST.SAVE,
+                const saved = (await env.callMethod(persist, PERSIST.SAVE,
                     [storage, same], thread)) | 0;
                 if (saved < 0)
                 {
                     return saved;
                 }
-                return (await env.callMethod(wholeAddress(storage), SLOT.STORAGE_COMMIT, [0],
+                return (await env.callMethod(storage, SLOT.STORAGE_COMMIT, [0],
                     thread)) | 0;
             },
         },
@@ -1301,14 +1301,13 @@ export function createOle2Functions(env){
                 + 'LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([rclsid, riid, renderopt, formatEtc, site, storage, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                const render = wholeAddress(renderopt);
-                if (rclsid === 0 || riid === 0 || wholeAddress(storage) === 0
-                    || (render === OLERENDER.FORMAT && wholeAddress(formatEtc) === 0))
+                if (rclsid === 0 || riid === 0 || storage === 0
+                    || (renderopt === OLERENDER.FORMAT && formatEtc === 0))
                 {
                     return E_INVALIDARG;
                 }
@@ -1320,13 +1319,13 @@ export function createOle2Functions(env){
                 }
                 // The storage is the class's from here on, as OleLoad reads
                 // it back (ole2.c: the storage's class after OleCreate).
-                await env.callMethod(wholeAddress(storage), SLOT.STORAGE_SET_CLASS,
-                    [wholeAddress(rclsid)],
+                await env.callMethod(storage, SLOT.STORAGE_SET_CLASS,
+                    [rclsid],
                     thread);
-                let hr = await prepare(made.unknown, wholeAddress(site), async persist=>
+                let hr = await prepare(made.unknown, site, async persist=>
                     (await env.callMethod(persist, PERSIST.INIT_NEW, [storage], thread)) | 0,
                 thread);
-                if (hr >= 0 && (render === OLERENDER.DRAW || render === OLERENDER.FORMAT))
+                if (hr >= 0 && (renderopt === OLERENDER.DRAW || renderopt === OLERENDER.FORMAT))
                 {
                     hr = await throughRunnable(made.unknown, RUNNABLE.RUN, [0], S_OK);
                     const cache = hr < 0 ? 0
@@ -1337,14 +1336,14 @@ export function createOle2Functions(env){
                             util.writeFormat(block, { format: 0, aspect: DVASPECT_CONTENT,
                                 lindex: -1, tymed: 0 });
                             const format =
-                                render === OLERENDER.FORMAT ? wholeAddress(formatEtc) : block;
+                                renderopt === OLERENDER.FORMAT ? formatEtc : block;
                             return (await env.callMethod(cache, OLECACHE_CACHE,
                                 [format, ADVF_PRIMEFIRST, block + F.SIZE], thread)) | 0;
                         }) ?? E_OUTOFMEMORY;
                         await release(cache, thread);
                     }
                 }
-                return handOut(made.unknown, wholeAddress(riid), wholeAddress(out), hr, thread);
+                return handOut(made.unknown, riid, out, hr, thread);
             },
         },
 
@@ -1359,17 +1358,17 @@ export function createOle2Functions(env){
                 + 'LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([storage, riid, site, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (wholeAddress(storage) === 0 || riid === 0)
+                if (storage === 0 || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const stat = await util.storageClass(wholeAddress(storage), thread);
+                const stat = await util.storageClass(storage, thread);
                 if (stat.hr < 0)
                 {
                     return stat.hr;
@@ -1391,9 +1390,9 @@ export function createOle2Functions(env){
                 {
                     return made.hr;
                 }
-                const hr = await prepare(made.unknown, wholeAddress(site), async persist=>
+                const hr = await prepare(made.unknown, site, async persist=>
                     (await env.callMethod(persist, PERSIST.LOAD, [storage], thread)) | 0, thread);
-                return handOut(made.unknown, wholeAddress(riid), wholeAddress(out), hr, thread);
+                return handOut(made.unknown, riid, out, hr, thread);
             },
         },
 
@@ -1407,12 +1406,12 @@ export function createOle2Functions(env){
                 + 'LPOLESTR *pszUserType)',
             /** @param {number[]} args */
             handler: ([rclsid, form, out])=>{
-                if (wholeAddress(out) === 0 || rclsid === 0)
+                if (out === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                const text = userTypeOf(guest.guid(rclsid), form >>> 0);
+                const text = userTypeOf(guest.guid(rclsid), form);
                 if (text === null)
                 {
                     return REGDB_E_CLASSNOTREG;
@@ -1435,7 +1434,7 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleRegGetMiscStatus(REFCLSID clsid, DWORD dwAspect, DWORD *pdwStatus)',
             /** @param {number[]} args */
             handler: ([rclsid, aspect, out])=>{
-                if (wholeAddress(out) === 0 || rclsid === 0)
+                if (out === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1445,7 +1444,7 @@ export function createOle2Functions(env){
                 {
                     return REGDB_E_CLASSNOTREG;
                 }
-                const text = stringOf(classesKey(`CLSID\\${clsid}\\MiscStatus\\${aspect >>> 0}`))
+                const text = stringOf(classesKey(`CLSID\\${clsid}\\MiscStatus\\${aspect}`))
                     ?? stringOf(classesKey(`CLSID\\${clsid}\\MiscStatus`));
                 guest.set32(out, Number.parseInt(text ?? '0', 10) || 0);
                 return S_OK;
@@ -1461,7 +1460,7 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleRegEnumVerbs(REFCLSID clsid, LPENUMOLEVERB *ppenum)',
             /** @param {number[]} args */
             handler: ([rclsid, out])=>{
-                if (wholeAddress(out) === 0 || rclsid === 0)
+                if (out === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1502,7 +1501,7 @@ export function createOle2Functions(env){
                             guest.set32(at + V.grfAttribs, item.attributes);
                             return true;
                         },
-                    }, wholeAddress(out));
+                    }, out);
             },
         },
 
@@ -1514,7 +1513,7 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleGetAutoConvert(REFCLSID clsidOld, LPCLSID pClsidNew)',
             /** @param {number[]} args */
             handler: ([old, out])=>{
-                if (wholeAddress(out) === 0 || (old >>> 0) === 0)
+                if (out === 0 || old === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1533,7 +1532,7 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleSetAutoConvert(REFCLSID clsidOld, REFCLSID clsidNew)',
             /** @param {number[]} args */
             handler: ([old, replacement])=>{
-                if ((old >>> 0) === 0 || (replacement >>> 0) === 0)
+                if (old === 0 || replacement === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1563,7 +1562,7 @@ export function createOle2Functions(env){
                 + 'LPOLESTR lpszSourceFile, UINT iIconIndex)',
             /** @param {number[]} args */
             handler: async([icon])=>{
-                if ((icon >>> 0) === 0)
+                if (icon === 0)
                 {
                     return 0;
                 }
@@ -1576,7 +1575,7 @@ export function createOle2Functions(env){
                 {
                     return 0;
                 }
-                await system('USER32.dll', 'DrawIcon', [dc, 0, 0, icon >>> 0]);
+                await system('USER32.dll', 'DrawIcon', [dc, 0, 0, icon]);
                 const metafile = await system('GDI32.dll', 'CloseMetaFile', [dc]);
                 const picture = METAFILEPICT.at(env.pointerSize);
                 const block = metafile ? await system('KERNEL32.dll', 'GlobalAlloc',
@@ -1618,17 +1617,17 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleDoAutoConvert(LPSTORAGE pStg, LPCLSID pClsidNew)',
             /** @param {number[]} args */
             handler: async([storage, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(storage) === 0)
+                if (storage === 0)
                 {
                     guest.setGuid(out, GUID_NULL);
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const stat = await util.storageClass(wholeAddress(storage), thread);
+                const stat = await util.storageClass(storage, thread);
                 if (stat.hr < 0)
                 {
                     return stat.hr;
@@ -1639,10 +1638,10 @@ export function createOle2Functions(env){
                 {
                     return target.hr;
                 }
-                const old = await readCompObj(wholeAddress(storage), thread);
+                const old = await readCompObj(storage, thread);
                 const set = await withScratch(GUID_SIZE, async block=>{
                     guest.setGuid(block, target.guid);
-                    return (await env.callMethod(wholeAddress(storage), SLOT.STORAGE_SET_CLASS,
+                    return (await env.callMethod(storage, SLOT.STORAGE_SET_CLASS,
                         [block],
                         thread)) | 0;
                 }) ?? E_OUTOFMEMORY;
@@ -1650,14 +1649,14 @@ export function createOle2Functions(env){
                 {
                     return set;
                 }
-                const written = await writeCompObj(wholeAddress(storage),
+                const written = await writeCompObj(storage,
                     old.record?.format ?? null,
                     userTypeOf(target.guid, USERCLASSTYPE_FULL), thread);
                 if (written < 0)
                 {
                     return written;
                 }
-                const converted = await convertFlag(wholeAddress(storage), thread, true);
+                const converted = await convertFlag(storage, thread, true);
                 if (converted < 0)
                 {
                     return converted;
@@ -1677,7 +1676,7 @@ export function createOle2Functions(env){
                 + 'LPOLESTR lpszUserType)',
             /** @param {number[]} args */
             handler: async([storage, cf, userType])=>{
-                if (wholeAddress(storage) === 0)
+                if (storage === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1686,8 +1685,8 @@ export function createOle2Functions(env){
                 const name = await util.formatName(id, thread);
                 /** @type {CompObjFormat} */
                 const format = id === 0 ? null : name !== null ? { name } : { id };
-                return writeCompObj(wholeAddress(storage), format,
-                    wholeAddress(userType) === 0 ? null : guest.wstr(userType, 2048),
+                return writeCompObj(storage, format,
+                    userType === 0 ? null : guest.wstr(userType, 2048),
                     thread);
             },
         },
@@ -1702,31 +1701,31 @@ export function createOle2Functions(env){
                 + 'LPOLESTR *lplpszUserType)',
             /** @param {number[]} args */
             handler: async([storage, pcf, out])=>{
-                if (wholeAddress(pcf) !== 0)
+                if (pcf !== 0)
                 {
                     guest.set16(pcf, 0);
                 }
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(storage) === 0)
+                if (storage === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const read = await readCompObj(wholeAddress(storage), thread);
+                const read = await readCompObj(storage, thread);
                 if (!read.record)
                 {
                     return read.hr;
                 }
                 const { format, userType } = read.record;
-                if (wholeAddress(pcf) !== 0 && format !== null)
+                if (pcf !== 0 && format !== null)
                 {
                     guest.set16(pcf, 'id' in format ? format.id
                         : await util.registerFormat(format.name, thread));
                 }
-                if (wholeAddress(out) !== 0 && userType !== null)
+                if (out !== 0 && userType !== null)
                 {
                     const block = util.lendWide(userType);
                     if (block === 0)
@@ -1746,8 +1745,8 @@ export function createOle2Functions(env){
         SetConvertStg: {
             sig: 'HRESULT SetConvertStg(LPSTORAGE pStg, BOOL fConvert)',
             /** @param {number[]} args */
-            handler: ([storage, convert])=>(wholeAddress(storage) === 0 ? E_INVALIDARG
-                : convertFlag(wholeAddress(storage), env.callerThread(), convert !== 0)),
+            handler: ([storage, convert])=>(storage === 0 ? E_INVALIDARG
+                : convertFlag(storage, env.callerThread(), convert !== 0)),
         },
 
         /**
@@ -1758,11 +1757,11 @@ export function createOle2Functions(env){
             sig: 'HRESULT GetConvertStg(LPSTORAGE pStg)',
             /** @param {number[]} args */
             handler: async([storage])=>{
-                if (wholeAddress(storage) === 0)
+                if (storage === 0)
                 {
                     return E_INVALIDARG;
                 }
-                return convertFlag(wholeAddress(storage), env.callerThread());
+                return convertFlag(storage, env.callerThread());
             },
         },
 
@@ -1775,13 +1774,13 @@ export function createOle2Functions(env){
             sig: 'BOOL IsAccelerator(HACCEL hAccel, int cAccelEntries, LPMSG lpMsg, WORD *lpwCmd)',
             /** @param {number[]} args */
             handler: async([accel, count, message, out])=>{
-                const command = await acceleratorFor(accel >>> 0, count | 0, wholeAddress(message),
+                const command = await acceleratorFor(accel, count, message,
                     env.callerThread());
                 if (command === null)
                 {
                     return 0;
                 }
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.set16(out, command);
                 }
@@ -1798,19 +1797,19 @@ export function createOle2Functions(env){
                 + 'LPOLEINPLACEFRAMEINFO lpFrameInfo, LPMSG lpmsg)',
             /** @param {number[]} args */
             handler: async([frame, info, message])=>{
-                if (wholeAddress(info) === 0 || wholeAddress(message) === 0)
+                if (info === 0 || message === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
                 const command = await acceleratorFor(guest.u32(info + FRAMEINFO_ACCEL),
                     guest.u32(info
-                        + FRAMEINFO_ACCEL_COUNT), wholeAddress(message), thread);
-                if (command === null || wholeAddress(frame) === 0)
+                        + FRAMEINFO_ACCEL_COUNT), message, thread);
+                if (command === null || frame === 0)
                 {
                     return S_FALSE;
                 }
-                return (await env.callMethod(wholeAddress(frame), FRAME_TRANSLATE_ACCELERATOR,
+                return (await env.callMethod(frame, FRAME_TRANSLATE_ACCELERATOR,
                     [message, command], thread)) | 0;
             },
         },
@@ -1824,7 +1823,7 @@ export function createOle2Functions(env){
                 + 'LPOLEMENUGROUPWIDTHS lpMenuWidths)',
             /** @param {number[]} args */
             handler: ([menu, widths])=>{
-                if ((menu >>> 0) === 0)
+                if (menu === 0)
                 {
                     return 0;
                 }
@@ -1835,9 +1834,9 @@ export function createOle2Functions(env){
                 }
                 try
                 {
-                    if (wholeAddress(widths))
+                    if (widths)
                     {
-                        guest.copy(block + 4, wholeAddress(widths), MENU_WIDTHS_SIZE);
+                        guest.copy(block + 4, widths, MENU_WIDTHS_SIZE);
                     }
                     else
                     {
@@ -1857,10 +1856,9 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleDestroyMenuDescriptor(HOLEMENU holemenu)',
             /** @param {number[]} args */
             handler: ([descriptor])=>{
-                const block = wholeAddress(descriptor);
-                if (block && env.heap.block(block))
+                if (descriptor && env.heap.block(descriptor))
                 {
-                    env.heap.free(block);
+                    env.heap.free(descriptor);
                 }
                 return S_OK;
             },
@@ -1891,14 +1889,14 @@ export function createOle2Functions(env){
                 {
                     return CO_E_NOTINITIALIZED;
                 }
-                if (wholeAddress(data) === 0 || wholeAddress(source) === 0
-                    || wholeAddress(effect) === 0)
+                if (data === 0 || source === 0
+                    || effect === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const answer = await dragAndDrop(wholeAddress(data), wholeAddress(source),
-                    allowed >>> 0, thread);
+                const answer = await dragAndDrop(data, source,
+                    allowed, thread);
                 guest.set32(effect, answer.effect);
                 return answer.hr;
             },
@@ -1912,14 +1910,14 @@ export function createOle2Functions(env){
         OleQueryCreateFromData: {
             sig: 'HRESULT OleQueryCreateFromData(LPDATAOBJECT pSrcDataObject)',
             /** @param {number[]} args */
-            handler: ([data])=>(wholeAddress(data) === 0 ? E_INVALIDARG
-                : creatableFrom(wholeAddress(data), env.callerThread())),
+            handler: ([data])=>(data === 0 ? E_INVALIDARG
+                : creatableFrom(data, env.callerThread())),
         },
         OleQueryLinkFromData: {
             sig: 'HRESULT OleQueryLinkFromData(LPDATAOBJECT pSrcDataObject)',
             /** @param {number[]} args */
-            handler: ([data])=>(wholeAddress(data) === 0 ? E_INVALIDARG
-                : linkableFrom(wholeAddress(data), env.callerThread())),
+            handler: ([data])=>(data === 0 ? E_INVALIDARG
+                : linkableFrom(data, env.callerThread())),
         },
 
         /**
@@ -1933,16 +1931,16 @@ export function createOle2Functions(env){
                 + 'LPSTORAGE pStg, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([data, , , , , storage, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (wholeAddress(data) === 0 || wholeAddress(storage) === 0)
+                if (data === 0 || storage === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const query = await creatableFrom(wholeAddress(data), env.callerThread());
+                const query = await creatableFrom(data, env.callerThread());
                 if (query === S_FALSE)
                 {
                     return DV_E_FORMATETC;
@@ -1966,16 +1964,16 @@ export function createOle2Functions(env){
                 + 'LPSTORAGE pStg, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([data, , , , , storage, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (wholeAddress(data) === 0 || wholeAddress(storage) === 0)
+                if (data === 0 || storage === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((await linkableFrom(wholeAddress(data), env.callerThread())) !== S_OK)
+                if ((await linkableFrom(data, env.callerThread())) !== S_OK)
                 {
                     return OLE_E_CANT_GETMONIKER;
                 }
@@ -1995,21 +1993,21 @@ export function createOle2Functions(env){
                 + 'LPSTORAGE pStg, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([data, riid, renderopt, formatEtc, , storage, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(out) === 0 || wholeAddress(storage) === 0
-                    || wholeAddress(data) === 0
+                if (out === 0 || storage === 0
+                    || data === 0
                     || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((renderopt >>> 0) !== OLERENDER.FORMAT || wholeAddress(formatEtc) === 0)
+                if (renderopt !== OLERENDER.FORMAT || formatEtc === 0)
                 {
                     util.sayOnce('OleCreateStaticFromData',
                         'only a picture of the format named is made');
-                    return wholeAddress(formatEtc) === 0 ? E_INVALIDARG : DV_E_FORMATETC;
+                    return formatEtc === 0 ? E_INVALIDARG : DV_E_FORMATETC;
                 }
                 const cf = guest.u16(formatEtc);
                 const clsid = STATIC_CLASSES.get(cf);
@@ -2017,9 +2015,9 @@ export function createOle2Functions(env){
                 {
                     return DV_E_CLIPFORMAT;
                 }
-                return makeStatic(wholeAddress(data), cf, clsid, wholeAddress(formatEtc),
-                    wholeAddress(storage),
-                    wholeAddress(riid), wholeAddress(out));
+                return makeStatic(data, cf, clsid, formatEtc,
+                    storage,
+                    riid, out);
             },
         },
 
@@ -2030,7 +2028,7 @@ export function createOle2Functions(env){
         OleDuplicateData: {
             sig: 'HGLOBAL OleDuplicateData(HANDLE hSrc, CLIPFORMAT cfFormat, UINT uiFlags)',
             /** @param {number[]} args */
-            handler: ([handle, format])=>util.duplicate(handle >>> 0, format & 0xffff,
+            handler: ([handle, format])=>util.duplicate(handle, format & 0xffff,
                 env.callerThread()),
         },
 
@@ -2058,18 +2056,18 @@ export function createOle2Functions(env){
                 + 'LPVOID *ppv)',
             /** @param {number[]} args */
             handler: ([outer, rclsid, riid, out])=>{
-                if (wholeAddress(out) === 0 || riid === 0)
+                if (out === 0 || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
                 const iid = guest.guid(riid);
-                if (wholeAddress(outer) !== 0 && iid !== IID_IUNKNOWN)
+                if (outer !== 0 && iid !== IID_IUNKNOWN)
                 {
                     return E_INVALIDARG;
                 }
                 const caches = env.dataCaches;
-                const object = caches?.create(wholeAddress(outer),
+                const object = caches?.create(outer,
                     rclsid === 0 ? GUID_NULL : guest.guid(rclsid));
                 if (!caches || !object)
                 {
@@ -2090,7 +2088,7 @@ export function createOle2Functions(env){
                 + 'REFIID riid, LPVOID *lplpObj)',
             /** @param {number[]} args */
             handler: async([rclsid, outer, riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2099,9 +2097,9 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                return env.defaultHandlers.create(guest.guid(rclsid), wholeAddress(outer), 0, 0,
+                return env.defaultHandlers.create(guest.guid(rclsid), outer, 0, 0,
                     guest.guid(riid),
-                    wholeAddress(out), env.callerThread());
+                    out, env.callerThread());
             },
         },
 
@@ -2114,7 +2112,7 @@ export function createOle2Functions(env){
                 + 'DWORD flags, LPCLASSFACTORY pCF, REFIID riid, LPVOID *ppvObj)',
             /** @param {number[]} args */
             handler: async([rclsid, outer, flags, factory, riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2123,7 +2121,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                return env.defaultHandlers.create(guest.guid(rclsid), outer, flags >>> 0,
+                return env.defaultHandlers.create(guest.guid(rclsid), outer, flags,
                     factory, guest.guid(riid), out, env.callerThread());
             },
         },

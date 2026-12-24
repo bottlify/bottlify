@@ -216,7 +216,7 @@ export function createDefaultHandlers(context){
         { sig: 'HRESULT Close(DWORD dwSaveOption)',
             name: 'Close', invoke: async(object, [option])=>{
                 const state = stateOf(object);
-                return stop(state, option >>> 0, env.callerThread());
+                return stop(state, option, env.callerThread());
             } },
         oleMethod('HRESULT SetMoniker(DWORD dwWhichMoniker, IMoniker *pmk)', 7, ()=>S_OK),
         oleMethod('HRESULT GetMoniker(DWORD dwAssign, DWORD dwWhichMoniker, IMoniker **ppmk)',
@@ -228,7 +228,7 @@ export function createDefaultHandlers(context){
                 guest.setPtr(out, 0);
                 // The site names the object's moniker; without one there is none.
                 return state.site === 0 ? E_FAIL
-                    : call(state.site, 4, [assign >>> 0, which >>> 0, wholeAddress(out)], thread);
+                    : call(state.site, 4, [assign, which, out], thread);
             }),
         notRunning('HRESULT InitFromData(IDataObject *pDataObject, BOOL fCreation, DWORD '
             + 'dwReserved)',
@@ -244,7 +244,7 @@ export function createDefaultHandlers(context){
         } },
         oleMethod('HRESULT EnumVerbs(IEnumOLEVERB **ppEnumOleVerb)',
             12, (state, [out])=>context.callExport('OleRegEnumVerbs',
-                [state.clsid], ([clsid])=>[clsid, wholeAddress(out)])),
+                [state.clsid], ([clsid])=>[clsid, out])),
         oleMethod('HRESULT Update(void)', 13, async(state, _args, thread)=>{
             const ran = await run(state, thread);
             return ran < 0 ? ran : call(state.server, 13, [], thread);
@@ -266,7 +266,7 @@ export function createDefaultHandlers(context){
             } },
         oleMethod('HRESULT GetUserType(DWORD dwFormOfType, LPOLESTR *pszUserType)',
             16, (state, [form, out])=>context.callExport(
-                'OleRegGetUserType', [state.clsid], ([clsid])=>[clsid, form >>> 0, out])),
+                'OleRegGetUserType', [state.clsid], ([clsid])=>[clsid, form, out])),
         notRunning('HRESULT SetExtent(DWORD dwDrawAspect, SIZEL *psizel)', 17),
         oleMethod('HRESULT GetExtent(DWORD dwDrawAspect, SIZEL *psizel)',
             18, async(state, [aspect, out], thread)=>{
@@ -276,7 +276,7 @@ export function createDefaultHandlers(context){
                 }
                 const view = await cacheInterface(state, IID_IVIEWOBJECT2, thread);
                 return view === 0 ? OLE_E_BLANK
-                    : call(view, SLOT.VIEW_GET_EXTENT, [aspect >>> 0, -1, 0, wholeAddress(out)],
+                    : call(view, SLOT.VIEW_GET_EXTENT, [aspect, -1, 0, out],
                         thread);
             }),
         { sig: 'HRESULT Advise(IAdviseSink *pAdvise, DWORD *pdwConnection)',
@@ -291,7 +291,7 @@ export function createDefaultHandlers(context){
             name: 'Unadvise', invoke: async(object, [connection])=>{
                 const state = stateOf(object);
                 return state.oleAdvise === 0 ? OLE_E_NOCONNECTION
-                    : call(state.oleAdvise, SLOT.UNADVISE, [connection >>> 0], env.callerThread());
+                    : call(state.oleAdvise, SLOT.UNADVISE, [connection], env.callerThread());
             } },
         { sig: 'HRESULT EnumAdvise(IEnumSTATDATA **ppenumAdvise)',
             name: 'EnumAdvise', invoke: async(object, [out])=>{
@@ -306,8 +306,8 @@ export function createDefaultHandlers(context){
             } },
         oleMethod('HRESULT GetMiscStatus(DWORD dwAspect, DWORD *pdwStatus)',
             22, (state, [aspect, out])=>context.callExport(
-                'OleRegGetMiscStatus', [state.clsid], ([clsid])=>[clsid, aspect >>> 0,
-                    wholeAddress(out)])),
+                'OleRegGetMiscStatus', [state.clsid], ([clsid])=>[clsid, aspect,
+                    out])),
         notRunning('HRESULT SetColorScheme(LOGPALETTE *pLogpal)', 23),
     ];
 
@@ -387,12 +387,12 @@ export function createDefaultHandlers(context){
                 const data = await serverInterface(state, IID_IDATAOBJECT, thread);
                 if (data !== 0)
                 {
-                    const answer = await call(data, 8, [direction >>> 0, out], thread);
+                    const answer = await call(data, 8, [direction, out], thread);
                     await release(data, thread);
                     return answer;
                 }
                 return context.callExport('OleRegEnumFormatEtc', [state.clsid],
-                    ([clsid])=>[clsid, direction >>> 0, out]);
+                    ([clsid])=>[clsid, direction, out]);
             } },
         { sig: 'HRESULT DAdvise(FORMATETC *pformatetc, DWORD advf, IAdviseSink *pAdvSink, DWORD '
                 + '*pdwConnection)',
@@ -400,14 +400,14 @@ export function createDefaultHandlers(context){
             const state = stateOf(object);
             const holder = await dataAdviseHolder(state);
             return holder === 0 ? E_OUTOFMEMORY : call(holder, SLOT.DATA_DADVISE,
-                [0, format, advf >>> 0, sink, out],
+                [0, format, advf, sink, out],
                 env.callerThread());
         } },
         { sig: 'HRESULT DUnadvise(DWORD dwConnection)',
             name: 'DUnadvise', invoke: async(object, [connection])=>{
                 const state = stateOf(object);
                 return state.dataAdvise === 0 ? OLE_E_NOCONNECTION : call(state.dataAdvise,
-                    SLOT.DATA_DUNADVISE, [connection >>> 0], env.callerThread());
+                    SLOT.DATA_DUNADVISE, [connection], env.callerThread());
             } },
         { sig: 'HRESULT EnumDAdvise(IEnumSTATDATA **ppenumAdvise)',
             name: 'EnumDAdvise', invoke: async(object, [out])=>{

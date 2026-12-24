@@ -23,7 +23,6 @@ import { DIRECTX_RELEASES } from '../advapi32/registry.js';
 import { createComObject } from './objects.js';
 import { ADAPTER_NAME, ADAPTER_RAM } from './wbem.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
-import { wholeAddress } from '../common/pointers.js';
 
 export const CLSID_DXDIAG_PROVIDER = '{A65B8071-3BFE-4213-9A5B-491DA4461CA7}';
 export const IID_IDXDIAG_PROVIDER = '{9C6B4CB0-23F8-49CC-A3ED-45A55000A6D2}';
@@ -319,11 +318,11 @@ export function registerDxDiagClasses(host){
              */
             { sig: 'HRESULT GetChildContainer(LPCWSTR pwszContainer, IDxDiagContainer **)',
                 name: 'GetChildContainer', invoke: (object, [name, out])=>{
-                    if ((name >>> 0) === 0 || (out >>> 0) === 0)
+                    if (name === 0 || out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    const path = readName(wholeAddress(name));
+                    const path = readName(name);
                     /** @type {DxDiagNode | undefined} */
                     let node = nodeOf(object);
                     for (const part of path.split('.'))
@@ -336,7 +335,7 @@ export function registerDxDiagClasses(host){
                             `no container ${path}`);
                         return E_INVALIDARG;
                     }
-                    return publishContainer(node, out >>> 0);
+                    return publishContainer(node, out);
                 } },
             { sig: 'HRESULT GetNumberOfProps(DWORD *pdwCount)',
                 name: 'GetNumberOfProps', invoke: (object, [out])=>count(out,
@@ -351,11 +350,11 @@ export function registerDxDiagClasses(host){
              */
             { sig: 'HRESULT GetProp(LPCWSTR pwszPropName, VARIANT *pvarProp)',
                 name: 'GetProp', invoke: (object, [name, out])=>{
-                    if ((name >>> 0) === 0 || (out >>> 0) === 0)
+                    if (name === 0 || out === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    const key = readName(wholeAddress(name));
+                    const key = readName(name);
                     const property = nodeOf(object).properties.get(key);
                     if (!property)
                     {
@@ -398,7 +397,7 @@ export function registerDxDiagClasses(host){
                      */
                     { sig: 'HRESULT Initialize(DXDIAG_INIT_PARAMS *pParams)',
                         name: 'Initialize', invoke: (_, [params])=>{
-                            if ((params >>> 0) === 0)
+                            if (params === 0)
                             {
                                 return E_POINTER;
                             }
@@ -418,11 +417,11 @@ export function registerDxDiagClasses(host){
                             {
                                 return CO_E_NOTINITIALIZED;
                             }
-                            if ((out >>> 0) === 0)
+                            if (out === 0)
                             {
                                 return E_INVALIDARG;
                             }
-                            return publishContainer(tree, out >>> 0);
+                            return publishContainer(tree, out);
                         } },
                 ],
             }],

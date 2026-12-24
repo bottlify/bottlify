@@ -24,7 +24,6 @@ import { publishEnumerator } from './enumerator.js';
 import {
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, SLOT, STGMEDIUM, TYMED, createOleUtil,
 } from './oleutil.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -428,7 +427,7 @@ export function createClipboardFunctions(env){
                                 return E_INVALIDARG;
                             }
                             guest.setPtr(out, 0);
-                            if ((direction >>> 0) !== DATADIR_GET)
+                            if (direction !== DATADIR_GET)
                             {
                                 return E_NOTIMPL;
                             }
@@ -500,15 +499,15 @@ export function createClipboardFunctions(env){
                     return CLIPBRD_E_CANT_EMPTY;
                 }
                 await drop(thread);
-                if (wholeAddress(data) !== 0)
+                if (data !== 0)
                 {
-                    await env.callMethod(wholeAddress(data), SLOT.ADD_REF, [], thread);
-                    board.source = wholeAddress(data);
+                    await env.callMethod(data, SLOT.ADD_REF, [], thread);
+                    board.source = data;
                     board.owner = thread;
-                    board.formats = await util.formatsOf(wholeAddress(data), thread);
+                    board.formats = await util.formatsOf(data, thread);
                     if (opened !== null)
                     {
-                        await render(wholeAddress(data), board.formats, thread);
+                        await render(data, board.formats, thread);
                         await publishOwn(board.formats, thread);
                     }
                 }
@@ -529,7 +528,7 @@ export function createClipboardFunctions(env){
             sig: 'HRESULT OleGetClipboard(LPDATAOBJECT *ppDataObj)',
             /** @param {number[]} args */
             handler: async([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -585,7 +584,7 @@ export function createClipboardFunctions(env){
         OleIsCurrentClipboard: {
             sig: 'HRESULT OleIsCurrentClipboard(LPDATAOBJECT pDataObject)',
             /** @param {number[]} args */
-            handler: ([data])=>(wholeAddress(data) !== 0 && wholeAddress(data) === board.source
+            handler: ([data])=>(data !== 0 && data === board.source
                 ? S_OK : S_FALSE),
         },
     };
