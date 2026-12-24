@@ -341,8 +341,6 @@ export function engineContractProblem(engineModule, url){
  *     gathered into large ones (0: never). Default 16.
  * @property {number} [relinkQuiet]  Instructions of translated code since the last batch
  *     module before the running regions are gathered. Default 2^30.
- * @property {number} [relinkDead]  Bytes of wasm replaced and not collected past which a relink
- *     asks for a collection (`collect`) and waits before its next module (0: never). Default 0.
  * @property {number} [relinkRegions]  Regions in each gathered module. Default 512.
  * @property {boolean} [absorb]  A region with every entry of a running one takes them, and that
  *     one goes.
@@ -420,8 +418,6 @@ export function engineContractProblem(engineModule, url){
  * @property {((bytes: number) => void) | null} [letGo]  Told the wasm bytes of each module
  *     the runtime lets go, so the host can bring forward the collection that frees its
  *     compiled code (`gc-nudge.js` `releasedCode`).
- * @property {(() => void) | null} [collect]  Asks the host's engine for a full collection
- *     (`gc-nudge.js` `collectSoon`), which a relink waits for (`relinkDead`).
  * @property {number} [sharedModuleBytes]  Wasm bytes of compiled batch modules kept for every
  *     runtime handed the same `store`: a process the run starts again instantiates the modules
  *     an earlier one compiled, without compiling them (0: none kept). Default 256 MiB.

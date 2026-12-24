@@ -56,14 +56,10 @@ let codeNudges = 0;
  */
 export function releasedCode(bytes){
     codeLetGo += bytes > 0 ? bytes : 0;
-    if (codeLetGo >= CODE_NUDGE.afterBytes)
+    if (codeLetGo < CODE_NUDGE.afterBytes)
     {
-        collectSoon();
+        return;
     }
-}
-
-/** Asks the engine for a full collection now, by a buffer made and dropped. */
-export function collectSoon(){
     codeLetGo = 0;
     try
     {

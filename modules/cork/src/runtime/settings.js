@@ -142,10 +142,6 @@ export const SETTINGS = {
         doc: 'Told the wasm bytes of each module the runtime lets go (no running region in'
             + ' it any more: replaced, evicted or written over), so a host can ask its engine'
             + ' to collect the compiled code it no longer reaches.' },
-    collect: { kind: 'host', value: /** @type {(() => void) | null} */ (null),
-        shown: 'none',
-        doc: 'Asks the host\'s engine for a full collection, which a relink waits for'
-            + ' (`relinkDead`).' },
     sharedModuleBytes: { kind: 'host', value: 256 << 20,
         doc: 'The wasm bytes of compiled batch modules kept for every runtime handed the same'
             + ' `store` (`shared-modules.js`): a process the run starts again instantiates what'
@@ -433,11 +429,6 @@ export const SETTINGS = {
     relinkQuiet: { kind: 'test', value: 2 ** 30, shown: '2^30',
         doc: 'Instructions of translated code since the last batch module before the running'
             + ' regions are gathered.' },
-    // The machine code of what a relink replaced stays till the engine's full collection, and
-    // none came inside one: 44 to 66 MB of it in Doom 3, all given back at once at the end.
-    relinkDead: { kind: 'test', value: 0,
-        doc: 'Bytes of wasm replaced and not collected past which a relink asks for a'
-            + ' collection (`collect`) and waits before its next module (0: never).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // A module is held or let go whole (`cacheBytes`), and one hot region in a
     // module of cold ones held them all.

@@ -43,10 +43,6 @@ const WORTH_SHARE = 8;
  * of the host's clock: past it, the regions of the rest are emitted again. */
 const STORED_BACK_MS = 250;
 
-/** How long a relink waits for a collection it asked for, in ms of the host's clock: past it, the
- * rest of the relink waits for none. */
-const COLLECT_MS = 3000;
-
 /**
  * The callees of an indirect call worth forming into its region, by the
  * samples of where it went (`targets`: a callee and how many of the `total`
@@ -393,50 +389,11 @@ export function createRelink(state){
         return lives === null ? 0 : lives.bytes - lives.bytesCollected;
     };
     let aliveFrom = 0;
-    /** The collection the next chunk waits for, since when, and whether this relink's came late. */
-    let collecting = /** @type {number | null} */ (null);
-    let collectsLate = false;
-    /**
-     * Whether the next chunk waits for the engine to collect what the ones before it replaced:
-     * asked for once they are past `relinkDead`, as their machine code would stand beside the new
-     * till the relink's end.
-     */
-    const waitsCollected = ()=>{
-        if (settings.relinkDead === 0 || settings.collect === null || collectsLate
-            || rt.moduleLives() === null)
-        {
-            return false;
-        }
-        const waits = counts.relinkCollects;
-        const more = aliveNow() - rt.heldBytes >= settings.relinkDead;
-        if (collecting === null)
-        {
-            if (more)
-            {
-                settings.collect();
-                waits.asked++;
-                collecting = rt.nowMs();
-            }
-            return more;
-        }
-        const ms = rt.nowMs() - collecting;
-        collectsLate = more && ms >= COLLECT_MS;
-        if (more && !collectsLate)
-        {
-            return true;
-        }
-        waits.late += collectsLate ? 1 : 0;
-        waits.ms += ms;
-        waits.longestMs = Math.max(waits.longestMs, ms);
-        collecting = null;
-        return false;
-    };
     /** A relink begins: what is held, how many old modules its regions leave, and how many of
      * those have hot and cold both. @param {RegionRecord[]} hot @param {RegionRecord[]} cold */
     const waveBegins = (hot, cold)=>{
         const hotIn = new Set(hot.map(record=>record.held));
         const coldIn = new Set(cold.map(record=>record.held));
-        collectsLate = false;
         rt.heldMost = rt.heldBytes;
         aliveFrom = aliveNow();
         rt.aliveMost = { bytes: aliveFrom, held: rt.heldBytes };
@@ -555,10 +512,6 @@ export function createRelink(state){
                 return false;
             }
             relinkQueue = queue(()=>true);
-        }
-        if (waitsCollected())
-        {
-            return false;
         }
         // Each chunk waits for its functions on the run's disk, else emitted again.
         if (waitsStored(relinkQueue[0], store))

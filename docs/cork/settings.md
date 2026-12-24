@@ -37,7 +37,6 @@ page or the core's `EngineConfig` parts from it.
 | `sharedCharge` | none | What the modules kept for the runtimes sharing a store (`sharedModuleBytes`) are taken from, by the first runtime of the thread to keep one: `{ take(bytes), give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime running it; one it has no room for lets the kept used longest ago go until it fits, and is not kept where none is left. |
 | `onLoss` | none | Told once of code the runtime leaves to the interpreter for a fault of its own: a region its own record forms otherwise. |
 | `letGo` | none | Told the wasm bytes of each module the runtime lets go (no running region in it any more: replaced, evicted or written over), so a host can ask its engine to collect the compiled code it no longer reaches. |
-| `collect` | none | Asks the host's engine for a full collection, which a relink waits for (`relinkDead`). |
 | `sharedModuleBytes` | 256 MiB | The wasm bytes of compiled batch modules kept for every runtime handed the same `store` (`shared-modules.js`): a process the run starts again instantiates what an earlier one compiled, its lazily compiled and tiered-up code with it (0: none kept). The store's own `hold`, where it has one, keeps each such module alive for runtimes in other threads too. A store made for one runtime (`alone: true`, as a process or an executor in a worker of its own is handed) is kept beside only from the second runtime handed it on; `hold` is called all the same. |
 | `crossTailCalls` | `true` | HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671): `false` keeps every tail call inside its own instance, as iOS 27, which kills the page on a tail call into another instance ([WebKit bug 325447](https://bugs.webkit.org/show_bug.cgi?id=325447)), is given it. |
 | `dispatch` | `false` | Each module placed in a range of the table, a transfer inside it a direct tail call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls: false`, where it is asked for. |
@@ -121,7 +120,6 @@ default is the product's.
 | `callWindow` | 1024 | The readings an indirect call's samples are kept for. |
 | `relinkAfter` | 16 | Batch modules published before the running regions are gathered into large ones (0: never). |
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
-| `relinkDead` | 0 | Bytes of wasm replaced and not collected past which a relink asks for a collection (`collect`) and waits before its next module (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
