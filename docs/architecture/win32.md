@@ -318,16 +318,17 @@ flowchart TD
   runtimes the engine stands in for whoever's copy it is (`DSETUP.dll`, `MSVCR80.dll`,
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
-- **The bottle's pair or ours:** Visual C++ 2013's `MSVCR120.dll` and `MSVCP120.dll`. Where a
-  file of the C runtime is found as a process starts (the `.exe` folder, `system32` - `SysWOW64`
-  for a 32-bit program on a 64-bit Windows - the current folder, PATH), both names are files for
-  the whole process, and one that is not there is missing; where none is, both are ours, a lone
-  `msvcp120.dll` ignored. The program's imports and those of a library loaded later get the same
-  (`runtimesOf`, decision A330).
-- **Ours when the bottle has no copy:** the older runtimes the engine has a table for - 2008's
-  `MSVCR90.dll` and `MSVCP90.dll`, 2003's `MSVCR71.dll` and `MSVCP71.dll` (the registry names no
-  redistributable, so a setup still puts its own). A copy in the bottle answers the program's own
-  imports; a library loaded at run time that imports one is bound to ours all the same - and
+- **The bottle's Visual C++ runtime before ours:** 2003's `MSVCR71.dll` and `MSVCP71.dll`, 2008's
+  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`. Asked once as a
+  process starts (`runtimesOf`, decision A330): where the bottle has the C runtime's file (the
+  `.exe` folder, `system32` - `SysWOW64` for a 32-bit program on a 64-bit Windows - the current
+  folder, PATH), both names are files, for the program's imports and a library loaded later
+  alike, and one that is not there is missing; where it has none, ours answer. A C++ library's
+  file alone stands over our C runtime, `MSVCP80.dll`'s too, but for `MSVCP120.dll`'s, which asks
+  for more than ours has and is passed over. An assembly the program's manifest names is looked
+  in first.
+- **Ours when the bottle has no copy:** the runtimes above (the registry names no
+  redistributable, so a setup still puts its own) and
   the libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
   program imports: its dialogs are not shown and answer Cancel, each said as a loss; and Visual
   C++ 6's `MSVCP60.dll`, whose `std::string` and `std::wstring` keep that compiler's layout and

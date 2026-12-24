@@ -416,17 +416,36 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
 }
 
 /**
- * Whose each set of runtimes is, asked once as a process starts: the bottle's files where it
- * has the first of the set, the engine's tables where it does not. One of each would be two
- * runtimes and two heaps in a process.
+ * A C runtime and the C++ library over it. `kept`: the engine's C runtime answers whatever the
+ * bottle has. `apart`: a file of the C++ library alone stands over the engine's C runtime.
  *
- * @param {readonly (readonly string[])[]} sets  Each led by the one that decides.
- * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.
- * @returns {{ files: string[], ours: string[] }}
+ * @typedef {{ c: string, cxx: string, kept?: boolean, apart?: boolean }} RuntimePair
  */
-export function runtimesOf(sets, carried){
-    const theirs = sets.filter(([first])=>carried(first));
-    return { files: theirs.flat(), ours: sets.filter(set=>!theirs.includes(set)).flat() };
+
+/**
+ * Whose each pair of runtimes is, asked once as a process starts: the bottle's where it has the
+ * C runtime's file, the engine's where not. A C++ library throws and allocates through the C
+ * runtime under it, so a process has one C runtime of a pair, never two.
+ *
+ * @param {readonly RuntimePair[]} pairs
+ * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.
+ * @returns {{ files: string[], passed: string[] }}  `passed`: a file there is, not used.
+ */
+export function runtimesOf(pairs, carried){
+    /** @type {{ files: string[], passed: string[] }} */
+    const whose = { files: [], passed: [] };
+    for (const { c, cxx, kept = false, apart = false } of pairs)
+    {
+        if (!kept && carried(c))
+        {
+            whose.files.push(c, cxx);
+        }
+        else if (carried(cxx))
+        {
+            whose[apart ? 'files' : 'passed'].push(cxx);
+        }
+    }
+    return whose;
 }
 
 /**

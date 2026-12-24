@@ -276,13 +276,19 @@ const VCRUNTIME_EXPORTS = [
 ];
 
 /**
- * The Visual C++ runtimes one copy of which serves a process, the bottle's or
- * the engine's (`runtimesOf`): the C runtime, which decides, and the C++
- * library over it.
+ * The Visual C++ runtimes a setup installs and the engine has tables of: whose serves a process
+ * is asked once (`runtimesOf`). 2005's C runtime stays the engine's, its calls being guest code
+ * (decision A330). A C++ library's file alone stands over ours but for 2013's, which imports 63
+ * names ours does not have.
  *
- * @type {readonly (readonly string[])[]}
+ * @type {readonly import('../../process/libraries.js').RuntimePair[]}
  */
-const RUNTIME_SETS = Object.freeze([Object.freeze(['MSVCR120.dll', 'MSVCP120.dll'])]);
+const RUNTIME_PAIRS = Object.freeze([
+    { c: 'MSVCR71.dll', cxx: 'MSVCP71.dll', apart: true },
+    { c: 'MSVCR80.dll', cxx: 'MSVCP80.dll', kept: true, apart: true },
+    { c: 'MSVCR90.dll', cxx: 'MSVCP90.dll', apart: true },
+    { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll' },
+]);
 
 const HANDLE_FLAG_INHERIT = 0x1;
 /** The reason a DllMain is called with when its library is unloaded, or the process ends. */
@@ -3723,7 +3729,10 @@ export function createWin32Module(){
                 },
                 moduleAt: address=>modules.containing?.(address)?.base ?? null,
                 modulePath,
-                answers: name=>answeredNames().has(name.toLowerCase()),
+                // The process's own word where there is one: a runtime the bottle
+                // carries has a table here and none in the process.
+                answers: name=>modules.systemLibrary?.(name)
+                    ?? answeredNames().has(name.toLowerCase()),
                 encodeAnsi,
                 decodeAnsi,
                 divergence: config?.divergence,
@@ -7408,9 +7417,7 @@ export function createWin32Module(){
                  * that everything is in place; and the Visual C++ 2005
                  * runtime, whose calls the engine's own copy serves as guest
                  * code where a program's copy is one more runtime for the
-                 * translator to carry. The C++ libraries are not among them
-                 * until they export all a program's own copy does: a copy the
-                 * program brought answers what this one does not have. And
+                 * translator to carry. And
                  * Chromium's embedding framework, whose browser is the host's,
                  * and the Steam client's library, answered for the signed-in account.
                  *
@@ -7420,11 +7427,11 @@ export function createWin32Module(){
                     steamClientDll(pointerSize)],
 
                 /**
-                 * The runtimes a bottle's own copy replaces whole (`RUNTIME_SETS`).
+                 * The Visual C++ runtimes a bottle's own copy goes before.
                  *
-                 * @returns {readonly (readonly string[])[]}
+                 * @returns {typeof RUNTIME_PAIRS}
                  */
-                runtimeSets: ()=>RUNTIME_SETS,
+                runtimePairs: ()=>RUNTIME_PAIRS,
 
                 /**
                  * The libraries with a table here that are not Windows' own but a
@@ -7438,7 +7445,8 @@ export function createWin32Module(){
                  *
                  * @returns {string[]}
                  */
-                redistributables: ()=>[...RUNTIME_SETS.flat(),
+                redistributables: ()=>[
+                    ...RUNTIME_PAIRS.flatMap(({ c, cxx, kept })=>(kept ? [cxx] : [c, cxx])),
                     ...D3DX9_VERSIONS.map(version=>`d3dx9_${version}.dll`),
                     ...Array.from({ length: 11 }, (_, i)=>`d3dx10_${33 + i}.dll`),
                     ...D3DX11_VERSIONS.map(version=>`d3dx11_${version}.dll`)],

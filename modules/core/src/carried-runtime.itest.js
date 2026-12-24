@@ -5,16 +5,12 @@
  */
 
 /**
- * Whose Visual C++ 2013 runtime a process gets: the bottle's where it carries
- * MSVCR120.dll, the engine's where it does not, and never one of the pair from
- * each - a C++ library throws and allocates through the C runtime under it. The
- * answer is the same for what the program imports and for what a library it
- * loads later does.
+ * Whose Visual C++ runtime a process gets: the bottle's where it carries the C runtime's file,
+ * the engine's where it does not, and never two C runtimes of one year. The answer is the same
+ * for what the program imports and for what a library it loads later does.
  *
- * The files are stand-ins that answer what the engine's never would. The probe
- * is 1 when strlen was the file's, 2 when _Syserror_map was, both added.
- *
- * The older runtimes have no such rule: what they do is held here as it is.
+ * The files are stand-ins that answer what the engine's never would. The probe is 1 when the C
+ * runtime's strlen was the file's, 2 when the C++ library's member was, both added.
  */
 
 import { test } from 'node:test';
@@ -26,7 +22,7 @@ const STATUS_DLL_NOT_FOUND = 0xc0000135;
 /** What the run-time program exits with when its library does not load. */
 const NOT_LOADED = 9;
 const STRLEN_ANSWER = 77;
-const MAP_ANSWER = 88;
+const MEMBER_ANSWER = 88;
 const SYSTEM32 = 'C:\\WINDOWS\\system32\\';
 const BESIDE = 'C:\\App\\';
 
@@ -38,9 +34,27 @@ const text = (/** @type {string} */ value)=>[...new TextEncoder().encode(value),
 /** @typedef {{ iat: (name: string) => number, at: (name: string) => number,
  *     code: (offset: number) => number }} Places */
 
-/** const char *std::_Syserror_map(int), as each width's compiler names it. @param {Bits} bits */
-const mapName = bits=>(bits === 64 ? '?_Syserror_map@std@@YAPEBDH@Z'
-    : '?_Syserror_map@std@@YAPBDH@Z');
+const STRING = '?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@';
+/** size_type std::string::size() const, of the runtimes whose library has the string. */
+const SIZE = { 32: `?size@${STRING}QBEIXZ`, 64: `?size@${STRING}QEBA_KXZ` };
+
+/**
+ * A pair, the member asked of its C++ library, and what the probe answers where the bottle has
+ * neither file, both, the C runtime alone and the C++ library alone; null is a library missing.
+ *
+ * @typedef {{ c: string, cxx: string, member: Record<Bits, string>,
+ *     answers: (number | null)[] }} Runtime
+ */
+/** @type {Runtime[]} */
+const RUNTIMES = [
+    { c: 'MSVCR71.dll', cxx: 'MSVCP71.dll', member: SIZE, answers: [0, 3, null, 2] },
+    // 2005's C runtime is the engine's whoever's copy there is.
+    { c: 'MSVCR80.dll', cxx: 'MSVCP80.dll', member: SIZE, answers: [0, 2, 0, 2] },
+    { c: 'MSVCR90.dll', cxx: 'MSVCP90.dll', member: SIZE, answers: [0, 3, null, 2] },
+    // 2013's C++ library asks its C runtime for more than the engine's has.
+    { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll', answers: [0, 3, null, 0], member: {
+        32: '?_Syserror_map@std@@YAPBDH@Z', 64: '?_Syserror_map@std@@YAPEBDH@Z' } },
+];
 
 /**
  * Bytes from an offset of the code on, operands absolute at 32 bits and relative at 64.
@@ -65,17 +79,12 @@ function assembler(bits, { code }, from){
     };
 }
 
-/** What a probe asks: strlen of a C runtime, and _Syserror_map of the C++ library over it. */
-/** @typedef {{ c: string, cxx?: string }} Runtime */
-/** @type {Runtime} */
-const VC2013 = { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll' };
-
 /**
  * The probe, a routine that keeps EBX.
  *
  * @param {Bits} bits @param {Places} places @param {number} from @param {Runtime} runtime
  */
-function probe(bits, places, from, { cxx }){
+function probe(bits, places, from, { member }){
     const { iat, at } = places;
     const a = assembler(bits, places, from);
     a.push(0x53, ...bits === 64 ? [0x48, 0x83, 0xec, 0x20] : []);
@@ -83,13 +92,11 @@ function probe(bits, places, from, { cxx }){
     a.callThrough(iat('strlen'));
     a.popped();
     a.push(0x31, 0xdb, 0x83, 0xf8, STRLEN_ANSWER, 0x0f, 0x94, 0xc3); // ebx = eax == 77
-    if (cxx)
-    {
-        a.push(...bits === 64 ? [0x31, 0xc9] : [0x6a, 0x00]);
-        a.callThrough(iat(mapName(bits)));
-        a.popped();
-        a.push(0x83, 0xf8, MAP_ANSWER, 0x75, 0x03, 0x83, 0xcb, 0x02); // ebx |= 2 where eax == 88
-    }
+    a.address(at('object')); // the argument of a function, and `this` of a member
+    a.push(...bits === 64 ? [] : [0x8b, 0x0c, 0x24]); // mov ecx, [esp]
+    a.callThrough(iat(member[bits]));
+    a.popped();
+    a.push(0x83, 0xf8, MEMBER_ANSWER, 0x75, 0x03, 0x83, 0xcb, 0x02); // eax == 88: ebx |= 2
     a.push(0x89, 0xd8, ...bits === 64 ? [0x48, 0x83, 0xc4, 0x20] : [], 0x5b, 0xc3);
     return a.bytes;
 }
@@ -103,26 +110,33 @@ const laid = (first, second)=>[...first, ...new Array(ROUTINE - first.length).fi
     ...second];
 
 /** @param {Bits} bits @param {Runtime} runtime */
-const probed = (bits, { c, cxx })=>({
-    imports: { [c]: ['strlen'], ...cxx ? { [cxx]: [mapName(bits)] } : {} },
-    data: { two: text('hi') },
+const probed = (bits, { c, cxx, member })=>({
+    imports: { [c]: ['strlen'], [cxx]: [member[bits]] },
+    data: { two: text('hi'), object: new Array(64).fill(0) },
 });
 
 /** A library whose one export answers a number. */
 const standIn = (/** @type {Bits} */ bits, /** @type {string} */ name, /** @type {number} */ answer,
-    /** @type {number} */ imageBase)=>buildExe({ bits, dll: true, imageBase, imports: {},
+    /** @type {number} */ imageBase, imports = {})=>buildExe({ bits, dll: true, imageBase, imports,
     exports: [{ name, offset: ROUTINE }], codeSize: 0x40,
     code: ()=>laid(DLL_MAIN(bits), [0xb8, ...u32(answer), 0xc3]) });
 
-const FILES = {
-    'msvcr120.dll': (/** @type {Bits} */ bits)=>standIn(bits, 'strlen', STRLEN_ANSWER, 0x21000000),
-    'msvcp120.dll': (/** @type {Bits} */ bits)=>standIn(bits, mapName(bits), MAP_ANSWER, 0x22000000),
-};
+/**
+ * The pair's files, in a folder.
+ *
+ * @param {Bits} bits @param {Runtime} runtime @param {string} folder
+ */
+const filesOf = (bits, { c, cxx, member }, folder)=>[
+    { path: folder + c, bytes: standIn(bits, 'strlen', STRLEN_ANSWER, 0x21000000) },
+    { path: folder + cxx, bytes: standIn(bits, member[bits], MEMBER_ANSWER, 0x22000000,
+        { [c]: ['strlen'] }) },
+];
 
-/** A program that imports the runtime itself. @param {Bits} bits @param {Runtime} [runtime] */
-function importing(bits, runtime = VC2013){
+/** A program that imports the runtime itself. @param {Bits} bits @param {Runtime} runtime
+ *  @param {{ id: number, text: string }} [manifest] */
+function importing(bits, runtime, manifest = undefined){
     const { imports, data } = probed(bits, runtime);
-    return { executable: buildExe({ bits, data, codeSize: 0x80,
+    return { executable: buildExe({ bits, data, codeSize: 0x80, ...manifest ? { manifest } : {},
         imports: { ...imports, 'KERNEL32.dll': ['ExitProcess'] },
         code: places=>{
             const a = assembler(bits, places, 0);
@@ -134,12 +148,13 @@ function importing(bits, runtime = VC2013){
         } }), files: [] };
 }
 
-/** A program that loads a library which imports it. @param {Bits} bits @param {Runtime} [runtime] */
-function loading(bits, runtime = VC2013){
+/** A program that loads a library which imports it. @param {Bits} bits @param {Runtime} runtime
+ *  @param {{ id: number, text: string }} [manifest] */
+function loading(bits, runtime, manifest = undefined){
     const library = buildExe({ bits, dll: true, imageBase: 0x23000000, ...probed(bits, runtime),
         exports: [{ name: 'probe', offset: ROUTINE }], codeSize: 0x80,
         code: places=>laid(DLL_MAIN(bits), probe(bits, places, ROUTINE, runtime)) });
-    const executable = buildExe({ bits, codeSize: 0x80,
+    const executable = buildExe({ bits, codeSize: 0x80, ...manifest ? { manifest } : {},
         imports: { 'KERNEL32.dll': ['LoadLibraryA', 'GetProcAddress', 'ExitProcess'] },
         data: { library: text('user.dll'), routine: text('probe') },
         code: places=>{
@@ -180,9 +195,14 @@ function loading(bits, runtime = VC2013){
 async function run({ executable, files }, carried, options = {}){
     const app = await createApp({ executable, imagePath: `${BESIDE}program.exe`,
         files: [...files, ...carried], ...options });
+    /** @type {string[]} */
+    const loaded = [];
+    app.on('library-loaded', (/** @type {{ name: string }} */ { name })=>
+        loaded.push(name.toLowerCase()));
     try
     {
-        return { code: await app.run({ timeoutMs: 50000 }) >>> 0, own: app.systemLibraries() };
+        const code = await app.run({ timeoutMs: 50000 }) >>> 0;
+        return { code, own: app.systemLibraries(), loaded };
     }
     finally
     {
@@ -190,66 +210,74 @@ async function run({ executable, files }, carried, options = {}){
     }
 }
 
-/** What each bottle carries, and what the probe or the refusal then is. */
-const BOTTLES = /** @type {const} */ ([
-    { carries: [], answer: 0, says: 'neither: the engine\'s pair' },
-    { carries: ['msvcr120.dll', 'msvcp120.dll'], answer: 3, says: 'both: the bottle\'s pair' },
-    { carries: ['msvcr120.dll'], answer: null, says: 'the C runtime alone: the other is missing' },
-    { carries: ['msvcp120.dll'], answer: 0, says: 'the C++ library alone: the engine\'s pair' },
-]);
+/** What a bottle carries of a pair, in the order of `answers`. */
+const BOTTLES = [[], [0, 1], [0], [1]];
 
-for (const bits of /** @type {Bits[]} */ ([32, 64]))
+for (const runtime of RUNTIMES)
 {
-    for (const { carries, answer, says } of BOTTLES)
+    for (const bits of /** @type {Bits[]} */ ([32, 64]))
     {
-        for (const [where, folder] of carries.length === 0 ? [['nowhere', '']]
-            : [['in system32', SYSTEM32], ['beside the program', BESIDE]])
-        {
-            const carried = carries.map(name=>({ path: folder + name, bytes: FILES[name](bits) }));
-            test(`${bits}-bit, ${where}, ${says}`, { timeout: 60000 }, async()=>{
-                assert.equal((await run(importing(bits), carried)).code,
-                    answer ?? STATUS_DLL_NOT_FOUND, 'what the program imports');
-                assert.equal((await run(loading(bits), carried)).code,
-                    answer ?? NOT_LOADED, 'what a library it loads imports');
-            });
-        }
+        const says = `${runtime.c.slice(5, -4)}, ${bits} bits`;
+        test(`${says}: whose runtime, by what the bottle carries`, { timeout: 60000 }, async()=>{
+            for (const [index, carries] of BOTTLES.entries())
+            {
+                const answer = runtime.answers[index];
+                for (const folder of carries.length === 0 ? [''] : [SYSTEM32, BESIDE])
+                {
+                    const carried = carries.map(one=>filesOf(bits, runtime, folder)[one]);
+                    const what = `${carried.map(({ path })=>path).join(', ') || 'neither'}:`;
+                    assert.equal((await run(importing(bits, runtime), carried)).code,
+                        answer ?? STATUS_DLL_NOT_FOUND, `${what} the program's imports`);
+                    assert.equal((await run(loading(bits, runtime), carried)).code,
+                        answer ?? NOT_LOADED, `${what} a loaded library's imports`);
+                }
+            }
+        });
     }
 }
 
-test('a bottle keeps the pair its setup put in system32', { timeout: 60000 }, async()=>{
-    const { own } = await run(importing(64), []);
-    assert.deepEqual(own.filter((/** @type {string} */ name)=>
-        /^msvc[rp]120\.dll$/i.test(name)), [],
-    'neither is Windows\' own, to be left out of a bottle');
-});
+const ASSEMBLY = 'type="win32" name="Microsoft.VC90.CRT" version="9.0.21022.8" '
+    + 'processorArchitecture="x86" publicKeyToken="1fc8b3b9a1e18e3b"';
+const manifestOf = (/** @type {string} */ inside)=>
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly '
+    + `xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${inside}</assembly>`;
 
-test('a 32-bit program on a 64-bit Windows finds SysWOW64\'s pair', { timeout: 60000 }, async()=>{
-    const carried = [32, 64].flatMap(bits=>['msvcr120.dll', 'msvcp120.dll'].map(name=>({
-        path: `C:\\WINDOWS\\${bits === 32 ? 'SysWOW64' : 'system32'}\\${name}`,
-        bytes: FILES[/** @type {keyof typeof FILES} */ (name)](/** @type {Bits} */ (bits)) })));
+test('2008\'s files are found where the program\'s manifest names their assembly',
+    { timeout: 60000 }, async()=>{
+        const vc2008 = RUNTIMES[2];
+        const manifest = { id: 1, text: manifestOf('<dependency><dependentAssembly>'
+            + `<assemblyIdentity ${ASSEMBLY}/></dependentAssembly></dependency>`) };
+        const folder = `${BESIDE}Microsoft.VC90.CRT\\`;
+        const own = { path: `${folder}Microsoft.VC90.CRT.manifest`, bytes: new TextEncoder().encode(
+            manifestOf(`<assemblyIdentity ${ASSEMBLY}/><file name="msvcr90.dll"/>`
+                + '<file name="msvcp90.dll"/>')) };
+        for (const [where, carried, answer] of /** @type {[string, any[], number][]} */ ([
+            ['nowhere: the engine\'s', [], 0],
+            ['installed', filesOf(32, vc2008, SYSTEM32), 3],
+            ['in the assembly\'s folder', [own, ...filesOf(32, vc2008, folder)], 3]]))
+        {
+            assert.equal((await run(importing(32, vc2008, manifest), carried)).code, answer,
+                `${where}, the program's imports`);
+            const { code, loaded } = await run(loading(32, vc2008, manifest), carried);
+            assert.equal(code, answer, `${where}, a loaded library's imports`);
+            assert.deepEqual(loaded.filter(name=>name.startsWith('msvcr')),
+                answer === 0 ? [] : ['msvcr90.dll'], `${where}, one for both libraries`);
+        }
+    });
+
+test('a 32-bit program on a 64-bit Windows finds SysWOW64\'s files', { timeout: 60000 }, async()=>{
+    const [vc2013] = RUNTIMES.slice(-1);
+    const theirs = filesOf(32, vc2013, 'C:\\WINDOWS\\SysWOW64\\');
+    const other = filesOf(64, vc2013, SYSTEM32);
     const machine = { machine: 'amd64', windows: 'win7' };
-    assert.equal((await run(importing(32), carried, machine)).code, 3, 'its imports');
-    assert.equal((await run(loading(32), carried, machine)).code, 3, 'a library it loads');
-    assert.equal((await run(importing(32), carried.slice(2), machine)).code, 0,
-        'the 64-bit pair alone is none of its');
+    assert.equal((await run(importing(32, vc2013), [...theirs, ...other], machine)).code, 3);
+    assert.equal((await run(loading(32, vc2013), [...theirs, ...other], machine)).code, 3);
+    assert.equal((await run(importing(32, vc2013), other, machine)).code, 0,
+        'the 64-bit files alone are none of its');
 });
 
-/**
- * The older runtimes as they are today, 1 where the file answered: the program's imports, then a
- * library's it loads. 2005's is the engine's always (`runtimes`); of the others a file wins for
- * the program, one in system32 as PATH names that folder, and never for a library loaded later.
- */
-for (const [c, answers] of /** @type {[string, number[]][]} */ ([
-    ['MSVCR80.dll', [0, 0]], ['MSVCR90.dll', [1, 0]], ['MSVCR71.dll', [1, 0]]]))
-{
-    test(`${c} in the bottle: the file for the program ${answers[0]}, for a library ${answers[1]}`,
-        { timeout: 60000 }, async()=>{
-            for (const folder of [BESIDE, SYSTEM32])
-            {
-                const carried = [{ path: folder + c,
-                    bytes: standIn(32, 'strlen', STRLEN_ANSWER, 0x21000000) }];
-                assert.deepEqual([(await run(importing(32, { c }), carried)).code,
-                    (await run(loading(32, { c }), carried)).code], answers, folder);
-            }
-        });
-}
+test('a bottle keeps the runtimes its setup put in system32', { timeout: 60000 }, async()=>{
+    const { own } = await run(importing(64, RUNTIMES[3]), []);
+    assert.deepEqual(own.filter((/** @type {string} */ name)=>/^msvc[rp]\d+\.dll$/i.test(name)),
+        ['MSVCR80.dll', 'MSVCP60.dll'], 'the only two that are never a file\'s');
+});

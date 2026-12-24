@@ -2500,19 +2500,20 @@ async function buildApp(options){
             .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]) };
     // A runtime the bottle carries has no table here at all, so whatever asks
     // for it finds the file.
-    const runtimeSets = runtimesOf(
-        /** @type {() => string[][]} */ (win32.runtimeSets)?.() ?? [],
+    const runtimes = runtimesOf(
+        /** @type {() => import('./process/libraries.js').RuntimePair[]} */ (
+            win32.runtimePairs)?.() ?? [],
         name=>libraryCandidates(name, options.imagePath ?? 'C:\\app.exe',
             searchedLast.currentDirectory, { path: searchedLast.path }).some(standsAt));
-    for (const name of runtimeSets.files)
+    for (const name of runtimes.files)
     {
         delete allLibraries[name];
     }
     /**
      * The names answered from this engine's table even beside a file the
      * program brought: the KnownDLLs, the redistributable runtimes the layers
-     * stand in for (`answeredByEngine`), and the sets of runtimes the bottle
-     * does not carry (`runtimesOf`).
+     * stand in for (`answeredByEngine`), and a Visual C++ runtime's file passed
+     * over (`runtimesOf`).
      *
      * Everything else this engine provides -- `d3dx9_*`, `d3d9`, `ddraw`,
      * `dinput8`, `comctl32`, `version` -- is put aside when the program brought
@@ -2526,7 +2527,7 @@ async function buildApp(options){
             ...(/** @type {() => string[]} */ (win32.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (audio.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (core.api('media').runtimes)?.() ?? []),
-            ...runtimeSets.ours,
+            ...runtimes.passed,
         ]);
     /**
      * The spans `claim` took from the heap's arena, by base, with the region
