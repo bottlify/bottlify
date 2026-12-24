@@ -1206,6 +1206,7 @@ export function createLibraryLoader(deps){
             }
             if (held.region)
             {
+                held.letGo();
                 memory.release(held.region);
                 librarySpace.giveBack(held.base);
                 absentLibraries.clear();
@@ -1363,7 +1364,8 @@ export function createLibraryLoader(deps){
             // Its resources are read where it lies (`resourceLookup`): a flat
             // view is the file's own layout, as long as the file.
             return record({ name, base: place.base, image, flat: layout === 1,
-                fileSize: file.length, region, path: wanted, hold });
+                fileSize: file.length, region, path: wanted, hold,
+                letGo: loader.asData(name, size) });
         })();
     };
 
