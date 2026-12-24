@@ -471,9 +471,11 @@ export function createDynamicBuffer(options){
     let live = allocate();
     let exposed = false;
 
+    /** Where in the buffer what `replace` puts there begins. */
+    let placed = 0;
     /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
     const upload = (part, at, run, first)=>{
-        options.queue.writeBuffer(live.gpu, first * alignment, part, at, run);
+        options.queue.writeBuffer(live.gpu, placed + first * alignment, part, at, run);
         writes++;
     };
 
@@ -658,19 +660,26 @@ export function createDynamicBuffer(options){
         },
 
         /**
-         * A full replacement with no shadow: `length` bytes of `bytes` from `from`, nothing
-         * said of what a buffer larger than that holds past them. Each
+         * Bytes put into a buffer with no shadow: `length` of `bytes` from `from`, at the word
+         * `at`; nothing is said of what a buffer larger than that holds past them, unless it
+         * keeps its contents (`keep`), whose last word is then whole or the buffer's own last. Each
          * write reaches the queue before the frame is released. Only a split or final
          * partial word needs scratch, and an unsubmitted draw keeps its old backing.
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
-         * @param {number} [from] @param {number} [length]
+         * @param {number} [from] @param {number} [length] @param {number} [at]
          */
-        replace(bytes, from = 0, length = bytes.length - from){
-            if (!options.gpuOnly || options.keep !== false)
+        replace(bytes, from = 0, length = bytes.length - from, at = 0){
+            if (!options.gpuOnly)
             {
-                throw new Error('Only a GPU-only buffer is replaced whole');
+                throw new Error('Only a GPU-only buffer is replaced');
             }
-            if (length > options.size || from + length > bytes.length)
+            const end = at + length;
+            if (at % alignment !== 0 || (options.keep === false ? at !== 0
+                : end % alignment !== 0 && end !== options.size))
+            {
+                throw new RangeError(`"${label}" is written from ${at} to ${end}, not whole words`);
+            }
+            if (end > options.size || from + length > bytes.length)
             {
                 throw new RangeError(`"${label}" is replaced by ${length} bytes from ${from} of`
                     + ` ${bytes.length}, more than the ${options.size} it has or the source`);
@@ -679,30 +688,56 @@ export function createDynamicBuffer(options){
             {
                 verifyGuestRange(bytes.guest, bytes.address + from, length);
             }
-            begin(0, length, LockFlags.NONE);
+            begin(at, length, LockFlags.NONE);
             lockedBytes += length;
             marked += length;
             const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
+                placed = at;
                 visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
                     whole / alignment, alignment, upload);
             }
             else if (whole && bytes instanceof Uint8Array)
             {
-                options.queue.writeBuffer(live.gpu, 0, bytes, from, whole);
+                options.queue.writeBuffer(live.gpu, at, bytes, from, whole);
                 writes++;
             }
             if (whole < length)
             {
                 const padded = paddedTail(bytes, from + whole, alignment, from + length);
-                options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
+                options.queue.writeBuffer(live.gpu, at + whole, padded, 0, alignment);
                 writes++;
             }
             const sent = Math.ceil(length / alignment) * alignment;
             written += sent;
+            if (live.from)
+            {
+                wrote(live, at, at + sent);
+            }
             touch();
             options.onUpload?.(label, sent);
+        },
+
+        /**
+         * Whole words into the backing the draws recorded by now read, where they are to read
+         * them: what a frame that is done has brought, before the next is begun.
+         *
+         * @param {number} at @param {Uint8Array} bytes @param {number} length
+         */
+        land(at, bytes, length){
+            flush();
+            options.queue.writeBuffer(live.gpu, at, bytes, 0, length);
+            writes++;
+            written += length;
+            if (live.from)
+            {
+                wrote(live, at, at + length);
+            }
+            if (shadow.length > 0)
+            {
+                shadow.set(bytes.subarray(0, Math.min(length, shadow.length - at)), at);
+            }
         },
 
         /**
