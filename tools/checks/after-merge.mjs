@@ -43,6 +43,7 @@ export const BASELINES = {
     'tools/checks/guest-access-baseline.json': 'tools/checks/check-guest-access.mjs',
     'tools/checks/machine-buffer-baseline.json': 'tools/checks/check-machine-buffer.mjs',
     'tools/checks/method-signatures-baseline.json': 'tools/checks/check-method-signatures.mjs',
+    'tools/checks/out-widths-unreached.json': 'tools/checks/check-out-widths.mjs',
     'tools/checks/pointer-outs-baseline.json': 'tools/checks/check-pointer-outs.mjs',
     'tools/checks/struct-tables-baseline.json': 'tools/checks/check-struct-tables.mjs',
 };
