@@ -218,38 +218,34 @@ const LOCK_KEYS = new Set([0x14, 0x90, 0x91]);
 /** VK_XBUTTON2, the last of the virtual keys that are buttons. */
 const LAST_BUTTON = 0x06;
 
+/** Beside a key's number: the message presses it. */
+const PRESSES = 0x100;
+
 /**
- * What an input message changes in the synchronous key state: the keys it
- * presses or lets go, or null for a message that is no key or button. A
- * button's client and non-client messages alike; a double click is a press.
+ * What an input message changes in the synchronous key state: the key it presses (with
+ * `PRESSES`) or lets go, or 0 for a message that is no key or button. A button's client and
+ * non-client messages alike; a double click is a press. A number, as GetKeyState asks it of
+ * every message that waits.
  *
  * @param {number} message @param {number} wParam
- * @returns {{ keys: number[], down: boolean } | null}
  */
 function inputChange(message, wParam){
     // WM_LBUTTONDOWN and WM_NCLBUTTONDOWN on, each button's down, up and
     // double click; WM_XBUTTON* name their button in the high word.
     switch (message){
         // WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP.
-        case 0x100: case 0x104: case 0x101: case 0x105:
-            return { keys: [wParam & 0xff], down: message === 0x100 || message === 0x104 };
-        case 0x201: case 0x203: case 0xa1: case 0xa3:
-            return { keys: [VK_LBUTTON], down: true };
-        case 0x202: case 0xa2:
-            return { keys: [VK_LBUTTON], down: false };
-        case 0x204: case 0x206: case 0xa4: case 0xa6:
-            return { keys: [VK_RBUTTON], down: true };
-        case 0x205: case 0xa5:
-            return { keys: [VK_RBUTTON], down: false };
-        case 0x207: case 0x209: case 0xa7: case 0xa9:
-            return { keys: [VK_MBUTTON], down: true };
-        case 0x208: case 0xa8:
-            return { keys: [VK_MBUTTON], down: false };
-        case 0x20b: case 0x20d: case 0xab: case 0xad: case 0x20c: case 0xac:
-            return { keys: [(wParam >>> 16 & 0xffff) === 2 ? VK_XBUTTON2 : VK_XBUTTON1],
-                down: message !== 0x20c && message !== 0xac };
-        default:
-            return null;
+        case 0x100: case 0x104: return wParam & 0xff | PRESSES;
+        case 0x101: case 0x105: return wParam & 0xff;
+        case 0x201: case 0x203: case 0xa1: case 0xa3: return VK_LBUTTON | PRESSES;
+        case 0x202: case 0xa2: return VK_LBUTTON;
+        case 0x204: case 0x206: case 0xa4: case 0xa6: return VK_RBUTTON | PRESSES;
+        case 0x205: case 0xa5: return VK_RBUTTON;
+        case 0x207: case 0x209: case 0xa7: case 0xa9: return VK_MBUTTON | PRESSES;
+        case 0x208: case 0xa8: return VK_MBUTTON;
+        case 0x20b: case 0x20d: case 0xab: case 0xad:
+            return ((wParam >>> 16 & 0xffff) === 2 ? VK_XBUTTON2 : VK_XBUTTON1) | PRESSES;
+        case 0x20c: case 0xac: return (wParam >>> 16 & 0xffff) === 2 ? VK_XBUTTON2 : VK_XBUTTON1;
+        default: return 0;
     }
 }
 
@@ -351,17 +347,19 @@ export function createMessageQueue(options = {}){
         {
             const entry = pending[at];
             const change = input.has(entry) && belongs(entry, thread)
-                ? inputChange(entry.message, entry.wParam) : null;
-            for (const vk of change?.keys ?? [])
+                ? inputChange(entry.message, entry.wParam) : 0;
+            if (change === 0)
             {
-                const wasDown = !change?.down || (vk > LAST_BUTTON
-                    && (entry.lParam & PREVIOUS_KEY_STATE) !== 0);
-                const side = sideOf(vk, entry);
-                for (const key of side === null ? [vk] : [vk, side])
-                {
-                    table[key] = (wasDown ? 0x80 : 0)
-                        | (table[key] ^ (LOCK_KEYS.has(key) && !wasDown ? 1 : 0)) & 0x01;
-                }
+                continue;
+            }
+            const vk = change & 0xff;
+            const wasDown = (change & PRESSES) === 0 || (vk > LAST_BUTTON
+                && (entry.lParam & PREVIOUS_KEY_STATE) !== 0);
+            const side = sideOf(vk, entry);
+            for (const key of side === null ? [vk] : [vk, side])
+            {
+                table[key] = (wasDown ? 0x80 : 0)
+                    | (table[key] ^ (LOCK_KEYS.has(key) && !wasDown ? 1 : 0)) & 0x01;
             }
         }
         return table;
@@ -377,9 +375,20 @@ export function createMessageQueue(options = {}){
         return state;
     };
     /** Whether input that moves a key waits for a thread. @param {any} thread @param {number} vk */
-    const movesYet = (thread, vk)=>pending.some(entry=>input.has(entry) && belongs(entry, thread)
-        && inputChange(entry.message, entry.wParam)?.keys.some(key=>key === vk
-            || MODIFIER_SIDES.get(key)?.includes(vk)));
+    const movesYet = (thread, vk)=>{
+        // A program asks for keys hundreds of times a frame: nothing is made here.
+        for (let at = 0; at < pending.length; at++)
+        {
+            const entry = pending[at];
+            const key = input.has(entry) && belongs(entry, thread)
+                ? inputChange(entry.message, entry.wParam) & 0xff : 0;
+            if (key !== 0 && (key === vk || MODIFIER_SIDES.get(key)?.includes(vk)))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /**
      * A key that moved with no message of it for this thread - it went to another's window, or
      * was dropped with its own - is as it is now; one whose message still waits is not, and
@@ -394,7 +403,8 @@ export function createMessageQueue(options = {}){
         {
             return;
         }
-        const [live, knew] = [liveKey(vk), state.known[vk]];
+        const live = liveKey(vk);
+        const knew = state.known[vk];
         if (live === knew || movesYet(thread, vk))
         {
             return;
@@ -414,37 +424,34 @@ export function createMessageQueue(options = {}){
      */
     const takeInput = (thread, entry)=>{
         const change = inputChange(entry.message, entry.wParam);
-        if (change === null)
+        if (change === 0)
         {
             return;
         }
+        const vk = change & 0xff;
+        const down = (change & PRESSES) !== 0;
         const { table, known } = syncedOf(thread);
-        /** @param {number} vk @param {boolean} down */
-        const set = (vk, down)=>{
-            if (down && (table[vk] & 0x80) === 0)
+        /** @param {number} key @param {boolean} held */
+        const set = (key, held)=>{
+            if (held && (table[key] & 0x80) === 0)
             {
-                table[vk] ^= 0x01;
+                table[key] ^= 0x01;
             }
-            table[vk] = (table[vk] & 0x01) | (down ? 0x80 : 0);
-            known[vk] = (liveKey(vk) & 0x01) | (down ? 0x80 : 0);
+            table[key] = (table[key] & 0x01) | (held ? 0x80 : 0);
+            known[key] = (liveKey(key) & 0x01) | (held ? 0x80 : 0);
         };
-        for (const vk of change.keys)
+        // A shift, control or alt is two keys under one name: the side
+        // the message's scan code or extended bit names goes with it, and
+        // the name is down while either side is.
+        const sides = MODIFIER_SIDES.get(vk);
+        if (sides)
         {
-            // A shift, control or alt is two keys under one name: the side
-            // the message's scan code or extended bit names goes with it, and
-            // the name is down while either side is.
-            const sides = MODIFIER_SIDES.get(vk);
-            if (!sides)
-            {
-                set(vk, change.down);
-                continue;
-            }
-            set(/** @type {number} */ (sideOf(vk, entry)), change.down);
-            set(vk, ((table[sides[0]] | table[sides[1]]) & 0x80) !== 0);
+            set(/** @type {number} */ (sideOf(vk, entry)), down);
         }
-        for (let vk = 1; vk < 256; vk++)
+        set(vk, sides ? ((table[sides[0]] | table[sides[1]]) & 0x80) !== 0 : down);
+        for (let key = 1; key < 256; key++)
         {
-            catchUp(thread, vk);
+            catchUp(thread, key);
         }
     };
 

@@ -133,12 +133,14 @@ function fakeHandles(){
 /**
  * @param {Record<string, any>} gdiEngine  The graphics layer's createGdiDrawing,
  *     createScreen, surfaceForDdb and surfaceForDibSection.
+ * @param {{ keyState?: (vk: number) => number, caller?: { current: any } }} [person]
+ *     The keyboard, and the thread that calls.
  */
-export function setupBars(gdiEngine){
+export function setupBars(gdiEngine, { keyState, caller = { current: THREAD } } = {}){
     const { createGdiDrawing, createScreen, surfaceForDdb, surfaceForDibSection } = gdiEngine;
     const memory = fakeMemory();
     const handles = fakeHandles();
-    const queue = createMessageQueue();
+    const queue = createMessageQueue({ keyState, currentThread: ()=>caller.current });
     /** The window manager, once it has said: what the screen is composed of. @type {any} */
     let windowService = null;
     // The screen as the engine composes it, its surfaces in memory of their
@@ -228,7 +230,8 @@ export function setupBars(gdiEngine){
             return table.DefWindowProcA.handler(
                 [message.hwnd, message.message, message.wParam, message.lParam]);
         },
-        callerThread: ()=>THREAD,
+        callerThread: ()=>caller.current,
+        keyState,
         park: ()=>({ parked: true }),
         idle: ()=>new Promise(()=>{}),
         dc: ()=>gdi.windowDcs,
@@ -362,8 +365,8 @@ export function setupBars(gdiEngine){
     /** A window's record, as the controls see it. @param {number} hwnd */
     const recordOf = hwnd=>controls?.live(hwnd) ?? null;
 
-    return { memory, desktop, fns: table, send, pump, sent, divergences, resources, answerParent,
-        recordOf,
+    return { memory, desktop, fns: table, queue, send, pump, sent, divergences, resources,
+        answerParent, recordOf,
         makeParent, control, bitmap, windowRect, clientSize, toScreen, pixel, gdi32, gdi,
         lists: imageLists.functions };
 }
