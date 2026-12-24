@@ -108,7 +108,9 @@ flowchart TD
   inside its budget and on its disk past it; a file the bundle carries that it writes into, cuts,
   renames or links is laid over the bundle's: the pieces (1 MiB) it changes are held, the rest read
   where the bundle keeps them. One a session holds is brought in whole at its first change, as a
-  save puts another in its place.
+  save puts another in its place. A view of a file it wrote is filled as it is touched, from the
+  file's pieces as they were at the mapping; a piece written over meanwhile is there twice, until
+  the view goes.
 - **The run's cache is one kind of the machine's account** (`createRunAccount` in
   [`cache/account.js`](../../modules/core/src/layers/cache/account.js)): its segments and its
   keeper's records count against the machine's memory beside the guests' memories, and a take of

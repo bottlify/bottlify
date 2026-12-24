@@ -32,10 +32,10 @@ const WHOLE_NAME = 32767;
 
 /**
  * Section handles and their mapped views. Page-file sections can share
- * frames across processes. A view of a file that lies in the run's cache is frames
- * filled from it as they are touched, as a loaded image's are (`mapFile`); of any other,
- * its bytes are read as it is mapped. What it writes goes back page by page
- * (`file-views.js`).
+ * frames across processes. A view of a file that lies in the run's cache, a bundle's or
+ * the pieces of one the program wrote, is frames filled from it as they are touched, as a
+ * loaded image's are (`mapFile`); of any other, its bytes are read as it is mapped. What it
+ * writes goes back page by page (`file-views.js`).
  */
 
 /** Codes this surface reports. */
@@ -145,7 +145,8 @@ const accessFor = page=>{
 
 /**
  * Why a view of a file is read whole and not frames of it: less than a frame; a part of an
- * image; a file the program wrote, or no bundle's (`own`); one of a bundle whose blocks this thread
+ * image; a file the program wrote where its pieces are not to be had at once or another thread
+ * keeps the volume, or no bundle's (`own`); one of a bundle whose blocks this thread
  * cannot wait for (`awaited`); no slot, RAM or commit left for its frames (`refused`).
  *
  * @typedef {'small' | 'part' | 'own' | 'awaited' | 'refused'} WhyCopied
@@ -154,6 +155,18 @@ const accessFor = page=>{
 /** @typedef {(rva: number, out: Uint8Array) => boolean} Ranges  An image's bytes, laid out. */
 
 /** @typedef {{ offset: number, bytes: Uint8Array, range: ByteRange }} ImagePart */
+
+/**
+ * A file's place from its block `skipped` on, the file under it from the same byte.
+ *
+ * @template {import('../../../system/laid-image.js').BodiesPlace} P
+ * @param {P} place @param {number} skipped @returns {P}
+ */
+function placeFrom(place, skipped){
+    const { firstBlock, blockSize, size, under } = place;
+    return { ...place, firstBlock: firstBlock + skipped, size: size - skipped * blockSize,
+        ...under ? { under: placeFrom(under, skipped * blockSize / under.blockSize) } : {} };
+}
 
 /**
  * Keep only the header and the file ranges in the run, read directly into the places
@@ -540,6 +553,8 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *                  T | Promise<T>,
  *              placeOf: (node: any) =>
  *                  import('../../filesystem/internal/memory-store.js').FilePlace | null,
+ *              placeNow: (node: any) => { release: () => void,
+ *                  place: import('../../filesystem/internal/memory-store.js').FilePlace } | null,
  *              size?: (node: any) => number,
  *              retain: (node: any) => void,
  *              close: (node: any) => void,
@@ -650,7 +665,7 @@ export function createMappingFunctions(host){
      * @typedef {{ mapping: any, offset: number, length: number, writable: boolean, node?: any,
      *     file?: import('./file-views.js').FileView,
      *     shared?: import('./shared-views.js').SharedView,
-     *     unwatch?: (() => void) | null }} View
+     *     unwatch?: (() => void) | null, letGo?: () => void }} View
      * @type {Map<number, View>}
      */
     const views = new Map();
@@ -973,8 +988,8 @@ export function createMappingFunctions(host){
      * an address, or why its bytes have to be read into it.
      *
      * @param {Section} mapping @param {number} offset @param {number} length
-     * @returns {((address: number, owned: boolean) =>
-     *     import('../../../system/laid-image.js').MappedFile) | WhyCopied}
+     * @returns {{ lies: (address: number, owned: boolean) =>
+     *     import('../../../system/laid-image.js').MappedFile, release?: () => void } | WhyCopied}
      */
     const framesOf = (mapping, offset, length)=>{
         if (length < FRAME)
@@ -987,24 +1002,26 @@ export function createMappingFunctions(host){
         }
         // What other views wrote is the file's first, and then it is the program's own.
         const settling = mapping.image ? null : fileViews.settle(mapping.node, offset, length);
-        const place = settling === null ? host.files.placeOf(mapping.node) : null;
+        const there = settling === null ? host.files.placeOf(mapping.node) : null;
+        const now = settling !== null || there || mapping.image ? null
+            : host.files.placeNow(mapping.node);
+        const place = there ?? now?.place;
         if (!place?.atOnce)
         {
             return place ? 'awaited' : 'own';
         }
         if (mapping.image)
         {
-            return mapping.image.mappedAt ?? 'own';
+            return mapping.image.mappedAt ? { lies: mapping.image.mappedAt } : 'own';
         }
         // Counted from the block the view begins in, so a run's offset stays small.
         const skipped = Math.floor(offset / place.blockSize);
         const size = Math.ceil(length / FRAME) * FRAME;
         const held = Math.max(0, Math.min(length, mapping.size - offset, place.size - offset));
-        return (base, owned)=>({
+        return { release: now?.release, lies: (base, owned)=>({
             layout: { base, size, runs: [[0, offset % place.blockSize, held]], delta: 0,
                 relocations: null, imageBaseAt: -1, width: 4, writable: owned ? [[0, size]] : [] },
-            place: { ...place, firstBlock: place.firstBlock + skipped,
-                size: place.size - skipped * place.blockSize } });
+            place: placeFrom(place, skipped) }) };
     };
 
     /**
@@ -1060,6 +1077,8 @@ export function createMappingFunctions(host){
         views.delete(base);
         host.viewRegions?.delete(base);
         host.release(base);
+        // Its frames gone: nothing is filled from the file's pieces as it was mapped.
+        view.letGo?.();
         return STATUS.SUCCESS;
     };
 
@@ -1384,7 +1403,8 @@ export function createMappingFunctions(host){
                 // the CLR maps an assembly so, then reserves the same base
                 // for the native image it compiles of it.
                 const found = mapping.node ? framesOf(mapping, offset, wanted) : null;
-                const lies = typeof found === 'function' ? found : null;
+                const lies = typeof found === 'object' ? found?.lies ?? null : null;
+                const letGo = typeof found === 'object' ? found?.release : undefined;
                 const room = lies ? Math.ceil(wanted / FRAME) * FRAME : wanted;
                 const reserving = lies !== null;
                 const preferred = placed === 0 && offset === 0 && !mapping.image?.image.dynamicBase
@@ -1396,6 +1416,7 @@ export function createMappingFunctions(host){
                         : host.allocateAt?.(placed, room, { reserving }) ? placed : 0;
                 if (address === 0)
                 {
+                    letGo?.();
                     return fail(placed === 0 ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_ADDRESS);
                 }
 
@@ -1406,6 +1427,10 @@ export function createMappingFunctions(host){
                 const protection = viewProtection(access >>> 0);
                 const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;
+                if (!sourced)
+                {
+                    letGo?.();
+                }
                 if (lies && !sourced && !host.back(address, address + room))
                 {
                     host.release(address);
@@ -1426,7 +1451,8 @@ export function createMappingFunctions(host){
                 /** @param {number} filled @param {any} [owner] Parked caller of a file read. */
                 const deliver = (filled, owner)=>{
                     /** @type {any} */
-                    const view = { mapping, offset, length: wanted, writable, node };
+                    const view = { mapping, offset, length: wanted, writable, node,
+                        letGo: sourced ? letGo : undefined };
                     try
                     {
                         if (!mapping.node && mapping.contents)
@@ -1498,7 +1524,7 @@ export function createMappingFunctions(host){
                                 length: Math.min(wanted, mapping.size - offset),
                                 writes: writable ? host.watchWrites?.(address, wanted) ?? null
                                     : undefined,
-                                release: ()=>host.files.close(node),
+                                release: ()=>host.files.close(node), letGo: view.letGo,
                                 lost: (/** @type {string} */ detail)=>
                                     host.divergence?.('MapViewOfFile', detail, 'loss') };
                             fileViews.attach(view.file);
@@ -1518,6 +1544,7 @@ export function createMappingFunctions(host){
                                 host.files.close(node);
                             }
                             host.release(address);
+                            view.letGo?.();
                         }
                         if (!roomDenied(e))
                         {
