@@ -5,14 +5,12 @@
  */
 
 /**
- * The C++ library's mutexes, condition variables and call_once in the guest,
- * as Visual C++ 2012's and 2013's headers call them. Each stands on kernel32's
- * slim lock and condition variable through their own exports, whose addresses
- * the tables below are given where the code is placed.
- *
- * A mutex is a block the program holds a pointer to: its flags, room for the
- * lock, the owner's thread id and how often it was taken. A condition variable
- * is a pointer to one of kernel32's.
+ * The C++ library's mutexes, condition variables and call_once in the guest, over kernel32's
+ * slim lock and condition variable, whose addresses the tables below are given. To 2012's and
+ * 2013's headers a mutex is a block behind a pointer: its flags, room for the lock, the owner's
+ * thread id and how often it was taken; a condition variable a pointer to kernel32's. Since
+ * 2015 both are the program's own objects, valid as a compiler lays them out: a pointer nothing
+ * uses, then the lock or the condition variable, a mutex's flags before.
  */
 
 /** @typedef {import('./guest-code.js').Guest} Guest */
@@ -29,6 +27,7 @@ export const WAKE = new Uint32Array(1);
 export const WAKE_ALL = new Uint32Array(1);
 export const ENTER = new Uint32Array(1);
 export const LEAVE = new Uint32Array(1);
+export const INIT_ONCE = new Uint32Array(1);
 export const WAIT = new Uint32Array(1);
 export const EXIT_CODE = new Uint32Array(1);
 export const CLOSE = new Uint32Array(1);
@@ -68,23 +67,23 @@ const UNWINDING = 0x6;
 const CONTINUE_SEARCH = 1;
 
 /**
- * int _Mtx_lock(_Mtx_t *mutex)
- *
- * Taken again by its owner it is counted, or refused as busy where it was made
- * neither plain nor recursive.
+ * A mutex taken: by its owner again it is counted, or refused as busy where it was made
+ * neither plain nor recursive. `acquire` is kernel32's, from the tables of the code placed.
  *
  * @guestCode cdecl
- * @param {Guest} guest @param {ptr} mutex
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'teb' | 'callStd' | 'pointerBytes'>} guest
+ * @param {ptr} block @param {u32} flags
+ * @param {u32} acquire
  * @returns {i32}
  */
-export function _Mtx_lock({ u32, setU32, ptr, teb, callStd, pointerBytes }, mutex){
-    const block = ptr(mutex);
+export function lockBlock({ u32, setU32, teb, callStd, pointerBytes }, block, flags,
+    acquire)
+{
     const owner = pointerBytes * OWNER + 8;
     const count = owner + 4;
     const me = u32(teb() + pointerBytes * THREAD_ID);
     if (u32(block + owner) === me)
     {
-        const flags = u32(block);
         if (flags !== MUTEX_PLAIN && (flags & MUTEX_RECURSIVE) === 0)
         {
             return BUSY;
@@ -92,10 +91,123 @@ export function _Mtx_lock({ u32, setU32, ptr, teb, callStd, pointerBytes }, mute
         setU32(block + count, (u32(block + count) + 1) >>> 0);
         return SUCCESS;
     }
-    callStd(ACQUIRE[0], block + pointerBytes);
+    callStd(acquire, block + pointerBytes);
     setU32(block + owner, me);
     setU32(block + count, 1);
     return SUCCESS;
+}
+
+/**
+ * A mutex taken where it is nobody's, or counted as `lockBlock` does.
+ *
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'teb' | 'callStd' | 'pointerBytes'>} guest
+ * @param {ptr} block @param {u32} flags
+ * @param {u32} acquire
+ * @returns {i32}
+ */
+export function tryBlock({ u32, setU32, teb, callStd, pointerBytes }, block, flags,
+    acquire)
+{
+    const owner = pointerBytes * OWNER + 8;
+    const count = owner + 4;
+    const me = u32(teb() + pointerBytes * THREAD_ID);
+    if (u32(block + owner) === me)
+    {
+        if (flags !== MUTEX_PLAIN && (flags & MUTEX_RECURSIVE) === 0)
+        {
+            return BUSY;
+        }
+        setU32(block + count, (u32(block + count) + 1) >>> 0);
+        return SUCCESS;
+    }
+    const taken = callStd(acquire, block + pointerBytes);
+    if ((taken & 0xff) === 0)
+    {
+        return BUSY;
+    }
+    setU32(block + owner, me);
+    setU32(block + count, 1);
+    return SUCCESS;
+}
+
+/**
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'callStd' | 'pointerBytes'>} guest
+ * @param {ptr} block @param {u32} release
+ * @returns {i32}
+ */
+export function unlockBlock({ u32, setU32, callStd, pointerBytes }, block, release){
+    const owner = pointerBytes * OWNER + 8;
+    const count = owner + 4;
+    const left = (u32(block + count) - 1) >>> 0;
+    setU32(block + count, left);
+    if (left === 0)
+    {
+        setU32(block + owner, NOBODY);
+        callStd(release, block + pointerBytes);
+    }
+    return SUCCESS;
+}
+
+/**
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32' | 'teb' | 'pointerBytes'>} guest
+ * @param {ptr} block
+ * @returns {i32}
+ */
+export function ownsBlock({ u32, teb, pointerBytes }, block){
+    const owner = pointerBytes * OWNER + 8;
+    const count = owner + 4;
+    return u32(block + count) !== 0
+        && u32(block + owner) === u32(teb() + pointerBytes * THREAD_ID) ? 1 : 0;
+}
+
+/**
+ * Asleep on a condition variable of kernel32's: the mutex is nobody's until the
+ * thread wakes, and its own again after.
+ *
+ * @guestCode cdecl
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'teb' | 'callStd' | 'pointerBytes'>} guest
+ * @param {ptr} sleepers @param {ptr} block @param {u32} left
+ * @param {u32} sleep
+ * @returns {i32}
+ */
+export function sleepOn({ u32, setU32, teb, callStd, pointerBytes }, sleepers, block, left,
+    sleep)
+{
+    const owner = pointerBytes * OWNER + 8;
+    const count = owner + 4;
+    setU32(block + owner, NOBODY);
+    setU32(block + count, 0);
+    const woken = callStd(sleep, sleepers, block + pointerBytes, left, 0);
+    setU32(block + owner, u32(teb() + pointerBytes * THREAD_ID));
+    setU32(block + count, 1);
+    return woken === 0 ? TIMED_OUT : SUCCESS;
+}
+
+/**
+ * int _Mtx_lock(_Mtx_t *mutex)
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} mutex
+ * @returns {i32}
+ */
+export function _Mtx_lock({ u32, setU32, ptr, teb, callStd, pointerBytes }, mutex){
+    const block = ptr(mutex);
+    return lockBlock({ u32, setU32, teb, callStd, pointerBytes }, block, u32(block), ACQUIRE[0]);
+}
+
+/**
+ * int _Mtx_lock(_Mtx_t *mutex), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} mutex
+ * @returns {i32}
+ */
+export function lockInPlace({ u32, setU32, teb, callStd, pointerBytes }, mutex){
+    return lockBlock({ u32, setU32, teb, callStd, pointerBytes }, mutex + pointerBytes, u32(mutex),
+        ACQUIRE[0]);
 }
 
 /**
@@ -107,27 +219,19 @@ export function _Mtx_lock({ u32, setU32, ptr, teb, callStd, pointerBytes }, mute
  */
 export function _Mtx_trylock({ u32, setU32, ptr, teb, callStd, pointerBytes }, mutex){
     const block = ptr(mutex);
-    const owner = pointerBytes * OWNER + 8;
-    const count = owner + 4;
-    const me = u32(teb() + pointerBytes * THREAD_ID);
-    if (u32(block + owner) === me)
-    {
-        const flags = u32(block);
-        if (flags !== MUTEX_PLAIN && (flags & MUTEX_RECURSIVE) === 0)
-        {
-            return BUSY;
-        }
-        setU32(block + count, (u32(block + count) + 1) >>> 0);
-        return SUCCESS;
-    }
-    const taken = callStd(TRY_ACQUIRE[0], block + pointerBytes);
-    if ((taken & 0xff) === 0)
-    {
-        return BUSY;
-    }
-    setU32(block + owner, me);
-    setU32(block + count, 1);
-    return SUCCESS;
+    return tryBlock({ u32, setU32, teb, callStd, pointerBytes }, block, u32(block), TRY_ACQUIRE[0]);
+}
+
+/**
+ * int _Mtx_trylock(_Mtx_t *mutex), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} mutex
+ * @returns {i32}
+ */
+export function tryInPlace({ u32, setU32, teb, callStd, pointerBytes }, mutex){
+    return tryBlock({ u32, setU32, teb, callStd, pointerBytes }, mutex + pointerBytes, u32(mutex),
+        TRY_ACQUIRE[0]);
 }
 
 /**
@@ -138,17 +242,19 @@ export function _Mtx_trylock({ u32, setU32, ptr, teb, callStd, pointerBytes }, m
  * @returns {i32}
  */
 export function _Mtx_unlock({ u32, setU32, ptr, callStd, pointerBytes }, mutex){
-    const block = ptr(mutex);
-    const owner = pointerBytes * OWNER + 8;
-    const count = owner + 4;
-    const left = (u32(block + count) - 1) >>> 0;
-    setU32(block + count, left);
-    if (left === 0)
-    {
-        setU32(block + owner, NOBODY);
-        callStd(RELEASE[0], block + pointerBytes);
-    }
-    return SUCCESS;
+    return unlockBlock({ u32, setU32, callStd, pointerBytes }, ptr(mutex), RELEASE[0]);
+}
+
+/**
+ * int _Mtx_unlock(_Mtx_t *mutex), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} mutex
+ * @returns {i32}
+ */
+export function unlockInPlace({ u32, setU32, callStd, pointerBytes }, mutex){
+    return unlockBlock({ u32, setU32, callStd, pointerBytes }, mutex + pointerBytes,
+        RELEASE[0]);
 }
 
 /**
@@ -159,32 +265,42 @@ export function _Mtx_unlock({ u32, setU32, ptr, callStd, pointerBytes }, mutex){
  * @returns {i32}
  */
 export function _Mtx_current_owns({ u32, ptr, teb, pointerBytes }, mutex){
-    const block = ptr(mutex);
-    const owner = pointerBytes * OWNER + 8;
-    const count = owner + 4;
-    return u32(block + count) !== 0
-        && u32(block + owner) === u32(teb() + pointerBytes * THREAD_ID) ? 1 : 0;
+    return ownsBlock({ u32, teb, pointerBytes }, ptr(mutex));
+}
+
+/**
+ * int _Mtx_current_owns(_Mtx_t *mutex), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} mutex
+ * @returns {i32}
+ */
+export function ownsInPlace({ u32, teb, pointerBytes }, mutex){
+    return ownsBlock({ u32, teb, pointerBytes }, mutex + pointerBytes);
 }
 
 /**
  * int _Cnd_wait(_Cnd_t *condition, _Mtx_t *mutex)
- *
- * The mutex is nobody's while the thread sleeps, and its own again after.
  *
  * @guestCode cdecl
  * @param {Guest} guest @param {ptr} condition @param {ptr} mutex
  * @returns {i32}
  */
 export function _Cnd_wait({ u32, setU32, ptr, teb, callStd, pointerBytes }, condition, mutex){
-    const block = ptr(mutex);
-    const owner = pointerBytes * OWNER + 8;
-    const count = owner + 4;
-    setU32(block + owner, NOBODY);
-    setU32(block + count, 0);
-    callStd(SLEEP[0], ptr(condition), block + pointerBytes, INFINITE, 0);
-    setU32(block + owner, u32(teb() + pointerBytes * THREAD_ID));
-    setU32(block + count, 1);
-    return SUCCESS;
+    return sleepOn({ u32, setU32, teb, callStd, pointerBytes }, ptr(condition), ptr(mutex),
+        INFINITE, SLEEP[0]);
+}
+
+/**
+ * int _Cnd_wait(_Cnd_t *condition, _Mtx_t *mutex), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} condition @param {ptr} mutex
+ * @returns {i32}
+ */
+export function waitInPlace({ u32, setU32, teb, callStd, pointerBytes }, condition, mutex){
+    return sleepOn({ u32, setU32, teb, callStd, pointerBytes }, condition + pointerBytes,
+        mutex + pointerBytes, INFINITE, SLEEP[0]);
 }
 
 /**
@@ -198,15 +314,23 @@ export function _Cnd_timedwait({ u32, setU32, ptr, teb, call, callStd, pointerBy
     mutex, until)
 {
     const left = call(TIME_LEFT[0], until);
-    const block = ptr(mutex);
-    const owner = pointerBytes * OWNER + 8;
-    const count = owner + 4;
-    setU32(block + owner, NOBODY);
-    setU32(block + count, 0);
-    const woken = callStd(SLEEP[0], ptr(condition), block + pointerBytes, left, 0);
-    setU32(block + owner, u32(teb() + pointerBytes * THREAD_ID));
-    setU32(block + count, 1);
-    return woken === 0 ? TIMED_OUT : SUCCESS;
+    return sleepOn({ u32, setU32, teb, callStd, pointerBytes }, ptr(condition), ptr(mutex), left,
+        SLEEP[0]);
+}
+
+/**
+ * int _Cnd_timedwait(_Cnd_t *condition, _Mtx_t *mutex, const xtime *until), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} condition @param {ptr} mutex @param {ptr} until
+ * @returns {i32}
+ */
+export function timedInPlace({ u32, setU32, teb, call, callStd, pointerBytes }, condition,
+    mutex, until)
+{
+    const left = call(TIME_LEFT[0], until);
+    return sleepOn({ u32, setU32, teb, callStd, pointerBytes }, condition + pointerBytes,
+        mutex + pointerBytes, left, SLEEP[0]);
 }
 
 /**
@@ -222,6 +346,18 @@ export function _Cnd_signal({ ptr, callStd }, condition){
 }
 
 /**
+ * int _Cnd_signal(_Cnd_t *condition), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} condition
+ * @returns {i32}
+ */
+export function signalInPlace({ callStd, pointerBytes }, condition){
+    callStd(WAKE[0], condition + pointerBytes);
+    return SUCCESS;
+}
+
+/**
  * int _Cnd_broadcast(_Cnd_t *condition)
  *
  * @guestCode cdecl
@@ -230,6 +366,18 @@ export function _Cnd_signal({ ptr, callStd }, condition){
  */
 export function _Cnd_broadcast({ ptr, callStd }, condition){
     callStd(WAKE_ALL[0], ptr(condition));
+    return SUCCESS;
+}
+
+/**
+ * int _Cnd_broadcast(_Cnd_t *condition), both the program's own
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} condition
+ * @returns {i32}
+ */
+export function broadcastInPlace({ callStd, pointerBytes }, condition){
+    callStd(WAKE_ALL[0], condition + pointerBytes);
     return SUCCESS;
 }
 
@@ -263,6 +411,18 @@ export function _Call_onceEx({ u32, setU32, call, callStd }, once, routine, argu
         callStd(WAKE_ALL[0], (ONCE[0] + 8) >>> 0);
     }
     callStd(RELEASE[0], ONCE[0]);
+}
+
+/**
+ * int std::_Execute_once(once_flag &once, int (__stdcall *routine)(void *, void *, void **),
+ * void *argument)
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} once @param {ptr} routine @param {ptr} argument
+ * @returns {i32}
+ */
+export function executeOnce({ callStd }, once, routine, argument){
+    return callStd(INIT_ONCE[0], once, routine, argument, 0);
 }
 
 /**
@@ -368,16 +528,11 @@ export function threadStart({ ptr, call, pointerBytes }, block){
  */
 export function launchPad({ u8, u32, setU32, ptr, teb, call, callStd, pointerBytes }, pad, thread){
     const block = ptr(pad + pointerBytes * 2);
-    const owner = pointerBytes * OWNER + 8;
-    const count = owner + 4;
     call(START_PAD[0], thread, pad);
     while (u8(pad + pointerBytes * 3) === 0)
     {
-        setU32(block + owner, NOBODY);
-        setU32(block + count, 0);
-        callStd(SLEEP[0], ptr(pad + pointerBytes), block + pointerBytes, INFINITE, 0);
-        setU32(block + owner, u32(teb() + pointerBytes * THREAD_ID));
-        setU32(block + count, 1);
+        sleepOn({ u32, setU32, teb, callStd, pointerBytes }, ptr(pad + pointerBytes), block,
+            INFINITE, SLEEP[0]);
     }
 }
 

@@ -6,14 +6,15 @@
 
 /**
  * What `std::thread`, `std::mutex`, `std::condition_variable` and `std::call_once` call in the
- * C++ library of Visual C++ 2012 and 2013, over kernel32's threads and locks. What waits or is
- * called most runs in the guest (`inguest-threads.js`); here are the making of threads, the
- * clock, and what runs as one ends. A `_Thrd_t` is a handle and a thread's id: by value two
- * dwords in a 32-bit process, a pointer to the caller's copy in a 64-bit one.
+ * C++ library of Visual C++ 2012 and 2013, and of 2015 on, over kernel32's threads and locks.
+ * What waits or is called most runs in the guest (`inguest-threads.js`); here are the making of
+ * threads, the clock, and what runs as one ends. A `_Thrd_t` is a handle and a thread's id: by
+ * value two dwords in a 32-bit process, a pointer to the caller's copy in a 64-bit one.
  */
 
 import { wholeAddress } from '../common/pointers.js';
 import { answeringQuad, cdecl } from './cdecl.js';
+import { borrowingFrom } from './cxx-files.js';
 import { codeWith, guestExport } from './guest-code.js';
 import { COMPILED } from './inguest-threads.calls.js';
 
@@ -33,7 +34,8 @@ const KERNEL32 = {
     RELEASE: 'ReleaseSRWLockExclusive', SLEEP: 'SleepConditionVariableSRW',
     WAKE: 'WakeConditionVariable', WAKE_ALL: 'WakeAllConditionVariable',
     ENTER: 'EnterCriticalSection', LEAVE: 'LeaveCriticalSection',
-    WAIT: 'WaitForSingleObject', EXIT_CODE: 'GetExitCodeThread', CLOSE: 'CloseHandle',
+    INIT_ONCE: 'InitOnceExecuteOnce', WAIT: 'WaitForSingleObject',
+    EXIT_CODE: 'GetExitCodeThread', CLOSE: 'CloseHandle',
 };
 
 /**
@@ -47,24 +49,34 @@ const KERNEL32 = {
  */
 
 /**
- * @param {Record<string, any>} crt  The C runtime under the library: calloc, free
- *     and _beginthreadex.
- * @param {CxxThreadHost} host
- * @param {{ vtable: string, addressOf: (name: string) => number,
- *     named: (name: string) => string, cannotStart: () => unknown }} library  `vtable`: _Pad's,
- *     an export; `named`: a 32-bit decorated name as the process's width has it; `cannotStart`:
- *     throws what std::thread does where the system has no thread for it.
+ * `vtable`: _Pad's, an export. `named`: a 32-bit decorated name as the process's width has it.
+ * `cannotStart` throws what std::thread does where the system has no thread for it. `inPlace`:
+ * a mutex and a condition variable are the program's own objects, as since Visual C++ 2015.
+ *
+ * @typedef {{ vtable: string, addressOf: (name: string) => number,
+ *     named: (name: string) => string, cannotStart: () => unknown, inPlace?: boolean }} CxxLibrary
+ */
+
+/**
+ * @param {Record<string, any>} crt  The C runtime under it: calloc, free and _beginthreadex.
+ * @param {CxxThreadHost} host @param {CxxLibrary} library
  * @returns {Record<string, any>}
  */
 export function createCxxThreadFunctions(crt, host,
-    { vtable, addressOf, named, cannotStart })
+    { vtable, addressOf, named, cannotStart, inPlace = false })
 {
     const { guest, kernel32 } = host;
     const pointer = guest.pointerSize;
     const long = pointer === 8;
     const quad = answeringQuad(host);
+    const borrowing = borrowingFrom(crt);
     /** The mutex's block, laid out as `inguest-threads.js` reads it. */
     const MUTEX = { OWNER: pointer * 7 + 8, SIZE: pointer * 7 + 16 };
+    /** What a program's mutex has before its block, and a condition variable before kernel32's. */
+    const head = inPlace ? pointer : 0;
+    /** The block of a mutex, or kernel32's condition variable, by what the program passes. */
+    const behind = (/** @type {number} */ at)=>(inPlace ? wholeAddress(at) + head
+        : guest.ptr(wholeAddress(at)));
     /** A _Pad: its vtable, condition variable, mutex and whether the thread has taken over. */
     const PAD = { CONDITION: pointer, MUTEX: pointer * 2, LAUNCHED: pointer * 3 };
     /** A _Thrd_t's id. */
@@ -119,8 +131,8 @@ export function createCxxThreadFunctions(crt, host,
             {
                 guest.set32(entry.done, 1);
             }
-            unlock(guest.ptr(entry.mutex));
-            kernel32().WakeAllConditionVariable.handler([guest.ptr(entry.condition)]);
+            unlock(behind(entry.mutex));
+            kernel32().WakeAllConditionVariable.handler([behind(entry.condition)]);
         }
         return 0;
     };
@@ -137,11 +149,11 @@ export function createCxxThreadFunctions(crt, host,
     };
     /** A new mutex's block, null where there is no memory. @param {number} flags */
     const makeMutex = flags=>{
-        const block = zeroed(MUTEX.SIZE);
+        const block = zeroed(head + MUTEX.SIZE);
         if (block !== 0)
         {
             guest.set32(block, flags);
-            guest.set32(block + MUTEX.OWNER, -1);
+            guest.set32(block + head + MUTEX.OWNER, -1);
         }
         return block;
     };
@@ -211,6 +223,16 @@ export function createCxxThreadFunctions(crt, host,
         return { ...guestExport(COMPILED[name]), code, long: code, noRoom };
     };
 
+    /**
+     * One over a mutex or a condition variable: the library's code for a pointer to its block,
+     * or for the program's own object.
+     *
+     * @param {keyof typeof COMPILED} name @param {keyof typeof COMPILED} own
+     * @param {number} [noRoom]
+     */
+    const held = (name, own, noRoom)=>({ ...inGuest(inPlace ? own : name, noRoom),
+        sig: COMPILED[name].sig });
+
     /** A cdecl answering one of `_Thrd_result`'s: no room for the call is no memory. */
     const status = (/** @type {string} */ sig, /** @type {(args: number[]) => unknown} */ handler)=>
         ({ ...cdecl(sig, handler), noRoom: NO_MEMORY });
@@ -223,17 +245,100 @@ export function createCxxThreadFunctions(crt, host,
     /** @param {(args: number[]) => unknown} handler */
     const thiscall = handler=>({ convention: 'thiscall', handler, noRoom: 0 });
 
-    return {
-        _Mtx_lock: inGuest('_Mtx_lock'),
-        _Mtx_trylock: inGuest('_Mtx_trylock'),
-        _Mtx_unlock: inGuest('_Mtx_unlock'),
-        _Mtx_current_owns: inGuest('_Mtx_current_owns', 0),
-        _Cnd_wait: inGuest('_Cnd_wait'),
-        _Cnd_timedwait: inGuest('_Cnd_timedwait'),
-        _Cnd_signal: inGuest('_Cnd_signal'),
-        _Cnd_broadcast: inGuest('_Cnd_broadcast'),
+    /** What only 2012's and 2013's headers call: call_once, a callable, and std::thread's pad. */
+    const untilVisualC2013 = ()=>({
         _Call_onceEx: inGuest('_Call_onceEx'),
         _Call_once: inGuest('_Call_onceEx'),
+        _Thrd_lt: plain(`int _Thrd_lt(${THREAD}one, ${THREAD}other)`, args=>
+            (idOf(args, 0) < idOf(args, 1) ? 1 : 0)),
+        /** Calls a callable's first virtual function. */
+        _Do_call: { ...cdecl('void _Do_call(void *callable)', ()=>0),
+            code: ()=>DO_CALL, long: ()=>DO_CALL_LONG },
+
+        /**
+         * _Pad: what a new std::thread's function waits in until its creator, asleep
+         * in _Launch, is told by _Release that the arguments are copied.
+         */
+        [named('??0_Pad@std@@QAE@XZ')]: thiscall(([self])=>{
+            const mutex = makeMutex(1);
+            guest.setPtr(self, addressOf(vtable));
+            guest.setPtr(self + PAD.CONDITION, zeroed(pointer));
+            guest.setPtr(self + PAD.MUTEX, mutex);
+            guest.set8(self + PAD.LAUNCHED, 0);
+            kernel32().TryAcquireSRWLockExclusive.handler([mutex + pointer]);
+            guest.set32(mutex + MUTEX.OWNER, kernel32().GetCurrentThreadId.handler([]));
+            guest.set32(mutex + MUTEX.OWNER + 4, 1);
+            return self;
+        }),
+        [named('??0_Pad@std@@QAE@ABV01@@Z')]: thiscall(([self, other])=>{
+            guest.copy(self + pointer, wholeAddress(other) + pointer, 2 * pointer + 1);
+            guest.setPtr(self, addressOf(vtable));
+            return self;
+        }),
+        [named('??4_Pad@std@@QAEAAV01@ABV01@@Z')]: thiscall(([self, other])=>{
+            guest.copy(self + pointer, wholeAddress(other) + pointer, 2 * pointer + 1);
+            return self;
+        }),
+        [named('??1_Pad@std@@QAE@XZ')]: thiscall(([self])=>{
+            const mutex = guest.ptr(self + PAD.MUTEX);
+            unlock(mutex);
+            free(mutex);
+            dropCondition(guest.ptr(self + PAD.CONDITION));
+            return 0;
+        }),
+        [named('?_Launch@_Pad@std@@QAEXPAU_Thrd_imp_t@@@Z')]: inGuest('launchPad'),
+        [named('?_Release@_Pad@std@@QAEXXZ')]: inGuest('releasePad'),
+        /** Its one function is pure: the header's class has the thread's. */
+        [vtable]: { data: ()=>new Uint8Array(pointer) },
+    });
+    /** What the headers of 2015 on call beside, a mutex and a condition variable in place. */
+    const sinceVisualC2015 = ()=>({
+        /** The rest of the object is left as it was: only the lock's own words are its. */
+        _Mtx_init_in_situ: nothing('_Mtx_init_in_situ(_Mtx_t *mutex, int flags)',
+            ([mutex, flags])=>{
+                const at = wholeAddress(mutex);
+                guest.set32(at, flags);
+                guest.fill(at + head, 0, 2 * pointer);
+                guest.set32(at + head + MUTEX.OWNER, -1);
+                guest.set32(at + head + MUTEX.OWNER + 4, 0);
+                return 0;
+            }),
+        _Mtx_destroy_in_situ: nothing('_Mtx_destroy_in_situ(_Mtx_t *mutex)', ()=>0),
+        _Cnd_init_in_situ: nothing('_Cnd_init_in_situ(_Cnd_t *condition)', ([condition])=>{
+            guest.fill(wholeAddress(condition), 0, 2 * pointer);
+            return 0;
+        }),
+        _Cnd_destroy_in_situ: nothing('_Cnd_destroy_in_situ(_Cnd_t *condition)', ()=>0),
+        _Thrd_id: plain('unsigned int _Thrd_id(void)',
+            ()=>kernel32().GetCurrentThreadId.handler([])),
+        _Thrd_hardware_concurrency: plain('unsigned int _Thrd_hardware_concurrency(void)',
+            ()=>borrowing(48, at=>{
+                kernel32().GetNativeSystemInfo.handler([at]);
+                return guest.u32(at + (long ? 32 : 20));
+            }, 0)),
+        ...long || host.setRegisters ? Object.fromEntries([
+            ['_Query_perf_counter', 'QueryPerformanceCounter'],
+            ['_Query_perf_frequency', 'QueryPerformanceFrequency']].map(([name, asked])=>
+            [name, plain(`__int64 ${name}(void)`, ()=>quad(borrowing(8, at=>{
+                kernel32()[asked].handler([at]);
+                return guest.u64(at);
+            }, 0n)))])) : {},
+        /** InitOnceExecuteOnce, asked for no context. */
+        [named('?_Execute_once@std@@YAHAAUonce_flag@1@'
+            + `${long ? 'P6AHPEAX1PEAPEAX' : 'P6GHPAX1PAPAX'}@Z1@Z`)]:
+            inGuest('executeOnce', 0),
+    });
+
+    return {
+        _Mtx_lock: held('_Mtx_lock', 'lockInPlace'),
+        _Mtx_trylock: held('_Mtx_trylock', 'tryInPlace'),
+        _Mtx_unlock: held('_Mtx_unlock', 'unlockInPlace'),
+        _Mtx_current_owns: held('_Mtx_current_owns', 'ownsInPlace', 0),
+        _Cnd_wait: held('_Cnd_wait', 'waitInPlace'),
+        _Cnd_timedwait: held('_Cnd_timedwait', 'timedInPlace'),
+        _Cnd_signal: held('_Cnd_signal', 'signalInPlace'),
+        _Cnd_broadcast: held('_Cnd_broadcast', 'broadcastInPlace'),
+        ...inPlace ? sinceVisualC2015() : untilVisualC2013(),
         [named('?_Mtx_lock@threads@stdext@@YAXPAX@Z')]: inGuest('enterSection'),
         [named('?_Mtx_unlock@threads@stdext@@YAXPAX@Z')]: inGuest('leaveSection'),
 
@@ -243,25 +348,25 @@ export function createCxxThreadFunctions(crt, host,
             return block === 0 ? NO_MEMORY : SUCCESS;
         }),
         _Mtx_destroy: nothing('_Mtx_destroy(_Mtx_t *mutex)', ([mutex])=>{
-            free(guest.ptr(wholeAddress(mutex)));
+            free(inPlace ? wholeAddress(mutex) : guest.ptr(wholeAddress(mutex)));
             return 0;
         }),
         /** Around a wait of the Concurrency Runtime's, which lets go of the lock itself. */
         _Mtx_clear_owner: nothing('_Mtx_clear_owner(_Mtx_t *mutex)', ([mutex])=>{
-            const at = guest.ptr(wholeAddress(mutex)) + MUTEX.OWNER;
+            const at = behind(mutex) + MUTEX.OWNER;
             guest.set32(at, -1);
             guest.set32(at + 4, guest.u32(at + 4) - 1);
             return 0;
         }),
         _Mtx_reset_owner: nothing('_Mtx_reset_owner(_Mtx_t *mutex)', ([mutex])=>{
-            const at = guest.ptr(wholeAddress(mutex)) + MUTEX.OWNER;
+            const at = behind(mutex) + MUTEX.OWNER;
             guest.set32(at, kernel32().GetCurrentThreadId.handler([]));
             guest.set32(at + 4, guest.u32(at + 4) + 1);
             return 0;
         }),
         /** The mutex's lock, which the Concurrency Runtime's condition variables take. */
         _Mtx_getconcrtcs: { ...cdecl('void *_Mtx_getconcrtcs(_Mtx_t *mutex)', ([mutex])=>
-            guest.ptr(wholeAddress(mutex)) + pointer), returns: 'pointer' },
+            (inPlace ? behind(mutex) : behind(mutex) + pointer)), returns: 'pointer' },
         [named('?_Mtx_new@threads@stdext@@YAXAAPAX@Z')]:
             nothing('_Mtx_new(void **section)', ([out])=>{
                 const section = zeroed(long ? 40 : 24);
@@ -277,7 +382,7 @@ export function createCxxThreadFunctions(crt, host,
             }),
 
         _Cnd_init: status('int _Cnd_init(_Cnd_t *condition)', ([condition])=>{
-            const block = zeroed(pointer);
+            const block = zeroed(head + pointer);
             guest.setPtr(wholeAddress(condition), block);
             return block === 0 ? NO_MEMORY : SUCCESS;
         }),
@@ -285,7 +390,8 @@ export function createCxxThreadFunctions(crt, host,
             const at = wholeAddress(condition);
             if (at !== 0)
             {
-                dropCondition(guest.ptr(at));
+                kernel32().WakeAllConditionVariable.handler([behind(at)]);
+                free(inPlace ? at : guest.ptr(at));
             }
             return 0;
         }),
@@ -335,8 +441,6 @@ export function createCxxThreadFunctions(crt, host,
                 ? SUCCESS : FAILED)),
         _Thrd_equal: plain(`int _Thrd_equal(${THREAD}one, ${THREAD}other)`, args=>
             (idOf(args, 0) === idOf(args, 1) ? 1 : 0)),
-        _Thrd_lt: plain(`int _Thrd_lt(${THREAD}one, ${THREAD}other)`, args=>
-            (idOf(args, 0) < idOf(args, 1) ? 1 : 0)),
         /**
          * The id is what the headers read. The handle is a duplicate closed before
          * it is answered: nobody owns it, and it names nothing.
@@ -348,8 +452,9 @@ export function createCxxThreadFunctions(crt, host,
             const at = zeroed(pointer);
             kernel32().DuplicateHandle.handler([CURRENT_PROCESS, CURRENT_THREAD,
                 CURRENT_PROCESS, at, 0, 0, DUPLICATE_SAME_ACCESS]);
-            const handle = guest.u32(at);
-            kernel32().CloseHandle.handler([handle]);
+            // Since 2015 none is answered.
+            const handle = inPlace ? 0 : guest.u32(at);
+            kernel32().CloseHandle.handler([guest.u32(at)]);
             free(at);
             if (!long)
             {
@@ -383,46 +488,6 @@ export function createCxxThreadFunctions(crt, host,
         _Xtime_diff_to_millis2: plain('int _Xtime_diff_to_millis2(const xtime *until, '
             + 'const xtime *from)', ([until, from])=>
             between(timeAt(wholeAddress(from)), timeAt(wholeAddress(until)))),
-
-        /** Calls a callable's first virtual function. */
-        _Do_call: { ...cdecl('void _Do_call(void *callable)', ()=>0),
-            code: ()=>DO_CALL, long: ()=>DO_CALL_LONG },
-
-        /**
-         * _Pad: what a new std::thread's function waits in until its creator, asleep
-         * in _Launch, is told by _Release that the arguments are copied.
-         */
-        [named('??0_Pad@std@@QAE@XZ')]: thiscall(([self])=>{
-            const mutex = makeMutex(1);
-            guest.setPtr(self, addressOf(vtable));
-            guest.setPtr(self + PAD.CONDITION, zeroed(pointer));
-            guest.setPtr(self + PAD.MUTEX, mutex);
-            guest.set8(self + PAD.LAUNCHED, 0);
-            kernel32().TryAcquireSRWLockExclusive.handler([mutex + pointer]);
-            guest.set32(mutex + MUTEX.OWNER, kernel32().GetCurrentThreadId.handler([]));
-            guest.set32(mutex + MUTEX.OWNER + 4, 1);
-            return self;
-        }),
-        [named('??0_Pad@std@@QAE@ABV01@@Z')]: thiscall(([self, other])=>{
-            guest.copy(self + pointer, wholeAddress(other) + pointer, 2 * pointer + 1);
-            guest.setPtr(self, addressOf(vtable));
-            return self;
-        }),
-        [named('??4_Pad@std@@QAEAAV01@ABV01@@Z')]: thiscall(([self, other])=>{
-            guest.copy(self + pointer, wholeAddress(other) + pointer, 2 * pointer + 1);
-            return self;
-        }),
-        [named('??1_Pad@std@@QAE@XZ')]: thiscall(([self])=>{
-            const mutex = guest.ptr(self + PAD.MUTEX);
-            unlock(mutex);
-            free(mutex);
-            dropCondition(guest.ptr(self + PAD.CONDITION));
-            return 0;
-        }),
-        [named('?_Launch@_Pad@std@@QAEXPAU_Thrd_imp_t@@@Z')]: inGuest('launchPad'),
-        [named('?_Release@_Pad@std@@QAEXXZ')]: inGuest('releasePad'),
-        /** Its one function is pure: the header's class has the thread's. */
-        [vtable]: { data: ()=>new Uint8Array(pointer) },
     };
 }
 

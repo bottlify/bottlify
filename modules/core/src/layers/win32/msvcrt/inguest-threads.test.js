@@ -135,6 +135,45 @@ test('every one-argument call answers and writes as its JavaScript, whatever it 
     }
 });
 
+test('one in the program\'s own object answers and writes as the one behind a pointer', ()=>{
+    const next = random(12);
+    for (let round = 0; round < 200; round++)
+    {
+        const [flags, owner, count, lock] = [[1, 2, 0x100, 0x102, next()][next() % 5],
+            [ME, ME, OTHER, NOBODY][next() % 4], [0, 1, 2, NOBODY][next() % 4],
+            [0, 1, 0x100, 0x1ff][next() % 4]];
+        for (const [inPlace, behind] of [['lockInPlace', '_Mtx_lock'],
+            ['tryInPlace', '_Mtx_trylock'], ['unlockInPlace', '_Mtx_unlock'],
+            ['ownsInPlace', '_Mtx_current_owns'], ['signalInPlace', '_Cnd_signal'],
+            ['broadcastInPlace', '_Cnd_broadcast']])
+        {
+            for (const pointer of /** @type {const} */ ([4, 8]))
+            {
+                // Its flags a pointer before what the other's block has them in.
+                const own = new Uint8Array(0x500);
+                const view = new DataView(own.buffer);
+                const block = BLOCK - DATA;
+                view.setUint32(block - pointer, flags, true);
+                view.setUint32(block + pointer, lock, true);
+                view.setUint32(block + pointer * 7 + 8, owner, true);
+                view.setUint32(block + pointer * 7 + 12, count, true);
+                view.setUint32(THREAD - DATA + pointer * 9, ME, true);
+                const made = /** @type {any} */ (same)(inPlace, { stack: [BLOCK - pointer],
+                    teb: THREAD, memory: [[DATA, own]] }, EXPORT);
+                if (pointer === 4 && !inPlace.endsWith('castInPlace')
+                    && inPlace !== 'signalInPlace')
+                {
+                    const other = calls(behind, { flags, owner, count, lock });
+                    const after = new DataView(made.data.buffer, made.data.byteOffset);
+                    assert.deepEqual([made.eax, after.getUint32(block + 36, true),
+                        after.getUint32(block + 40, true)],
+                    [other.answer, other.owner, other.count], `${inPlace}, ${flags}`);
+                }
+            }
+        }
+    }
+});
+
 test('a call_once already done calls nothing', ()=>{
     same('_Call_onceEx', { stack: [HANDLE, CALLBACK, BLOCK],
         memory: [[HANDLE, [1, 0, 0, 0]]] }, EXPORT);

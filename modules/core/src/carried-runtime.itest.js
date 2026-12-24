@@ -243,6 +243,26 @@ const manifestOf = (/** @type {string} */ inside)=>
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly '
     + `xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${inside}</assembly>`;
 
+test('2015\'s C++ library is the bottle\'s wherever it has the file', { timeout: 60000 }, async()=>{
+    /** @type {Runtime} */
+    const vc2015 = { c: 'VCRUNTIME140.dll', cxx: 'MSVCP140.dll', answers: [], member: {
+        32: '?_Syserror_map@std@@YAPBDH@Z', 64: '?_Syserror_map@std@@YAPEBDH@Z' } };
+    for (const bits of /** @type {Bits[]} */ ([32, 64]))
+    {
+        for (const [folder, carries] of /** @type {[string, number[]][]} */ (
+            [['', []], [SYSTEM32, [1]], [BESIDE, [1]], [SYSTEM32, [0, 1]], [BESIDE, [0, 1]]]))
+        {
+            const carried = carries.map(one=>filesOf(bits, vc2015, folder)[one]);
+            for (const program of [importing(bits, vc2015), loading(bits, vc2015)])
+            {
+                // The C runtime under it is asked by other rules, one for each name.
+                assert.equal((await run(program, carried)).code & 2, carries.length ? 2 : 0,
+                    `${bits} bits, ${carried.map(({ path })=>path).join(', ') || 'neither'}`);
+            }
+        }
+    }
+});
+
 test('2008\'s files are found where the program\'s manifest names their assembly',
     { timeout: 60000 }, async()=>{
         const vc2008 = RUNTIMES[2];
@@ -267,7 +287,7 @@ test('2008\'s files are found where the program\'s manifest names their assembly
     });
 
 test('a 32-bit program on a 64-bit Windows finds SysWOW64\'s files', { timeout: 60000 }, async()=>{
-    const [vc2013] = RUNTIMES.slice(-1);
+    const vc2013 = /** @type {Runtime} */ (RUNTIMES.find(({ c })=>c === 'MSVCR120.dll'));
     const theirs = filesOf(32, vc2013, 'C:\\WINDOWS\\SysWOW64\\');
     const other = filesOf(64, vc2013, SYSTEM32);
     const machine = { machine: 'amd64', windows: 'win7' };

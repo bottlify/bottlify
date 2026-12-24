@@ -85,6 +85,7 @@ import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
 import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
 import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
+import { createMsvcp140Functions } from './msvcrt/msvcp140.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
 import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
@@ -296,6 +297,7 @@ const RUNTIME_PAIRS = Object.freeze([
     { c: 'MSVCR80.dll', cxx: 'MSVCP80.dll', kept: true, apart: true },
     { c: 'MSVCR90.dll', cxx: 'MSVCP90.dll', apart: true },
     { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll' },
+    { c: 'VCRUNTIME140.dll', cxx: 'MSVCP140.dll', kept: true, apart: true },
 ]);
 
 const HANDLE_FLAG_INHERIT = 0x1;
@@ -7174,14 +7176,21 @@ export function createWin32Module(){
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
+            const cxxHost = (/** @type {string} */ library)=>({ guest,
+                addressOf: (/** @type {string} */ name)=>
+                    modules.find(library)?.addressOf?.(name) ?? 0,
+                kernel32: ()=>libraries['KERNEL32.dll'],
+                kernel32Address: (/** @type {string} */ name)=>
+                    modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
+                allocateCode: (/** @type {number} */ bytes)=>heap.allocateCode(bytes),
+                wallNow: ()=>kernel.wallNow(),
+                setRegisters, ...floatResults ? { fpu: floatResults } : {} });
             lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
-                libraries['MSVCR120.dll'], { guest,
-                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0,
-                    kernel32: ()=>libraries['KERNEL32.dll'],
-                    kernel32Address: name=>modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
-                    allocateCode: bytes=>heap.allocateCode(bytes),
-                    wallNow: ()=>kernel.wallNow(),
-                    setRegisters, ...floatResults ? { fpu: floatResults } : {} }));
+                libraries['MSVCR120.dll'], cxxHost('MSVCP120.dll')));
+            // 2015's C++ library and those after it, over the same functions of the C
+            // runtime: a heap, threads and files the universal runtime has too.
+            lazyLibraries.define('MSVCP140.dll', ()=>createMsvcp140Functions(
+                libraries['MSVCR120.dll'], cxxHost('MSVCP140.dll')));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],

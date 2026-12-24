@@ -329,7 +329,8 @@ flowchart TD
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
 - **The bottle's Visual C++ runtime before ours:** 2003's `MSVCR71.dll` and `MSVCP71.dll`, 2008's
-  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`. Asked once as a
+  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`, and 2015 to 2022's
+  `MSVCP140.dll`. Asked once as a
   process starts (`runtimesOf`, decision A330): where the bottle has the C runtime's file (the
   `.exe` folder, `system32` - `SysWOW64` for a 32-bit program on a 64-bit Windows - the current
   folder, PATH), both names are files, for the program's imports and a library loaded later
@@ -360,6 +361,12 @@ flowchart TD
   (`msvcrt/cxx-files.js`), the exponentials of `<complex>` (`msvcrt/cxx-math.js`) and
   `std::random_device`; its streams and locales, and the Concurrency classes of both, are missing
   exports.
+- **Nor is 2015's `MSVCP140.dll`** (`msvcrt/msvcp140.js`): the same exceptions, `system_category`
+  and `regex_error` beside them, threads whose mutexes and condition variables lie in the program's
+  own objects, `call_once` over InitOnceExecuteOnce, the opening of a stream's file and
+  `std::random_device`. Streams, locales, `exception_ptr`, futures and `<experimental/filesystem>`
+  are missing exports, as `MSVCP140_1.dll`, `_2`, `_ATOMIC_WAIT` and `CONCRT140.dll` are missing
+  libraries.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers

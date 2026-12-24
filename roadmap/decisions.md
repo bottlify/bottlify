@@ -3390,6 +3390,7 @@ pair, made by the C runtime's file as the process starts and the same for a libr
 a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
 The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
 `MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
-where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. `MSVCP140.dll` alone
+decides for 2015 to 2022: it stands over the engine's universal runtime, which stays. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
