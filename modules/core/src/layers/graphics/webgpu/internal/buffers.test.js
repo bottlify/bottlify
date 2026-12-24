@@ -827,3 +827,70 @@ test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range
         assert.equal(read.data[63], 0, 'nothing before the second');
         dynamic.unlock(read);
     });
+
+test('bytes taken in from memory leave the buffer as bytes rewritten do: over random writes, reads'
+    + ' of draws, submits and frames', ()=>{
+    let taken = 0;
+    let compared = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed;
+        const next = (/** @type {number} */ below)=>{
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            return (state >>> 8) % below;
+        };
+        const memory = new Uint8Array(1024);
+        const guest = portOver(memory);
+        /** A buffer that takes in where it can, and one rewritten alone. */
+        const sides = [true, false].map(takes=>{
+            const gpu = createFakeDevice();
+            const frames = { presents: 0, submits: 0, aside: 0 };
+            const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
+            return { takes, gpu, frames, copied, dynamic: createDynamicBuffer({
+                room: testScratch('dynamic'), device: gpu.device, queue: gpu.queue, size: 512,
+                usage: 0, label: 'vertices', frames, copied }) };
+        });
+        for (let step = 0; step < 60; step++)
+        {
+            const what = next(8);
+            const offset = next(120) * 4;
+            const length = Math.min(512 - offset, 4 + next(30) * 4);
+            const address = next(120) * 4;
+            memory.fill(next(3), address, address + length);
+            for (const { takes, gpu, frames, dynamic } of sides)
+            {
+                if (what < 4)
+                {
+                    const by = takes && dynamic.takeIn(offset, length, guest, address);
+                    if (!by)
+                    {
+                        dynamic.rewrite(offset, memory.slice(address, address + length));
+                    }
+                    taken += by ? 1 : 0;
+                    compared += takes && !by ? 1 : 0;
+                }
+                else if (what < 6)
+                {
+                    dynamic.markRead(offset, offset + length);
+                }
+                else if (what === 6)
+                {
+                    dynamic.flush();
+                    frames.submits = frames.presents + 1;
+                }
+                else
+                {
+                    dynamic.endFrame();
+                    frames.presents++;
+                }
+                assert.deepEqual(gpu.errors, []);
+            }
+            const [one, other] = sides.map(({ gpu, dynamic, copied })=>({
+                bytes: [...dynamic.bytes(0, 512)], renames: dynamic.renames, copied: { ...copied },
+                sent: gpu.of('writeBuffer').map((/** @type {any} */ call)=>[
+                    call.bufferOffset, [...call.bytes]]) }));
+            assert.deepEqual(one, other, `seed ${seed}, step ${step}`);
+        }
+    }
+    assert.ok(taken > 100 && compared > 100, `${taken} taken in, ${compared} compared`);
+});

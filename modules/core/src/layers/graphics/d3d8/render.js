@@ -5531,6 +5531,19 @@ export function createRenderer(options){
         }
         const system = buffers.get(source)?.system;
         for (let index = 0; index < count; index += 2)
+    /**
+     * A part of a buffer out of the guest's memory into its copy: a view of each piece is made
+     * only where a draw not submitted yet may read other bytes there.
+     *
+     * @param {any} source @param {any} gpu @param {number} from @param {number} to
+     */
+    const takeGuest = (source, gpu, from, to)=>{
+        if (!gpu.takeIn(from, to - from, guest, source.base + from))
+        {
+            drawBase = from;
+            guest.foldBytes(source.base + from, to - from, rewriteDraw, gpu);
+        }
+    };
         {
             drawBase = UNSENT_SPANS[index];
             if (system)
@@ -5538,8 +5551,7 @@ export function createRenderer(options){
                 sendSystem(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
                 continue;
             }
-            guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
-                rewriteDraw, gpu);
+            takeGuest(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
         }
         // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
@@ -5643,8 +5655,7 @@ export function createRenderer(options){
         else
         {
             // Uploaded at the frame's end with the rest, as above.
-            drawBase = start;
-            guest.foldBytes(source.base + start, end - start, rewriteDraw, gpu);
+            takeGuest(source, gpu, start, end);
         }
         if (end < to)
         {
