@@ -198,6 +198,10 @@ jobs:
       - run: npm run cdp:arb
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # GDI's unsmoothed text: no letter loses its strokes, with the browser's own fonts.
+      - run: npm run cdp:text
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # cork's stand in the browser: the same work as Node's record.
       - run: npm run cdp:bench
         env:

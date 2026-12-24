@@ -29,7 +29,7 @@ import { createFontResources } from './font-resources.js';
 import {
     DEFAULT_EM_HEIGHT, DESCENT_RATIO, FACES, FF_MODERN, FF_ROMAN, FF_SWISS, FIXED_PITCH,
     INTERNAL_LEADING_RATIO, VARIABLE_PITCH, faceNamed, fontFamilies,
-    outlineCell, rasterFace, rasterRealization, scaledAdvances, windowsMetrics,
+    outlineCell, rasterFace, rasterRealization, scaledAdvances, unsmoothed, windowsMetrics,
 } from './faces.js';
 import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
@@ -2035,7 +2035,7 @@ export function createGdiFunctions(host){
      * @param {number} metrics @param {number} size @param {number} buffer @param {string} api
      */
     const glyphBitmap = (dc, code, kind, metrics, size, buffer, api)=>{
-        const font = currentFont(dc);
+        const font = kind === GGO_BITMAP ? unsmoothed(currentFont(dc)) : currentFont(dc);
         // The engine places a glyph against the top of its own cell.
         const ascent = host.graphics?.fontMetrics?.(font)?.ascent ?? currentMetrics(dc).ascent;
         const answer = host.graphics?.glyph?.(code, font, glyph=>glyphBits(glyph, ascent, kind,

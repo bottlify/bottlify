@@ -6,15 +6,22 @@
 
 /**
  * The page of `text-look.mjs`: a dialog's text drawn by the engine's own font engine and
- * ExtTextOut on a 32-bit and an 8-bit surface, as it is and in each variant. Leaves the pictures
- * and each letter's ink in `globalThis.__result`.
+ * ExtTextOut on a 32-bit and an 8-bit surface, as it is and in each variant. Leaves the
+ * pictures, each letter's ink and what drawing the glyphs cost in `globalThis.__result`.
  */
 
 import { createFontEngine } from '/src/layers/graphics/gdi/fonts.js';
 import { createPainter } from '/src/layers/graphics/gdi/shapes.js';
-import { colorToPixel, createSurface } from '/src/layers/graphics/gdi/surface.js';
+import { createSurface } from '/src/layers/graphics/gdi/surface.js';
 import { extTextOut } from '/src/layers/graphics/gdi/text.js';
-import { FINE, cut, onWholePixels, rampPixel } from './variants.js';
+import { laidWhole } from '/src/layers/graphics/gdi/whole-pixels.js';
+import { unsmoothed } from '/src/layers/win32/gdi32/faces.js';
+
+/** How much larger the smoothed glyph laid whole is drawn, as the engine draws one it cuts. */
+const FINE = 8;
+
+/** Coverage cut at half: ink or nothing. @param {number} alpha */
+const cut = alpha=>(alpha >= 128 ? 255 : 0);
 
 /** Points as a LOGFONT says them at 96 DPI. @param {number} points */
 const height = points=>-Math.round(points * 96 / 72);
@@ -51,11 +58,11 @@ function keeping(){
 }
 
 /**
- * A canvas whose glyphs are drawn `FINE` times as large and laid on whole pixels.
+ * A canvas whose glyphs are laid on whole pixels and stay smoothed.
  *
- * @param {boolean} down
+ * @param {number} width @param {number} tall
  */
-const wholePixelCanvas = down=>(/** @type {number} */ width, /** @type {number} */ tall)=>{
+const wholePixelCanvas = (width, tall)=>{
     const ctx = /** @type {any} */ (new OffscreenCanvas(width, tall).getContext('2d'));
     const large = /** @type {any} */ (new OffscreenCanvas(1024, 1024).getContext('2d',
         { willReadFrequently: true }));
@@ -101,7 +108,9 @@ const wholePixelCanvas = down=>(/** @type {number} */ width, /** @type {number} 
                     FINE * drawn.y);
                 large.fillText(drawn.text, 0, 0);
                 const fine = large.getImageData(0, 0, wide * FINE, high * FINE).data;
-                onWholePixels(fine, wide, high, down).forEach((alpha, index)=>{
+                const coverage = new Uint8Array(wide * high);
+                laidWhole(fine, FINE, wide, high, coverage, 0);
+                coverage.forEach((alpha, index)=>{
                     data[index * 4 + 3] = alpha;
                 });
             }
@@ -120,54 +129,41 @@ const engineOver = canvas=>{
             return room.subarray(0, size);
         } } }));
 };
-const engines = { browser: engineOver(undefined), across: engineOver(wholePixelCanvas(false)),
-    both: engineOver(wholePixelCanvas(true)) };
+const engines = { browser: engineOver(undefined), whole: engineOver(wholePixelCanvas) };
 
 /**
- * @typedef {{ name: string, depth: number, engine: keyof typeof engines,
- *     shape?: (alpha: number) => number,
- *     lay?: (under: number, ink: number, alpha: number) => number }} Variant
+ * @typedef {{ name: string, depth: number, engine?: keyof typeof engines, sharp?: boolean,
+ *     shape?: (alpha: number) => number }} Variant
  */
 /** @type {Variant[]} */
 const VARIANTS = [
-    { name: '32-today', depth: 32, engine: 'browser' },
-    { name: '32-ramp', depth: 32, engine: 'browser', lay: rampPixel },
-    { name: '8-today', depth: 8, engine: 'browser' },
-    { name: '8-cut', depth: 8, engine: 'browser', shape: cut },
-    { name: '8-whole-across', depth: 8, engine: 'across', shape: cut },
-    { name: '8-whole-both', depth: 8, engine: 'both', shape: cut },
+    { name: '32-today', depth: 32 },
+    { name: '32-whole', depth: 32, engine: 'whole' },
+    { name: '8-today', depth: 8, sharp: true },
+    { name: '8-smoothed', depth: 8 },
+    { name: '8-cut', depth: 8, shape: cut },
 ];
 
 /** @param {Variant} variant */
-function picture({ depth, engine, shape, lay }){
+function picture({ depth, engine = 'browser', sharp = false, shape = alpha=>alpha }){
     const surface = createSurface({ width: WIDTH, height: HEIGHT, bitCount: depth,
         palette: depth === 8 ? PALETTE : undefined });
     const painter = createPainter(surface);
     const fonts = engines[engine];
-    FONTS.forEach((font, row)=>SCHEMES.forEach(([textColor, bkColor], column)=>{
+    FONTS.forEach((named, row)=>SCHEMES.forEach(([textColor, bkColor], column)=>{
+        const font = sharp ? unsmoothed(named) : named;
         const measured = /** @type {any} */ (fonts.metrics(font));
         const left = column * COLUMN;
         const top = row * LINE * LINES.length;
         LINES.forEach((text, line)=>{
             const y = top + line * LINE;
-            const ink = colorToPixel(textColor);
             const metrics = { cellWidth: measured.aveCharWidth, cellHeight: measured.height,
                 ascent: measured.ascent, glyphs: (/** @type {string} */ string,
                     /** @type {any} */ read, /** @type {any} */ arg)=>
                     fonts.string(string, font, (glyph, pen)=>{
                         const { width, offset } = glyph;
                         const bytes = glyph.bytes.slice(offset, offset + width * glyph.height)
-                            .map(shape ?? (alpha=>alpha));
-                        if (lay)
-                        {
-                            bytes.forEach((alpha, index)=>{
-                                const x = pen.x + glyph.left + index % width;
-                                const down = pen.y + glyph.top + Math.floor(index / width);
-                                surface.write(x, down, lay(surface.read(x, down) & 0xffffff, ink,
-                                    alpha));
-                            });
-                            bytes.fill(0);
-                        }
+                            .map(shape);
                         read({ ...glyph, bytes, offset: 0 }, pen);
                     }, arg) };
             extTextOut(painter, { x: left + 4, y: y + 1, text, metrics, textColor, bkColor,
@@ -193,18 +189,36 @@ function picture({ depth, engine, shape, lay }){
     return btoa(text);
 }
 
-/** A letter's ink, smoothed as the browser draws it and cut from an engine's glyph. */
-const inkOf = (/** @type {any} */ font, /** @type {string} */ letter,
-    /** @type {keyof typeof engines} */ engine, /** @type {(alpha: number) => number} */ shape)=>
-    engines[engine].glyph(letter.charCodeAt(0), font, glyph=>glyph.bytes.subarray(glyph.offset,
-        glyph.offset + glyph.width * glyph.height).reduce((sum, alpha)=>sum + shape(alpha), 0),
-    null) ?? 0;
+/**
+ * A letter's ink: the coverage of its glyph, summed.
+ *
+ * @param {any} font @param {string} letter @param {(alpha: number) => number} [shape]
+ */
+const inkOf = (font, letter, shape = alpha=>alpha)=>engines.browser.glyph(letter.charCodeAt(0),
+    font, glyph=>glyph.bytes.subarray(glyph.offset, glyph.offset + glyph.width * glyph.height)
+        .reduce((sum, alpha)=>sum + shape(alpha), 0), null) ?? 0;
+
+/** What the dialog's glyphs take to draw the first time, in milliseconds. @param {boolean} sharp */
+const cost = sharp=>{
+    const fonts = engineOver(undefined);
+    const from = performance.now();
+    for (const font of FONTS)
+    {
+        for (const letter of new Set(LINES.join('')))
+        {
+            fonts.glyph(letter.charCodeAt(0), sharp ? unsmoothed(font) : font, ()=>0, null);
+        }
+    }
+    return performance.now() - from;
+};
+/** Rounds of both, alternated, the first not counted. */
+const rounds = Array.from({ length: 10 }, ()=>cost(true) / cost(false)).slice(1);
 
 globalThis.__result = { width: WIDTH, height: HEIGHT,
     pictures: VARIANTS.map(variant=>({ name: variant.name, bgra: picture(variant) })),
+    glyphs: FONTS.length * new Set(LINES.join('')).size, rounds,
     left: FONTS.map(font=>({ font: font.name, letters: [...LETTERS].map(letter=>{
-        const whole = inkOf(font, letter, 'browser', alpha=>alpha);
-        return { letter, cut: inkOf(font, letter, 'browser', cut) / whole,
-            across: inkOf(font, letter, 'across', cut) / whole,
-            both: inkOf(font, letter, 'both', cut) / whole };
+        const whole = inkOf(font, letter);
+        return { letter, today: inkOf(unsmoothed(font), letter) / whole,
+            cut: inkOf(font, letter, cut) / whole };
     }) })) };

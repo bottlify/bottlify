@@ -35,6 +35,7 @@
     "cdp:high": "node tools/gates/high-address-gate.mjs",
     "cdp:lighting": "node tools/gates/gl-lighting-gate.mjs",
     "cdp:spirv": "node tools/gates/spirv-gate.mjs",
+    "cdp:text": "node tools/run/text-look.mjs --out text-look-out",
     "cdp:bench": "node tools/bench/serve.mjs --check",
     "cdp:game": "node tools/run/game.mjs",
     "cdp:frames": "node tools/run/frames.mjs",
