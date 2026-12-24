@@ -1064,9 +1064,9 @@ export function createOleFunctions(host){
         // (`objects.js` Aggregation). A class that cannot be made so says
         // so, as the documentation has it.
         const aggregation = outer === 0 ? null : {
-            outer: wholeAddress(outer),
+            outer: outer,
             /** @param {number} slot @param {number[]} args */
-            call: (slot, args)=>callMethod(wholeAddress(outer), slot, args),
+            call: (slot, args)=>callMethod(outer, slot, args),
         };
         const object = aggregation
             ? host.registry.createAggregated(clsid, aggregation) : host.registry.create(clsid);

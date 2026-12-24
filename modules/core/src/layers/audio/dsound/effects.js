@@ -253,7 +253,7 @@ function createEffect(effect, host, pointerSize, said){
     const reverb = effect.name === 'I3DL2Reverb';
 
     /** @param {number} index */
-    const stream = index=>(index >>> 0) === 0;
+    const stream = index=>index === 0;
 
     const mediaObject = [
         { sig: 'HRESULT GetStreamCount(DWORD *pcInputStreams, DWORD *pcOutputStreams)',

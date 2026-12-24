@@ -1780,12 +1780,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
      * @param {Uint8Array} bytes @param {number} room @param {number} out
      */
     const handOut = (bytes, room, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return bytes.length;
         }
-        const copied = bytes.subarray(0, Math.min(bytes.length, room >>> 0));
-        guest.setBytes(wholeAddress(out), copied);
+        const copied = bytes.subarray(0, Math.min(bytes.length, room));
+        guest.setBytes(out, copied);
         return copied.length;
     };
 
@@ -1825,7 +1825,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         {
             return refuse(ERROR_INVALID_HANDLE);
         }
-        if ((file >>> 0) !== 0)
+        if (file !== 0)
         {
             diverge(api, 'a metafile on disk is not written; refused');
             return refuse(ERROR_NOT_SUPPORTED);

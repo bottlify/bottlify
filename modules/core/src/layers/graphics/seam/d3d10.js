@@ -4291,10 +4291,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {number} data
      * @param {number} size
      */
-    const shaderBytes = (data, size)=>(data === 0 || (size >>> 0) === 0
-        || (size >>> 0) > LARGEST_BLOB
+    const shaderBytes = (data, size)=>(data === 0 || size === 0
+        || size > LARGEST_BLOB
         ? null
-        : checkedSpan(memory.guest, wholeAddress(data), size >>> 0));
+        : checkedSpan(memory.guest, data, size));
 
     /**
      * Where each reflection's copy of its container sits: every name it hands

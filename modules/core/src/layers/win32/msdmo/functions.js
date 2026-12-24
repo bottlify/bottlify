@@ -442,7 +442,7 @@ export function createMsdmoFunctions(host){
                 }
                 /** @param {PartialType[]} types @param {number} asked @param {number} given @param {number} to */
                 const give = (types, asked, given, to)=>{
-                    const count = Math.min(types.length, asked >>> 0);
+                    const count = Math.min(types.length, asked);
                     if (to !== 0 && count > 0)
                     {
                         guest.setBytes(to, pairBytes(types.slice(0, count)));

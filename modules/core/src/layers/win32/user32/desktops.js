@@ -22,7 +22,6 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { threadIdOf } from './messages.js';
-import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { paired } from '../common/text.js';
 
@@ -156,7 +155,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {number[]} args @param {Text} form
      */
     const createStation = ([name, , , attributes], form)=>{
-        const text = form.optional(wholeAddress(name), MAX_NAME);
+        const text = form.optional(name, MAX_NAME);
         let made = text === null ? null : stationNamed(text);
         if (!made)
         {
@@ -164,7 +163,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 name: text ?? `Service-0x0-${(0x3e7 + ++unnamed).toString(16)}$`, flags: 0 };
             stations.push(made);
         }
-        const inherit = readSecurityAttributes(guest, wholeAddress(attributes))?.inherit === true;
+        const inherit = readSecurityAttributes(guest, attributes)?.inherit === true;
         return open(made, inherit);
     };
 
@@ -212,11 +211,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {Text} form
      */
     const createDesktop = ([name, device, mode, flags], form)=>{
-        if (wholeAddress(name) === 0 || (device >>> 0) !== 0 || (mode >>> 0) !== 0)
+        if (name === 0 || (device >>> 0) !== 0 || (mode >>> 0) !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const text = form.read(wholeAddress(name), MAX_NAME);
+        const text = form.read(name, MAX_NAME);
         if (text.length === 0 || text.includes('\\'))
         {
             return fail(ERROR_INVALID_PARAMETER);
@@ -224,7 +223,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         let desktop = desktopNamed(text);
         if (!desktop)
         {
-            desktop = { kind: 'desktop', name: text, flags: flags >>> 0 };
+            desktop = { kind: 'desktop', name: text, flags };
             desktops.push(desktop);
         }
         return open(desktop, false);
@@ -237,11 +236,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {Text} text
      */
     const openDesktop = ([name, , inherit], text)=>{
-        if (wholeAddress(name) === 0)
+        if (name === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const desktop = desktopNamed(text.read(wholeAddress(name), MAX_NAME));
+        const desktop = desktopNamed(text.read(name, MAX_NAME));
         return desktop ? open(desktop, inherit !== 0) : fail(ERROR_FILE_NOT_FOUND);
     };
 
@@ -255,19 +254,19 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if ((handle >>> 0) === stationHandle)
+        if (handle === stationHandle)
         {
             return fail(ERROR_BUSY);
         }
         for (const active of threadDesktops.values())
         {
-            if (active === (handle >>> 0))
+            if (active === handle)
             {
                 return fail(ERROR_BUSY);
             }
         }
-        opened.delete(handle >>> 0);
-        host.handles.close(handle >>> 0);
+        opened.delete(handle);
+        host.handles.close(handle);
         return 1;
     };
 
@@ -285,13 +284,13 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         }
         let text = '';
         let size;
-        switch (index | 0){
+        switch (index){
             case UOI_FLAGS:
                 size = USEROBJECTFLAGS_SIZE;
                 break;
             case UOI_NAME:
             case UOI_TYPE:
-                text = (index | 0) === UOI_NAME ? entry.object.name
+                text = index === UOI_NAME ? entry.object.name
                     : entry.object.kind === 'desktop' ? 'Desktop' : 'WindowStation';
                 size = (form.length(text) + 1) * form.unit;
                 break;
@@ -304,31 +303,30 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             default:
                 return fail(ERROR_INVALID_PARAMETER);
         }
-        if (wholeAddress(needed) !== 0)
+        if (needed !== 0)
         {
-            guest.set32(wholeAddress(needed), size);
+            guest.set32(needed, size);
         }
-        const target = wholeAddress(into);
-        if ((length >>> 0) < size || (target === 0 && size > 0))
+        if (length < size || (into === 0 && size > 0))
         {
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        if ((index | 0) === UOI_FLAGS)
+        if (index === UOI_FLAGS)
         {
-            writeRecords(guest, target, USEROBJECTFLAGS_SIZE, bytes=>{
+            writeRecords(guest, into, USEROBJECTFLAGS_SIZE, bytes=>{
                 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
                 view.setUint32(0, entry.inherit ? 1 : 0, true);
                 view.setUint32(4, 0, true);
                 view.setUint32(8, entry.object.flags, true);
             }, USEROBJECTFLAGS_SIZE);
         }
-        else if ((index | 0) === UOI_IO)
+        else if (index === UOI_IO)
         {
-            guest.set32(target, entry.object === input ? 1 : 0);
+            guest.set32(into, entry.object === input ? 1 : 0);
         }
         else if (size)
         {
-            form.write(wholeAddress(target), text);
+            form.write(into, text);
         }
         return 1;
     };
@@ -363,7 +361,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 }
                 try
                 {
-                    text.write(wholeAddress(at), name);
+                    text.write(at, name);
                     answer = await call(callback, [at, lParam], thread) >>> 0;
                 }
                 finally
@@ -402,18 +400,18 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {number[]} args  hObj, nIndex, pvInfo, nLength.
      */
     const setUserObjectInformation = ([handle, index, from, length])=>{
-        const entry = opened.get(handle >>> 0);
+        const entry = opened.get(handle);
         if (!entry)
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if ((index | 0) !== UOI_FLAGS || (length >>> 0) < USEROBJECTFLAGS_SIZE
-            || (from >>> 0) === 0)
+        if (index !== UOI_FLAGS || length < USEROBJECTFLAGS_SIZE
+            || from === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        entry.inherit = guest.u32(wholeAddress(from)) !== 0;
-        entry.object.flags = guest.u32(wholeAddress(from) + 8);
+        entry.inherit = guest.u32(from) !== 0;
+        entry.object.flags = guest.u32(from + 8);
         return 1;
     };
 
@@ -775,7 +773,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             text: true,
             sig: 'HWINSTA OpenWindowStation(LPCTSTR lpszWinSta, BOOL fInherit, ACCESS_MASK)',
             handler: ([name, inherit], text)=>{
-                const asked = text.optional(wholeAddress(name), MAX_NAME);
+                const asked = text.optional(name, MAX_NAME);
                 const found = asked === null ? null : stationNamed(asked);
                 return found ? open(found, inherit !== 0) : fail(ERROR_FILE_NOT_FOUND);
             },

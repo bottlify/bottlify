@@ -424,7 +424,7 @@ export function createFciFunctions(host){
 
     /** @param {number} handle */
     const contextOf = handle=>{
-        const found = contexts.get(handle >>> 0);
+        const found = contexts.get(handle);
         return found && !found.flushing ? found : null;
     };
 

@@ -153,9 +153,9 @@ export function createHelperFunctions(host){
      */
     const loadIconOf = (instance, name, cx, cy, out)=>{
         guest.setPtr(out, 0);
-        const text = wholeAddress(name) > 0xffff;
-        const module = wholeAddress(instance) !== 0;
-        if (wholeAddress(name) === 0 || (cx | 0) <= 0 || (cy | 0) <= 0)
+        const text = name > 0xffff;
+        const module = instance !== 0;
+        if (name === 0 || (cx | 0) <= 0 || (cy | 0) <= 0)
         {
             return E_INVALIDARG;
         }

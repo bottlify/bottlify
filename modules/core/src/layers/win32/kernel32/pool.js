@@ -635,14 +635,14 @@ export function createThreadPool(host){
      * @returns {Timer | number}  the timer, or the error that refused it
      */
     const createTimer = (queueHandle, callback, parameter, due, period, flags)=>{
-        const queue = (queueHandle >>> 0) === 0
+        const queue = queueHandle === 0
             ? defaultQueue ??= makeQueue(0)
-            : queues.get(queueHandle >>> 0);
+            : queues.get(queueHandle);
         if (!queue || queue.deleting)
         {
             return ERROR_INVALID_HANDLE;
         }
-        if ((callback >>> 0) === 0)
+        if (callback === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -667,7 +667,7 @@ export function createThreadPool(host){
         };
         timers.set(handle, timer);
         queue.timers.add(timer);
-        arm(timer, due >>> 0, (flags & WT_EXECUTEONLYONCE) !== 0 ? 0 : period >>> 0);
+        arm(timer, due, (flags & WT_EXECUTEONLYONCE) !== 0 ? 0 : period);
         return timer;
     };
 

@@ -321,13 +321,13 @@ export function createD3dxFunctions(host, options = {}){
      * @param {number[]} args @param {boolean} isWide
      */
     const createFontIndirect = ([device, desc, out], isWide)=>{
-        if ((desc >>> 0) === 0)
+        if (desc === 0)
         {
             return D3DERR_INVALIDCALL;
         }
         return createFont([device, guest.i32(desc), guest.u32(desc + 4), guest.u32(desc + 8),
             guest.u32(desc + 12), guest.u32(desc + 16), guest.u8(desc + 20), guest.u8(desc + 21),
-            guest.u8(desc + 22), guest.u8(desc + 23), (desc >>> 0) + 24, out], isWide);
+            guest.u8(desc + 22), guest.u8(desc + 23), desc + 24, out], isWide);
     };
 
     /** A face name, at most 31 characters. @param {number} at @param {boolean} isWide */

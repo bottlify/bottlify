@@ -14,6 +14,7 @@
  * The answers to a comparison are CompareString's less one, -1, 0 or 1.
  */
 
+import { wholeAddress } from '../common/pointers.js';
 import { formatToString } from '../msvcrt/format.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
@@ -886,7 +887,7 @@ export function createStringFunctions(host, { A, W }){
                     const ole32 = host.library?.('ole32.dll');
                     const size = (text.length + 1) * width.unit;
                     const block = ole32?.CoTaskMemAlloc
-                        ? /** @type {number} */ (ole32.CoTaskMemAlloc.handler([size])) >>> 0 : 0;
+                        ? /** @type {number} */ wholeAddress(ole32.CoTaskMemAlloc.handler([size])) : 0;
                     if (block === 0)
                     {
                         return E_OUTOFMEMORY;

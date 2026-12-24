@@ -71,16 +71,16 @@ export function createSyncNatives(host){
 
     /** @param {number} address @param {number} value */
     const writeDwordIf = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
         }
     };
     /** @param {number} address @param {number} value */
     const writeByteIf = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
-            guest.set8(wholeAddress(address), value);
+            guest.set8(address, value);
         }
     };
 
@@ -92,12 +92,12 @@ export function createSyncNatives(host){
      * @returns {any | number}
      */
     const target = (handle, kind, right)=>{
-        const found = host.object(handle >>> 0, kind);
+        const found = host.object(handle, kind);
         if (!found)
         {
-            return host.object(handle >>> 0) ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE;
+            return host.object(handle) ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE;
         }
-        if (right !== undefined && !allows(kernel.handles.access(handle >>> 0), right))
+        if (right !== undefined && !allows(kernel.handles.access(handle), right))
         {
             return STATUS.ACCESS_DENIED;
         }
@@ -218,15 +218,15 @@ export function createSyncNatives(host){
         {
             return STATUS.INVALID_INFO_CLASS;
         }
-        if ((length >>> 0) !== size)
+        if (length !== size)
         {
             return STATUS.INFO_LENGTH_MISMATCH;
         }
-        if ((buffer >>> 0) === 0)
+        if (buffer === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        guest.setBytes(wholeAddress(buffer), record());
+        guest.setBytes(buffer, record());
         writeDwordIf(returned, size);
         return STATUS.SUCCESS;
     };
@@ -260,11 +260,11 @@ export function createSyncNatives(host){
     const resources = new Map();
     /** @param {number} address */
     const resourceAt = address=>{
-        let found = resources.get(address >>> 0);
+        let found = resources.get(address);
         if (!found)
         {
             found = { active: 0, owner: null, shared: [], exclusive: [] };
-            resources.set(address >>> 0, found);
+            resources.set(address, found);
         }
         return found;
     };
@@ -337,7 +337,7 @@ export function createSyncNatives(host){
             return STATUS_INVALID_PARAMETER_1;
         }
         let keyed;
-        if ((handle >>> 0) === 0)
+        if (handle === 0)
         {
             systemKeyed ??= Object.assign(kernel.createEvent({ runOwned: true, manualReset: true,
                 signalled: true, name: 'CritSecOutOfMemoryEvent' }),
@@ -353,8 +353,8 @@ export function createSyncNatives(host){
             }
         }
         const other = keyed.keyed[side === 'waiting' ? 'releasing' : 'waiting'];
-        for (let at = other.findIndex((/** @type {any} */ entry)=>entry.key === key >>> 0);
-            at >= 0; at = other.findIndex((/** @type {any} */ entry)=>entry.key === key >>> 0))
+        for (let at = other.findIndex((/** @type {any} */ entry)=>entry.key === key);
+            at >= 0; at = other.findIndex((/** @type {any} */ entry)=>entry.key === key))
         {
             const [entry] = other.splice(at, 1);
             pairing.delete(entry.thread);
@@ -365,9 +365,9 @@ export function createSyncNatives(host){
         }
         /** @type {number | undefined} */
         let deadline;
-        if ((timeout >>> 0) !== 0)
+        if (timeout !== 0)
         {
-            const ms = dueInMs(guest.i64(wholeAddress(timeout)),
+            const ms = dueInMs(guest.i64(timeout),
                 kernel.clock.wallClock());
             if (ms <= 0)
             {
@@ -390,11 +390,11 @@ export function createSyncNatives(host){
         }
         const thread = host.currentThread();
         const queue = keyed.keyed[side];
-        queue.push({ thread, key: key >>> 0 });
+        queue.push({ thread, key });
         pairing.set(thread, queue);
         const park = ()=>{
             kernel.block(thread, `keyed event ${side === 'waiting' ? 'wait' : 'release'} `
-                + `0x${(key >>> 0).toString(16)}`, deadline === undefined ? undefined
+                + `0x${key.toString(16)}`, deadline === undefined ? undefined
                 : { deadline, result: STATUS.TIMEOUT });
             return host.park();
         };

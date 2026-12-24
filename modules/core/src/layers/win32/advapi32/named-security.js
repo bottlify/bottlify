@@ -339,7 +339,7 @@ export function createNamedSecurityFunctions(host){
      * @returns {SecuredObject | number}
      */
     const objectOf = (api, pointer, type, wide)=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -438,7 +438,7 @@ export function createNamedSecurityFunctions(host){
         }
         if ((given & DACL_SECURITY_INFORMATION) !== 0)
         {
-            if ((dacl >>> 0) === 0)
+            if (dacl === 0)
             {
                 held.dacl = null;
             }
@@ -541,7 +541,7 @@ export function createNamedSecurityFunctions(host){
      * @param {number} sid
      */
     const badSid = sid=>{
-        if ((sid >>> 0) === 0)
+        if (sid === 0)
         {
             return false;
         }
@@ -549,7 +549,7 @@ export function createNamedSecurityFunctions(host){
     };
     /** @param {number} acl */
     const badAcl = acl=>{
-        if ((acl >>> 0) === 0)
+        if (acl === 0)
         {
             return false;
         }

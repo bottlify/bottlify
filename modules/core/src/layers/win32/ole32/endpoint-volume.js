@@ -83,7 +83,7 @@ export function createEndpointVolume(host){
         return S_OK;
     };
     /** @param {number} channel */
-    const knownChannel = channel=>(channel >>> 0) < host.channels;
+    const knownChannel = channel=>channel < host.channels;
     /** One step, up or down, of the master level. @param {number} direction */
     const step = direction=>{
         const index = Math.round((state.master - LEVEL_FLOOR) / LEVEL_STEP) + direction;

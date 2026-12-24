@@ -854,9 +854,9 @@ export function createSpawnFunctions(host){
         environment = 0, inherit = false)=>
     {
         // Cleared first: a call that fails leaves no handle or id in it.
-        if ((information >>> 0) !== 0)
+        if (information !== 0)
         {
-            guest.fill(wholeAddress(information), 0, INFORMATION.SIZE);
+            guest.fill(information, 0, INFORMATION.SIZE);
         }
         const refused = createRefusal(named, line);
         if (refused !== 0)
@@ -878,7 +878,7 @@ export function createSpawnFunctions(host){
             return 0;
         }
         // The jobs it is to be made in: each must be a job (ERROR_INVALID_HANDLE).
-        const listedHandles = attributeHandles(wholeAddress(startup), flags,
+        const listedHandles = attributeHandles(startup, flags,
             PROC_THREAD_ATTRIBUTE_JOB_LIST);
         const jobList = listedHandles ? host.jobsListed?.(listedHandles) ?? null : [];
         if (jobList === null)
@@ -912,16 +912,16 @@ export function createSpawnFunctions(host){
             ...standard.consoleHandles ? { consoleHandles: standard.consoleHandles } : {},
             // What the child's GetStartupInfo answers: values, since the child
             // may be built on another thread from what crosses to it.
-            startup: wholeAddress(startup) === 0 ? null : readStartupInfo(
-                guest, wholeAddress(startup),
+            startup: startup === 0 ? null : readStartupInfo(
+                guest, startup,
                 address=>(wide ? guest.wstr(address, WHOLE_NAME * 2)
                     : guest.cstr(address, WHOLE_NAME)),
                 host.startup?.()?.desktop ?? null),
             // Its parent, which its own snapshot names.
             parentId: (otherParent ? otherParent.id : host.processId ?? 0) >>> 0,
             // The block asked for, or this process's variables as they are now.
-            environment: (environment >>> 0) === 0 ? host.environment?.() ?? null
-                : environmentBlock(environment >>> 0, (flags & CREATE_UNICODE_ENVIRONMENT) !== 0),
+            environment: environment === 0 ? host.environment?.() ?? null
+                : environmentBlock(environment, (flags & CREATE_UNICODE_ENVIRONMENT) !== 0),
             // The handles it inherits, under the numbers this process has
             // them by, and the duplicates of its standard handles a console
             // child takes; a child in a worker of its own takes its open
@@ -948,12 +948,12 @@ export function createSpawnFunctions(host){
             host.setLastError(made.refused);
             return 0;
         }
-        if ((information >>> 0) !== 0)
+        if (information !== 0)
         {
-            guest.setPtr(wholeAddress(information) + INFORMATION.PROCESS, made.handle);
-            guest.setPtr(wholeAddress(information) + INFORMATION.THREAD, made.threadHandle);
-            guest.set32(wholeAddress(information) + INFORMATION.PROCESS_ID, made.id);
-            guest.set32(wholeAddress(information) + INFORMATION.THREAD_ID, made.threadId);
+            guest.setPtr(information + INFORMATION.PROCESS, made.handle);
+            guest.setPtr(information + INFORMATION.THREAD, made.threadHandle);
+            guest.set32(information + INFORMATION.PROCESS_ID, made.id);
+            guest.set32(information + INFORMATION.THREAD_ID, made.threadId);
         }
         host.setLastError(ERROR_SUCCESS);
         return 1;

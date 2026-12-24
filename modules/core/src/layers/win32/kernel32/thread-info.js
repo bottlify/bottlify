@@ -121,13 +121,13 @@ export function createThreadInfoFunctions(host){
 
     /** @param {number} handle */
     const threadOf = handle=>{
-        if ((handle >>> 0) === CURRENT_THREAD)
+        if (handle === CURRENT_THREAD)
         {
             return host.currentThread();
         }
         try
         {
-            return kernel.handles.resolve(handle >>> 0, 'thread');
+            return kernel.handles.resolve(handle, 'thread');
         }
         catch (e){
             void e;

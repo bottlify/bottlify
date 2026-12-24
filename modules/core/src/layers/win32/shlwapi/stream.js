@@ -644,12 +644,12 @@ export function createStreams(host){
      * @param {number} attributes @param {boolean} create @param {number} out
      */
     const openFile = async(width, path, mode, attributes, create, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
         answerPtr(out, 0);
-        if ((path >>> 0) === 0)
+        if (path === 0)
         {
             return (0x80070000 | ERROR_PATH_NOT_FOUND) | 0;
         }
@@ -666,7 +666,7 @@ export function createStreams(host){
             return error === 0 ? STG_E_ACCESSDENIED : ((error & 0xffff) | 0x80070000) | 0;
         }
         // Read to its terminator: the caller's buffer may end at the top of its stack.
-        const name = (width === 'W' ? guest.wstr(path >>> 0, 0x8000)
+        const name = (width === 'W' ? guest.wstr(path, 0x8000)
             : guest.cstr(path, 0x8000)) ?? '';
         const stream = publishStream(fileBacking(handle, name), mode);
         if (!stream)

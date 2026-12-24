@@ -3322,16 +3322,15 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_CLASS_DOES_NOT_EXIST);
             return 0;
         }
-        if (wholeAddress(out) === 0)
+        if (out === 0)
         {
             return 0;
         }
         // lpszClassName is what the caller asked by, a name or an atom.
         const reported = { ...procRead(cls, text.wide),
             instance: classes.reportedInstance(cls, instance),
-            className: wholeAddress(className) };
-        writeWindowClass(guest, wholeAddress(out), reported, L,
-            extended ? L.WNDCLASSEXA : undefined);
+            className: className };
+        writeWindowClass(guest, out, reported, L, extended ? L.WNDCLASSEXA : undefined);
         return cls.atom || 1;
     };
 
@@ -3564,7 +3563,7 @@ export function createWindowFunctions(host){
      * @param {boolean} [unicode]  Read through GetWindowLongW.
      */
     const windowLong = (record, index, unicode = false)=>{
-        switch (index | 0){
+        switch (index){
             case GWL_WNDPROC:
                 return procOfWindow(record, unicode);
             case GWL_HINSTANCE:
@@ -3583,16 +3582,16 @@ export function createWindowFunctions(host){
             default:
                 break;
         }
-        const at = index | 0;
         // A dialog's procedure, as its window procedure is: a handle to a
         // reader of the other encoding (dialog.c test_aw_conversion_dlgproc).
-        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
+        if (index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
-            return procAs(pointers.get(record.extra, at), record.dlgProcUnicode, unicode);
+            return procAs(pointers.get(record.extra, index), record.dlgProcUnicode, unicode);
         }
         // Anything outside the extra bytes the class asked for is not this
         // window's storage, and reading it would be reading somebody else's.
-        return at >= 0 && at + 4 <= record.extra.byteLength ? record.extra.getUint32(at, true) : 0;
+        return index >= 0 && index + 4 <= record.extra.byteLength
+            ? record.extra.getUint32(index, true) : 0;
     };
 
     /**
@@ -3611,20 +3610,20 @@ export function createWindowFunctions(host){
      * @returns {bigint}
      */
     const windowLongPtr = (record, index, unicode = false)=>{
-        const at = index | 0;
-        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
-        if (at >= 0 && !dialogProcedure)
+        const dialogProcedure = index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (index >= 0 && !dialogProcedure)
         {
-            return at + 8 <= record.extra.byteLength ? record.extra.getBigUint64(at, true) : 0n;
+            return index + 8 <= record.extra.byteLength
+                ? record.extra.getBigUint64(index, true) : 0n;
         }
         const value = windowLong(record, index, unicode);
-        if (at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure)
+        if (index === GWL_WNDPROC || index === GWL_HINSTANCE || dialogProcedure)
         {
             // Whole: an image a 64-bit program keeps at its own base past 4 GiB.
             return BigInt(wholeAddress(value));
         }
         const low = value >>> 0;
-        const high = record.longHigh?.get(at);
+        const high = record.longHigh?.get(index);
         return high !== undefined ? BigInt(high) << 32n | BigInt(low)
             : BigInt.asUintN(64, BigInt(low | 0));
     };
@@ -3645,30 +3644,29 @@ export function createWindowFunctions(host){
             return 0n;
         }
         const previous = windowLongPtr(record, index, unicode);
-        const at = index | 0;
-        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
-        if (at < 0 || dialogProcedure)
+        const dialogProcedure = index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (index < 0 || dialogProcedure)
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
-            const address = at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure;
+            const address = index === GWL_WNDPROC || index === GWL_HINSTANCE || dialogProcedure;
             const field = address && high !== 0 && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
             return andThen(changeWindowLong(record, index, field, unicode), done=>{
                 if (done === false)
                 {
                     return 0n;
                 }
-                if (at === GWL_USERDATA || at === GWL_ID)
+                if (index === GWL_USERDATA || index === GWL_ID)
                 {
-                    (record.longHigh ??= new Map()).set(at, high >>> 0);
+                    (record.longHigh ??= new Map()).set(index, high >>> 0);
                 }
                 return previous;
             });
         }
-        if (at + 8 <= record.extra.byteLength)
+        if (index + 8 <= record.extra.byteLength)
         {
-            record.extra.setUint32(at, low >>> 0, true);
-            record.extra.setUint32(at + 4, high >>> 0, true);
+            record.extra.setUint32(index, low >>> 0, true);
+            record.extra.setUint32(index + 4, high >>> 0, true);
         }
         return previous;
     };
@@ -3684,7 +3682,7 @@ export function createWindowFunctions(host){
      * @returns {boolean | undefined | Promise<boolean | undefined>} false when refused
      */
     const changeWindowLong = (record, index, value, unicode)=>{
-        const at = (index | 0) === GWL_STYLE || (index | 0) === GWL_EXSTYLE
+        const at = index === GWL_STYLE || index === GWL_EXSTYLE
             ? host.allocate?.(8) ?? 0 : 0;
         if (at === 0)
         {
@@ -3720,7 +3718,7 @@ export function createWindowFunctions(host){
      * @returns {boolean | undefined} false when the change is refused
      */
     const storeWindowLong = (record, index, value, unicode = false)=>{
-        switch (index | 0){
+        switch (index){
             case GWL_WNDPROC: {
                 // A handle sets the procedure behind it, reading what it
                 // reads; NULL keeps the procedure and only switches the
@@ -3802,19 +3800,18 @@ export function createWindowFunctions(host){
             default:
                 break;
         }
-        const at = index | 0;
-        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
+        if (index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
             // Set through one encoding, the dialog procedure is of it; a
             // handle sets the procedure behind it, of the encoding it stands for.
             const behind = procBehind(value);
-            pointers.set(record.extra, at, wholeAddress(behind ? behind.address : value));
+            pointers.set(record.extra, index, wholeAddress(behind ? behind.address : value));
             record.dlgProcUnicode = behind ? behind.unicode : unicode;
             return;
         }
-        if (at >= 0 && at + 4 <= record.extra.byteLength)
+        if (index >= 0 && index + 4 <= record.extra.byteLength)
         {
-            record.extra.setUint32(at, value >>> 0, true);
+            record.extra.setUint32(index, value >>> 0, true);
         }
     };
 
@@ -3836,12 +3833,11 @@ export function createWindowFunctions(host){
      * @returns {number | null}
      */
     const windowFilter = hwnd=>{
-        const value = wholeAddress(hwnd);
-        if (value === 0)
+        if (hwnd === 0)
         {
             return ANY_WINDOW;
         }
-        return value === HWND_THREAD_MESSAGES ? 0 : value;
+        return hwnd === HWND_THREAD_MESSAGES ? 0 : hwnd;
     };
 
     /**
@@ -4297,13 +4293,13 @@ export function createWindowFunctions(host){
      * @param {number} out @param {number} width  Of a character, in bytes.
      */
     const emptied = (out, width)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return false;
         }
         try
         {
-            guest.fill(wholeAddress(out), 0, width);
+            guest.fill(out, 0, width);
             return true;
         }
         catch {
@@ -4421,14 +4417,14 @@ export function createWindowFunctions(host){
     const handScrollBack = (update, region, updateRect)=>{
         const area = areaOf(update);
         const bounds = boundsOf(area);
-        if ((updateRect >>> 0) !== 0)
+        if (updateRect !== 0)
         {
-            guest.set32s(updateRect >>> 0, [bounds.left, bounds.top, bounds.right,
+            guest.set32s(updateRect, [bounds.left, bounds.top, bounds.right,
                 bounds.bottom]);
         }
-        if ((region >>> 0) !== 0)
+        if (region !== 0)
         {
-            host.setRegion?.(region >>> 0, area);
+            host.setRegion?.(region, area);
         }
         return area.length === 0 ? NULLREGION : area.length === 1 ? SIMPLEREGION : COMPLEXREGION;
     };
@@ -6071,21 +6067,20 @@ export function createWindowFunctions(host){
      * @param {number} request
      */
     const trackMouseEvent = request=>{
-        const at = wholeAddress(request);
-        if (at === 0 || TRACK.get(at, 'cbSize') !== TRACK.SIZE)
+        if (request === 0 || TRACK.get(request, 'cbSize') !== TRACK.SIZE)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const flags = TRACK.get(at, 'dwFlags');
+        const flags = TRACK.get(request, 'dwFlags');
         if ((flags & TME_QUERY) !== 0)
         {
             const track = tracking && live(tracking.hwnd) ? tracking : null;
-            TRACK.put(at, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
+            TRACK.put(request, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
                 dwHoverTime: track?.hoverTime ?? 0 });
             return 1;
         }
-        const record = live(TRACK.get(at, 'hwndTrack'));
+        const record = live(TRACK.get(request, 'hwndTrack'));
         if (!record || record === desktop)
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
@@ -6136,7 +6131,7 @@ export function createWindowFunctions(host){
         tracking.flags |= asked;
         if ((flags & TME_HOVER) !== 0)
         {
-            const time = TRACK.get(at, 'dwHoverTime');
+            const time = TRACK.get(request, 'dwHoverTime');
             tracking.hoverTime = time === 0 || time === HOVER_DEFAULT ? HOVER_TIME : time;
             armHover(pointer.x, pointer.y);
         }
@@ -8119,10 +8114,10 @@ export function createWindowFunctions(host){
             return 0;
         }
         let asked = 0;
-        if ((recipients >>> 0) !== 0)
+        if (recipients !== 0)
         {
-            asked = guest.u32(wholeAddress(recipients));
-            guest.set32(wholeAddress(recipients), asked === 0 ? BSM_APPLICATIONS
+            asked = guest.u32(recipients);
+            guest.set32(recipients, asked === 0 ? BSM_APPLICATIONS
                 : asked & (BSM_APPLICATIONS | BSM_ALLDESKTOPS));
         }
         if (asked !== 0 && (asked & (BSM_APPLICATIONS | BSM_ALLDESKTOPS)) === 0)
@@ -8173,7 +8168,7 @@ export function createWindowFunctions(host){
      */
     const broadcastEx = (args, unicode)=>{
         const BSF_RETURNHDESK = 0x0200;
-        const info = wholeAddress(args[5]);
+        const info = args[5];
         if ((args[0] & BSF_RETURNHDESK) === 0 || info === 0)
         {
             return broadcastSystem(args, unicode);
@@ -8422,8 +8417,8 @@ export function createWindowFunctions(host){
             }
         }
         filter.hwnd = windowFilter(args[1]);
-        filter.first = args[2] >>> 0;
-        filter.last = args[3] >>> 0;
+        filter.first = args[2];
+        filter.last = args[3];
         filter.remove = (args[4] & PM_REMOVE) !== 0;
         filter.thread = threadIdOf(thread);
         // Dispatch sent messages before looking for posted ones. Either
@@ -8557,7 +8552,7 @@ export function createWindowFunctions(host){
         }
         const thread = host.callerThread?.();
         hasQueue(thread);
-        const wanted = { hwnd: filter, first: filterMin >>> 0, last: filterMax >>> 0,
+        const wanted = { hwnd: filter, first: filterMin, last: filterMax,
             remove: true, thread: threadIdOf(thread), program: true };
         const next = ()=>andThen(receiveSent(thread), ()=>takeThrough(wanted, thread));
         /** @param {any} entry */

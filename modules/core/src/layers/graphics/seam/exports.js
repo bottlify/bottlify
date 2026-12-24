@@ -43,7 +43,6 @@ import { commandCode } from './routines/command.js';
 import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
-import { wholeAddress } from '../../../system/address.js';
 import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
@@ -290,18 +289,18 @@ export function createGraphicsLibraries(
      * @returns {string | null}
      */
     const shaderFault = (code, caps, declaration, kind)=>{
-        if ((code >>> 0) === 0)
+        if (code === 0)
         {
             return 'No shader was given.';
         }
-        const version = fields.readU32(wholeAddress(code)) >>> 0;
+        const version = fields.readU32(code) >>> 0;
         if (!kind.versions.includes(version))
         {
             return `Shader version ${version.toString(16)} is not valid.`;
         }
-        if ((caps >>> 0) !== 0
+        if (caps !== 0
             && (version & 0xffff)
-                > (fields.readU32(wholeAddress(caps) + kind.capsVersion) & 0xffff))
+                > (fields.readU32(caps + kind.capsVersion) & 0xffff))
         {
             return 'The shader version is higher than the device supports.';
         }
@@ -310,7 +309,7 @@ export function createGraphicsLibraries(
         let highestConstant = -1;
         /** @type {Set<number>} */
         const inputs = new Set();
-        for (let at = (code >>> 0) + 4, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
+        for (let at = code + 4, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
         {
             const token = fields.readU32(at) >>> 0;
             if (token === SHADER_END)
@@ -336,16 +335,16 @@ export function createGraphicsLibraries(
                 highestConstant = Math.max(highestConstant, token & 0x7ff);
             }
         }
-        if ((caps >>> 0) !== 0 && kind.capsConstants !== undefined
-            && highestConstant >= fields.readU32(wholeAddress(caps) + kind.capsConstants))
+        if (caps !== 0 && kind.capsConstants !== undefined
+            && highestConstant >= fields.readU32(caps + kind.capsConstants))
         {
             return 'The shader uses more constants than the device has.';
         }
-        if ((declaration >>> 0) !== 0)
+        if (declaration !== 0)
         {
             /** @type {Set<number>} */
             const declared = new Set();
-            for (let at = declaration >>> 0, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
+            for (let at = declaration, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
             {
                 const token = fields.readU32(at) >>> 0;
                 if (token === DECLARATION_END)
@@ -374,7 +373,7 @@ export function createGraphicsLibraries(
      * @param {string | null} fault @param {number} errorReturn @param {number} errors
      */
     const validated = (fault, errorReturn, errors)=>{
-        if ((errors >>> 0) !== 0)
+        if (errors !== 0)
         {
             const text = fault !== null && errorReturn !== 0 ? fault : '';
             const block = processHeapAllocate?.(text.length + 1) ?? 0;
@@ -383,7 +382,7 @@ export function createGraphicsLibraries(
                 memory.writeMemory(block,
                     Uint8Array.from([...text].map(c=>c.charCodeAt(0)).concat(0)));
             }
-            memory.guest.setPtr(wholeAddress(errors), block);
+            memory.guest.setPtr(errors, block);
         }
         return fault === null ? S_OK : E_FAIL;
     };
@@ -534,15 +533,15 @@ export function createGraphicsLibraries(
             return DDERR_INVALIDPARAMS;
         }
         const object = graphics.create('ddraw',
-            ddraw().rootOptions(version, (guid >>> 0) === DDCREATE_EMULATIONONLY,
-                (guid >>> 0) === DDCREATE_HARDWAREONLY));
+            ddraw().rootOptions(version, guid === DDCREATE_EMULATIONONLY,
+                guid === DDCREATE_HARDWAREONLY));
         if (!object)
         {
-            memory.guest.setPtr(wholeAddress(out), 0);
+            memory.guest.setPtr(out, 0);
             return E_OUTOFMEMORY;
         }
         created.push('ddraw');
-        memory.guest.setPtr(wholeAddress(out), ddraw().publishRoot(object, version));
+        memory.guest.setPtr(out, ddraw().publishRoot(object, version));
         return DD_OK;
     };
 

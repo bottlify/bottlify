@@ -654,7 +654,7 @@ export function createPaintFunctions(options){
      * @returns {Rect[]}
      */
     const regionArea = (record, region)=>{
-        const held = (region >>> 0) === 0 ? null : host.regionBox?.(region >>> 0) ?? null;
+        const held = region === 0 ? null : host.regionBox?.(region) ?? null;
         if (!held)
         {
             return [clientArea(record)];
@@ -1019,8 +1019,8 @@ export function createPaintFunctions(options){
      *
      * @param {number} hwnd
      */
-    const noWindow = hwnd=>(hwnd >>> 0) !== 0 && !live(hwnd)
-        && options.isWindow?.(hwnd >>> 0) === false;
+    const noWindow = hwnd=>hwnd !== 0 && !live(hwnd)
+        && options.isWindow?.(hwnd) === false;
 
     /**
      * Brings a context out since before the windows last changed up to
@@ -1154,7 +1154,7 @@ export function createPaintFunctions(options){
      */
     const drawIcon = (hdc, x, y, icon, width, height)=>{
         const picture = host.picture?.(icon >>> 0) ?? null;
-        if (picture && host.draw?.picture?.(hdc >>> 0, x | 0, y | 0, picture,
+        if (picture && host.draw?.picture?.(hdc >>> 0, x, y, picture,
             width || picture.width, height || picture.height))
         {
             return;
@@ -1274,9 +1274,8 @@ export function createPaintFunctions(options){
         const DSS_UNION = 0x10;
         const DSS_DISABLED = 0x20;
         const draw = host.draw;
-        const h = wholeAddress(hdc);
         const kind = flags & 0xf;
-        if (!draw || h === 0)
+        if (!draw || hdc === 0)
         {
             return 0;
         }
@@ -1297,9 +1296,9 @@ export function createPaintFunctions(options){
                 right: sized ? (x | 0) + (cx | 0) : 0x7fff,
                 bottom: sized ? (y | 0) + (cy | 0) : 0x7fff };
             const lines = layoutText(string, bounds,
-                DT_SINGLELINE | (kind === DST_TEXT ? DT_NOPREFIX : 0), cellOf(h));
+                DT_SINGLELINE | (kind === DST_TEXT ? DT_NOPREFIX : 0), cellOf(hdc));
             /** @param {number} by @param {number | undefined} color */
-            const put = (by, color)=>lines.every(line=>draw.text(h, line.x + by, line.y + by,
+            const put = (by, color)=>lines.every(line=>draw.text(hdc, line.x + by, line.y + by,
                 line.text, { color, clip: sized ? bounds : null, transparent: true }));
             if ((flags & DSS_DISABLED) !== 0)
             {
@@ -1315,11 +1314,11 @@ export function createPaintFunctions(options){
         }
         if (kind === DST_ICON)
         {
-            drawIcon(h, x, y, data, cx | 0, cy | 0);
+            drawIcon(hdc, x, y, data, cx, cy);
         }
         else if (kind === DST_BITMAP)
         {
-            draw.bitmap(h, x | 0, y | 0, data);
+            draw.bitmap(hdc, x, y, data);
         }
         else
         {
@@ -1440,9 +1439,9 @@ export function createPaintFunctions(options){
         const string = readCounted(text, count | 0, form);
         const cell = cellOf(hdc);
         const widthOf = cell.width ?? ((/** @type {string} */ piece)=>piece.length * cell.cellWidth);
-        const given = (stops >>> 0) === 0 ? 0 : Math.min(Math.max(positions | 0, 0), MAX_TAB_STOPS);
+        const given = stops === 0 ? 0 : Math.min(Math.max(positions, 0), MAX_TAB_STOPS);
         const list = Array.from({ length: given }, (_, index)=>
-            guest.i32(wholeAddress(stops) + index * 4));
+            guest.i32(stops + index * 4));
         // An x is as wide as the font's average character, near enough.
         const width = tabbedWidth(string, widthOf, list, TAB_CHARACTERS * widthOf('x'));
         return ((cell.cellHeight & 0xffff) << 16 | width & 0xffff) >>> 0;

@@ -393,7 +393,7 @@ export function createSeh64(host){
     /** A DWORD64 argument from its two dwords, low first. @param {number} low @param {number} high */
     const joined = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
     /** @param {number} at @param {number | bigint} value */
-    const writeQuad = (at, value)=>guest.set64(wholeAddress(at), quadOf(value));
+    const writeQuad = (at, value)=>guest.set64(at, quadOf(value));
 
     /** The last top-level filter SetUnhandledExceptionFilter installed. */
     let topLevelFilter = 0;
@@ -1252,8 +1252,8 @@ export function createSeh64(host){
      * @param {number} recordPtr @param {number} returnValue
      */
     const unwindCalled = (context, targetFrame, targetIp, recordPtr, returnValue)=>{
-        const record = wholeAddress(recordPtr) !== 0
-            ? readRecord(wholeAddress(recordPtr))
+        const record = recordPtr !== 0
+            ? readRecord(recordPtr)
             : { code: STATUS.UNWIND, flags: EH_UNWINDING, address: context.rip };
         return unwindEx(context, targetFrame, targetIp, returnValue, record,
             host.currentThread());
@@ -1316,7 +1316,7 @@ export function createSeh64(host){
             resume.gpr[register] = view.getBigUint64(at, true);
         }
         resume.rip = rip;
-        resume.gpr[0] = BigInt(((value | 0) === 0 ? 1 : value) >>> 0);
+        resume.gpr[0] = BigInt((value === 0 ? 1 : value) >>> 0);
         resume.mxcsr = view.getUint32(JUMP_BUFFER64.MXCSR, true);
         resume.xmm.set(bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE), 6 * 16);
         host.setControlWord?.(view.getUint16(JUMP_BUFFER64.FPCSR, true));

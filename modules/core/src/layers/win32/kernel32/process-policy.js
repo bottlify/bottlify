@@ -219,8 +219,8 @@ export function createProcessPolicyFunctions(host){
      *
      * @param {number} handle
      */
-    const processOf = handle=>((handle >>> 0) === CURRENT_PROCESS ? SELF
-        : host.objectOf(handle >>> 0, 'process'));
+    const processOf = handle=>(handle === CURRENT_PROCESS ? SELF
+        : host.objectOf(handle, 'process'));
     /** This process, as the jobs it is in record it. */
     const SELF = { self: true };
 
@@ -450,12 +450,12 @@ export function createProcessPolicyFunctions(host){
      * @returns {string | null}
      */
     const jobName = (namePointer, wideName)=>{
-        if ((namePointer >>> 0) === 0)
+        if (namePointer === 0)
         {
             return null;
         }
         let name = '';
-        for (let at = namePointer >>> 0, units = 0; units < 260; units++)
+        for (let at = namePointer, units = 0; units < 260; units++)
         {
             const code = wideName ? guest.u16(at) : guest.u8(at);
             if (code === 0)

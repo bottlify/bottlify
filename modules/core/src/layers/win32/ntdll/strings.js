@@ -23,7 +23,6 @@
 import { STATUS } from './status.js';
 import { ANSI_PAGE, OEM_PAGE, decodeAnsi, decodeOem, writeSingleByte } from '../kernel32/locale.js';
 import { foldName } from '../../../system/text.js';
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 
@@ -115,15 +114,14 @@ export function createCountedStringFunctions(host){
      * @param {number} string
      */
     const freeString = string=>{
-        const at = wholeAddress(string);
-        const { buffer } = readDescriptor(at);
+        const { buffer } = readDescriptor(string);
         if (buffer !== 0)
         {
             host.free(buffer);
         }
         // Cleared rather than merely freed: a caller that frees twice then frees
         // nothing, which is defined, instead of the same block again.
-        writeDescriptor(at, { length: 0, maximumLength: 0, buffer: 0 });
+        writeDescriptor(string, { length: 0, maximumLength: 0, buffer: 0 });
         return 0;
     };
 

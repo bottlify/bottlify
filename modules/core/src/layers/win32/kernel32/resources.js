@@ -21,7 +21,6 @@
  */
 
 /** Codes this surface reports. */
-import { wholeAddress } from '../common/pointers.js';
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
@@ -82,12 +81,11 @@ export function createResourceFunctions(host){
      * @returns {number | string | null}  null for a wide name there is no reader for
      */
     const identifier = (value, wide = false)=>{
-        const raw = wholeAddress(value);
-        if (raw < MAX_INTEGER_RESOURCE)
+        if (value < MAX_INTEGER_RESOURCE)
         {
-            return raw;
+            return value;
         }
-        const text = guest.text(raw, wide, MAX_NAME);
+        const text = guest.text(value, wide, MAX_NAME);
         const numbered = /^#(\d+)$/.exec(text);
         if (numbered)
         {
@@ -155,10 +153,9 @@ export function createResourceFunctions(host){
             }
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const module = wholeAddress(instance);
         const handle = wantedType === null || wantedName === null ? 0
-            : host.resourceHandle(module, wantedType, wantedName, language);
-        return handle || fail(missing(module, wantedType, wantedName));
+            : host.resourceHandle(instance, wantedType, wantedName, language);
+        return handle || fail(missing(instance, wantedType, wantedName));
     };
 
     /**

@@ -34,7 +34,6 @@
 
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { listResources } from '../../loader/internal/resources.js';
-import { wholeAddress } from '../common/pointers.js';
 import { ERROR_DISK_FULL, NO_ROOM, fileRange, withFile } from './vfs.js';
 import { saveFile } from '../common/save-file.js';
 
@@ -559,12 +558,12 @@ export function createResourceUpdates(host){
      * @returns {ResourceKey}
      */
     const keyOf = (pointer, wide)=>{
-        if ((pointer >>> 0) < 0x10000)
+        if (pointer < 0x10000)
         {
             return pointer & 0xffff;
         }
-        const text = wide ? guest.wstr(wholeAddress(pointer), 0x10000)
-            : guest.cstr(wholeAddress(pointer), 0x8000);
+        const text = wide ? guest.wstr(pointer, 0x10000)
+            : guest.cstr(pointer, 0x8000);
         return /^#\d+$/.test(text) ? Number(text.slice(1)) & 0xffff : text.toUpperCase();
     };
 
@@ -674,7 +673,7 @@ export function createResourceUpdates(host){
     const resolve = handle=>{
         try
         {
-            return host.handles.resolve(handle >>> 0, UPDATE) ?? null;
+            return host.handles.resolve(handle, UPDATE) ?? null;
         }
         catch (e){
             void e;

@@ -149,10 +149,10 @@ export function registerComponentCategories(env){
      * @returns {{ lcid: number, text: string } | null}
      */
     const describe = (key, lcid)=>{
-        const own = env.hive?.getValue(key, (lcid >>> 0).toString(16));
+        const own = env.hive?.getValue(key, lcid.toString(16));
         if (own)
         {
-            return { lcid: lcid >>> 0, text: text(own.data) };
+            return { lcid, text: text(own.data) };
         }
         const first = (env.hive?.values?.(key) ?? []).find(value=>/^[0-9a-f]+$/i.test(value.name));
         return first ? { lcid: Number.parseInt(first.name, 16), text: text(first.data) } : null;

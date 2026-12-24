@@ -514,7 +514,7 @@ export function createWinmmFunctions(host){
         fields.set32(layout.dwFormats, WAVE_FORMATS);
         fields.set8(layout.wChannels, 2);
         fields.set32(layout.dwSupport, WAVE_SUPPORT);
-        guest.setBytes(caps, bytes.subarray(0, Math.min(size >>> 0, layout.size)));
+        guest.setBytes(caps, bytes.subarray(0, Math.min(size, layout.size)));
         return MMSYSERR_NOERROR;
     };
 
@@ -547,7 +547,7 @@ export function createWinmmFunctions(host){
     });
 
     /** @param {number} handle */
-    const deviceOf = handle=>devices.get(handle >>> 0) ?? null;
+    const deviceOf = handle=>devices.get(handle) ?? null;
 
     /** @param {number} header @returns {number} */
     const flagsOf = header=>guest.u32(header + WAVEHDR.dwFlags);

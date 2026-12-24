@@ -25,7 +25,7 @@
 
 import { EINVAL, ERANGE } from './globals.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /** A string is read no further than this many bytes. */
@@ -221,13 +221,13 @@ export function createEnvironment(host){
      * @param {string | null} name @param {number} unit
      */
     const getenvInto = (length, buffer, size, name, unit)=>{
-        if (wholeAddress(length) === 0 || (wholeAddress(buffer) === 0 && (size >>> 0) !== 0))
+        if (length === 0 || (buffer === 0 && size !== 0))
         {
             host.errno(EINVAL);
             return EINVAL;
         }
         const index = name === null ? -1 : find(name);
-        if (wholeAddress(buffer) !== 0 && (size >>> 0) !== 0)
+        if (buffer !== 0 && size !== 0)
         {
             guest.fill(buffer, 0, unit);
         }
@@ -239,7 +239,7 @@ export function createEnvironment(host){
         const value = start()[index].value;
         const bytes = unit === 1 ? encodeAnsi(`${value}\0`) : utf16z(value);
         guest.setPtr(length, bytes.length / unit);
-        if (bytes.length / unit > (size >>> 0))
+        if (bytes.length / unit > size)
         {
             host.errno(ERANGE);
             return ERANGE;

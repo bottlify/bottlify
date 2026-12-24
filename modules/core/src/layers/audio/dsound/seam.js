@@ -2202,8 +2202,8 @@ export function createDirectSound({
         const guid = reserve('device guid', DEVICE_GUID.length);
         guest.setBytes(guid, DEVICE_GUID);
         return callEach(callback, [
-            [0, stringForGuest('Primary Sound Driver', wide), blank, wholeAddress(context)],
-            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, wholeAddress(context)],
+            [0, stringForGuest('Primary Sound Driver', wide), blank, context],
+            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, context],
         ]);
     };
 

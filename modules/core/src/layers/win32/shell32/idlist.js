@@ -5,7 +5,6 @@
  */
 
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The item id list functions: an ITEMIDLIST walked by its items' `cb`
@@ -53,8 +52,7 @@ export function createIdListFunctions(host){
 
     /** @param {number} list */
     const walk = list=>{
-        const start = wholeAddress(list);
-        let end = start;
+        let end = list;
         let count = 0;
         let last;
         while (end && count < MOST_ITEMS)
@@ -68,7 +66,7 @@ export function createIdListFunctions(host){
             end += cb;
             count++;
         }
-        return { last, end, count, size: end - start };
+        return { last, end, count, size: end - list };
     };
 
     /**
@@ -89,11 +87,11 @@ export function createIdListFunctions(host){
             verifyGuestRange(guest, out, size, 'write');
             if (count)
             {
-                guest.copy(out, wholeAddress(first), count, true);
+                guest.copy(out, first, count, true);
             }
             if (more)
             {
-                guest.copy(out + count, wholeAddress(second), more, true);
+                guest.copy(out + count, second, more, true);
             }
             guest.set16(out + count + more, 0);
             return out;
@@ -113,12 +111,12 @@ export function createIdListFunctions(host){
         const above = walk(parent);
         const below = walk(child);
         if (above.count > below.count || above.size > below.size
-            || compareGuestBytes(guest.foldBytes, wholeAddress(parent), wholeAddress(child),
+            || compareGuestBytes(guest.foldBytes, parent, child,
                 above.size))
         {
             return null;
         }
-        return { at: wholeAddress(child) + above.size, count: below.count - above.count };
+        return { at: child + above.size, count: below.count - above.count };
     };
 
     return {

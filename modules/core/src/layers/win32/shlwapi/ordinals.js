@@ -287,7 +287,7 @@ export function createOrdinalFunctions(host){
     };
     /** @param {number} process */
     const isSelf = async process=>
-        (process >>> 0) === (await kernel32('GetCurrentProcessId', [])) >>> 0;
+        process === (await kernel32('GetCurrentProcessId', [])) >>> 0;
 
     /**
      * An item's place in an FDSA, and its bytes there.
@@ -295,11 +295,10 @@ export function createOrdinalFunctions(host){
      * @param {number} info
      */
     const fdsa = info=>{
-        const at = wholeAddress(info);
         return {
-            count: guest.u32(at + FDSA.count), mem: guest.u32(at + FDSA.mem),
-            room: guest.u32(at + FDSA.room), inc: guest.u8(at + FDSA.inc),
-            size: guest.u8(at + FDSA.size), flags: guest.u8(at + FDSA.flags),
+            count: guest.u32(info + FDSA.count), mem: guest.u32(info + FDSA.mem),
+            room: guest.u32(info + FDSA.room), inc: guest.u8(info + FDSA.inc),
+            size: guest.u8(info + FDSA.size), flags: guest.u8(info + FDSA.flags),
         };
     };
 
@@ -344,7 +343,7 @@ export function createOrdinalFunctions(host){
      * @param {number} fileTime @param {number} flagsAt
      */
     const formatDateTime = async(fileTime, flagsAt)=>{
-        const flags = (flagsAt >>> 0) === 0 ? FDTF_DEFAULT : guest.u32(flagsAt);
+        const flags = flagsAt === 0 ? FDTF_DEFAULT : guest.u32(flagsAt);
         return scratch(8 + 16 + 2 * 128, async at=>{
             if (!await kernel32('FileTimeToLocalFileTime', [fileTime, at])
                 || !await kernel32('FileTimeToSystemTime', [at, at + 8]))
@@ -515,13 +514,13 @@ export function createOrdinalFunctions(host){
      * @param {number} point @param {number} dispId @param {number} params
      */
     const invokeSinks = (point, dispId, params)=>withObjects(function* (iid, out){
-        if ((point >>> 0) === 0)
+        if (point === 0)
         {
             return E_INVALIDARG;
         }
         // An empty DISPPARAMS for none: Invoke is never handed NULL.
-        const args = (params >>> 0) === 0 ? out + 32 : params >>> 0;
-        if ((params >>> 0) === 0)
+        const args = params === 0 ? out + 32 : params;
+        if (params === 0)
         {
             guest.fill(args, 0, 16);
         }
@@ -793,8 +792,8 @@ export function createOrdinalFunctions(host){
                 }
                 if (data !== 0 && size !== 0)
                 {
-                    const view = (await kernel32('MapViewOfFile',
-                        [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0])) >>> 0;
+                    const view = wholeAddress(await kernel32('MapViewOfFile',
+                        [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0]));
                     if (view)
                     {
                         guest.copy(view, data, size);
@@ -821,8 +820,8 @@ export function createOrdinalFunctions(host){
                 }
                 if (await isSelf(process))
                 {
-                    return (await kernel32('MapViewOfFile', [shared, FILE_MAP_ALL_ACCESS, 0, 0, 0]))
-                        >>> 0;
+                    return wholeAddress(await kernel32('MapViewOfFile',
+                        [shared, FILE_MAP_ALL_ACCESS, 0, 0, 0]));
                 }
                 const self = await kernel32('GetCurrentProcessId', []);
                 const local = await duplicate(shared, process, self, 0, 0);
@@ -1012,8 +1011,8 @@ export function createOrdinalFunctions(host){
                 if (state.count >= state.room)
                 {
                     const room = state.room + state.inc;
-                    const grown = (await kernel32('LocalAlloc', [LMEM_ZEROINIT, room * state.size]))
-                        >>> 0;
+                    const grown = wholeAddress(await kernel32('LocalAlloc',
+                        [LMEM_ZEROINIT, room * state.size]));
                     if (!grown)
                     {
                         return -1;
@@ -1338,8 +1337,8 @@ export function createOrdinalFunctions(host){
                             return fromWin32(status);
                         }
                         const length = guest.u32(size);
-                        const block = (await kernel32('LocalAlloc',
-                            [LMEM_ZEROINIT, length + 2])) >>> 0;
+                        const block = wholeAddress(await kernel32('LocalAlloc',
+                            [LMEM_ZEROINIT, length + 2]));
                         if (!block)
                         {
                             return E_OUTOFMEMORY;

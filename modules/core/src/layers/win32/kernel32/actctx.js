@@ -619,9 +619,9 @@ export function createActivationContexts(host){
     /** A pointer-sized out (a SIZE_T, a ULONG_PTR, a HANDLE), when there is one.
      * @param {number} address @param {number} value */
     const writeSizeIf = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
-            guest.setPtr(wholeAddress(address), value);
+            guest.setPtr(address, value);
         }
     };
     /** @param {number} code @param {number} [answer] */
@@ -1649,26 +1649,26 @@ export function createActivationContexts(host){
     const query = ([flags, handle, subInstance, kind, buffer, size, written])=>{
         const known = QUERY_ACTCTX_FLAG_USE_ACTIVE_ACTCTX | QUERY_ACTCTX_FLAG_ACTCTX_IS_HMODULE
             | QUERY_ACTCTX_FLAG_ACTCTX_IS_ADDRESS | QUERY_ACTCTX_FLAG_NO_ADDREF;
-        const target = (flags & ~known) === 0 ? queried(flags >>> 0, handle >>> 0) : null;
+        const target = (flags & ~known) === 0 ? queried(flags >>> 0, handle) : null;
         if (!target)
         {
             writeSizeIf(written, 0);
             return STATUS_INVALID_PARAMETER;
         }
-        const result = answer(target.context, target.handle, kind >>> 0, subInstance >>> 0,
-            buffer >>> 0);
+        const result = answer(target.context, target.handle, kind, subInstance,
+            buffer);
         if ('status' in result)
         {
             return result.status;
         }
-        if ((size >>> 0) < result.bytes.length || ((buffer >>> 0) === 0 && result.bytes.length > 0))
+        if (size < result.bytes.length || (buffer === 0 && result.bytes.length > 0))
         {
             writeSizeIf(written, result.bytes.length);
             return STATUS_BUFFER_TOO_SMALL;
         }
-        guest.setBytes(wholeAddress(buffer), result.bytes);
+        guest.setBytes(buffer, result.bytes);
         writeSizeIf(written, result.written ?? result.bytes.length);
-        if ((kind >>> 0) === BASIC_INFORMATION && (flags & QUERY_ACTCTX_FLAG_NO_ADDREF) === 0)
+        if (kind === BASIC_INFORMATION && (flags & QUERY_ACTCTX_FLAG_NO_ADDREF) === 0)
         {
             addRef(target.context && target.handle !== 0 ? target.context : null);
         }

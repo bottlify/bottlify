@@ -150,7 +150,7 @@ export function createDataBlockFunctions(host){
                 break;
             }
             const block = guest.u32(at + 4) === CONTAINER ? at + HEADER : at;
-            if (guest.u32(block + 4) === (signature >>> 0))
+            if (guest.u32(block + 4) === signature)
             {
                 return { at, block, size };
             }

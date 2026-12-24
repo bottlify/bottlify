@@ -599,7 +599,7 @@ export function createTextureTools(host){
     };
 
     /** @param {number} at  A UINT in-out pointer: D3DX_DEFAULT when null. */
-    const given = at=>(wholeAddress(at) === 0 ? D3DX_DEFAULT : guest.u32(at));
+    const given = at=>(at === 0 ? D3DX_DEFAULT : guest.u32(at));
 
     /**
      * A check's answer: the corrections written through the pointers that

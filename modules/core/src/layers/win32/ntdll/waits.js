@@ -5,7 +5,6 @@
  */
 
 import { STATUS } from './status.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The native waits, over kernel32's.
@@ -77,11 +76,11 @@ export function createWaitFunctions(host){
      * @param {number} pointer
      */
     const milliseconds = pointer=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return INFINITE;
         }
-        const value = guest.i64(wholeAddress(pointer));
+        const value = guest.i64(pointer);
         const ticks = value < 0n ? -value : value - BigInt(systemTime());
         if (ticks <= 0n)
         {
@@ -106,7 +105,7 @@ export function createWaitFunctions(host){
     };
 
     /** @param {number} handle */
-    const standard = handle=>(handle >>> 0) >= STD_FIRST && (handle >>> 0) <= STD_LAST;
+    const standard = handle=>handle >= STD_FIRST && handle <= STD_LAST;
 
     return {
         NtWaitForSingleObject: {

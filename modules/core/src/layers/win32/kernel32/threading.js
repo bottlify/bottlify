@@ -339,7 +339,7 @@ export function createThreadingFunctions(host){
     const snapshotOf = handle=>{
         try
         {
-            return host.kernel.handles.resolve(handle >>> 0, 'snapshot');
+            return host.kernel.handles.resolve(handle, 'snapshot');
         }
         catch (e){
             void e;
@@ -371,36 +371,35 @@ export function createThreadingFunctions(host){
         const list = processes ? snapshot.processes : snapshot.threads;
         const at = first ? 0 : (processes ? snapshot.process : snapshot.thread);
         if ((snapshot.flags & (processes ? TH32CS_SNAPPROCESS : TH32CS_SNAPTHREAD)) === 0
-            || (entry >>> 0) === 0 || at >= list.length)
+            || entry === 0 || at >= list.length)
         {
             host.setLastError(ERROR_NO_MORE_FILES);
             return 0;
         }
-        if (guest.u32(wholeAddress(entry)) < size)
+        if (guest.u32(entry) < size)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        const out = wholeAddress(entry);
-        guest.fill(out, 0, size);
-        guest.set32(out + layout.dwSize, size);
+        guest.fill(entry, 0, size);
+        guest.set32(entry + layout.dwSize, size);
         if (processes)
         {
             const process = snapshot.processes[at];
-            guest.set32(out + layout.th32ProcessID, process.id);
-            guest.set32(out + layout.cntThreads, process.threads);
-            guest.set32(out + layout.th32ParentProcessID, process.parent);
-            guest.set32(out + layout.pcPriClassBase, NORMAL_PRIORITY_BASE);
-            guest.setText(out + layout.szExeFile,
+            guest.set32(entry + layout.th32ProcessID, process.id);
+            guest.set32(entry + layout.cntThreads, process.threads);
+            guest.set32(entry + layout.th32ParentProcessID, process.parent);
+            guest.set32(entry + layout.pcPriClassBase, NORMAL_PRIORITY_BASE);
+            guest.setText(entry + layout.szExeFile,
                 process.path.slice(process.path.lastIndexOf('\\') + 1), wide, MAX_PATH);
             snapshot.process = at + 1;
         }
         else
         {
             const thread = snapshot.threads[at];
-            guest.set32(out + layout.th32ThreadID, thread.id);
-            guest.set32(out + layout.th32OwnerProcessID, thread.owner);
-            guest.set32(out + layout.tpBasePri, NORMAL_PRIORITY_BASE);
+            guest.set32(entry + layout.th32ThreadID, thread.id);
+            guest.set32(entry + layout.th32OwnerProcessID, thread.owner);
+            guest.set32(entry + layout.tpBasePri, NORMAL_PRIORITY_BASE);
             snapshot.thread = at + 1;
         }
         return 1;
@@ -424,14 +423,14 @@ export function createThreadingFunctions(host){
             return 0;
         }
         const at = first ? 0 : snapshot.module;
-        if ((entry >>> 0) === 0 || at >= snapshot.modules.length)
+        if (entry === 0 || at >= snapshot.modules.length)
         {
             host.setLastError(ERROR_NO_MORE_FILES);
             return 0;
         }
         const layout = MODULEENTRY32[wide ? 'wide' : 'ansi'].at(host.pointerSize);
         const size = layout.SIZE;
-        if (guest.u32(wholeAddress(entry)) < size)
+        if (guest.u32(entry) < size)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
@@ -449,7 +448,7 @@ export function createThreadingFunctions(host){
         guest.setPtr(out + layout.hModule, module.base);
         guest.setText(out + layout.szModule,
             module.path.slice(module.path.lastIndexOf('\\') + 1), wide, MAX_MODULE_NAME);
-        guest.setText(out + layout.szExePath, module.path, wide, MAX_PATH);
+        guest.setText(entry + layout.szExePath, module.path, wide, MAX_PATH);
         snapshot.module = at + 1;
         return 1;
     };
@@ -562,7 +561,7 @@ export function createThreadingFunctions(host){
      * @param {number} handle @param {number} flags
      */
     const setFlags = (handle, flags)=>(flagsOf(handle) !== null && kernel.handles.setFlags(
-        untagged(handle >>> 0), HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE, flags)
+        untagged(handle), HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE, flags)
         ? STATUS.SUCCESS : STATUS.INVALID_HANDLE);
 
     /**
@@ -692,7 +691,7 @@ export function createThreadingFunctions(host){
      * @param {number} handle @param {number} right
      */
     const permitted = (handle, right)=>{
-        if (allows(kernel.handles.access(untagged(handle >>> 0)), right))
+        if (allows(kernel.handles.access(untagged(handle)), right))
         {
             return true;
         }
@@ -2191,7 +2190,7 @@ export function createThreadingFunctions(host){
      * @param {number} process @param {number[]} rest  CreateThread's six arguments.
      */
     const remoteThread = (process, rest)=>{
-        const target = object(process >>> 0, 'process');
+        const target = object(process, 'process');
         if (!target)
         {
             host.setLastError(ERROR_INVALID_HANDLE);

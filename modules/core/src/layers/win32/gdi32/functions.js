@@ -991,11 +991,11 @@ export function createGdiFunctions(host){
     const createEnhMetaFile = (reference, filename, api, kind = 'enhmetafile',
         { frame = 0, description = 0, text = guest.A } = {})=>
     {
-        if ((reference >>> 0) !== 0 && !dcOf(reference))
+        if (reference !== 0 && !dcOf(reference))
         {
             return 0;
         }
-        if ((filename >>> 0) !== 0)
+        if (filename !== 0)
         {
             host.divergence?.(api, 'a metafile on disk is not written; refused');
             host.setLastError?.(ERROR_NOT_SUPPORTED);
@@ -1185,11 +1185,11 @@ export function createGdiFunctions(host){
      */
     const getOrigin = ([handle, out], field)=>{
         const dc = dcOf(handle);
-        if (!dc || (out >>> 0) === 0)
+        if (!dc || out === 0)
         {
             return 0;
         }
-        writePoint(guest, out >>> 0, dc[field]);
+        writePoint(guest, out, dc[field]);
         return 1;
     };
 
@@ -1218,7 +1218,7 @@ export function createGdiFunctions(host){
             host.setLastError?.(ERROR_INVALID_HANDLE);
             return 0;
         }
-        if ((file >>> 0) !== 0)
+        if (file !== 0)
         {
             host.divergence?.(api, 'a metafile on disk is not written; refused');
             host.setLastError?.(ERROR_NOT_SUPPORTED);
@@ -1294,20 +1294,20 @@ export function createGdiFunctions(host){
      */
     const scaleExtent = ([handle, xNum, xDenom, yNum, yDenom, out], field)=>{
         const dc = dcOf(handle);
-        if (!dc || (xDenom | 0) === 0 || (yDenom | 0) === 0)
+        if (!dc || xDenom === 0 || yDenom === 0)
         {
             return 0;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
-            writeSize(guest, out >>> 0, dc[field]);
+            writeSize(guest, out, dc[field]);
         }
         if (!SCALABLE_MAP_MODES.has(dc.mapMode))
         {
             return 1;
         }
-        const cx = Math.trunc(dc[field].cx * (xNum | 0) / (xDenom | 0));
-        const cy = Math.trunc(dc[field].cy * (yNum | 0) / (yDenom | 0));
+        const cx = Math.trunc(dc[field].cx * xNum / xDenom);
+        const cy = Math.trunc(dc[field].cy * yNum / yDenom);
         if (cx === 0 || cy === 0)
         {
             return 0;
@@ -1345,7 +1345,7 @@ export function createGdiFunctions(host){
 
     /** SetICMProfileA/W: see the entry point. @param {number[]} args */
     const setIcmProfile = ([handle, file])=>{
-        if ((file >>> 0) === 0)
+        if (file === 0)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
@@ -1427,7 +1427,7 @@ export function createGdiFunctions(host){
     /** GetCharacterPlacement in either width. @param {number[]} args @param {Text} form */
     const characterPlacement = ([handle, string, count, maxExtent, results, flags], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) <= 0 || wholeAddress(string) === 0)
+        if (!dc || count <= 0 || string === 0)
         {
             return 0;
         }
@@ -1482,7 +1482,7 @@ export function createGdiFunctions(host){
             if ((flags & GCP_MAXEXTENT) !== 0)
             {
                 let sum = 0;
-                fit = advances.findIndex(advance=>(sum += advance) > (maxExtent | 0));
+                fit = advances.findIndex(advance=>(sum += advance) > maxExtent);
                 fit = fit < 0 ? placed : fit;
             }
             guest.set32s(into + record.nGlyphs, [placed, fit]);
@@ -1534,7 +1534,7 @@ export function createGdiFunctions(host){
      */
     const textExtentEx = ([handle, string, count, maxExtent, fit, dx, size], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) < 0 || (wholeAddress(string) === 0 && (count | 0) !== 0))
+        if (!dc || count < 0 || (string === 0 && count !== 0))
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
@@ -1544,14 +1544,13 @@ export function createGdiFunctions(host){
             .fill(extentOf(dc, text.slice(0, index + 1)))).flat();
         if (wholeAddress(fit) !== 0)
         {
-            const limit = maxExtent | 0;
-            guest.set32s(wholeAddress(fit), [extents.filter(extent=>extent <= limit).length]);
+            guest.set32s(fit, [extents.filter(extent=>extent <= maxExtent).length]);
         }
-        if (wholeAddress(dx) !== 0 && extents.length > 0)
+        if (dx !== 0 && extents.length > 0)
         {
-            guest.set32s(wholeAddress(dx), extents);
+            guest.set32s(dx, extents);
         }
-        if (wholeAddress(size) !== 0)
+        if (size !== 0)
         {
             writeSize(guest, wholeAddress(size),
                 { cx: extents.at(-1) ?? 0, cy: currentMetrics(dc).height });
@@ -1573,9 +1572,9 @@ export function createGdiFunctions(host){
             return 0;
         }
         // A copy: the widths are written while the glyphs are read, and may overlap them.
-        const list = wholeAddress(glyphs) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
-            (count >>> 0) * 2);
-        for (let index = 0; index < (count >>> 0); index++)
+        const list = glyphs === 0 ? null : guest.snapshot(glyphs,
+            count * 2);
+        for (let index = 0; index < count; index++)
         {
             const glyph = list ? list[index * 2] | list[index * 2 + 1] << 8 : (first >>> 0) + index;
             guest.set32s(at + index * stride,
@@ -1700,24 +1699,23 @@ export function createGdiFunctions(host){
      */
     const convertPoints = ([handle, points, count], toDevice)=>{
         const dc = dcOf(handle);
-        const address = wholeAddress(points);
-        if (!dc || address === 0 || (count | 0) < 0)
+        if (!dc || points === 0 || count < 0)
         {
             return 0;
         }
         // Validate the entire input before changing the first point. Each
         // point is then read in full before either coordinate is replaced.
-        const length = (count | 0) * 8;
-        verifyGuestRange(guest, address, length);
-        verifyGuestRange(guest, address, length, 'write');
+        const length = count * 8;
+        verifyGuestRange(guest, points, length);
+        verifyGuestRange(guest, points, length, 'write');
         const point = { x: 0, y: 0 };
         for (let at = 0; at < length; at += 8)
         {
-            point.x = guest.i32(address + at);
-            point.y = guest.i32(address + at + 4);
+            point.x = guest.i32(points + at);
+            point.y = guest.i32(points + at + 4);
             transform(dc, point, toDevice, point);
-            guest.set32(address + at, point.x);
-            guest.set32(address + at + 4, point.y);
+            guest.set32(points + at, point.x);
+            guest.set32(points + at + 4, point.y);
         }
         return 1;
     };
@@ -1884,7 +1882,7 @@ export function createGdiFunctions(host){
         return dc && dc.font ? dc.font >>> 0 : 0;
     };
     const isRealization = (/** @type {number} */ instance)=>
-        (instance >>> 0) !== 0 && objects.get(instance >>> 0)?.type === 'font';
+        instance !== 0 && objects.get(instance)?.type === 'font';
     const u32Bytes = (/** @type {number[]} */ values)=>
         new Uint8Array(Uint32Array.from(values, value=>value >>> 0).buffer);
 
@@ -1941,9 +1939,7 @@ export function createGdiFunctions(host){
     /** GetGlyphIndices in either width. @param {number[]} args @param {Text} form */
     const glyphIndices = ([handle, text, count, out, flags], form)=>{
         const dc = dcOf(handle);
-        const source = wholeAddress(text);
-        const destination = wholeAddress(out);
-        if (!dc || (count | 0) < 0 || source === 0 || destination === 0)
+        if (!dc || count < 0 || text === 0 || out === 0)
         {
             return GDI_ERROR;
         }
@@ -1951,10 +1947,10 @@ export function createGdiFunctions(host){
             'a glyph index is the character code, not the index in the font');
         const { firstChar, lastChar, defaultChar } = currentMetrics(dc);
         const missing = (flags & GGI_MARK_NONEXISTING_GLYPHS) !== 0 ? 0xffff : defaultChar;
-        const characters = form.counted(source, count | 0);
+        const characters = form.counted(text, count | 0);
         // All of it is there before any is written.
-        verifyGuestRange(guest, destination, characters.length * 2, 'write');
-        writeRecords(guest, destination, characters.length * 2, (bytes, offset)=>{
+        verifyGuestRange(guest, out, characters.length * 2, 'write');
+        writeRecords(guest, out, characters.length * 2, (bytes, offset)=>{
             for (let at = 0; at < bytes.length; at += 2)
             {
                 const code = characters.charCodeAt((offset + at) / 2);
@@ -1971,7 +1967,7 @@ export function createGdiFunctions(host){
         const api = 'GetGlyphOutline';
         const character = text.char(code);
         const dc = dcOf(handle);
-        if (!dc || (matrix >>> 0) === 0 || (metrics >>> 0) === 0)
+        if (!dc || matrix === 0 || metrics === 0)
         {
             return GDI_ERROR;
         }
@@ -1980,7 +1976,7 @@ export function createGdiFunctions(host){
         {
             return GDI_ERROR;
         }
-        const kind = (format >>> 0) & ~(GGO_GLYPH_INDEX | GGO_UNHINTED);
+        const kind = format & ~(GGO_GLYPH_INDEX | GGO_UNHINTED);
         if (kind === GGO_BITMAP || GGO_GRAY_LEVELS.has(kind))
         {
             return glyphBitmap(dc, character.charCodeAt(0), kind, metrics >>> 0, size >>> 0,
@@ -2001,7 +1997,7 @@ export function createGdiFunctions(host){
         view.setInt32(12, ascent, true);
         view.setInt16(16, width, true);
         view.setInt16(18, 0, true);
-        guest.setBytes(wholeAddress(metrics), bytes);
+        guest.setBytes(metrics, bytes);
         return 1;
     };
 
@@ -2231,7 +2227,7 @@ export function createGdiFunctions(host){
         // it is a metafile and nothing else (Wine's dc.c test_device_caps).
         if (dc.metafile === 'metafile')
         {
-            return (index | 0) === TECHNOLOGY ? DT_METAFILE : 0;
+            return index === TECHNOLOGY ? DT_METAFILE : 0;
         }
         // A memory context answers for the device it is compatible with, the
         // display, whatever bitmap is selected into it (Wine's dc.c
@@ -2239,7 +2235,7 @@ export function createGdiFunctions(host){
         // the screen's, capability by capability).
         const surface = surfaceOf(dc.kind === 'memory' ? { kind: 'display' } : dc);
         const depth = surface.bitCount;
-        switch (index | 0){
+        switch (index){
             case DRIVERVERSION:
                 return 0;
             case TECHNOLOGY:
@@ -2718,7 +2714,7 @@ export function createGdiFunctions(host){
                     .map(family=>/** @type {import('./faces.js').Face} */ (
                         { name: family, family: 0, pitch: VARIABLE_PITCH }))];
         const call = host.call;
-        if (!call || (proc >>> 0) === 0 || faces.length === 0)
+        if (!call || proc === 0 || faces.length === 0)
         {
             return 1;
         }

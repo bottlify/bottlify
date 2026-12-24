@@ -304,13 +304,13 @@ export function createCryptoFunctions(host){
 
     /** @param {number} handle */
     const asHash = handle=>{
-        const object = handles.get(handle >>> 0);
+        const object = handles.get(handle);
         return object && object.kind === 'hash' ? object : null;
     };
 
     /** @param {number} handle */
     const asKey = handle=>{
-        const object = handles.get(handle >>> 0);
+        const object = handles.get(handle);
         return object && object.kind === 'key' ? object : null;
     };
 
@@ -336,7 +336,7 @@ export function createCryptoFunctions(host){
             return fail(ERROR_INVALID_PARAMETER);
         }
         const room = guest.u32(sizePointer);
-        if ((buffer >>> 0) === 0)
+        if (buffer === 0)
         {
             guest.set32(sizePointer, data.length);
             return 1;
@@ -601,8 +601,8 @@ export function createCryptoFunctions(host){
                     return fail(NTE_BAD_ALGID);
                 }
             }
-            key = sessionKey(id, value, (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
-            key.prov = provHandle >>> 0;
+            key = sessionKey(id, value, (flags & CRYPT_EXPORTABLE) !== 0);
+            key.prov = provHandle;
             key.owner = owner;
         }
         catch (e){
@@ -703,7 +703,7 @@ export function createCryptoFunctions(host){
             }
             name = provider.name;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }

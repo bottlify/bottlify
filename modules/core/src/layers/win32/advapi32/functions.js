@@ -690,11 +690,11 @@ export function createRegistryFunctions(host){
          * @param {boolean} create
          */
         const openOrCreate = (out, attributes, disposition, create)=>{
-            if ((out >>> 0) === 0 || (attributes >>> 0) === 0)
+            if (out === 0 || attributes === 0)
             {
                 return STATUS.ACCESS_VIOLATION;
             }
-            const named = namedBy(attributes >>> 0);
+            const named = namedBy(attributes);
             if (typeof named === 'number')
             {
                 return named;
@@ -713,7 +713,7 @@ export function createRegistryFunctions(host){
             const made = found ? { key: found, created: false }
                 : hive.create(named.base, named.path);
             guest.set32(out, allocate(made.key));
-            writeDwordIf(disposition >>> 0,
+            writeDwordIf(disposition,
                 made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
             return STATUS.SUCCESS;
         };

@@ -24,7 +24,6 @@ import { createMd5, createSha1, createSha256, feedDigest } from '../crypto/diges
 import { derElement, oidContents, readGeneralNames } from '../crypto/x509.js';
 import { NAME_STR, nameToString, stringToName } from './names.js';
 import { blobBytes, certificateLayout, usagesAt } from './certificates.js';
-import { wholeAddress } from '../common/pointers.js';
 import { bufferPort, verifyGuestRange } from '../../../system/port.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
@@ -466,10 +465,10 @@ export function createEncodingFunctions(host){
     });
 
     /** An LPCSTR struct type for a report. @param {number} pointer */
-    const structName = pointer=>(wholeAddress(pointer) < 0x10000 ? String(wholeAddress(pointer))
+    const structName = pointer=>(pointer < 0x10000 ? String(pointer)
         : guest.cstr(pointer, 128));
     /** The struct type an LPCSTR names, or -1. @param {number} pointer */
-    const structOf = pointer=>(wholeAddress(pointer) < 0x10000 ? wholeAddress(pointer)
+    const structOf = pointer=>(pointer < 0x10000 ? pointer
         : STRUCT_OIDS.get(guest.cstr(pointer, 128)) ?? -1);
 
     /**

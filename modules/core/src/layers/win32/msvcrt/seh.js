@@ -430,25 +430,24 @@ export function createCrtSeh(host){
      */
     const setjmp = (buffer, frame, argumentWords, unwind)=>{
         const registers = host.registers();
-        const at = wholeAddress(buffer);
         const esp = frame ? frame.callerStack + 4 >>> 0 : registers.esp ?? 0;
-        guest.set32(at + JMP_BUF.EBP, registers.ebp ?? 0);
-        guest.set32(at + JMP_BUF.EBX, registers.ebx ?? 0);
-        guest.set32(at + JMP_BUF.EDI, registers.edi ?? 0);
-        guest.set32(at + JMP_BUF.ESI, registers.esi ?? 0);
-        guest.set32(at + JMP_BUF.ESP, esp);
-        guest.set32(at + JMP_BUF.EIP, frame ? frame.hostReturn : registers.eip ?? 0);
-        standing.set(at, esp + argumentWords * 4 >>> 0);
+        guest.set32(buffer + JMP_BUF.EBP, registers.ebp ?? 0);
+        guest.set32(buffer + JMP_BUF.EBX, registers.ebx ?? 0);
+        guest.set32(buffer + JMP_BUF.EDI, registers.edi ?? 0);
+        guest.set32(buffer + JMP_BUF.ESI, registers.esi ?? 0);
+        guest.set32(buffer + JMP_BUF.ESP, esp);
+        guest.set32(buffer + JMP_BUF.EIP, frame ? frame.hostReturn : registers.eip ?? 0);
+        standing.set(buffer, esp + argumentWords * 4 >>> 0);
         const teb = host.teb?.() ?? 0;
-        guest.set32(at + JMP_BUF.REGISTRATION, teb === 0 ? 0 : guest.u32(teb));
+        guest.set32(buffer + JMP_BUF.REGISTRATION, teb === 0 ? 0 : guest.u32(teb));
         if (unwind)
         {
-            guest.set32(at + JMP_BUF.COOKIE, JMP_COOKIE);
-            guest.set32(at + JMP_BUF.UNWIND_FUNC, unwind[0] ?? 0);
-            guest.set32(at + JMP_BUF.TRY_LEVEL, unwind.length > 1 ? unwind[1] : NO_TRY_LEVEL);
+            guest.set32(buffer + JMP_BUF.COOKIE, JMP_COOKIE);
+            guest.set32(buffer + JMP_BUF.UNWIND_FUNC, unwind[0] ?? 0);
+            guest.set32(buffer + JMP_BUF.TRY_LEVEL, unwind.length > 1 ? unwind[1] : NO_TRY_LEVEL);
             for (let index = 0; index < UNWIND_DATA_WORDS; index++)
             {
-                guest.set32(at + JMP_BUF.UNWIND_DATA + index * 4, unwind[index + 2] ?? 0);
+                guest.set32(buffer + JMP_BUF.UNWIND_DATA + index * 4, unwind[index + 2] ?? 0);
             }
         }
         // Zero says "this is the call that set the mark", and it is how the

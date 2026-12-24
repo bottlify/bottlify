@@ -1105,20 +1105,20 @@ export function createMeshObjects(host, buffers){
      * @returns {number | Promise<number>}
      */
     const createMesh = ([faces, vertices, options, , device, out], elements, fvf)=>{
-        if (wholeAddress(out) !== 0)
+        if (out !== 0)
         {
             guest.setPtr(out, 0);
         }
-        if (wholeAddress(out) === 0 || wholeAddress(device) === 0 || (faces >>> 0) === 0
-            || (vertices >>> 0) === 0 || !elements || declVertexSize(elements, 0) === 0
-            || (!(options & D3DXMESH_32BIT) && (vertices >>> 0) > 0x10000)
+        if (out === 0 || device === 0 || faces === 0
+            || vertices === 0 || !elements || declVertexSize(elements, 0) === 0
+            || (!(options & D3DXMESH_32BIT) && vertices > 0x10000)
             || !host.callGuest || !host.heap || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
         const thread = host.currentThread?.();
-        return Promise.resolve().then(()=>make({ device: wholeAddress(device), faces: faces >>> 0,
-            vertices: vertices >>> 0, options: options >>> 0, elements, fvf }, thread))
+        return Promise.resolve().then(()=>make({ device, faces,
+            vertices: vertices, options, elements, fvf }, thread))
             .then(made=>{
                 if (made.answer === D3D_OK)
                 {

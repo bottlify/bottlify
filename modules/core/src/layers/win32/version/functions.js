@@ -413,13 +413,13 @@ export function createVersionFunctions(host){
             {
                 return 0;
             }
-            if ((length >>> 0) < resource.length)
+            if (length < resource.length)
             {
                 fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
                 return 0;
             }
             guest.setBytes(data, resource);
-            if (ansi && (length >>> 0) >= resource.length + scratchFor(resource.length))
+            if (ansi && length >= resource.length + scratchFor(resource.length))
             {
                 guest.setBytes(data + resource.length, ROOM_MARK);
             }

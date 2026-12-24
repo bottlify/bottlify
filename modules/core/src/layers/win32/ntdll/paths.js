@@ -217,7 +217,7 @@ export function createPathFunctions(host){
     const { guest } = host;
     const { readDescriptor, writeDescriptor, countedText } = countedStringAccess(host);
     /** A UNICODE_STRING's text, none for none. @param {number} at */
-    const unicodeText = at=>(at === 0 ? '' : countedText(readDescriptor(wholeAddress(at)), true));
+    const unicodeText = at=>(at === 0 ? '' : countedText(readDescriptor(at), true));
     /**
      * The object name a DOS path stands for, or null when it names nothing:
      * an empty path, or one GetFullPathNameW refuses.

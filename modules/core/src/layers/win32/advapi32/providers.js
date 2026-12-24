@@ -142,7 +142,7 @@ export function createProviderRegistry(host){
         const bytes = encode(name, wide);
         const room = guest.u32(size);
         guest.set32(size, bytes.length);
-        if ((buffer >>> 0) === 0)
+        if (buffer === 0)
         {
             return 1;
         }

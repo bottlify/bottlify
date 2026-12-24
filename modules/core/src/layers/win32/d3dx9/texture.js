@@ -381,7 +381,7 @@ export function createTextureLoader(host){
         {
             return image;
         }
-        if (wholeAddress(info) !== 0)
+        if (info !== 0)
         {
             writeInfo(info, image);
         }

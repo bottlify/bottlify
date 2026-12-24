@@ -72,7 +72,7 @@ export function createMfplatFunctions(host){
      * @param {number} out @param {any} object
      */
     const hand = (out, object)=>{
-        if (wholeAddress(out) === 0)
+        if (out === 0)
         {
             object?.release();
             return E_POINTER;

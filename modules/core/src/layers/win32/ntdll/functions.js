@@ -402,10 +402,10 @@ export function createNtdllFunctions(host){
         const pattern = new Uint8Array(Uint32Array.from(dwords, dword=>dword >>> 0).buffer);
         if (pattern.every(byte=>byte === pattern[0]))
         {
-            host.guest.fill(wholeAddress(destination), pattern[0], length);
+            host.guest.fill(destination, pattern[0], length);
             return;
         }
-        writeRecords(host.guest, wholeAddress(destination), length, (chunk, offset)=>{
+        writeRecords(host.guest, destination, length, (chunk, offset)=>{
             for (let at = 0; at < chunk.length; at++)
             {
                 chunk[at] = pattern[(offset + at) % pattern.length];

@@ -731,7 +731,7 @@ export function createSystemFunctions(host){
     const object = (handle, type)=>{
         try
         {
-            return host.resolveHandle(handle >>> 0, type);
+            return host.resolveHandle(handle, type);
         }
         catch (e){
             void e;
@@ -746,7 +746,7 @@ export function createSystemFunctions(host){
      *
      * @param {number} handle
      */
-    const thread = handle=>((handle >>> 0) === CURRENT_THREAD
+    const thread = handle=>(handle === CURRENT_THREAD
         ? host.currentThread()
         : object(handle, 'thread'));
 
@@ -1229,7 +1229,7 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 /** @param {number} at @param {number} value */
-                const half = (at, value)=>guest.set16(wholeAddress(at), value);
+                const half = (at, value)=>guest.set16(at, value);
                 /** @param {boolean} under */
                 const say = under=>{
                     half(machine, under ? IMAGE_FILE_MACHINE_I386 : 0);

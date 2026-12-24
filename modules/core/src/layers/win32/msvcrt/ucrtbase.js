@@ -229,7 +229,7 @@ export function createUcrtbaseFunctions(crt, host){
      * @param {number} list
      */
     const pointersAt = list=>Array.from({ length: VARIADIC_SLOTS },
-        (_, index)=>guest.ptr(wholeAddress(list) + index * pointer));
+        (_, index)=>guest.ptr(list + index * pointer));
 
     /** What `_register_thread_local_exe_atexit_callback` was given, until exit calls it. */
     let threadLocalExit = 0;

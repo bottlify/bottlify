@@ -186,7 +186,7 @@ export function createDispatchServer(host){
             const answer = await target.invoke(dispid, flags, args, thisValue);
             if (result !== 0 && !putting)
             {
-                await codec.write(wholeAddress(result), answer);
+                await codec.write(result, answer);
             }
             return S_OK;
         }
@@ -199,7 +199,7 @@ export function createDispatchServer(host){
             {
                 return e.number;
             }
-            await describe(wholeAddress(excepinfo), e);
+            await describe(excepinfo, e);
             return DISP_E_EXCEPTION;
         }
     };

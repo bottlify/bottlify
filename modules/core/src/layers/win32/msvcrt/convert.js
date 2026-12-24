@@ -481,7 +481,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
      * @param {number} pointer @param {number} value
      */
     const intThrough = (pointer, value)=>{
-        if (wholeAddress(pointer) !== 0)
+        if (pointer !== 0)
         {
             guest.set32(pointer, value);
         }
@@ -683,7 +683,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
      * @param {number} value @param {number} text
      */
     const toDouble = (value, text)=>{
-        const scanned = wholeAddress(text) === 0 ? null
+        const scanned = text === 0 ? null
             : scanDecimal(guest.cstr(text, MAX_STRING));
         const number = scanned ? scanned.value : 0;
         guest.setF64(value, number);

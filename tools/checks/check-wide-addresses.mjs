@@ -108,12 +108,12 @@ const PROBES = [16, 0x8000];
 export const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
 
 /**
- * What differs today, by `library!function`: the list only shrinks.
+ * What differs today, by `library!function`, and why: the list only shrinks.
  *
- * @returns {Set<string>}
+ * @returns {Map<string, string>}
  */
 export function known(file = KNOWN_FILE){
-    return new Set(Object.keys(JSON.parse(readFileSync(file, 'utf8')).known));
+    return new Map(Object.entries(JSON.parse(readFileSync(file, 'utf8')).known));
 }
 
 /**
@@ -922,11 +922,13 @@ async function main(){
     const { handlers, calls, differences, unmeasured, parted, drifted } = found;
     if (process.argv.includes('--write-known'))
     {
+        // A reason written by hand for one left stays.
+        const reasons = known(knownFile);
         /** @type {Record<string, string>} */
         const entries = {};
         for (const d of differences)
         {
-            entries[d.key] ??= `${d.label}: ${d.detail}`.slice(0, 160);
+            entries[d.key] ??= reasons.get(d.key) ?? `${d.label}: ${d.detail}`.slice(0, 160);
         }
         writeFileSync(knownFile, `${JSON.stringify({
             about: `What differs today between a 64-bit process's handlers at 0x${
@@ -946,7 +948,7 @@ async function main(){
         }
     }
     const fresh = differences.filter(d=>!list.has(d.key));
-    const stale = [...list].filter(key=>!differing.has(key) && (!only || only.test(key)));
+    const stale = [...list.keys()].filter(key=>!differing.has(key) && (!only || only.test(key)));
     for (const d of fresh)
     {
         console.error(`${d.key} with ${d.label}: ${d.detail}`);

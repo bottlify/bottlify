@@ -24,7 +24,6 @@
  */
 
 import { STATUS } from './status.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** The first word of a table, as Windows writes it: 'Atom'. */
 const SIGNATURE = 0x6d6f7441;
@@ -98,20 +97,20 @@ export function createAtomTableFunctions(host){
     const global = new Map();
 
     /** @param {number} pointer */
-    const tableAt = pointer=>tables.get(pointer >>> 0) ?? null;
+    const tableAt = pointer=>tables.get(pointer) ?? null;
 
     /** @param {number} at @param {number} atom */
     const putAtom = (at, atom)=>{
         if (at !== 0)
         {
-            guest.set16(wholeAddress(at), atom);
+            guest.set16(at, atom);
         }
     };
 
     /** @param {number} pointer @returns {ReturnType<typeof parseAtomName>} */
     const nameAt = pointer=>{
-        const raw = wholeAddress(pointer);
-        return parseAtomName(raw < 0x10000 ? raw : host.guest.wstr(raw, MAX_READ_BYTES));
+        return parseAtomName(pointer < 0x10000 ? pointer
+            : host.guest.wstr(pointer, MAX_READ_BYTES));
     };
 
     /** @param {Table} table @param {string} name */
@@ -479,7 +478,7 @@ export function createAtomTableFunctions(host){
         {
             return { status: STATUS.INVALID_PARAMETER };
         }
-        const text = guest.text(wholeAddress(pointer), true, Math.min(length >>> 0,
+        const text = guest.text(pointer, true, Math.min(length,
             MAX_READ_BYTES), true);
         return parseAtomName(text);
     }

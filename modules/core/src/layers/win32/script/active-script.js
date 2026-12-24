@@ -212,7 +212,7 @@ export function activeScript(host, language){
     /** @param {number} address @returns {string} a terminated wide string, read whole */
     const readText = address=>{
         let text = '';
-        for (let at = wholeAddress(address); ; at += TEXT_PIECE * 2)
+        for (let at = address; ; at += TEXT_PIECE * 2)
         {
             const piece = memory.wstr(at, TEXT_PIECE * 2);
             text += piece;
@@ -408,7 +408,7 @@ export function activeScript(host, language){
         }
         if (excepinfo !== 0)
         {
-            await fillExcepinfo(wholeAddress(excepinfo), failure);
+            await fillExcepinfo(excepinfo, failure);
         }
         return DISP_E_EXCEPTION;
     };

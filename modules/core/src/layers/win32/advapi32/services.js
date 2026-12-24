@@ -297,12 +297,12 @@ export function createServiceFunctions(host){
      * @param {boolean} wide @param {number} address @returns {string[] | null}
      */
     const listAt = (wide, address)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
         const names = [];
-        let at = wholeAddress(address);
+        let at = address;
         for (;;)
         {
             const name = /** @type {string} */ (reader(wide)(at, MAX_TEXT));
@@ -716,8 +716,8 @@ export function createServiceFunctions(host){
                 return fail(ERROR_INVALID_HANDLE);
             }
             /** @param {number} value @param {string} name @param {number} fallback */
-            const merged = (value, name, fallback)=>((value >>> 0) === SERVICE_NO_CHANGE
-                ? numberOf(key, name, fallback) : value >>> 0);
+            const merged = (value, name, fallback)=>(value === SERVICE_NO_CHANGE
+                ? numberOf(key, name, fallback) : value);
             const account = read(startNameAddress, MAX_TEXT) ?? textOf(key, 'ObjectName');
             if (!validConfig(merged(type, 'Type', SERVICE_WIN32_OWN_PROCESS),
                 merged(start, 'Start', 3), merged(errorControl, 'ErrorControl', 1), account))

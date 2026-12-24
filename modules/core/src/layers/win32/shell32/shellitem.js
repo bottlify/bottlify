@@ -196,7 +196,7 @@ export function createShellItems(host, namespace){
 
     /** @param {number} pointer @returns {ItemState | null} */
     const itemAt = pointer=>{
-        const object = handedOut.get(wholeAddress(pointer));
+        const object = handedOut.get(pointer);
         return object && !object.destroyed ? object.state : null;
     };
 
@@ -447,12 +447,12 @@ export function createShellItems(host, namespace){
      * @param {number} fetched
      */
     const nextItems = (state, count, out, fetched)=>{
-        const taken = state.paths.slice(state.at, state.at + (count >>> 0));
+        const taken = state.paths.slice(state.at, state.at + count);
         taken.forEach((path, index)=>guest.setPtr(out + index * guest.pointerSize,
             itemOfPath(path)));
         state.at += taken.length;
         answerOut(fetched, taken.length);
-        return taken.length === (count >>> 0) ? S_OK : S_FALSE;
+        return taken.length === count ? S_OK : S_FALSE;
     };
 
     /** @param {string[]} paths @param {number} at @returns {number} an IEnumShellItems, or 0 */

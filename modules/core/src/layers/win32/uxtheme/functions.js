@@ -204,12 +204,12 @@ export function createThemeFunctions(host){
         {
             return E_POINTER;
         }
-        if ((fontId | 0) === TMT_ICONTITLEFONT)
+        if (fontId === TMT_ICONTITLEFONT)
         {
             return user32('SystemParametersInfoW',
                 [SPI_GETICONTITLELOGFONT, LOGFONTW_SIZE, out, 0]) !== 0 ? S_OK : E_FAIL;
         }
-        const offset = NONCLIENT_FONTS.get(fontId | 0);
+        const offset = NONCLIENT_FONTS.get(fontId);
         if (offset === undefined)
         {
             return E_INVALIDARG;
@@ -233,7 +233,7 @@ export function createThemeFunctions(host){
      * @param {number} boolId
      */
     const systemBool = boolId=>{
-        if ((boolId | 0) !== TMT_FLATMENUS)
+        if (boolId !== TMT_FLATMENUS)
         {
             return 0;
         }
@@ -257,18 +257,18 @@ export function createThemeFunctions(host){
         {
             return E_HANDLE;
         }
-        const parent = user32('GetAncestor', [hwnd >>> 0, GA_PARENT]) >>> 0;
+        const parent = user32('GetAncestor', [hwnd, GA_PARENT]) >>> 0;
         if (parent === 0 || parent === user32('GetDesktopWindow', []) >>> 0)
         {
             return S_OK;
         }
         const placed = withScratch(16, at=>{
             guest.fill(at, 0, 16);
-            user32('MapWindowPoints', [hwnd >>> 0, parent, at, 1]);
+            user32('MapWindowPoints', [hwnd, parent, at, 1]);
             const [x, y] = [guest.i32(at), guest.i32(at + 4)];
             if (!rect)
             {
-                user32('GetClientRect', [hwnd >>> 0, at]);
+                user32('GetClientRect', [hwnd, at]);
             }
             const [left, top, right, bottom] = rectAt(guest, rect || at);
             return { x, y, area: [left, top, right, bottom] };
@@ -277,18 +277,18 @@ export function createThemeFunctions(host){
         {
             return E_OUTOFMEMORY;
         }
-        const saved = gdi32('SaveDC', [hdc >>> 0]);
-        gdi32('IntersectClipRect', [hdc >>> 0, ...placed.area]);
-        gdi32('OffsetViewportOrgEx', [hdc >>> 0, -placed.x, -placed.y, 0]);
+        const saved = gdi32('SaveDC', [hdc]);
+        gdi32('IntersectClipRect', [hdc, ...placed.area]);
+        gdi32('OffsetViewportOrgEx', [hdc, -placed.x, -placed.y, 0]);
         const restore = ()=>{
             if (saved !== 0)
             {
-                gdi32('RestoreDC', [hdc >>> 0, saved]);
+                gdi32('RestoreDC', [hdc, saved]);
             }
         };
         /** @param {number} message @param {number} lParam */
         const send = (message, lParam)=>
-            user32('SendMessageW', [parent, message, hdc >>> 0, lParam]);
+            user32('SendMessageW', [parent, message, hdc, lParam]);
         /** @type {any} */
         let painted;
         try
@@ -689,7 +689,7 @@ function win7Functions(host, gdi32, isWindow){
     const { guest } = host;
     const PARAMS = BP_PAINTPARAMS.at(guest.pointerSize);
     /** @param {number} handle */
-    const bufferOf = handle=>buffers.get(handle >>> 0);
+    const bufferOf = handle=>buffers.get(handle);
 
     /**
      * Changes each pixel of a 32-bit buffer within a rectangle of the target's

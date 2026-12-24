@@ -384,7 +384,7 @@ export function createWinsockFunctions(host){
         }
         if (size === 4)
         {
-            guest.set32(out, swap32(value >>> 0));
+            guest.set32(out, swap32(value));
         }
         else
         {
@@ -1549,7 +1549,7 @@ export function createWinsockFunctions(host){
      * @param {boolean} wideNames @param {(code: number) => number} refuseWith
      */
     const enumProtocols = (protocols, buffer, length, wideNames, refuseWith)=>{
-        if ((length >>> 0) === 0)
+        if (length === 0)
         {
             return refuseWith(WSAEFAULT);
         }
@@ -2777,7 +2777,7 @@ export function createWinsockFunctions(host){
                     return fail(WSAEINVAL, INVALID_SOCKET);
                 }
                 const described = (/** @type {number} */ value, /** @type {number} */ offset)=>
-                    ((value | 0) === FROM_PROTOCOL_INFO && info !== 0
+                    (value === FROM_PROTOCOL_INFO && info !== 0
                         ? guest.u32(info + offset) : value);
                 return createSocket(described(family, WSAPROTOCOL_INFO.iAddressFamily),
                     described(type, WSAPROTOCOL_INFO.iSocketType));
