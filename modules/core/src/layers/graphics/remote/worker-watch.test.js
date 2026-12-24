@@ -136,16 +136,17 @@ test('a claim that waits for room in the stash says which call the other thread 
         ...['./lending.js', './worker-watch.js', './channel.js'].map(file=>
             new URL(file, import.meta.url).href), import.meta.resolve('@bottlify/cellar')] } });
     await new Promise(ready=>thread.once('message', ready));
-    // The stash filled by the copy of a lend claimed and not read.
-    lender.lend(0, STASH_BYTES - 4096, 'vertices');
+    // Half the stash the copy of a lend claimed and not read, a quarter one's made ahead.
+    lender.lend(0, STASH_BYTES / 2, 'vertices');
     lender.claim(0, 1);
+    lender.lend(STASH_BYTES / 2, STASH_BYTES / 4, 'level', true);
     const big = lender.lend(16 << 20, 20 << 20, 'texels');
     lender.claim(16 << 20, 4096);
     const { long, longest: [wait] } = lender.diagnostics().longWaits;
     assert.equal(long, 1);
     assert.ok(wait.ms >= 100, `${wait.ms} ms`);
     assert.deepEqual([wait.for, wait.bytes, wait.stash], ['room in the stash', 4096,
-        { vertices: STASH_BYTES - 4096 }]);
+        { vertices: STASH_BYTES / 2, 'held for a copy not made': STASH_BYTES / 4 }]);
     assert.deepEqual(wait.worker.map((/** @type {{ did: string }} */ one)=>one.did),
         ['commands, under way as the wait began', 'createShaderModule']);
     assert.ok(wait.worker[1].ms >= 79, `${wait.worker[1].ms} ms`);

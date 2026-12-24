@@ -297,7 +297,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 by[kinds[slot]] = (by[kinds[slot]] ?? 0) + lengths[slot];
             }
         }
-        return by;
+        // Room taken at a lend made ahead, for a copy not made yet, and what copies round up to.
+        const taken = lending.stash - lender.figures().stashFree
+            - Object.values(by).reduce((sum, bytes)=>sum + bytes, 0);
+        return taken > 0 ? { ...by, 'held for a copy not made': taken } : by;
     };
     /**
      * Lends not made, whose call is fenced: not whole in the memory (`unplaced`), past
