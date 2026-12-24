@@ -51,7 +51,7 @@ import {
     ellipseCurves, figuresOf, flattened, pathBezierTo, pathClose, pathFigure, pathLineTo,
     pathMoved, roundRectCurves, widened,
 } from './paths.js';
-import { HAIRLINE, nibOf } from './wide.js';
+import { HAIRLINE, nibOf, unitOf } from './wide.js';
 import {
     BITMAP,
     BITMAP64,
@@ -324,7 +324,8 @@ function readGammaRamp(guest, address){
 
 /**
  * @typedef {Object} DrawingServices
- * @property {(options: { objects: any, metrics: (font: number) => any }) => any}
+ * @property {(options: { objects: any, metrics: (font: number) => any,
+ *     divergence?: (api: string, detail: string) => void }) => any}
  *           [createDrawing]
  *           Called once, and answers with the drawing interface. Absent in a
  *           build that cannot draw.
@@ -597,6 +598,7 @@ export function createDrawingFunctions(
             drawing = services.createDrawing
                 ? services.createDrawing({
                     objects,
+                    divergence: host.divergence,
                     /** @param {number} font */
                     metrics: font=>{
                         const record = objects.get(font);
@@ -2753,7 +2755,8 @@ export function createDrawingFunctions(
                     return pathRefused(handle);
                 }
                 const pen = objects.get(dc.pen);
-                dc.path = widened(dc.path, nibOf(pen?.attributes ?? {}, dc.miterLimit)
+                dc.path = widened(dc.path, nibOf(pen?.attributes ?? {}, dc.miterLimit,
+                    unitOf(dc).x)
                     ?? HAIRLINE);
                 return 1;
             },

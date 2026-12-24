@@ -48,16 +48,44 @@ const DASHES = Object.freeze(/** @type {Record<number, readonly number[]>} */ ({
 export const HAIRLINE = Object.freeze({ width: 1, cap: 'round', join: 'round',
     miterLimit: MITER_LIMIT, dashes: null });
 
+/** @typedef {{ width?: number, extended?: number, brushStyle?: number, entries?: number[] }} Pen */
+
+/**
+ * How many device pixels a logical unit is across and down in a DC: its world transform, then
+ * its window on its viewport. One where a DC has neither.
+ *
+ * @param {any} dc
+ */
+export function unitOf(dc){
+    const { world, windowExt, viewportExt } = dc;
+    const across = windowExt?.cx ? Math.abs(viewportExt.cx / windowExt.cx) : 1;
+    const down = windowExt?.cy ? Math.abs(viewportExt.cy / windowExt.cy) : 1;
+    return world ? { x: Math.hypot(world[0] * across, world[1] * down),
+        y: Math.hypot(world[2] * across, world[3] * down) } : { x: across, y: down };
+}
+
+/**
+ * A pen's width on the device: it is given in logical units, but a cosmetic pen and one of no
+ * width are a pixel whatever the mapping (MSDN, CreatePen and ExtCreatePen).
+ *
+ * @param {Pen} pen @param {number} unit
+ */
+export const penWidth = (pen, unit)=>{
+    const width = (pen.width ?? 1) | 0;
+    return width <= 0 || pen.extended !== undefined
+        && (pen.extended & PS_TYPE_MASK) !== PS_GEOMETRIC ? 1
+        : Math.max(1, Math.round(width * unit));
+};
+
 /**
  * How a pen draws a stroke wider than a pixel, or null for one that draws single pixels.
  * CreatePen's wide pen is whole and round, whatever its style.
  *
- * @param {{ width?: number, extended?: number, brushStyle?: number, entries?: number[] }} pen
- * @param {number} [miterLimit]
+ * @param {Pen} pen @param {number} [miterLimit] @param {number} [unit]  As `unitOf`'s.
  * @returns {Nib | null}
  */
-export function nibOf(pen, miterLimit = MITER_LIMIT){
-    const width = Math.max(1, (pen.width ?? 1) | 0);
+export function nibOf(pen, miterLimit = MITER_LIMIT, unit = 1){
+    const width = penWidth(pen, unit);
     const { extended } = pen;
     if (extended === undefined)
     {
@@ -67,8 +95,8 @@ export function nibOf(pen, miterLimit = MITER_LIMIT){
     {
         return null;
     }
-    const own = pen.entries ?? [];
-    // A table of its own runs is in pixels already, and one of an odd length goes on by turns.
+    const own = (pen.entries ?? []).map(run=>run * unit);
+    // A table of its own runs is in logical units, and one of an odd length goes on by turns.
     const dashes = own.some(run=>run > 0) ? own.length % 2 === 0 ? own : [...own, ...own]
         : DASHES[extended & PS_STYLE_MASK]?.map(run=>run * width) ?? null;
     if (width === 1 && !dashes && (pen.brushStyle ?? 0) === 0)

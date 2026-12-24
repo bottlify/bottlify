@@ -2262,6 +2262,51 @@ test('Polyline, a curve and a stroked path are one stroke of a dashed pen each',
     assert.deepEqual(said, ['Ellipse', 'ExtCreatePen'], 'what is drawn whole');
 });
 
+test('a pen is as wide as the mapping makes it, a cosmetic one and one of no width a pixel', ()=>{
+    const { fns, guest, screen, said } = wiredGdi({ ...WIRED_SCREEN, width: 60, height: 60 });
+    const hdc = fns.GetDC.handler([0]);
+    const POINTS = 0x400;
+    /** How many rows a line across drawn with the pen covers. @param {number} pen */
+    const rows = pen=>{
+        const old = fns.SelectObject.handler([hdc, pen]);
+        fns.PatBlt.handler([hdc, 0, 0, 60, 60, 0x00ff0062]);
+        guest.set32s(POINTS, [2, 5, 9, 5]);
+        fns.Polyline.handler([hdc, POINTS, 2]);
+        fns.SelectObject.handler([hdc, old]);
+        const all = [...Array(60).keys()];
+        return all.filter(y=>all.some(x=>(screen.read(x, y) & 0xffffff) === RED_PIXEL)).length;
+    };
+    guest.set32s(0x500, [0, RED_COLOR, 0]);
+    const cosmetic = fns.ExtCreatePen.handler([0, 1, 0x500, 0, 0]);
+    const geometric = fns.ExtCreatePen.handler([0x10200, 2, 0x500, 0, 0]);
+    const pens = [0, 1, 2].map(width=>fns.CreatePen.handler([0, width, RED_COLOR]));
+    const each = ()=>[...pens, cosmetic, geometric].map(rows);
+    // MM_ANISOTROPIC, three pixels a unit.
+    fns.SetMapMode.handler([hdc, 8]);
+    fns.SetWindowExtEx.handler([hdc, 10, 10, 0]);
+    fns.SetViewportExtEx.handler([hdc, 30, 30, 0]);
+    assert.deepEqual(each(), [1, 3, 6, 1, 6]);
+    // A world transform of two over it.
+    fns.SetGraphicsMode.handler([hdc, 2]);
+    guest.setBytes(0x600, new Uint8Array(Float32Array.of(2, 0, 0, 2, 0, 0).buffer));
+    fns.SetWorldTransform.handler([hdc, 0x600]);
+    assert.deepEqual(each(), [1, 6, 12, 1, 12]);
+    fns.ModifyWorldTransform.handler([hdc, 0, 1]);
+    assert.deepEqual(said.filter(api=>api === 'LineTo'), []);
+    // Not alike both ways: as wide as it is across, and said.
+    fns.SetViewportExtEx.handler([hdc, 30, 10, 0]);
+    assert.deepEqual(rows(pens[2]), 6);
+    assert.ok(said.includes('LineTo'));
+    fns.SetViewportExtEx.handler([hdc, 2, 2, 0]);
+    fns.SetWindowExtEx.handler([hdc, 1, 1, 0]);
+    assert.equal(rows(pens[1]), 2);
+    // Never less than a pixel.
+    fns.SetWindowExtEx.handler([hdc, 5, 5, 0]);
+    assert.equal(rows(pens[1]), 1);
+    fns.SetMapMode.handler([hdc, 1]);
+    assert.deepEqual(each(), [1, 1, 2, 1, 2]);
+});
+
 test('a patterned pen keeps its bitmap\'s bits, and a closed path is joined where it began', ()=>{
     const { fns, guest, screen, alive } = wiredGdi({ ...WIRED_SCREEN, width: 40, height: 20 });
     const hdc = fns.GetDC.handler([0]);
