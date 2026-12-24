@@ -1729,10 +1729,11 @@ test('a thread at home on the process\'s executor waits for a short visitor ther
  * slices of a quarter of a ms, on as many executors as asked: how late the waits ended, the
  * longest a ready thread stood, and the share of the processors' time the computing ones had.
  *
- * @param {{ waiters: [work: number, wait: number][], equals: number, executors?: number }} how
- *     Each one's work and its wait, in ms.
+ * @param {{ waiters: [work: number, wait: number][], equals: number, idle?: number,
+ *     executors?: number }} how  Each one's work and its wait, in ms; `idle` more threads
+ *     compute at THREAD_PRIORITY_IDLE.
  */
-function besideComputing({ waiters, equals, executors = 1 }){
+function besideComputing({ waiters, equals, idle = 0, executors = 1 }){
     let wall = 0;
     let waits = 0;
     let late = 0;
@@ -1802,11 +1803,13 @@ function besideComputing({ waiters, equals, executors = 1 }){
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
         quantumMs: 5, boostMs: 62.5, wall: ()=>wall, now: ()=>wall });
-    const computing = Array.from({ length: equals }, ()=>[Infinity, 0]);
+    const computing = Array.from({ length: equals + idle }, ()=>[Infinity, 0]);
     for (const [at, [work, wait]] of [...waiters, ...computing].entries())
     {
-        doing.set(sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + at * 0x1000,
-            name: `t${at}` }), { work, wait, left: work, ready: 0, waited: false });
+        const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + at * 0x1000,
+            name: `t${at}` });
+        thread.priority = at < waiters.length + equals ? 0 : -15;
+        doing.set(thread, { work, wait, left: work, ready: 0, waited: false });
     }
     cpu.runSlice = (/** @type {number} */ max)=>{
         const thread = sched.current();
@@ -1847,6 +1850,14 @@ for (const executors of [1, 2])
         }
     });
 }
+
+test('threads below its priority are none of its equals: they make no wait late', ()=>{
+    const alone = besideComputing({ waiters: [[1, 5]], equals: 1 });
+    const { waits, late, share } = besideComputing({ waiters: [[1, 5]], equals: 1, idle: 12 });
+    assert.ok(waits > 50);
+    assert.equal(late, 0, `late of ${waits}`);
+    assert.equal(share, alone.share);
+});
 
 for (const executors of [1, 2, 3])
 {

@@ -3144,9 +3144,9 @@ thread runs until its quantum is used, it waits or it gives its turn away. Losin
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
 A thread whose wait ends goes before its equals, behind those woken earlier; `Sleep(0)` and
 `SwitchToThread` put it behind them. What it used is one figure, kept through its waits, and a wait
-pays for it with what it gave each thread that computes: the time stood aside, less what other
-threads ran ahead of their equals in it, divided among them. One whose quantum is used and not paid
-for goes behind its equals. A305's raise is above all this. The 5 ms are chosen, not Windows' (some
+pays for it with what it gave each thread that computes, of its priority or above: the time stood
+aside, less what other threads ran ahead of their equals in it, divided among them. One whose
+quantum is used and not paid for goes behind its equals. A305's raise is above all this. The 5 ms are chosen, not Windows' (some
 30 ms there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms.
 Medians of five runs, the lookups of three, Node 24.24.0, 4 cores:
 
