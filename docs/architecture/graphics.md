@@ -196,7 +196,9 @@ flowchart TB
   cache and reused by the next level, so a texture written every frame grows them once; on a
   root drawn in the graphics worker they are held under the root's names there, a root that
   lends guest memory too (the program's thread waits on the worker only for a lend being read,
-  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the call fails. Direct3D 10's
+  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the
+  call fails, and where the graphics worker plays it, it alone - or the one record of a ring - is
+  not made and is a loss (`internal/lost-rooms.js`), as the program has gone on. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
   DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it

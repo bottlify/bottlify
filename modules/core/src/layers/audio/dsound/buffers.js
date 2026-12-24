@@ -58,11 +58,14 @@ const DEVICE_BURST_MS = 40;
 
 /**
  * A device cursor's own: the clock at its last report and at the last look, and the cursor as
- * last answered, which never goes back.
+ * last answered, which never goes back; then the report a reader follows by its own clock and
+ * when that was made (`cursorLine`), none below zero.
  */
 const REPORTED_AT = 0;
 const LOOKED_AT = 1;
 const SHOWN = 2;
+const FOLLOWED = 3;
+const FOLLOWED_AT = 4;
 
 /**
  * How far behind the play cursor the write cursor sits when stopped.
@@ -114,6 +117,12 @@ export const DSBPAN_RIGHT = 10000;
 /** @typedef {SampleLayout & FormatFields} SoundFormat */
 
 /**
+ * Puts the clock into `into[at]`: answered, it is an object at every read.
+ *
+ * @typedef {(into: Float64Array, at: number) => void} ReadClock
+ */
+
+/**
  * @param {Partial<SoundFormat>} format
  * @returns {SoundFormat}
  */
@@ -142,6 +151,8 @@ export function normaliseFormat(format){
  * @param {number} options.address     Where its bytes live in guest memory.
  * @param {SoundFormat} options.format
  * @param {() => number} options.now   The guest's clock, in milliseconds.
+ * @param {ReadClock} [options.readClock]  The clock a device's cursor is carried on by, where it
+ *                                     is another: the counter a program follows it by.
  * @param {boolean} [options.primary]  A primary buffer is the mix target and
  *                                     never holds a program's own samples.
  * @param {number} [options.capabilities]  The DSBCAPS flags it was created with.
@@ -151,7 +162,9 @@ export function normaliseFormat(format){
  */
 export function createSoundBuffer({
     bytes, address, format: initialFormat, now, primary = false, capabilities = 0, run,
-    kept = ()=>false, touched = ()=>{},
+    kept = ()=>false, touched = ()=>{}, readClock = (into, at)=>{
+        into[at] = now();
+    },
 })
 {
     // Not a constant: a program sets the format of the primary buffer to say
@@ -261,8 +274,8 @@ export function createSoundBuffer({
     let seenLaps = 0;
     /** The device's position as it last reported it (`devicePosition`). */
     let lastReported = -1;
-    /** `REPORTED_AT`, `LOOKED_AT`, `SHOWN`: in a variable each would be an object at every look. */
-    const cursor = new Float64Array(3);
+    /** `REPORTED_AT` and the rest: in a variable each would be an object at every look. */
+    const cursor = Float64Array.of(0, 0, 0, -1, 0);
     /**
      * Which bytes the program has written since they were last handed over.
      *
@@ -440,11 +453,10 @@ export function createSoundBuffer({
         }
     };
 
-    /** How far the clock carries the cursor past the device's last report, at `LOOKED_AT`. */
-    const carriedNow = ()=>Math.min(Math.max(0, (cursor[LOOKED_AT] - cursor[REPORTED_AT])
-        * byteRate() / 1000), byteRate() * DEVICE_BURST_MS / 1000) | 0;
-    /** Whether the cursor is read by a line of it too (`cursorLine`), between two looks here. */
-    let shownElsewhere = false;
+    /** How far the clock carries the cursor past a report made at `from`, by `LOOKED_AT`. */
+    const carriedSince = (/** @type {number} */ from)=>Math.min(Math.max(0,
+        (cursor[LOOKED_AT] - cursor[from]) * byteRate() / 1000),
+    byteRate() * DEVICE_BURST_MS / 1000) | 0;
 
     /**
      * The device's position, carried on by the clock between its reports.
@@ -466,16 +478,19 @@ export function createSoundBuffer({
         // is ahead however much of a short buffer it covers: read round the
         // circle, a jump past half of one looked like a step back.
         const reported = deviceBytes();
-        cursor[LOOKED_AT] = now();
+        readClock(cursor, LOOKED_AT);
         if (reported !== lastReported)
         {
-            // Read elsewhere meanwhile, the cursor was shown as far as the clock took it.
-            cursor[SHOWN] = Math.max(cursor[SHOWN],
-                shownElsewhere ? lastReported + carriedNow() : 0);
             lastReported = reported;
             cursor[REPORTED_AT] = cursor[LOOKED_AT];
         }
-        cursor[SHOWN] = Math.max(cursor[SHOWN], reported + carriedNow());
+        cursor[SHOWN] = Math.max(cursor[SHOWN], reported + carriedSince(REPORTED_AT));
+        // Whoever follows an older report was shown as far as the clock has taken that one.
+        if (cursor[FOLLOWED] >= 0)
+        {
+            cursor[SHOWN] = Math.max(cursor[SHOWN],
+                cursor[FOLLOWED] + carriedSince(FOLLOWED_AT));
+        }
         return cursor[SHOWN] % bytes | 0;
     };
 
@@ -501,8 +516,9 @@ export function createSoundBuffer({
     const placeDevice = position=>{
         /** @type {NonNullable<typeof device>} */ (device).voice.position = position;
         lastReported = deviceBytes();
-        cursor[REPORTED_AT] = now();
+        readClock(cursor, REPORTED_AT);
         cursor[SHOWN] = lastReported;
+        cursor[FOLLOWED] = -1;
     };
 
     /** The play cursor as a program sees it. */
@@ -794,7 +810,7 @@ export function createSoundBuffer({
          * The cursors as a line a reader follows by its own clock from now (`buffer-rows.js`),
          * put into `into`: the play cursor, the write cursor at the device's last report, then
          * in frames how far past it the write cursor has been shown, stands now and goes at
-         * most, and the frames a second. False where the host is to be asked.
+         * most, the frames a second, and when now is. False where the host is to be asked.
          *
          * @param {Float64Array} into
          */
@@ -809,16 +825,21 @@ export function createSoundBuffer({
             into.fill(0);
             into[0] = play;
             into[1] = writeCursor(play);
-            if (playing && looping)
+            if (!playing || !looping)
+            {
+                readClock(into, 6);
+            }
+            else
             {
                 const reported = lastReported - lastReported % frame;
                 into[1] = (reported + span(WRITE_LEAD_MS)) % bytes;
                 into[2] = Math.floor((cursor[SHOWN] - reported) / frame);
-                cursor[LOOKED_AT] = now();
-                into[3] = Math.floor(carriedNow() / frame);
+                into[3] = Math.floor(carriedSince(REPORTED_AT) / frame);
+                into[6] = cursor[LOOKED_AT];
                 into[4] = Math.floor(byteRate() * DEVICE_BURST_MS / 1000 / frame);
                 into[5] = Math.max(1, frequency);
-                shownElsewhere = true;
+                cursor[FOLLOWED] = lastReported;
+                cursor[FOLLOWED_AT] = cursor[REPORTED_AT];
             }
             return true;
         },
@@ -895,6 +916,8 @@ export function createSoundBuffer({
             // how fast the next byte arrives.
             anchorByte = playCursor();
             anchorMs = now();
+            // What was shown by the old rate stays shown.
+            device && playing && looping && devicePosition();
             frequency = (hz >>> 0) === 0 ? format.sampleRate : hz >>> 0;
             device?.voice.retune(frequency);
         },
