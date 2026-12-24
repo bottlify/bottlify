@@ -6698,12 +6698,16 @@ export function createWindowFunctions(host){
             case WM_KEYDOWN:
             case WM_SYSKEYDOWN:
                 menuKey = MENU_KEYS.has(message.wParam & 0xff) ? message.wParam & 0xff : 0;
-                // Alt+F4, the window menu's shortcut for Close.
+                // Alt+F4, the window menu's shortcut for Close, posted: behind what is queued.
                 if (message.message === WM_SYSKEYDOWN && (message.wParam & 0xff) === VK_F4
                     && (message.lParam & ALT_HELD) !== 0)
                 {
                     const top = topLevelOf(record);
-                    return closes(top) ? send(top.hwnd, WM_SYSCOMMAND, SC_CLOSE, 0, thread) : 0;
+                    if (closes(top))
+                    {
+                        host.queue.post({ hwnd: top.hwnd, message: WM_SYSCOMMAND,
+                            wParam: SC_CLOSE, lParam: 0 });
+                    }
                 }
                 return 0;
             case WM_SYSKEYUP: {

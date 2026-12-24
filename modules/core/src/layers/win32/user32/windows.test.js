@@ -7379,7 +7379,7 @@ test('Alt+F4 and the close box are the window menu\'s Close, where there is one'
     const [F4, SC_CLOSE, HTCLOSE, ALT_HELD, CS_NOCLOSE] = [0x73, 0xf060, 20, 0x20000000, 0x200];
     /** @type {number[][]} */
     const seen = [];
-    const { fns, memory } = listening(({ hwnd, message, wParam })=>{
+    const { fns, memory, queue } = listening(({ hwnd, message, wParam })=>{
         if (message === SYSCOMMAND || message === CLOSE)
         {
             seen.push([hwnd, message, wParam & 0xfff0]);
@@ -7392,8 +7392,20 @@ test('Alt+F4 and the close box are the window menu\'s Close, where there is one'
     const told = async(to, message, wParam, lParam)=>{
         seen.length = 0;
         await fns.SendMessageA.handler([to, message, wParam, lParam]);
+        const posted = queue.peek({ hwnd: null, first: SYSCOMMAND, last: SYSCOMMAND,
+            remove: true });
+        if (posted)
+        {
+            await fns.SendMessageA.handler([posted.hwnd, SYSCOMMAND, posted.wParam, 0]);
+        }
         return seen.splice(0);
     };
+    // The key's command is posted: it waits behind what is in the queue already.
+    await fns.SendMessageA.handler([child, SYSKEYDOWN, F4, ALT_HELD]);
+    assert.deepEqual(seen, [], 'nothing inside the key\'s own message');
+    const waiting = queue.peek({ hwnd: null, first: 0, last: 0, remove: true });
+    assert.deepEqual([waiting?.hwnd, waiting?.message, waiting?.wParam],
+        [hwnd, SYSCOMMAND, SC_CLOSE]);
     const closed = [[hwnd, SYSCOMMAND, SC_CLOSE], [hwnd, CLOSE, 0]];
     assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), closed);
     assert.deepEqual(await told(child, SYSKEYDOWN, F4, ALT_HELD), closed, 'the top-level window');
