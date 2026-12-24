@@ -416,6 +416,20 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
 }
 
 /**
+ * Whose each set of runtimes is, asked once as a process starts: the bottle's files where it
+ * has the first of the set, the engine's tables where it does not. One of each would be two
+ * runtimes and two heaps in a process.
+ *
+ * @param {readonly (readonly string[])[]} sets  Each led by the one that decides.
+ * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.
+ * @returns {{ files: string[], ours: string[] }}
+ */
+export function runtimesOf(sets, carried){
+    const theirs = sets.filter(([first])=>carried(first));
+    return { files: theirs.flat(), ours: sets.filter(set=>!theirs.includes(set)).flat() };
+}
+
+/**
  * Where LoadLibraryEx looks under its LOAD_LIBRARY_SEARCH_* flags, in the
  * order its documentation gives: the loading library's own directory
  * (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, for that library's imports), the

@@ -3314,3 +3314,11 @@ TF, so a program that never sets it pays a load and a test a `popf`. A function 
 port write, where Windows has a body a program could step through: the step comes after the
 function's return, and a program that counts the instructions inside a system function counts
 fewer. *2026-12-24.*
+
+**A330. A bottle's own Visual C++ 2013 runtime serves the whole process, or the engine's does.**
+On Windows the installed files answer. Ours answer where there are none, and the pair is one
+choice, made by the C runtime's file as the process starts: a C++ library allocates and throws
+through the C runtime under it, so one of each would be two heaps in a process. `MSVCR120.dll`
+without `MSVCP120.dll` therefore leaves the second missing, as on Windows; `MSVCP120.dll` without
+the first, which on Windows would not load, is passed over for the engine's two. A file put in
+place while a process runs counts from the next one. *2026-12-24.*
