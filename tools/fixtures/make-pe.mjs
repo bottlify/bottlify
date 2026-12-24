@@ -43,7 +43,11 @@ class Buf {
     }
     /** @param {number[]} values */
     push(...values){
-        this.bytes.push(...values);
+        // One at a time: a section of some 100 KB is more arguments than a call takes.
+        for (const value of values)
+        {
+            this.bytes.push(value);
+        }
         return this;
     }
     /** @param {number} value */
