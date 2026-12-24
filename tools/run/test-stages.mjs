@@ -15,15 +15,19 @@
  * test longer than 30 s.
  *
  *     node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking]
- *         [installer] [tools] [--limit 180]
+ *         [installer] [tools] [<folder or test file> ...] [--limit 180]
  *
  * With no stage named it runs all three, with no package all of them; each runs whatever
  * the one before it found. A test that says nothing for `--limit` seconds has its file's process
  * ended and is said as failed: waiting on a word nobody wakes, no timer inside it can.
+ *
+ * A path runs the tests under it alone, unit and integration, and none there is a failure.
+ * Not by `node --test` itself: that keeps every engine a file made until the file ends
+ * (file-views.itest.js: 8 GB so, 1.7 here).
  */
 
-import { globSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, globSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/common.mjs';
@@ -57,11 +61,15 @@ export const PACKAGES = {
 
 const STAGES = ['lint', 'unit', 'integration'];
 
+/** @param {string} path */
+const rooted = path=>path.replaceAll('\\', '/');
+
 /**
  * What the words of a command line ask for.
  *
  * @param {string[]} args
- * @returns {{ stages: string[], packages: string[], limitMs: number }}
+ * @returns {{ stages: string[], packages: string[], paths: string[], limitMs: number }}
+ *     `paths`: from the root, empty for all of a stage
  */
 export function asked(args){
     const at = args.indexOf('--limit');
@@ -70,29 +78,40 @@ export function asked(args){
     {
         throw new Error(`test-stages: --limit ${args[at + 1]} is no number of seconds`);
     }
-    const words = at < 0 ? args : args.toSpliced(at, 2);
+    const given = at < 0 ? args : args.toSpliced(at, 2);
+    /** @param {string} word */
+    const isPath = word=>/[/\\]/.test(word) && existsSync(resolve(word));
+    const paths = given.filter(isPath).map(word=>rooted(relative(ROOT, resolve(word))));
+    const words = given.filter(word=>!isPath(word));
     const unknown = words.find(word=>!STAGES.includes(word) && !(word in PACKAGES));
     if (unknown !== undefined)
     {
-        throw new Error(`test-stages: '${unknown}' is no stage (${STAGES.join(', ')}) and no`
-            + ` package (${Object.keys(PACKAGES).join(', ')})`);
+        throw new Error(`test-stages: '${unknown}' is no stage (${STAGES.join(', ')}), no`
+            + ` package (${Object.keys(PACKAGES).join(', ')}) and no path there is`);
     }
     const stages = STAGES.filter(stage=>words.includes(stage));
     const packages = Object.keys(PACKAGES).filter(name=>words.includes(name));
-    return { stages: stages.length > 0 ? stages : STAGES,
+    const every = paths.length > 0 ? ['unit', 'integration'] : STAGES;
+    return { stages: stages.length > 0 ? stages : every, paths,
         packages: packages.length > 0 ? packages : Object.keys(PACKAGES), limitMs: limit * 1000 };
 }
 
-/** The files of a package's stage, from its `cwd`. @param {string} name @param {string} stage */
-export function filesOf(name, stage){
+/**
+ * The files of a package's stage, from its `cwd`: those of `paths` alone, where there are any.
+ *
+ * @param {string} name @param {string} stage @param {string[]} [paths]
+ */
+export function filesOf(name, stage, paths = []){
     const { cwd, ...tests } = PACKAGES[name];
     const patterns = stage === 'unit' ? tests.unit : tests.integration ?? [];
     return patterns.flatMap(pattern=>globSync(pattern, { cwd: join(ROOT, cwd) }))
-        .filter(file=>!file.includes('node_modules')).sort();
+        .filter(file=>!file.includes('node_modules'))
+        .filter(file=>paths.length === 0 || paths.some(path=>path === ''
+            || `${rooted(join(cwd, file))}/`.startsWith(`${path}/`))).sort();
 }
 
 function main(){
-    const { stages, packages, limitMs } = asked(process.argv.slice(2));
+    const { stages, packages, paths, limitMs } = asked(process.argv.slice(2));
     mkdirSync(REPORTS, { recursive: true });
     const statusFile = join(REPORTS, 'test-progress.txt');
     /** @type {string[]} */
@@ -110,9 +129,13 @@ function main(){
     {
         for (const name of packages)
         {
-            const files = filesOf(name, stage);
+            const files = filesOf(name, stage, paths);
             if (files.length === 0)
             {
+                if (paths.length > 0)
+                {
+                    continue;
+                }
                 // A package names no patterns for a stage it has not; patterns matching nothing
                 // are tests lost.
                 if (stage === 'unit' || PACKAGES[name].integration !== undefined)
@@ -129,6 +152,11 @@ function main(){
             report.push(`[${stage} ${name}] ${files.length} files, ${pass} pass, ${fail} fail,`
                 + ` ${skipped} skipped`, ...failures.map(line=>`  ${line}`));
         }
+    }
+    if (report.length === 0)
+    {
+        failed = true;
+        report.push(`FAILED: no test file of ${stages.join(' or ')} under ${paths.join(', ')}`);
     }
     const summary = report.join('\n');
     writeFileSync(statusFile, `${summary}\n`);
