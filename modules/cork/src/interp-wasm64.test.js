@@ -28,7 +28,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import { ZF } from './decode/table.js';
 import { Kind, kindOf } from './emit/flags.js';
 import { MODE_64, decode } from './decode/decoder.js';
@@ -39,12 +38,11 @@ import {
 } from './interp-wasm.js';
 import { SOURCE_SHA256 } from './interp-wasm64.bytes.js';
 import { COMPARED, flagsLeftUndefined } from './testing/long-machine.js';
+import { CORPUS } from './testing/x64-corpus.js';
 import { Tables, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
 import { slotOf } from './runtime/entries.js';
 
-const CORPUS = JSON.parse(gunzipSync(readFileSync(new URL('./x64-corpus.json.gz', import.meta.url)))
-    .toString('utf8'));
 /** Where the runner's exit jump goes: a closed page, whose fetch ends the case. */
 const EXIT = 0x1f000000;
 const TRAP_PORT = 0xb077;

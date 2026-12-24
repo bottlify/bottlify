@@ -307,6 +307,8 @@ const EMITTED = {
     263: '6de59ac9ff3a262a',
     // A block of code has slots of its own in the entry hash, and a search leaves a full one.
     264: 'dcbcef466f614463',
+    // pextrd and pinsrd with REX.W move the quadword; a string compare's memory lies anywhere.
+    265: 'ed0991df20445a24',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -489,6 +491,11 @@ function digest(){
         hash.update('popf:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
             ramSize: 2 << 20, ...width, code: [0x9c, 0x9d, 0xc3] }).wasm);
     }
+    // At 64 bits, pextrq rax, xmm0, 1; pinsrq xmm1, rax, 0; pcmpistri xmm0, [rbx], 0; hlt.
+    hash.update('sse4 quadwords:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0x66, 0x48, 0x0f, 0x3a, 0x16, 0xc0, 0x01, 0x66, 0x48, 0x0f, 0x3a, 0x22, 0xc8, 0x00,
+            0x66, 0x0f, 0x3a, 0x63, 0x03, 0x00, 0xf4] }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 
