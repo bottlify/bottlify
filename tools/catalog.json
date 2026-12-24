@@ -527,6 +527,20 @@
    "read": "A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch: a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `code` is the guest's own translated code, in both of V8's tiers, and nothing else: judge what a change does to the emitted code by it. `start` is all the process does in the first 300 million instructions, V8's compiles too, most of it our JavaScript and V8 at work on both; `whole` the same over all of the program. Each is base and new, then new over base. Two verdicts, by `code` and by `start`; under 0.0005 a row is level. The line under a row tells the whole by kind of code: `optimised` and `baseline` make up `code`; `helpers` is cork's other wasm (its interpreter, a module's own functions); `js` our JavaScript as V8 compiled it; `builtins`, `compile`, `gc` V8's own; `other` the rest of node, its parser first, and its libraries. A program that keeps coming to new code (entities, spread) does the start's work all along, so its `whole` says nothing of the code: until 2026-12-23 one column held the guest's code and our JavaScript together, and a verdict on the first was read off it. Wasm code V8 names nowhere stops the run with an error. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded."
   },
   {
+   "path": "tools/translator/two-writers.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "When two executors of one process translate the same guest code, how much of what they made is the same, and what makes the rest differ?",
+   "command": "node tools/translator/two-writers.mjs PROGRAM.exe [ARGUMENT...] [--cork JSON] [--save FILE] | REPORT.json [--pair FIRST,LATER] (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{\"regionRows\":true}')",
+   "tests": [
+    "tools/translator/two-writers.test.js"
+   ],
+   "sample": "executor 0: 639 regions,    244 KB of guest code,   4606 KB of wasm; executor 1, beside it:\n                                      regions  guest  common   wasm KB, of its wasm\n  the same, one module                    451    157    157   2795   65.2 %\n  the same, cut out of a module            75     26     26    525   12.2 %\n  the same, made by each                   32     24     24    481   11.2 %\n  the same entry, written otherwise         9      4      4     80    1.9 %\n    calls                                   8      4      4     76    1.8 %\n    form                                    1      0      0      4    0.1 %\n  starts inside one of the first's         47     25     25    408    9.5 %\n  all                                     614    236    236   4290  100.0 %\n  for guest code executor 0 holds:   4289 KB, 100.0 %\ncut out of stored modules into modules of their own:\n  executor 0: 21 KB of its 4606 KB, 3 regions\n    of modules another executor runs whole: 21 KB, 3 regions; the modules: 3, 163 KB there\n    of modules it runs whole itself: 5 KB, 1 regions\n  executor 1: 507 KB of its 4290 KB, 73 regions\n    of modules another executor runs whole: 507 KB, 73 regions; the modules: 24, 1552 KB there\n    of modules it runs whole itself: 323 KB, 50 regions\nheld alike by 2 executors: the same bytes 197 modules again, 3.5 MB of 10.1; the same regions, whatever module they lie in: 559 regions again, 3.6 MB of 8.7",
+   "source": "two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threads, each held to its processor, the same four tasks begun half way round (tools/translator/programs/two-threads.c, made by translator-bench-setup.mjs), node 24.24.0, 4 cores with other work on them, 2026-12-24",
+   "read": "Every live region of the later executor is on one line, by the region of the first nearest it; `common` is how much of its guest code the first holds, and the last line is the wasm for it. `one module` is the same bytes, compiled once where the browser shares them: the later pays its instance and its table, not the code. `cut out of a module` is the same function copied out of the stored batch because the executor runs no instance of the whole batch: the same bytes held twice. `made by each`: both translated it before either stored it. `written otherwise` says by which causes: the x87 top, the form, calls formed in, a stop at code its executor held in another region or that had not run there, a jump table's base. `starts inside` is a region begun where the code got hot on the later while the first's begins elsewhere, as a rule at the same function's start. A region's wasm is its share of its module's by guest bytes, an estimate; functions of a module no region runs any more are in no line. The last lines are by executor what it cut out of stored modules into modules of its own, how much of that came from modules another executor runs whole, which it could have shared, and how much from modules it runs whole itself. All of it is as the rows were read: a game's other executors are asked some seconds before its end, the first at it, and a relink between the two shows as modules nobody runs. The sample ended before a relink; after one, an executor may hold most of the other's gathered module as cuts. The very last line is a game report's own: whole modules by their bytes, dead functions with them, where the lines above count live regions alone. Who translates first is a matter of time: over three runs `one module` moved by up to 21 points in a hundred.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/stretch-play.mjs",
    "category": "translator",
    "browser": false,
@@ -558,7 +572,8 @@
    "command": "node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]",
    "tests": [],
    "parts": [
-    "tools/translator/programs/pieces.c"
+    "tools/translator/programs/pieces.c",
+    "tools/translator/programs/two-threads.c"
    ],
    "kind": "generator"
   },
@@ -2035,6 +2050,17 @@
    "command": "",
    "tests": [
     "tools/lib/emit-corpus.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/region-pairs.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Two runtimes' live regions laid side by side, for two-writers.mjs",
+   "command": "",
+   "tests": [
+    "tools/lib/region-pairs.test.js"
    ]
   },
   {
