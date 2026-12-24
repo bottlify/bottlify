@@ -80,15 +80,25 @@ export function createPlayer({ guest, now, output, gain }){
      * @param {number} companded  WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW or 0
      */
     const give = (track, at, length, companded)=>{
+        if (companded || !track.writeMade)
+        {
+            givePieces(track, at, length, companded);
+            return;
+        }
+        verifyGuestRange(guest, at, length);
+        track.writeMade(length, guest.snapshot, at);
+    };
+
+    /**
+     * `give` of G.711, each byte to 16 bits, or to a track that takes only bytes handed to it:
+     * apart, since what either keeps is made on entry, and most sound needs neither.
+     *
+     * @param {any} track @param {number} at @param {number} length @param {number} companded
+     */
+    const givePieces = (track, at, length, companded)=>{
         if (!companded)
         {
-            if (!track.writeMade)
-            {
-                withGuestBytes(guest, at, length, bytes=>track.write(bytes));
-                return;
-            }
-            verifyGuestRange(guest, at, length);
-            track.writeMade(length, guest.snapshot, at);
+            withGuestBytes(guest, at, length, bytes=>track.write(bytes));
             return;
         }
         const samples = guestFields(guest, at, length);
