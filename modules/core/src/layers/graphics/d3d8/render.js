@@ -3542,7 +3542,8 @@ export function createRenderer(options){
      * @type {WeakMap<object, { page: number, offset: number, gpu: any,
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
-     *     stale: import('../webgpu/internal/changed.js').PageMarks }>}
+     *     stale: import('../webgpu/internal/changed.js').PageMarks,
+     *     parts: Map<number, number[]> | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3574,6 +3575,21 @@ export function createRenderer(options){
         return data;
     };
 
+    /** Storages of one buffer whose watch is kept: past them a new one is made. */
+    const STORAGES_WATCHED = 8;
+    /** @param {any[]} storages @param {number} page @param {number} offset @param {any} gpu */
+    const storageOf = (storages, page, offset, gpu)=>{
+        for (let index = storages.length - 1; index >= 0; index--)
+        {
+            const one = storages[index];
+            if (one.page === page && one.offset === offset && one.gpu === gpu)
+            {
+                return one;
+            }
+        }
+        return undefined;
+    };
+
     /** @param {any} buffer @param {any} gpu  the copy the bytes go into */
     const writtenOf = (buffer, gpu)=>{
         const base = buffer?.base;
@@ -3590,13 +3606,15 @@ export function createRenderer(options){
         {
             return known;
         }
-        const watch = options.watchWrites(base, buffer.length);
+        // A dynamic buffer moved: only the draws take what they reach of its new storage.
+        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
+        // It goes round a few storages: the watch over one it was on before serves again.
+        const before = moved ? storageOf(known.storages, page, offset, gpu) : undefined;
+        const watch = before?.watch ?? options.watchWrites(base, buffer.length);
         if (!watch)
         {
             return null;
         }
-        // A dynamic buffer moved: only the draws take what they reach of its new storage.
-        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
         if (moved)
         {
             // Looked at from now: only the look, not the pages, is wanted.
@@ -3609,10 +3627,27 @@ export function createRenderer(options){
                 watch.take(base, buffer.length);
             }
         }
+        if (before)
+        {
+            before.dirty.reset(false);
+            before.stale.reset(!watch.brought);
+            before.parts?.clear();
+            writtenPages.set(buffer, before);
+            return before;
+        }
         const tracked = { page, offset, gpu, watch,
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
-            stale: pageMarksOf(base, buffer.length, moved && !watch.brought) };
+            stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
+            /** @type {Map<number, number[]> | undefined} */
+            parts: undefined,
+            /** What was made of each storage of the buffer, the newest last. @type {any[]} */
+            storages: moved ? known.storages : [] };
+        tracked.storages.push(tracked);
+        if (tracked.storages.length > STORAGES_WATCHED)
+        {
+            tracked.storages.shift();
+        }
         writtenPages.set(buffer, tracked);
         return tracked;
     };
@@ -5496,6 +5531,19 @@ export function createRenderer(options){
         gpu.rewrite(drawBase + offset, part);
         return gpu;
     };
+    /**
+     * A part of a buffer out of the guest's memory into its copy: a view of each piece is made
+     * only where a draw not submitted yet may read other bytes there.
+     *
+     * @param {any} source @param {any} gpu @param {number} from @param {number} to
+     */
+    const takeGuest = (source, gpu, from, to)=>{
+        if (!gpu.takeIn(from, to - from, guest, source.base + from))
+        {
+            drawBase = from;
+            guest.foldBytes(source.base + from, to - from, rewriteDraw, gpu);
+        }
+    };
     /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
     const compareDraw = (gpu, offset, part)=>{
         const at = drawBase + offset;
@@ -5531,19 +5579,6 @@ export function createRenderer(options){
         }
         const system = buffers.get(source)?.system;
         for (let index = 0; index < count; index += 2)
-    /**
-     * A part of a buffer out of the guest's memory into its copy: a view of each piece is made
-     * only where a draw not submitted yet may read other bytes there.
-     *
-     * @param {any} source @param {any} gpu @param {number} from @param {number} to
-     */
-    const takeGuest = (source, gpu, from, to)=>{
-        if (!gpu.takeIn(from, to - from, guest, source.base + from))
-        {
-            drawBase = from;
-            guest.foldBytes(source.base + from, to - from, rewriteDraw, gpu);
-        }
-    };
         {
             drawBase = UNSENT_SPANS[index];
             if (system)
@@ -8323,6 +8358,8 @@ export function createRenderer(options){
                 binding,
                 dimension: samplerDimension(entry.type),
                 lod,
+                /** Its samplers under a texture of another level of detail, by that. */
+                byLod: /** @type {any[]} */ ([]),
                 compared: entry.compared === true || entry.depthValue === true,
                 sampler: entry.compared === true ? comparisonSamplerFor(model.stageStates(stage))
                     : entry.depthValue === true ? depthSamplerFor(model.stageStates(stage))
@@ -8369,8 +8406,6 @@ export function createRenderer(options){
                 // is said, as the translations are tagged by it, so one
                 // translation pair is one pipeline.
                 key: `${state.vertexShader}/${state.pixelShader}/${program.declarationId}`
-                /** Its samplers under a texture of another level of detail, by that. */
-                byLod: /** @type {any[]} */ ([]),
                     + `/${shapes}/${stride}${streamsKey(layout)}${hybridKey}`
                     + (sampling.key === '' ? '' : `|${sampling.key}`) + (srgbWrite ? '|srgb' : ''),
                 vertex, pixel, layout,
