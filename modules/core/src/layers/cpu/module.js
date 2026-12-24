@@ -917,6 +917,7 @@ export function createCpuModule(){
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
                         state.unopened.add(index);
+                        state.host?.executorGone?.(index);
                         state.closedRows.set(index, closedRow(state, remote,
                             `its worker went (${reason})`));
                         state.executorsLost.push(`executor ${index}: ${reason}`);
@@ -975,6 +976,7 @@ export function createCpuModule(){
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
+                    state.host?.executorGone?.(index);
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
                 }, (/** @type {any} */ error)=>{

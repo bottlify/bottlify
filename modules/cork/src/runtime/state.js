@@ -263,7 +263,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, charged: number, sharedKey?: string, taken: boolean,
+ *     keepUntil: number, charged: number, sharedKey?: string, wholeKey?: string, part?: boolean,
+ *     taken: boolean,
  *     entered: WebAssembly.Global }} Held
  */
 
