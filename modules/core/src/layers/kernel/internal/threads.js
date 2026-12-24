@@ -83,12 +83,12 @@ const threadFields = slotLayout({
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
     answeredElsewhere: 'boolean', affinityMask: 'optional',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
-    'cpuMs', 'crossRate', 'crossKnown', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
+    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
     'had', 'readyMs', 'windowCpu', 'windowCrossed'], toldQueue('state', 'awaitingHost',
     'suspendCount', 'priority', 'affinityMask'));
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
-    crossRate: CROSS, crossKnown: CROSS_KNOWN, instructions: RETIRED, hostTotal: HOST_TOTAL,
+    crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
     blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD,
     readyMs: READY_MS, windowCpu: WINDOW_CPU,
     windowCrossed: WINDOW_CROSSED } = threadFields.index;
@@ -111,6 +111,8 @@ const sumOf = (sum, one)=>sum + one;
 const TOGETHER_SECONDS = 5;
 /** How many openings and closings of executors a report names, the last of them. */
 const NEEDS_KEPT = 16;
+/** The turns between two looks at the need of executors, less one: a power of two. */
+const NEED_TURNS = 31;
 /** One opened again this soon after it was let go was let go wrongly, and is counted. */
 const SOON_AGAIN_MS = 60_000;
 /** The part of a window a thread runs without a call into the host to be named a spinner. */
@@ -152,7 +154,7 @@ const HOST_BOUND = 1 / 30_000;
  * half-life: calls an instruction over about the last million, however many slices cut them. By
  * the slice, x264's frame threads, a call in a million, rated one in 34 as each woke to wait again,
  * and were kept on this executor, the others idle. Of a thread that ran less it is the rate over
- * what it ran (`crossKnown`, the part of the window filled): climbing from none, one that waits a
+ * what it ran: climbing from none, one that waits a
  * millisecond at a time was sent away for its first dozen turns.
  */
 const CROSS_HALF = 1_000_000;
@@ -835,11 +837,20 @@ export function createScheduler(options){
      * the second of the run's first slice.
      */
     const together = { last: 0, sum: 0, most: 0, mostAt: 0, first: 0 };
+    /** The last second's share as it stands: written as the second ends, and for a report. */
+    const shareSecond = ()=>{
+        const at = together.last - together.first;
+        if (at >= 0 && at < SHARES_KEPT)
+        {
+            togetherShares[at] = Math.min(100, togetherMs[together.last % TOGETHER_SECONDS] / 10);
+        }
+    };
     /** A slice in which others could run too. @param {number} began @param {number} ms */
     const noteTogether = (began, ms)=>{
         const second = Math.floor(began / 1000);
         if (second > together.last)
         {
+            shareSecond();
             const from = Math.max(together.last, second - TOGETHER_SECONDS) + 1;
             for (let at = from; at <= second; at++)
             {
@@ -850,11 +861,6 @@ export function createScheduler(options){
         }
         togetherMs[second % TOGETHER_SECONDS] += ms;
         together.sum += ms;
-        const from = second - together.first;
-        if (from >= 0 && from < SHARES_KEPT)
-        {
-            togetherShares[from] = Math.min(100, togetherMs[second % TOGETHER_SECONDS] / 10);
-        }
         if (together.sum > together.most)
         {
             together.most = together.sum;
@@ -1279,6 +1285,25 @@ export function createScheduler(options){
         }
     };
 
+    /** How many stood beside the last slice others could have run beside, and whether another
+     * executor would have freed one of them. */
+    let stoodBeside = 0;
+    let needsOther = false;
+    let needTurns = 0;
+    /**
+     * A thread's rate of calls (`crossRate`) once it ran `instructions` more and called `crossed`
+     * times in them.
+     * @param {Float64Array} row @param {number} instructions @param {number} crossed
+     */
+    const rateCalls = (row, instructions, crossed)=>{
+        const ran = instructions > 0 ? instructions : 1;
+        const kept = 0.5 ** (ran / CROSS_HALF);
+        // The part of the window it had filled before, and has now.
+        const had = 1 - 0.5 ** (row[RETIRED] / CROSS_HALF);
+        const known = had * kept + 1 - kept;
+        row[CROSS] = (row[CROSS] * had * kept + crossed * (1 - kept) / ran) / known;
+    };
+
     /**
      * What a slice of `next` came to: the thread's account and the machine's,
      * and the thread to the back of the queue if it is still runnable.
@@ -1308,12 +1333,11 @@ export function createScheduler(options){
             // Each call adds its share of the window, the slice's instructions
             // age what was there: a steady rate stays itself, and a short slice
             // ending in a call weighs as little as its few instructions.
-            const ran = Math.max(instructions, 1);
-            const kept = 0.5 ** (ran / CROSS_HALF);
-            const known = row[CROSS_KNOWN] * kept + 1 - kept;
-            row[CROSS] = (row[CROSS] * row[CROSS_KNOWN] * kept + crossed * (1 - kept) / ran)
-                / known;
-            row[CROSS_KNOWN] = known;
+            // One that never called has none: its times are not worked out at every turn.
+            if (next.crossings > 0)
+            {
+                rateCalls(row, instructions, crossed);
+            }
             next.crossSeen = true;
         }
         next.crossingsAt = next.crossings;
@@ -1328,8 +1352,14 @@ export function createScheduler(options){
             if (could > 0)
             {
                 noteTogether(began, held);
-                // Another executor frees neither of two that run on this one alone.
-                if (!keptHere(next) || !standing.every(keptHere))
+                // Another executor frees neither of two that run on this one alone. Which are
+                // so changes over a million instructions: looked at now and then.
+                if (standing.length !== stoodBeside || (needTurns & NEED_TURNS) === 0)
+                {
+                    stoodBeside = standing.length;
+                    needsOther = !keptHere(next) || !standing.every(keptHere);
+                }
+                if (needsOther)
                 {
                     need.waited(held);
                 }
@@ -3306,7 +3336,6 @@ export function createScheduler(options){
                 /** The mutex it waited for, for the report (`contention.js`). */
                 meeting: null,
                 /** Host ms its calls took this executor (`noteHostTime`), a number from the start. */
-                crossKnown: 0,
                 hostTotal: 0,
                 /**
                  * Instructions it retires a host ms here, its calls included, averaged over
@@ -3593,7 +3622,11 @@ export function createScheduler(options){
          * @returns {Turn}
          */
         runOnce(){
-            lookAtNeed();
+            // Its window is a second: asked by turns, each look makes numbers of its times.
+            if ((++needTurns & NEED_TURNS) === 0)
+            {
+                lookAtNeed();
+            }
             const remotes = cpu.executors();
             if (remotes.length > 0)
             {
@@ -4170,6 +4203,7 @@ export function createScheduler(options){
             {
                 byState[thread.state] = (byState[thread.state] ?? 0) + 1;
             }
+            shareSecond();
             return {
                 quantum,
                 turns,
