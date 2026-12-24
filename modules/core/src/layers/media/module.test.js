@@ -228,6 +228,77 @@ test('a film opens where a module may not be made at once, one decoder for all t
         await mediaModule.dispose();
     });
 
+/**
+ * The decoder's calls as decoder.c answers them, over nothing: `opens` what each media_open
+ * answers in turn, `info` what media_info does. Every open and decode reads its file.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{ opens: number[], info?: number }} answers
+ */
+function standIn(t, { opens, info = 0 }){
+    /** @type {number[]} */
+    const closed = [];
+    t.mock.method(WebAssembly, 'instantiate', async(/** @type {any} */ _, /** @type {any} */ host)=>{
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        const sources = new Map();
+        const read = (/** @type {number} */ source)=>host.env.media_read(source, 0, 1024, 16);
+        return { exports: { memory, media_alloc: ()=>64, media_free(){}, media_codec_name: ()=>0,
+            media_open(/** @type {number} */ source){
+                read(source);
+                const id = opens.shift() ?? -5;
+                sources.set(id, source);
+                return id;
+            },
+            media_close: (/** @type {number} */ id)=>void closed.push(id),
+            media_info(/** @type {number} */ id, /** @type {number} */ at){
+                new Int32Array(memory.buffer, at, 12).fill(1);
+                return info;
+            },
+            media_decode: (/** @type {number} */ id)=>(id >= 0 && read(sources.get(id)) >= 0
+                ? 0 : -1) } };
+    });
+    return closed;
+}
+
+test('a film that opens no more once its blocks came ends there, said once', async t=>{
+    // The picture opens, there is no sound, and the second try finds no stream.
+    standIn(t, { opens: [0, -5, -5] });
+    /** @type {any[]} */
+    const lost = [];
+    let here = true;
+    const api = await mediaModule.create({ wasmBytes: fixture });
+    const clip = await api.open({ size: 100, close(){}, lost: (/** @type {any} */ e)=>lost.push(e),
+        missing: ()=>null, fetch: async()=>{ here = true; },
+        read(/** @type {number} */ _, /** @type {Uint8Array} */ into){
+            if (!here)
+            {
+                throw Object.assign(new Error('not here'), { code: 'BLOCK_MISS', blocks: [1] });
+            }
+            return into.length;
+        } });
+    assert.equal(clip.decode(), 'frame');
+    here = false;
+    assert.equal(clip.decode(), 'wait');
+    await new Promise(resolve=>setTimeout(resolve));
+    assert.deepEqual([clip.decode(), clip.decode()], ['end', 'end']);
+    assert.equal(lost.length, 1);
+    assert.match(lost[0].message, /neither video nor audio/);
+    clip.close();
+    await mediaModule.dispose();
+});
+
+test('a film whose description cannot be read leaves no clip open in the decoder', async t=>{
+    const closed = standIn(t, { opens: [3], info: -1 });
+    let released = 0;
+    const api = await mediaModule.create({ wasmBytes: fixture });
+    await assert.rejects(api.open({ size: 100, close: ()=>{ released++; },
+        read: (/** @type {number} */ _, /** @type {Uint8Array} */ into)=>into.length }),
+    /the clip is closed/);
+    assert.deepEqual(closed, [3]);
+    assert.equal(released, 1);
+    await mediaModule.dispose();
+});
+
 test('an optional decoder can retry network and HTTP failures and use a generic MIME type',
     async t=>{
         let attempts = 0;

@@ -322,6 +322,9 @@ function decoderOver(module){
         return id;
     };
 
+    /** Why media_open refused, by its code. @param {number} code */
+    const refusal = code=>new Error(`media: ${Failure.get(code) ?? `unknown failure ${code}`}`);
+
     /**
      * One of a file's two readings: its picture or its sound, the other kind
      * discarded by the demuxer. Null when the file has none of that kind.
@@ -340,7 +343,7 @@ function decoderOver(module){
             id = openId(source, keep);
             if (id < 0 && id !== NO_STREAM)
             {
-                throw new Error(`media: ${Failure.get(id) ?? `unknown failure ${id}`}`);
+                throw refusal(id);
             }
             info = id < 0 ? null : infoOf(id);
         }
@@ -349,6 +352,10 @@ function decoderOver(module){
             if (!info)
             {
                 readings.delete(source);
+                if (id >= 0)
+                {
+                    wasm.media_close(id);
+                }
             }
         }
         if (!info)
@@ -425,6 +432,11 @@ function decoderOver(module){
                         wasm.media_close(id);
                         id = NO_STREAM;
                         id = openId(source, keep);
+                        // Opened once and no more: the film ends here, as at any failed read.
+                        if (id < 0)
+                        {
+                            throw refusal(id);
+                        }
                     }
                     catch (e){
                         if (!isMiss(e))
@@ -631,7 +643,7 @@ function decoderOver(module){
         }
         if (!picture && !sound)
         {
-            throw new Error(`media: ${Failure.get(NO_STREAM)}`);
+            throw refusal(NO_STREAM);
         }
         counters.opened++;
         const shape = picture ?? sound;

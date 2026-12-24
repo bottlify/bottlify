@@ -780,6 +780,13 @@ test('a film\'s file is read as it plays: missing blocks fetched as it stands, o
             drives: { C: { source: bundleFile(file, here) } } }, await logHost());
         const lost = ()=>assert.fail('nothing is lost');
         assert.equal(openFilm(filesystem, null, 'C:\\App\\none.avi', lost), null);
+        /** @type {any[]} */
+        const left = [];
+        assert.throws(()=>openFilm({ open: ()=>7, close: (/** @type {any} */ one)=>left.push(one),
+            size(){
+                throw new Error('gone');
+            } }, null, 'C:\\App\\lib.dll', lost), /gone/);
+        assert.deepEqual(left, [7], 'one whose size is not to be had is not left open');
 
         const arrive = (/** @type {{ index: number }[]} */ blocks)=>
             blocks.forEach(({ index })=>here.add(index));

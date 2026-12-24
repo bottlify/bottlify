@@ -760,9 +760,18 @@ export function openFilm(filesystem, blocks, path, lost){
     catch {
         return null;
     }
+    let size;
+    try
+    {
+        size = filesystem.size(handle);
+    }
+    catch (e){
+        filesystem.close(handle);
+        throw e;
+    }
     const waits = blocks && typeof blocks.fetchNow !== 'function';
     return {
-        size: filesystem.size(handle),
+        size,
         read: (offset, into)=>readPresent(blocks, ()=>{
             filesystem.seek(handle, offset);
             return fillFileRange(filesystem, handle, into);
