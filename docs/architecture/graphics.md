@@ -277,7 +277,7 @@ flowchart TB
   reads a buffer's bytes (`storesAsked`: a read, a map that shows them, the bounds of indices over
   client arrays, an unpack buffer), which waits for the worker's answer once and keeps them from
   then on; `openglStoresAsked` counts those by call. There `GL_OUT_OF_MEMORY` is not raised
-  (decision A328). A linked program's uniform values are memory held there as well
+  (decision A332). A linked program's uniform values are memory held there as well
   (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
   let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
   keeps what linked last. An OpenGL context's matrix stacks, one a mode and one a texture unit, of

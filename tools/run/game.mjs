@@ -32,7 +32,8 @@
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old]]
+ *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations] [--watch-left]
  *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
@@ -389,6 +390,10 @@ function parse(argv){
         // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
         copies: argv.includes('--copies') || argv.includes('--allocations')
             || argv.includes('--heap-walk'),
+        // Counted anew from these seconds into the run on, past the load, and by the frame.
+        copiesFrom: number('--copies-from', 0),
+        // Each compared with what it writes over: how many changed nothing. Slower still.
+        copiesSame: argv.includes('--copies-same'),
         // Walk once while the workers live, or at the end if no time was given.
         heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
@@ -2370,7 +2375,13 @@ function describe(result, context, calls, symbols){
         say(result.allocationsCounted
             ? 'copies of the guest memory and buffers made, by worker and the line that made them:'
             : 'copies of the guest memory, by worker and the line that made them:');
-        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25))
+        if (options.copiesFrom > 0)
+        {
+            say(result.copiesFrom === null ? '  the run ended before --copies-from: all of it'
+                : `  from ${result.copiesFrom} s on, ${result.copiesFrames} frames presented`);
+        }
+        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25,
+            result.copiesFrames, options.copiesSame))
         {
             say(`  ${line}`);
         }
@@ -2758,7 +2769,14 @@ export async function game(options){
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
         const copies = options.copies
-            ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
+            ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
+                same: options.copiesSame }) : null;
+        /** When the copies are counted from, by the clock the presents are told in. */
+        let copiesSince = 0;
+        const copiesTimer = copies && options.copiesFrom > 0 ? setTimeout(async()=>{
+            await copies.restart();
+            copiesSince = Date.now();
+        }, options.copiesFrom * 1000) : null;
         /** @type {{ at: number, dumped: Promise<any> }[]} */
         const memoryDumped = [];
         /** @type {Promise<any[]> | null} */
@@ -3199,7 +3217,11 @@ export async function game(options){
                     }
                     result.heapWalk = await (walked ?? copies.walk());
                 }
+                clearTimeout(copiesTimer ?? undefined);
                 result.copies = await copies.collect();
+                result.copiesFrom = copiesSince > 0 ? options.copiesFrom : null;
+                result.copiesFrames = copiesSince > 0 ? (result.presentTimes ?? []).filter(
+                    (/** @type {number} */ at)=>at >= copiesSince).length : 0;
                 result.allocationsCounted = options.allocations;
             }
             if (options.nativeHeap > 0)
