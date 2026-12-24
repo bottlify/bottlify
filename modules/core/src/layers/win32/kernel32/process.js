@@ -9,6 +9,7 @@ import { TEB, TEB64, blockLayouts } from './teb.js';
 import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
+import { storeBetween } from '../../../system/plain-words.js';
 import { imm32 } from '../../../system/x86.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { guestExport } from '../msvcrt/guest-code.js';
@@ -1059,6 +1060,10 @@ export function createProcessFunctions(host){
      * @type {ReturnType<typeof openSeqlock> | null}
      */
     let clockLock = null;
+    /** The block's words, and where among them its generation is and the clock's begin. */
+    let lockWords = /** @type {Int32Array} */ (clockWords);
+    let lockGeneration = 0;
+    let lockAt = 0;
     /** @param {import('../../../system/guest-time.js').ClockReading} [times] */
     const refreshClock = times=>{
         if (clockAt === 0)
@@ -1074,7 +1079,10 @@ export function createProcessFunctions(host){
         clockWords[2] = Math.floor(milliseconds) | 0;
         if (clockLock !== null)
         {
-            clockLock.write(clockWords);
+            // `write` of Cellar's stores each word as an object where it is past 31 bits.
+            clockLock.begin();
+            storeBetween(lockWords, lockGeneration, lockAt, clockWords, clockWords.length);
+            clockLock.end();
             return;
         }
         // RAM of the process's own, which no other executor reads: the words
@@ -1109,6 +1117,9 @@ export function createProcessFunctions(host){
             words.fill(0);
             clockLock = openSeqlock(createSeqlockMemory({ words: CLOCK.WORDS,
                 memory: /** @type {SharedArrayBuffer} */ (words.buffer), at: words.byteOffset }));
+            lockWords = words;
+            lockGeneration = (clockLock.layout.generation - words.byteOffset) / 4;
+            lockAt = (clockLock.layout.words - words.byteOffset) / 4;
         }
         refreshClock();
         host.publishClock(refreshClock);

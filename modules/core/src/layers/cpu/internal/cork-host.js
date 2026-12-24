@@ -5886,7 +5886,8 @@ export function createCorkHost(config){
             return;
         }
         // Keep the reading in the arithmetic that writes it to the clock.
-        if (!times || virtualClock || !Number.isFinite(times[MACHINE_MS]))
+        // Not a number where no reading came with it; compared, as `isFinite` takes an object.
+        if (!times || virtualClock || !(times[MACHINE_MS] > -Infinity))
         {
             moved[1] = Math.round((originMs + now()) * 1000);
         }
