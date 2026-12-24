@@ -29,11 +29,13 @@ import { argBytesOf } from '../../../system/signature.js';
 import { publishEnumerator } from './enumerator.js';
 import {
     CF, DVASPECT_CONTENT, FORMATETC, METAFILEPICT, OLEVERB, SLOT, STGMEDIUM, createOleUtil,
+    OLEINPLACEFRAMEINFO,
 } from './oleutil.js';
 import {
     CLSID_PICTURE_DIB, CLSID_PICTURE_ENHMETAFILE, CLSID_PICTURE_METAFILE,
 } from './datacache.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { MSG_LAYOUT } from '../user32/structs.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -72,7 +74,6 @@ const DROPTARGET_DRAG_OVER = 4;
 const DROPTARGET_DRAG_LEAVE = 5;
 const DROPTARGET_DROP = 6;
 const DRAG_POINT = 8;
-const MSG_SIZE = 28;
 const WS_POPUP = 0x80000000 | 0;
 const GA_PARENT = 1;
 const QS_ALLINPUT = 0x04ff;
@@ -131,9 +132,6 @@ const OLE_STREAM_HEADER = 20;
 const OLESTREAM_CONVERT = 4;
 
 /** OLEVERB: lVerb, lpszVerbName, fuFlags, grfAttribs. */
-/** OLEINPLACEFRAMEINFO's haccel and cAccelEntries. */
-const FRAMEINFO_ACCEL = 12;
-const FRAMEINFO_ACCEL_COUNT = 16;
 /** OLEMENUGROUPWIDTHS, six LONGs; the descriptor is the menu and them. */
 const MENU_WIDTHS_SIZE = 24;
 
@@ -358,6 +356,7 @@ export function createOle2Functions(env){
     const util = createOleUtil(env);
     const { withScratch, release } = util;
     const { guest } = env;
+    const MSG = MSG_LAYOUT.at(guest.pointerSize);
     const F = FORMATETC.at(guest.pointerSize);
     const M = STGMEDIUM.at(guest.pointerSize);
     const V = OLEVERB.at(guest.pointerSize);
@@ -930,14 +929,14 @@ export function createOle2Functions(env){
         {
             return null;
         }
-        const kind = guest.u32(message + 4);
+        const kind = guest.u32(message + MSG.message);
         const keyMessage = kind === WM_KEYDOWN || kind === WM_SYSKEYDOWN;
         if (!keyMessage && kind !== WM_CHAR && kind !== WM_SYSCHAR)
         {
             return null;
         }
-        const key = guest.u32(message + 8) & 0xffff;
-        const alt = (guest.u32(message + 12) & KF_ALTDOWN_BIT) !== 0;
+        const key = guest.u32(message + MSG.wParam) & 0xffff;
+        const alt = (guest.u32(message + MSG.lParam) & KF_ALTDOWN_BIT) !== 0;
         const entries = await withScratch((count | 0) * ACCEL_SIZE, async block=>{
             const copied = await util.system('USER32.dll', 'CopyAcceleratorTableW',
                 [table, block, count | 0], thread);
@@ -1017,7 +1016,7 @@ export function createOle2Functions(env){
             (await util.system('USER32.dll', name, args, thread)) ?? 0;
         // A point, an effect and a MSG; the strings lent for the window's
         // class and the target's property.
-        const block = wholeAddress(env.heap.allocate(DRAG_POINT + 4 + MSG_SIZE));
+        const block = wholeAddress(env.heap.allocate(DRAG_POINT + 4 + MSG.SIZE));
         const className = util.lendWide('STATIC');
         const property = util.lendWide('OleDropTargetInterface');
         if (block === 0 || className === 0 || property === 0)
@@ -1151,10 +1150,10 @@ export function createOle2Functions(env){
                 for (let taken = 0; taken < 100
                     && (await user32('PeekMessageW', [message, 0, 0, 0, PM_REMOVE])) !== 0; taken++)
                 {
-                    const kind = guest.u32(message + 4) >>> 0;
+                    const kind = guest.u32(message + MSG.message);
                     if (kind === WM_QUIT)
                     {
-                        quit = guest.u32(message + 8) | 0;
+                        quit = guest.i32(message + MSG.wParam);
                     }
                     else if (!(kind >= WM_KEYFIRST && kind <= WM_KEYLAST)
                         && !(kind >= WM_MOUSEFIRST && kind <= WM_MOUSELAST))
@@ -1802,9 +1801,9 @@ export function createOle2Functions(env){
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const command = await acceleratorFor(guest.u32(info + FRAMEINFO_ACCEL),
-                    guest.u32(info
-                        + FRAMEINFO_ACCEL_COUNT), message, thread);
+                const at = OLEINPLACEFRAMEINFO.at(guest.pointerSize);
+                const command = await acceleratorFor(guest.u32(info + at.haccel),
+                    guest.u32(info + at.cAccelEntries), message, thread);
                 if (command === null || frame === 0)
                 {
                     return S_FALSE;

@@ -17,11 +17,11 @@
 
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
-import { dwordBytes } from './text.js';
 import { DISPPARAMS, VARIANT, setScalarVariant } from '../common/variant.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * Each is [ordinal, name]: the number a program imports the function by.
@@ -127,7 +127,8 @@ const VARIANT_SIZE = 16;
 const POINTER_VARIANTS = new Set([8, 9, 13]);
 
 /** FDSA_info: the items in it, the array, its room, the growth step, an item's size, flags. */
-const FDSA = Object.freeze({ count: 0, mem: 4, room: 8, inc: 12, size: 13, flags: 14 });
+const FDSA_INFO = struct([['count', 'u32'], ['mem', 'ptr'], ['room', 'u32'], ['inc', 'u8'],
+    ['size', 'u8'], ['flags', 'u8']]);
 /** FDSA_info.flags: the array is one shlwapi allocated, not the caller's. */
 const FDSA_FLAG_OWN = 0x1;
 
@@ -189,6 +190,8 @@ const wordBytes = value=>Uint8Array.of(value & 0xff, (value >>> 8) & 0xff);
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
  * @property {(code: number) => void} [setLastError]
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Exports | undefined} [library]
  * @property {(steps: Generator<{ entry: number, args: number[] }, number, number>) => any} [drive]
  *           Runs a handler's calls into the guest one after another: the COM
@@ -215,7 +218,7 @@ export function createOrdinalFunctions(host){
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await target.handler(args)) | 0;
+        return await /** @type {any} */ (host).callExport(target, args);
     };
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>call('KERNEL32.dll', name, args);
@@ -290,6 +293,7 @@ export function createOrdinalFunctions(host){
     const isSelf = async process=>
         process === (await kernel32('GetCurrentProcessId', [])) >>> 0;
 
+    const FDSA = FDSA_INFO.at(guest.pointerSize);
     /**
      * An item's place in an FDSA, and its bytes there.
      *
@@ -297,7 +301,7 @@ export function createOrdinalFunctions(host){
      */
     const fdsa = info=>{
         return {
-            count: guest.u32(info + FDSA.count), mem: guest.u32(info + FDSA.mem),
+            count: guest.u32(info + FDSA.count), mem: guest.ptr(info + FDSA.mem),
             room: guest.u32(info + FDSA.room), inc: guest.u8(info + FDSA.inc),
             size: guest.u8(info + FDSA.size), flags: guest.u8(info + FDSA.flags),
         };
@@ -969,12 +973,12 @@ export function createOrdinalFunctions(host){
                 {
                     return 0;
                 }
-                const bytes = new Uint8Array(16);
-                bytes.set(dwordBytes(mem), FDSA.mem);
-                bytes.set(dwordBytes(blocks), FDSA.room);
-                bytes[FDSA.inc] = (inc & 0xff) || 1;
-                bytes[FDSA.size] = size & 0xff;
-                guest.setBytes(info, bytes.subarray(0, 15));
+                guest.set32(info + FDSA.count, 0);
+                guest.setPtr(info + FDSA.mem, mem);
+                guest.set32(info + FDSA.room, blocks);
+                guest.set8(info + FDSA.inc, (inc & 0xff) || 1);
+                guest.set8(info + FDSA.size, size & 0xff);
+                guest.set8(info + FDSA.flags, 0);
                 return 1;
             },
         },
@@ -1024,7 +1028,7 @@ export function createOrdinalFunctions(host){
                         await kernel32('LocalFree', [mem]);
                     }
                     mem = grown;
-                    guest.set32(info + FDSA.mem, mem);
+                    guest.setPtr(info + FDSA.mem, mem);
                     guest.set32(info + FDSA.room, room);
                     guest.set8(info + FDSA.flags, state.flags | FDSA_FLAG_OWN);
                 }
@@ -1079,7 +1083,7 @@ export function createOrdinalFunctions(host){
                         const view = new DataView(fields.buffer);
                         view.setUint32(4, procedureAddress >>> 0, true);
                         view.setUint32(12, 4, true);
-                        view.setUint32(16, instance >>> 0, true);
+                        view.setUint32(16, instance, true);
                         const cursor = await user32('LoadCursorA', [0, IDC_ARROW]);
                         view.setUint32(24, cursor >>> 0, true);
                         view.setUint32(36, at + 40, true);

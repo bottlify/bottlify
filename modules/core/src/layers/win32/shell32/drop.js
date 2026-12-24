@@ -29,6 +29,8 @@ const MOST_LIST = 0x10000;
 /**
  * @typedef {Object} DropHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  */
@@ -41,7 +43,7 @@ export function createDropFunctions(host){
     /** @param {string} name @param {number[]} args */
     const kernel32 = async(name, args)=>{
         const target = host.library?.('KERNEL32.dll')?.[name];
-        return target ? wholeAddress(/** @type {number} */ (await target.handler(args))) : 0;
+        return target ? await /** @type {any} */ (host).callExport(target, args) : 0;
     };
 
     /**

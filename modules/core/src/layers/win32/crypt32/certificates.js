@@ -79,8 +79,6 @@ const CMSG_USE_SIGNER_INDEX_FLAG = 0x4;
 export const PROP = Object.freeze({ KEY_PROV_INFO: 2, SHA1_HASH: 3, MD5_HASH: 4,
     FRIENDLY_NAME: 11, ACCESS_STATE: 14, KEY_IDENTIFIER: 20, SHA256_HASH: 107 });
 const ACCESS_STATE_SYSTEM_STORE = 0x2;
-/** CRYPT_KEY_PROV_INFO, 32-bit. */
-const KEY_PROV_INFO_SIZE = 28;
 
 /** CertGetNameString's types and flag. */
 const NAME_TYPE = Object.freeze({ EMAIL: 1, RDN: 2, ATTR: 3, SIMPLE_DISPLAY: 4,
@@ -220,8 +218,24 @@ export function certificateLayout(pointer = 4){
 
 /** CRYPT_*_BLOB and DATA_BLOB alike. */
 const BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);
+const CRYPT_KEY_PROV_INFO = struct([['pwszContainerName', 'ptr'], ['pwszProvName', 'ptr'],
+    ['dwProvType', 'u32'], ['dwFlags', 'u32'], ['cProvParam', 'u32'], ['rgProvParam', 'ptr'],
+    ['dwKeySpec', 'u32']]);
+/** SSL_EXTRA_CERT_CHAIN_POLICY_PARA, and a chain's element up to its context. */
+const SSL_POLICY = struct([['cbSize', 'u32'], ['dwAuthType', 'u32'], ['fdwChecks', 'u32'],
+    ['pwszServerName', 'ptr']]);
+const CHAIN_ELEMENT = struct([['cbSize', 'u32'], ['pCertContext', 'ptr']]);
+/** CERT_CHAIN_ENGINE_CONFIG up to Windows 7's exclusive root. */
+const ENGINE_CONFIG = struct([['cbSize', 'u32'], ['hRestrictedRoot', 'ptr'],
+    ['hRestrictedTrust', 'ptr'], ['hRestrictedOther', 'ptr'], ['cAdditionalStore', 'u32'],
+    ['rghAdditionalStore', 'ptr'], ['dwFlags', 'u32'], ['dwUrlRetrievalTimeout', 'u32'],
+    ['MaximumCachedCertificates', 'u32'], ['CycleDetectionModulus', 'u32'],
+    ['hExclusiveRoot', 'ptr']]);
 /** CERT_ENHKEY_USAGE: a count and its array of string pointers. */
 const ENHKEY_USAGE = struct([['cUsageIdentifier', 'u32'], ['rgpszUsageIdentifier', 'ptr']]);
+/** CERT_CHAIN_PARA's least form, and the usage it asks for (CERT_USAGE_MATCH). */
+export const CERT_CHAIN_PARA = struct([['cbSize', 'u32'],
+    ['RequestedUsage', struct([['dwType', 'u32'], ['Usage', ENHKEY_USAGE]])]]);
 
 /**
  * @param {import('../common/guest.js').Guest} guest @param {number} at
@@ -981,16 +995,17 @@ export function createCertificateFunctions(host){
             // parameters, key spec; the two names behind it.
             const container = wideBytes(kept.container);
             const provider = wideBytes(kept.provider);
-            const out = new Uint8Array(KEY_PROV_INFO_SIZE + container.length + provider.length);
-            const view = new DataView(out.buffer);
-            view.setUint32(0, kept.container === null ? 0 : at + KEY_PROV_INFO_SIZE, true);
-            view.setUint32(4, kept.provider === null ? 0
-                : at + KEY_PROV_INFO_SIZE + container.length, true);
-            view.setUint32(8, kept.type, true);
-            view.setUint32(12, kept.flags, true);
-            view.setUint32(24, kept.keySpec, true);
-            out.set(container, KEY_PROV_INFO_SIZE);
-            out.set(provider, KEY_PROV_INFO_SIZE + container.length);
+            const info = CRYPT_KEY_PROV_INFO.at(guest.pointerSize);
+            const out = new Uint8Array(info.SIZE + container.length + provider.length);
+            const view = bufferPort(out, guest.pointerSize);
+            view.setPtr(info.pwszContainerName, kept.container === null ? 0 : at + info.SIZE);
+            view.setPtr(info.pwszProvName, kept.provider === null ? 0
+                : at + info.SIZE + container.length);
+            view.set32(info.dwProvType, kept.type);
+            view.set32(info.dwFlags, kept.flags);
+            view.set32(info.dwKeySpec, kept.keySpec);
+            out.set(container, info.SIZE);
+            out.set(provider, info.SIZE + container.length);
             return out;
         }
         switch (id)
@@ -1609,10 +1624,11 @@ export function createCertificateFunctions(host){
                 {
                     time = Number(guest.u64(timePointer) / 10000n - 11644473600000n);
                 }
-                // CERT_CHAIN_PARA.RequestedUsage: dwType, then CERT_ENHKEY_USAGE,
-                // on an eight-byte boundary at either width.
-                const kind = guest.u32(parameters + 4);
-                const usages = usagesAt(guest, parameters + 8);
+                // CERT_USAGE_MATCH: dwType, then CERT_ENHKEY_USAGE a pointer's width on.
+                const usage = parameters
+                    + CERT_CHAIN_PARA.at(guest.pointerSize).RequestedUsage;
+                const kind = guest.u32(usage);
+                const usages = usagesAt(guest, usage + guest.pointerSize);
                 // HCCE_CURRENT_USER and HCCE_LOCAL_MACHINE (0 and 1) are the
                 // default engine; one CertCreateCertificateChainEngine made
                 // adds its stores and may trust a root store of its own.
@@ -1688,9 +1704,10 @@ export function createCertificateFunctions(host){
                 let client = false;
                 if (which === POLICY.SSL && extra !== 0)
                 {
-                    client = guest.u32(extra + 4) === AUTHTYPE_CLIENT;
-                    ignore = guest.u32(extra + 8);
-                    const name = guest.u32(extra + 12);
+                    const at = SSL_POLICY.at(guest.pointerSize);
+                    client = guest.u32(extra + at.dwAuthType) === AUTHTYPE_CLIENT;
+                    ignore = guest.u32(extra + at.fdwChecks);
+                    const name = guest.ptr(extra + at.pwszServerName);
                     serverName = name === 0 ? null : guest.wstr(name, 1024 * 2);
                 }
                 const { errors, error: chainError } = chain;
@@ -1846,12 +1863,15 @@ export function createCertificateFunctions(host){
                 }
                 if (id === PROP.KEY_PROV_INFO)
                 {
-                    const at = data;
+                    const at = CRYPT_KEY_PROV_INFO.at(guest.pointerSize);
                     const text = (/** @type {number} */ pointer)=>(pointer === 0 ? null
                         : guest.wstr(pointer, 1024 * 2));
-                    properties.set(PROP.KEY_PROV_INFO, { container: text(guest.u32(at)),
-                        provider: text(guest.u32(at + 4)), type: guest.u32(at + 8),
-                        flags: guest.u32(at + 12), keySpec: guest.u32(at + 24) });
+                    properties.set(PROP.KEY_PROV_INFO, {
+                        container: text(guest.ptr(data + at.pwszContainerName)),
+                        provider: text(guest.ptr(data + at.pwszProvName)),
+                        type: guest.u32(data + at.dwProvType),
+                        flags: guest.u32(data + at.dwFlags),
+                        keySpec: guest.u32(data + at.dwKeySpec) });
                     return 1;
                 }
                 properties.set(id, blobBytes(guest, data));
@@ -2005,10 +2025,11 @@ export function createCertificateFunctions(host){
                 {
                     return fail(E_INVALIDARG);
                 }
-                const at = config;
-                const size = guest.u32(at);
-                const count = guest.u32(at + 16);
-                const list = guest.u32(at + 20);
+                const { pointerSize } = guest;
+                const at = ENGINE_CONFIG.at(pointerSize);
+                const size = guest.u32(config);
+                const count = guest.u32(config + at.cAdditionalStore);
+                const list = guest.ptr(config + at.rghAdditionalStore);
                 const hold = (/** @type {number} */ handle)=>{
                     const store = storeOf(handle);
                     if (!store)
@@ -2019,9 +2040,9 @@ export function createCertificateFunctions(host){
                     return handleOf(store);
                 };
                 const additional = Array.from({ length: Math.min(count, 64) },
-                    (_, i)=>hold(guest.u32(list + i * 4))).filter(handle=>handle !== 0);
-                const exclusiveRoot = size >= 44 && guest.u32(at + 40) !== 0
-                    ? hold(guest.u32(at + 40)) : 0;
+                    (_, i)=>hold(guest.ptr(list + i * pointerSize))).filter(handle=>handle !== 0);
+                const root = size >= at.SIZE ? guest.ptr(config + at.hExclusiveRoot) : 0;
+                const exclusiveRoot = root !== 0 ? hold(root) : 0;
                 const engine = nextEngine;
                 nextEngine += 4;
                 engines.set(engine, { additional, exclusiveRoot });
@@ -2351,8 +2372,9 @@ export function createCertificateFunctions(host){
                         key = certificateAt(issuer)?.publicKey ?? null;
                         break;
                     case VERIFY_ISSUER.CHAIN:
-                        // CERT_CHAIN_ELEMENT: its context at +4.
-                        key = certificateAt(guest.u32(issuer + 4))?.publicKey ?? null;
+                        key = certificateAt(guest.ptr(issuer
+                            + CHAIN_ELEMENT.at(guest.pointerSize).pCertContext))?.publicKey
+                            ?? null;
                         break;
                     default:
                         return fail(E_INVALIDARG);

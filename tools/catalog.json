@@ -1205,6 +1205,7 @@
    "command": "node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]",
    "tests": [
     "tools/checks/check-wide-addresses.test.js",
+    "tools/checks/wide-structures.test.js",
     "tools/checks/whole-sizes.test.js",
     "tools/checks/exports-register.test.js"
    ],
@@ -1314,9 +1315,11 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "no structure's offsets are written down by hand past the baseline",
-   "command": "node tools/checks/check-struct-tables.mjs [--write] [--list]",
-   "tests": [],
+   "question": "no structure's offsets are written down by hand past the baseline: a table of them, or guest memory read at an address and a number",
+   "command": "node tools/checks/check-struct-tables.mjs [--write] [--list [part of a path]]",
+   "tests": [
+    "tools/checks/check-struct-tables.test.js"
+   ],
    "parts": [
     "tools/checks/struct-tables-baseline.json"
    ]

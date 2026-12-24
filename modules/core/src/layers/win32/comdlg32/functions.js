@@ -34,6 +34,7 @@ import { createFileDialog } from './file-dialog.js';
 import { createItemDialogs } from './item-dialog.js';
 import { ITEM_DIALOGS } from './itemdialog.js';
 import { createOpenFileName } from './open-file-name.js';
+import { dialogLayouts } from './structs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -66,22 +67,6 @@ const PDERR_RETDEFFAILURE = 0x1009;
 /** FRERR_BUFFERLENGTHZERO: no buffer to hold what to find, or what to put instead. */
 const FRERR_BUFFERLENGTHZERO = 0x4001;
 
-/**
- * The sizes of the other dialogs' structures, the same in either spelling:
- * their strings are pointers. PRINTDLG is packed, hence 66.
- */
-const CHOOSECOLOR_SIZE = 36;
-const CHOOSEFONT_SIZE = 60;
-const PRINTDLG_SIZE = 66;
-const PRINTDLGEX_SIZE = 84;
-const PAGESETUPDLG_SIZE = 84;
-const FINDREPLACE_SIZE = 40;
-
-/** Where PRINTDLG and PAGESETUPDLG keep their flags and the settings handed in. */
-const PRINTDLG = Object.freeze({ hwndOwner: 4, hDevMode: 8, hDevNames: 12, Flags: 20 });
-const PAGESETUPDLG = Object.freeze({ hwndOwner: 4, hDevMode: 8, hDevNames: 12, Flags: 16 });
-const PRINTDLGEX = Object.freeze({ hwndOwner: 4, hDevMode: 8, hDevNames: 12, Flags: 20,
-    nPageRanges: 32, nMaxPageRanges: 36, lpPageRanges: 40, nPropertyPages: 68, nStartPage: 76 });
 /** PD_NOPAGENUMS: no page ranges to hand in. */
 const PD_NOPAGENUMS = 0x0008;
 /** The general page, rather than one of the program's property pages, opens first. */
@@ -89,9 +74,7 @@ const START_PAGE_GENERAL = 0xffffffff;
 /** PD_RETURNDEFAULT and PSD_RETURNDEFAULT: the default's settings, no dialog. */
 const RETURNDEFAULT = 0x0400;
 
-/** FINDREPLACE, and the flags that name a template in its instance. */
-const FINDREPLACE = Object.freeze({ hwndOwner: 4, hInstance: 8, Flags: 12, lpstrFindWhat: 16,
-    lpstrReplaceWith: 20, wFindWhatLen: 24 });
+/** FINDREPLACE's flags that name a template in its instance. */
 const FR_ENABLETEMPLATE = 0x0020;
 const FR_ENABLETEMPLATEHANDLE = 0x2000;
 
@@ -117,6 +100,8 @@ const fileTitle = path=>{
  */
 export function createCommonDialogFunctions(host){
     const { guest } = host;
+    const { CHOOSECOLOR, CHOOSEFONT, PRINTDLG, PRINTDLGEX, PAGESETUPDLG, FINDREPLACE } =
+        dialogLayouts(guest.pointerSize);
     /** What the last dialog went wrong with, or zero for "nothing was chosen". */
     let extendedError = 0;
     const refuse = createRefusals(host);
@@ -155,16 +140,15 @@ export function createCommonDialogFunctions(host){
      * return or to set up. The default asked for by a caller that also
      * handed in settings is refused for that first, as Windows refuses it.
      *
-     * @param {string} sig @param {number} size
-     * @param {{ hDevMode: number, hDevNames: number, Flags: number }} at
+     * @param {string} sig @param {import('../../../system/layout.js').Table} at
      */
-    const noPrinter = (sig, size, at)=>{
+    const noPrinter = (sig, at)=>{
         const refused = refuse(sig, { why: 'no printer is installed' });
         return {
             sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
-                extendedError = checked(address, size);
+                extendedError = checked(address, at.SIZE);
                 if (extendedError !== 0)
                 {
                     return 0;
@@ -179,10 +163,10 @@ export function createCommonDialogFunctions(host){
      * Why there is no default printer to answer with: settings handed in
      * beside a request for the default's own, or no printer at all.
      *
-     * @param {number} address @param {{ hDevMode: number, hDevNames: number, Flags: number }} at
+     * @param {number} address @param {import('../../../system/layout.js').Table} at
      */
     const defaultFailure = (address, at)=>((guest.u32(address + at.Flags) & RETURNDEFAULT) !== 0
-        && (guest.u32(address + at.hDevMode) !== 0 || guest.u32(address + at.hDevNames) !== 0)
+        && (guest.ptr(address + at.hDevMode) !== 0 || guest.ptr(address + at.hDevNames) !== 0)
         ? PDERR_RETDEFFAILURE : PDERR_NODEFAULTPRN);
 
     /** @param {number} hwnd */
@@ -206,24 +190,24 @@ export function createCommonDialogFunctions(host){
             sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
-                extendedError = checked(address, FINDREPLACE_SIZE);
+                extendedError = checked(address, FINDREPLACE.SIZE);
                 if (extendedError !== 0)
                 {
                     return 0;
                 }
                 const flags = guest.u32(address + FINDREPLACE.Flags);
-                const findLength = guest.u32(address + FINDREPLACE.wFindWhatLen) & 0xffff;
+                const findLength = guest.u16(address + FINDREPLACE.wFindWhatLen);
                 if (!isOwner(guest.u32(address + FINDREPLACE.hwndOwner)))
                 {
                     extendedError = CDERR_DIALOGFAILURE;
                 }
-                else if (findLength < 1 || guest.u32(address + FINDREPLACE.lpstrFindWhat) === 0
-                    || (replace && guest.u32(address + FINDREPLACE.lpstrReplaceWith) === 0))
+                else if (findLength < 1 || guest.ptr(address + FINDREPLACE.lpstrFindWhat) === 0
+                    || (replace && guest.ptr(address + FINDREPLACE.lpstrReplaceWith) === 0))
                 {
                     extendedError = FRERR_BUFFERLENGTHZERO;
                 }
                 else if ((flags & (FR_ENABLETEMPLATE | FR_ENABLETEMPLATEHANDLE)) !== 0
-                    && guest.u32(address + FINDREPLACE.hInstance) === 0)
+                    && guest.ptr(address + FINDREPLACE.hInstance) === 0)
                 {
                     extendedError = CDERR_NOHINSTANCE;
                 }
@@ -245,7 +229,7 @@ export function createCommonDialogFunctions(host){
             sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [address])=>{
-                if (address === 0 || guest.u32(address) !== PRINTDLGEX_SIZE)
+                if (address === 0 || guest.u32(address) !== PRINTDLGEX.SIZE)
                 {
                     return E_INVALIDARG;
                 }
@@ -264,7 +248,7 @@ export function createCommonDialogFunctions(host){
                 }
                 if (!(guest.u32(address + PRINTDLGEX.Flags) & PD_NOPAGENUMS)
                     && (guest.u32(address + PRINTDLGEX.nMaxPageRanges) === 0
-                        || guest.u32(address + PRINTDLGEX.lpPageRanges) === 0
+                        || guest.ptr(address + PRINTDLGEX.lpPageRanges) === 0
                         || guest.u32(address + PRINTDLGEX.nPageRanges)
                             > guest.u32(address + PRINTDLGEX.nMaxPageRanges)))
                 {
@@ -348,17 +332,15 @@ export function createCommonDialogFunctions(host){
          * Cancelled: FALSE, an extended error of zero, the colour and the
          * font the program had left as they were.
          */
-        ChooseColorA: signed('BOOL ChooseColorA(LPCHOOSECOLORA lpcc)', picker(CHOOSECOLOR_SIZE)),
-        ChooseColorW: signed('BOOL ChooseColorW(LPCHOOSECOLORW lpcc)', picker(CHOOSECOLOR_SIZE)),
-        ChooseFontA: signed('BOOL ChooseFontA(LPCHOOSEFONTA lpcf)', picker(CHOOSEFONT_SIZE)),
-        ChooseFontW: signed('BOOL ChooseFontW(LPCHOOSEFONTW lpcf)', picker(CHOOSEFONT_SIZE)),
+        ChooseColorA: signed('BOOL ChooseColorA(LPCHOOSECOLORA lpcc)', picker(CHOOSECOLOR.SIZE)),
+        ChooseColorW: signed('BOOL ChooseColorW(LPCHOOSECOLORW lpcc)', picker(CHOOSECOLOR.SIZE)),
+        ChooseFontA: signed('BOOL ChooseFontA(LPCHOOSEFONTA lpcf)', picker(CHOOSEFONT.SIZE)),
+        ChooseFontW: signed('BOOL ChooseFontW(LPCHOOSEFONTW lpcf)', picker(CHOOSEFONT.SIZE)),
 
-        PrintDlgA: noPrinter('BOOL PrintDlgA(LPPRINTDLGA lppd)', PRINTDLG_SIZE, PRINTDLG),
-        PrintDlgW: noPrinter('BOOL PrintDlgW(LPPRINTDLGW lppd)', PRINTDLG_SIZE, PRINTDLG),
-        PageSetupDlgA: noPrinter('BOOL PageSetupDlgA(LPPAGESETUPDLGA lppsd)',
-            PAGESETUPDLG_SIZE, PAGESETUPDLG),
-        PageSetupDlgW: noPrinter('BOOL PageSetupDlgW(LPPAGESETUPDLGW lppsd)',
-            PAGESETUPDLG_SIZE, PAGESETUPDLG),
+        PrintDlgA: noPrinter('BOOL PrintDlgA(LPPRINTDLGA lppd)', PRINTDLG),
+        PrintDlgW: noPrinter('BOOL PrintDlgW(LPPRINTDLGW lppd)', PRINTDLG),
+        PageSetupDlgA: noPrinter('BOOL PageSetupDlgA(LPPAGESETUPDLGA lppsd)', PAGESETUPDLG),
+        PageSetupDlgW: noPrinter('BOOL PageSetupDlgW(LPPAGESETUPDLGW lppsd)', PAGESETUPDLG),
 
         PrintDlgExA: printDlgEx('HRESULT PrintDlgExA(LPPRINTDLGEXA lppd)'),
         PrintDlgExW: printDlgEx('HRESULT PrintDlgExW(LPPRINTDLGEXW lppd)'),

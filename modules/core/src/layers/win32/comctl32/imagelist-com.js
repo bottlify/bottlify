@@ -67,7 +67,7 @@ export function createImageListObjects(host){
         {
             return E_FAIL;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             host.guest.set32(out, answer);
         }
@@ -79,7 +79,7 @@ export function createImageListObjects(host){
      * @param {number} made @param {number} riid @param {number} out
      */
     const handOut = (made, riid, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
@@ -281,7 +281,7 @@ export function createImageListObjects(host){
          */
         queryInterface: (handle, riid, out)=>{
             const object = objects.get(handle >>> 0);
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }

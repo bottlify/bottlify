@@ -427,7 +427,7 @@ export function createMailslots(host){
         void overlapped;
         const kind = host.handles.typeOf?.(handle >>> 0) ?? null;
         /** @type {Caller} */
-        const caller = { native, out: out >>> 0 };
+        const caller = { native, out };
         if (kind === 'mailslot-client')
         {
             return refuse(caller, ERROR_INVALID_PARAMETER, STATUS_INVALID_PARAMETER);
@@ -444,7 +444,7 @@ export function createMailslots(host){
             {
                 return refuse(caller, ERROR_INSUFFICIENT_BUFFER, STATUS_BUFFER_TOO_SMALL);
             }
-            if ((buffer >>> 0) === 0 && next.length > 0)
+            if (buffer === 0 && next.length > 0)
             {
                 return refuse(caller, ERROR_NOACCESS, STATUS_ACCESS_VIOLATION);
             }
@@ -462,7 +462,7 @@ export function createMailslots(host){
         if (native && io && slot.asynchronous)
         {
             /** @type {Reader} */
-            const reader = { thread: host.currentThread(), buffer: buffer >>> 0,
+            const reader = { thread: host.currentThread(), buffer,
                 length: length >>> 0, ...caller, async: io, handle: handle >>> 0 };
             slot.readers.push(reader);
             if (slot.timeout !== MAILSLOT_WAIT_FOREVER)
@@ -488,7 +488,7 @@ export function createMailslots(host){
             host.setLastError(ERROR_SEM_TIMEOUT);
         }
         const thread = host.currentThread();
-        slot.readers.push({ thread, buffer: buffer >>> 0, length: length >>> 0, ...caller });
+        slot.readers.push({ thread, buffer, length: length >>> 0, ...caller });
         kernel.block(thread, `mailslot ${slot.key}`, slot.timeout === MAILSLOT_WAIT_FOREVER
             ? undefined
             : { deadline: kernel.timeNow() + slot.timeout,
@@ -507,7 +507,7 @@ export function createMailslots(host){
     const write = (handle, buffer, length, out, native = false)=>{
         const kind = host.handles.typeOf?.(handle >>> 0) ?? null;
         /** @type {Caller} */
-        const caller = { native, out: out >>> 0 };
+        const caller = { native, out };
         if (kind === 'mailslot')
         {
             return refuse(caller, ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED);
@@ -522,7 +522,7 @@ export function createMailslots(host){
             return refuse(caller, ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED);
         }
         const count = length >>> 0;
-        if ((buffer >>> 0) === 0 && count !== 0)
+        if (buffer === 0 && count !== 0)
         {
             return refuse(caller, ERROR_NOACCESS, STATUS_ACCESS_VIOLATION);
         }

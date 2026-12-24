@@ -87,8 +87,8 @@ export function createPerfFunctions(host){
         // A pointer to memory of the provider's, not a kernel handle.
         const handle = host.allocate(16);
         guest.copy(handle, guid, 16);
-        providers.set(handle >>> 0, new Map());
-        guest.set32(out, handle);
+        providers.set(handle, new Map());
+        guest.setPtr(out, handle);
         return ERROR_SUCCESS;
     };
 

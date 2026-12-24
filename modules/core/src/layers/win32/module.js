@@ -680,9 +680,9 @@ export function createWin32Module(){
                 const listed = /** @type {any[]} */ (modules.list?.() ?? []);
                 for (const report of attachEvents({
                     mainThreadId: (config?.mainThreadId ?? first.id) >>> 0,
-                    image: { base: image?.base >>> 0, start: (image?.entryPoint ?? 0) >>> 0 },
-                    ntdll: /** @type {any} */ (modules.find('ntdll.dll'))?.base >>> 0,
-                    libraries: listed.map(module=>module.base >>> 0),
+                    image: { base: image?.base ?? 0, start: (image?.entryPoint ?? 0) >>> 0 },
+                    ntdll: /** @type {any} */ (modules.find('ntdll.dll'))?.base ?? 0,
+                    libraries: listed.map(module=>module.base),
                     threads: kernel.threads().map((/** @type {any} */ thread)=>thread.id >>> 0),
                 }))
                 {
@@ -2134,7 +2134,7 @@ export function createWin32Module(){
             let placingDepth = 0;
             const heapAllocator = guestHeap.wrap();
             /** @param {number} address */
-            const engineOwns = address=>config?.engineHolds?.(address >>> 0) === true;
+            const engineOwns = address=>config?.engineHolds?.(address) === true;
             const allocator = Object.assign(Object.create(heapAllocator), {
                 // An owner may be named by a function, asked only when the heap
                 // gives the block: a runtime's own heap is not made for a block
@@ -4922,6 +4922,7 @@ export function createWin32Module(){
                     /** @param {number} address */
                     free: address=>heap.free(address),
                     // Read when called: the table is still being built here.
+                    callExport: (spec, args)=>bridge.callExport(spec, args),
                     /** @param {string} name */
                     library: reached('KERNEL32.dll', 'USER32.dll', 'ADVAPI32.dll', 'ole32.dll'),
                     // SHBindToObject calls a folder of the program's own.
@@ -5075,7 +5076,7 @@ export function createWin32Module(){
                         free: address=>heap.free(address),
                         // The exports that are another library's function, as it is
                         // when they are called: the table is still being built here.
-                        /** @param {string} name */
+                        callExport: (spec, args)=>bridge.callExport(spec, args),
                         library: reached('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'ADVAPI32.dll',
                             'ole32.dll', 'OLEAUT32.dll'),
                         arrived,

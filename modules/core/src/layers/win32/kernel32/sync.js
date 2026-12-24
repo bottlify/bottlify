@@ -598,7 +598,7 @@ export function createSyncFunctions(host){
         const now = BigInt(Math.floor(kernel.clock.wallClock() + FILETIME_EPOCH_MS)) * 10000n;
         /** @param {number} address @param {bigint} value */
         const write = (address, value)=>{
-            if ((address >>> 0) !== 0)
+            if (address !== 0)
             {
                 guest.set64(wholeAddress(address), value);
             }
@@ -1140,7 +1140,7 @@ export function createSyncFunctions(host){
                 const busy = Math.min(kernel.processCpuMs(), total);
                 /** @param {number} address @param {number} ms */
                 const write = (address, ms)=>{
-                    if ((address >>> 0) !== 0)
+                    if (address !== 0)
                     {
                         guest.set64(wholeAddress(address), BigInt(Math.round(ms * 10000)));
                     }

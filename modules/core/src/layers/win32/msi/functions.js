@@ -792,7 +792,7 @@ export function createMsiFunctions(host){
         try
         {
             const address = await withString(entry,
-                name=>on(thread, ()=>host.libraries.procAddress(module >>> 0, name)));
+                name=>on(thread, ()=>host.libraries.procAddress(module, name)));
             if (!address)
             {
                 note(`Library ${path} has no export ${entry}.`);
@@ -802,7 +802,7 @@ export function createMsiFunctions(host){
         }
         finally
         {
-            await on(thread, ()=>host.libraries.free(module >>> 0));
+            await on(thread, ()=>host.libraries.free(module));
         }
     }
 
@@ -1024,11 +1024,11 @@ export function createMsiFunctions(host){
         {
             return null;
         }
-        const free = async()=>on(installing, ()=>host.libraries.free(module >>> 0));
+        const free = async()=>on(installing, ()=>host.libraries.free(module));
         const address = await withString(entry,
-            name=>on(installing, ()=>host.libraries.procAddress(module >>> 0, name)));
+            name=>on(installing, ()=>host.libraries.procAddress(module, name)));
         const thread = address
-            ? await on(installing, ()=>threads.start(address >>> 0, args[0] ?? 0)) : 0;
+            ? await on(installing, ()=>threads.start(address, args[0] ?? 0)) : 0;
         if (!thread)
         {
             await free();
@@ -1643,7 +1643,7 @@ export function createMsiFunctions(host){
         try
         {
             const address = await withString(entry,
-                name=>on(thread, ()=>host.libraries.procAddress(module >>> 0, name)));
+                name=>on(thread, ()=>host.libraries.procAddress(module, name)));
             if (!address)
             {
                 return null;
@@ -1654,7 +1654,7 @@ export function createMsiFunctions(host){
         finally
         {
             host.free(block);
-            await on(thread, ()=>host.libraries.free(module >>> 0));
+            await on(thread, ()=>host.libraries.free(module));
         }
     };
 

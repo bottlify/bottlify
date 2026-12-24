@@ -230,6 +230,8 @@ const CSIDL_FOLDERS = Object.freeze({
  * @property {(steps: Generator<{ entry: number, args: number[] }, any, number>) => any} [drive]
  *           Runs a handler's calls into the guest: SHBindToObject on a folder
  *           of the program's own.
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  *           Another library's exports, read when a call is made: what the
@@ -1921,10 +1923,10 @@ export function createShellFunctions(host){
         }, namespace) : {}),
 
         ...createIdListFunctions({ guest, allocate: host.allocate, free: host.free }),
-        ...createDropFunctions({ guest, library: host.library }),
+        ...createDropFunctions({ guest, library: host.library, callExport: host.callExport }),
         ...createShellExtras({
             guest, allocate: host.allocate, free: host.free, library: host.library,
-            publish: host.publish, divergence: host.divergence,
+            callExport: host.callExport, publish: host.publish, divergence: host.divergence,
         }, {
             /** @returns {Record<string, { handler: (args: number[]) => any }>} */
             get table(){

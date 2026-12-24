@@ -275,56 +275,61 @@ test('a cabinet is read by ranges and its files written as their folder is decod
     }
 });
 
-test('SetupIterateCabinet tells of a file going on in the next cabinet, as FDI does', async()=>{
-    // fdintPARTIAL_FILE (a file begun in the cabinet before) is told of by
-    // nothing; one going on in the next is FILEINCABINET, then
-    // NEEDNEWCABINET when its data runs out here, whose error ends the walk.
-    const m = await machine();
-    const text = (/** @type {string} */ value)=>Uint8Array.from([...value].map(c=>c.charCodeAt(0)));
-    m.file('C:\\src\\part1.cab', buildCabinet({ next: ['part2.cab', 'Disk 2'],
-        folders: [{ compression: 0, blocks: [{ packed: text('one'), size: 3 }] },
-            { compression: 0, blocks: [{ packed: text('tw'), size: 2 },
-                { packed: text('o'), size: 0 }] }],
-        files: [{ name: 'before', size: 4, offset: 0, folder: 0xfffd },
-            { name: 'one', size: 3, offset: 0, folder: 0 },
-            { name: 'two', size: 3, offset: 0, folder: 0xfffe }] }));
-    /** @type {any[]} */
-    const seen = [];
-    /** @param {number} answer */
-    const walker = answer=>m.callback(([, message, param1, param2])=>{
-        if (message === SPFILENOTIFY.FILEINCABINET)
-        {
-            const name = m.readCString(m.u32(param1), 260);
-            seen.push(['file', name]);
-            `C:\\dst\\${name}`.split('').concat(['\0'])
-                .forEach((c, i)=>m.view.setUint8(param1 + 18 + i, c.charCodeAt(0)));
-            return FILEOP.DOIT;
-        }
-        if (message === SPFILENOTIFY.NEEDNEWCABINET)
-        {
-            seen.push(['need', m.readCString(m.u32(param1), 260),
-                m.readCString(m.u32(param1 + 4), 260), m.readCString(m.u32(param1 + 8), 260),
-                m.view.getUint16(param1 + 12, true), m.view.getUint16(param1 + 14, true),
-                param2 !== 0]);
-            return answer;
-        }
-        if (message === SPFILENOTIFY.FILEEXTRACTED)
-        {
-            seen.push(['done', m.readCString(m.u32(param1), 260)]);
-        }
-        return 0;
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    test(`SetupIterateCabinet tells of a file going on in the next (${width * 8} bits)`, async()=>{
+        // fdintPARTIAL_FILE (a file begun in the cabinet before) is told of by
+        // nothing; one going on in the next is FILEINCABINET, then
+        // NEEDNEWCABINET when its data runs out here, whose error ends the walk.
+        const m = await machine({}, width);
+        const text = (/** @type {string} */ value)=>Uint8Array.from([...value].map(c=>c.charCodeAt(0)));
+        m.file('C:\\src\\part1.cab', buildCabinet({ next: ['part2.cab', 'Disk 2'],
+            folders: [{ compression: 0, blocks: [{ packed: text('one'), size: 3 }] },
+                { compression: 0, blocks: [{ packed: text('tw'), size: 2 },
+                    { packed: text('o'), size: 0 }] }],
+            files: [{ name: 'before', size: 4, offset: 0, folder: 0xfffd },
+                { name: 'one', size: 3, offset: 0, folder: 0 },
+                { name: 'two', size: 3, offset: 0, folder: 0xfffe }] }));
+        /** @type {any[]} */
+        const seen = [];
+        /** @param {number} answer */
+        const walker = answer=>m.callback(([, message, param1, param2])=>{
+            if (message === SPFILENOTIFY.FILEINCABINET)
+            {
+                const name = m.readCString(m.u32(param1), 260);
+                seen.push(['file', name]);
+                `C:\\dst\\${name}`.split('').concat(['\0'])
+                    .forEach((c, i)=>m.view.setUint8(param1 + width + 14 + i, c.charCodeAt(0)));
+                return FILEOP.DOIT;
+            }
+            if (message === SPFILENOTIFY.NEEDNEWCABINET)
+            {
+                seen.push(['need', m.readCString(m.u32(param1), 260),
+                    m.readCString(m.u32(param1 + width), 260),
+                    m.readCString(m.u32(param1 + 2 * width), 260),
+                    m.view.getUint16(param1 + 3 * width, true),
+                    m.view.getUint16(param1 + 3 * width + 2, true),
+                    param2 !== 0]);
+                return answer;
+            }
+            if (message === SPFILENOTIFY.FILEEXTRACTED)
+            {
+                seen.push(['done', m.readCString(m.u32(param1), 260)]);
+            }
+            return 0;
+        });
+        assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\part1.cab'), 0,
+            walker(1234), 0]), 0);
+        assert.equal(m.lastError(), 1234, 'the error NEEDNEWCABINET answered');
+        assert.deepEqual(seen, [['file', 'one'], ['done', 'C:\\dst\\one'], ['file', 'two'],
+            ['need', 'C:\\src\\', 'part2.cab', 'Disk 2', 0x0622, 1, true]]);
+        assert.equal(m.contents('C:\\dst\\one'), 'one');
+        seen.length = 0;
+        assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\part1.cab'), 0,
+            walker(0), 0]), 0, 'the next cabinet is not read on in');
+        assert.equal(m.lastError(), 13, 'ERROR_INVALID_DATA');
     });
-    assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\part1.cab'), 0,
-        walker(1234), 0]), 0);
-    assert.equal(m.lastError(), 1234, 'the error NEEDNEWCABINET answered');
-    assert.deepEqual(seen, [['file', 'one'], ['done', 'C:\\dst\\one'], ['file', 'two'],
-        ['need', 'C:\\src\\', 'part2.cab', 'Disk 2', 0x0622, 1, true]]);
-    assert.equal(m.contents('C:\\dst\\one'), 'one');
-    seen.length = 0;
-    assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\part1.cab'), 0,
-        walker(0), 0]), 0, 'the next cabinet is not read on in');
-    assert.equal(m.lastError(), 13, 'ERROR_INVALID_DATA');
-});
+}
 
 test('SetupIterateCabinet ends its walk at a damaged block, as FDICopy fails there', async()=>{
     const m = await machine();
@@ -405,51 +410,54 @@ test('an INF is opened by path, or by a bare name from the inf or system directo
     assert.equal(m.u32(line), 2, 'ErrorLine is the 1-based line');
 });
 
-test('lines are found by section and key, walked, and read back as text', async()=>{
-    // Wine's setupapi test_GLE: every miss is ERROR_LINE_NOT_FOUND.
-    const m = await machine();
-    m.file('C:\\src\\t.inf', INF);
-    const inf = await m.fns.SetupOpenInfFileA.handler([m.str('C:\\src\\t.inf'), 0,
-        INF_STYLE_WIN4, 0]);
-    const context = m.buffer(16);
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    test(`lines are found by section and key, walked, and read (${width * 8} bits)`, async()=>{
+        // Wine's setupapi test_GLE: every miss is ERROR_LINE_NOT_FOUND.
+        const m = await machine({}, width);
+        m.file('C:\\src\\t.inf', INF);
+        const inf = await m.fns.SetupOpenInfFileA.handler([m.str('C:\\src\\t.inf'), 0,
+            INF_STYLE_WIN4, 0]);
+        const context = m.buffer(8 + 2 * width);
 
-    assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('ImNotThere'), 0, context]), 0);
-    assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
-    assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('Section'), m.str('Nope'),
-        context]), 0);
-    assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
-    assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('section'), 0, context]), 1);
-    assert.equal(m.lastError(), 0);
+        assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('ImNotThere'), 0, context]), 0);
+        assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
+        assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('Section'), m.str('Nope'),
+            context]), 0);
+        assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
+        assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('section'), 0, context]), 1);
+        assert.equal(m.lastError(), 0);
 
-    const out = m.buffer(64);
-    const size = m.buffer(4);
-    assert.equal(m.fns.SetupGetLineTextA.handler([context, 0, 0, 0, out, 64, size]), 1);
-    assert.equal(m.readCString(out, 64), 'Field1,Field2,Field3');
-    assert.equal(m.u32(size), 21, 'the terminator counted');
-    assert.equal(m.fns.SetupGetLineTextA.handler([context, 0, 0, 0, out, 5, size]), 0);
-    assert.equal(m.lastError(), ERROR_INSUFFICIENT_BUFFER);
-    assert.equal(m.fns.SetupGetLineTextA.handler([context, 0, 0, 0, 0, 0, size]), 1,
-        'a NULL buffer asks for the size');
+        const out = m.buffer(64);
+        const size = m.buffer(4);
+        assert.equal(m.fns.SetupGetLineTextA.handler([context, 0, 0, 0, out, 64, size]), 1);
+        assert.equal(m.readCString(out, 64), 'Field1,Field2,Field3');
+        assert.equal(m.u32(size), 21, 'the terminator counted');
+        assert.equal(m.fns.SetupGetLineTextA.handler([context, 0, 0, 0, out, 5, size]), 0);
+        assert.equal(m.lastError(), ERROR_INSUFFICIENT_BUFFER);
+        assert.equal(m.fns.SetupGetLineTextA.handler([context, 0, 0, 0, 0, 0, size]), 1,
+            'a NULL buffer asks for the size');
 
-    const next = m.buffer(16);
-    assert.equal(m.fns.SetupFindNextLine.handler([context, next]), 1);
-    assert.equal(m.fns.SetupGetLineTextA.handler([next, 0, 0, 0, out, 64, 0]), 1);
-    assert.equal(m.readCString(out, 64), 'Field4,Field5');
-    assert.equal(m.fns.SetupFindNextLine.handler([next, next]), 0);
-    assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
+        const next = m.buffer(8 + 2 * width);
+        assert.equal(m.fns.SetupFindNextLine.handler([context, next]), 1);
+        assert.equal(m.fns.SetupGetLineTextA.handler([next, 0, 0, 0, out, 64, 0]), 1);
+        assert.equal(m.readCString(out, 64), 'Field4,Field5');
+        assert.equal(m.fns.SetupFindNextLine.handler([next, next]), 0);
+        assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
 
-    assert.equal(m.fns.SetupGetLineTextA.handler([0, inf, m.str('Section'), m.str('key2'), out,
-        64, 0]), 1, 'or by section and key');
-    assert.equal(m.readCString(out, 64), 'Field4,Field5');
-    assert.equal(m.fns.SetupGetLineTextA.handler([0, inf, m.str('Section'), m.str('none'), out,
-        64, 0]), 0);
-    assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
+        assert.equal(m.fns.SetupGetLineTextA.handler([0, inf, m.str('Section'), m.str('key2'), out,
+            64, 0]), 1, 'or by section and key');
+        assert.equal(m.readCString(out, 64), 'Field4,Field5');
+        assert.equal(m.fns.SetupGetLineTextA.handler([0, inf, m.str('Section'), m.str('none'), out,
+            64, 0]), 0);
+        assert.equal(m.lastError(), ERROR_LINE_NOT_FOUND);
 
-    m.fns.SetupCloseInfFile.handler([inf]);
-    assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('Section'), 0, context]), 0);
-    assert.equal(m.lastError(), ERROR_INVALID_HANDLE);
-    m.fns.SetupCloseInfFile.handler([INVALID_HANDLE_VALUE]);
-});
+        m.fns.SetupCloseInfFile.handler([inf]);
+        assert.equal(m.fns.SetupFindFirstLineA.handler([inf, m.str('Section'), 0, context]), 0);
+        assert.equal(m.lastError(), ERROR_INVALID_HANDLE);
+        m.fns.SetupCloseInfFile.handler([INVALID_HANDLE_VALUE]);
+    });
+}
 
 test('an INF\'s information: its style, and the size asked for before the buffer', async()=>{
     // Wine's setupapi test_SetupGetInfInformation.

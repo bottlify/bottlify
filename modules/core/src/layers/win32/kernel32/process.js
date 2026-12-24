@@ -1660,7 +1660,7 @@ export function createProcessFunctions(host){
                 for (const [pointer, value] of [[adjustment, 10000], [increment, 10000],
                     [disabled, 1]])
                 {
-                    if ((pointer >>> 0) !== 0)
+                    if (pointer !== 0)
                     {
                         guest.set32(wholeAddress(pointer), value);
                     }

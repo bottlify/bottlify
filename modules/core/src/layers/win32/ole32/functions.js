@@ -60,6 +60,7 @@ import { utf16z } from '../common/utf16.js';
 import { partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { blockLayouts } from '../kernel32/teb.js';
+import { MSG_LAYOUT } from '../user32/structs.js';
 
 /** HRESULTs this file produces. */
 const S_OK = 0x00000000;
@@ -199,7 +200,6 @@ const WAIT_TIMEOUT = 0x102;
 const WAIT_FAILED = 0xffffffff;
 const INFINITE = 0xffffffff;
 const WM_QUIT = 0x12;
-const MSG_SIZE = 28;
 
 /** @param {number} code */
 const hresultFromWin32 = code=>((code >>> 0) === 0 ? 0
@@ -410,6 +410,7 @@ const MEMCTX_TASK = 1;
  */
 export function createOleFunctions(host){
     const { guest } = host;
+    const MSG = MSG_LAYOUT.at(guest.pointerSize);
     const { teb: TEB } = blockLayouts(guest.pointerSize);
     const OT = OLETLS.at(guest.pointerSize);
 
@@ -3408,7 +3409,7 @@ export function createOleFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                if (server !== 0 && guest.u32(server + 4) !== 0)
+                if (server !== 0 && guest.ptr(server + guest.pointerSize) !== 0)
                 {
                     host.divergence?.('CoCreateInstanceEx',
                         'the server a program names is made on this machine');
@@ -3985,7 +3986,7 @@ export function createOleFunctions(host){
                 }
                 return (async()=>{
                     const started = waits.tickCount() >>> 0;
-                    const message = host.heap.allocate(MSG_SIZE);
+                    const message = host.heap.allocate(MSG.SIZE);
                     if (message === 0)
                     {
                         return E_OUTOFMEMORY;
@@ -4016,9 +4017,9 @@ export function createOleFunctions(host){
                             for (let taken = 0; taken < 100
                                 && await waits.peek(caller, message); taken++)
                             {
-                                if (guest.u32(message + 4) === WM_QUIT)
+                                if (guest.u32(message + MSG.message) === WM_QUIT)
                                 {
-                                    quit = guest.u32(message + 8);
+                                    quit = guest.u32(message + MSG.wParam);
                                     continue;
                                 }
                                 await waits.translate(caller, message);
@@ -4715,7 +4716,8 @@ export function createOleFunctions(host){
                     {
                         return context.hr;
                     }
-                    const work = host.heap.allocate(8);
+                    const slot = guest.pointerSize;
+                    const work = host.heap.allocate(2 * slot);
                     try
                     {
                         if (work === 0)
@@ -4731,10 +4733,10 @@ export function createOleFunctions(host){
                                 return set;
                             }
                         }
-                        guest.set32(work + 4, 0);
+                        guest.setPtr(work + slot, 0);
                         const parsed = (await asCallOf(thread, ()=>functions.MkParseDisplayName
-                            .handler([context.value, name, work, work + 4]))) | 0;
-                        const moniker = guest.u32(work + 4);
+                            .handler([context.value, name, work, work + slot]))) | 0;
+                        const moniker = guest.ptr(work + slot);
                         if (parsed < 0 || moniker === 0)
                         {
                             if (name !== 0)

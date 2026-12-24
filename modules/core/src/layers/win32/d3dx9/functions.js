@@ -301,11 +301,11 @@ export function createD3dxFunctions(host, options = {}){
     const createFont = (args, isWide)=>{
         const [device, height, width, weight, mips, italic, charSet, precision, quality, pitch,
             face, out] = args;
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             guest.setPtr(out, 0);
         }
-        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
+        if (device === 0 || out === 0 || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -563,7 +563,7 @@ export function createD3dxFunctions(host, options = {}){
     const clearOuts = outs=>{
         for (const out of outs)
         {
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.fill(out, 0, 4);
             }
@@ -721,7 +721,7 @@ export function createD3dxFunctions(host, options = {}){
             return D3DERR_INVALIDCALL;
         }
         return compileWork(api, source(include), macrosAt(defines), {
-            entry: (entry >>> 0) === 0 ? 'main' : latinAt(entry),
+            entry: entry === 0 ? 'main' : latinAt(entry),
             profile: latinAt(profile), flags: flags >>> 0 },
         shaderOut, errorsOut, tableOut);
     };

@@ -61,7 +61,7 @@ import {
 } from './vartypes.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
-import { addressIn, VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
+import { addressIn, DISPPARAMS, VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
@@ -4900,9 +4900,10 @@ export function createAutomationFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const args = guest.u32(pdispparams);
-                const count = guest.u32(pdispparams + 8);
-                const named = guest.u32(pdispparams + 12);
+                const at = DISPPARAMS.at(guest.pointerSize);
+                const args = guest.ptr(pdispparams + at.rgvarg);
+                const count = guest.u32(pdispparams + at.cArgs);
+                const named = guest.u32(pdispparams + at.cNamedArgs);
                 const positional = count - named;
                 if (position >= positional)
                 {
@@ -5311,18 +5312,19 @@ export function createAutomationFunctions(host){
                     return 0;
                 }
                 const count = guest.u32(pcust);
-                const items = guest.u32(pcust + 4);
+                const items = guest.ptr(pcust + guest.pointerSize);
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
                 if (items !== 0)
                 {
                     for (let index = 0; index < count; index++)
                     {
-                        clear(items + index * 32 + 16, owed);
+                        // CUSTDATAITEM: a GUID, then the VARIANT.
+                        clear(items + index * (16 + VARIANT_BYTES) + 16, owed);
                     }
                     host.heap.free(items);
                 }
-                guest.fill(pcust, 0, 8);
+                guest.fill(pcust, 0, 2 * guest.pointerSize);
                 return settle(owed, thread, 0);
             },
         },

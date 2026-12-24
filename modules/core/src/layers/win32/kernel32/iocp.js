@@ -886,7 +886,7 @@ export function createIoCompletionPorts(host){
          *
          * @param {number} overlapped
          */
-        offsetOf: overlapped=>overlappedPosition(guest.u32, layout, overlapped >>> 0),
+        offsetOf: overlapped=>overlappedPosition(guest.u32, layout, overlapped),
 
         /**
          * Finishes an overlapped operation: the OVERLAPPED's own status fields,

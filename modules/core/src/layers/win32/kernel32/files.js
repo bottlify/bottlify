@@ -1655,10 +1655,10 @@ export function createFileFunctions(host){
             }
             if (native)
             {
-                statusBlock(out >>> 0, STATUS_END_OF_FILE, 0);
+                statusBlock(out, STATUS_END_OF_FILE, 0);
                 return STATUS_END_OF_FILE;
             }
-            writeDwordIf(out >>> 0, 0);
+            writeDwordIf(out, 0);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1671,10 +1671,10 @@ export function createFileFunctions(host){
             }
             if (native)
             {
-                statusBlock(out >>> 0, STATUS_SUCCESS, length >>> 0);
+                statusBlock(out, STATUS_SUCCESS, length >>> 0);
                 return STATUS_SUCCESS;
             }
-            writeDwordIf(out >>> 0, length >>> 0);
+            writeDwordIf(out, length >>> 0);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -2764,11 +2764,11 @@ export function createFileFunctions(host){
             {
                 continue;
             }
-            const written = text.write(buffer >>> 0, size, candidate);
+            const written = text.write(buffer, size, candidate);
             if (written === candidate.length)
             {
                 writePointerIf(filePart >>> 0,
-                    (buffer >>> 0) + (candidate.lastIndexOf(SEPARATOR) + 1) * text.unit);
+                    buffer + (candidate.lastIndexOf(SEPARATOR) + 1) * text.unit);
             }
             return written;
         }
@@ -3067,7 +3067,7 @@ export function createFileFunctions(host){
             return fail(missing(path));
         }
         const given = text.raw(name);
-        return text.write(buffer >>> 0, size, long ? longCase(given) : given);
+        return text.write(buffer, size, long ? longCase(given) : given);
     });
     const getLongPathName = pathForm('DWORD GetLongPathName(LPCSTR lpszShortPath, '
         + 'LPSTR lpszLongPath, DWORD cchBuffer)', true);

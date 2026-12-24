@@ -640,10 +640,12 @@ function onVolume(/** @type {Record<string, number>} */ volume){
     /** @type {any} */
     let m = null;
     const kernel32 = {
-        GetFileAttributesA: { handler: (/** @type {number[]} */ [at])=>
-            volume[m.read(at)] ?? 0xffffffff },
-        GetFileAttributesW: { handler: (/** @type {number[]} */ [at])=>
-            volume[m.read(at, true)] ?? 0xffffffff },
+        GetFileAttributesA: { sig: 'DWORD GetFileAttributesA(LPCSTR)',
+            handler: (/** @type {number[]} */ [at])=>
+                volume[m.read(at)] ?? 0xffffffff },
+        GetFileAttributesW: { sig: 'DWORD GetFileAttributesW(LPCWSTR)',
+            handler: (/** @type {number[]} */ [at])=>
+                volume[m.read(at, true)] ?? 0xffffffff },
         SetFileAttributesW: { handler: (/** @type {number[]} */ [at, value])=>{
             volume[m.read(at, true)] = value;
             return 1;

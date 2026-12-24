@@ -833,7 +833,7 @@ export function createUrlFunctions(host, { A, W }){
     const both = bothOf(A, W);
 
     /** @param {number} address */
-    const countAt = address=>((address >>> 0) === 0
+    const countAt = address=>(address === 0
         ? null : guest.u32(address));
 
     /**
@@ -847,7 +847,7 @@ export function createUrlFunctions(host, { A, W }){
      * @param {number} [success]
      */
     const answer = (width, text, buffer, count, room, success = S_OK)=>{
-        if (text.length < room && (buffer >>> 0) !== 0)
+        if (text.length < room && buffer !== 0)
         {
             guest.setBytes(buffer, width.sz(text));
             guest.set32(count, text.length);

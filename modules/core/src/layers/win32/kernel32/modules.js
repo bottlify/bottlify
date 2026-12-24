@@ -554,7 +554,7 @@ export function createModuleFunctions(host){
             host.setLastError(ERROR_NOACCESS);
             return 0;
         }
-        const bases = (host.list?.() ?? []).map(module=>module.base >>> 0);
+        const bases = (host.list?.() ?? []).map(module=>module.base);
         const fits = Math.min(bases.length, Math.floor(size / handleSize));
         for (let at = 0; at < fits; at++)
         {

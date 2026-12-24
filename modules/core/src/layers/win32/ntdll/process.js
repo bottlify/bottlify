@@ -267,7 +267,7 @@ export function createProcessFunctions(host){
      * @param {number} pointer @param {number} [base]
      */
     const counted = (pointer, base = 0)=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return null;
         }
@@ -379,7 +379,7 @@ export function createProcessFunctions(host){
     const createParameters = (args, normalized)=>{
         const [out, image, dllPath, directory, commandLine, environment, title, desktop, shell,
             runtime] = args;
-        if ((out >>> 0) === 0 || (image >>> 0) === 0)
+        if (out === 0 || (image >>> 0) === 0)
         {
             return STATUS.INVALID_PARAMETER;
         }

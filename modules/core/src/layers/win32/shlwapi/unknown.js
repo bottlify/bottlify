@@ -371,7 +371,7 @@ export function createUnknownFunctions(host){
                 const data = /** @type {number} */ (args[1]);
                 const thread = host.callerThread();
                 if ((flags & (CTF_THREAD_REF | CTF_PROCESS_REF | CTF_COINIT)) !== 0
-                    || (callback >>> 0) !== 0)
+                    || callback !== 0)
                 {
                     if (!threadShortfallSaid)
                     {
@@ -380,7 +380,7 @@ export function createUnknownFunctions(host){
                             + ' thread, and the new thread holds no reference or apartment');
                     }
                 }
-                if ((callback >>> 0) !== 0)
+                if (callback !== 0)
                 {
                     await host.call(callback, [data], thread);
                 }
@@ -701,7 +701,7 @@ export function createUnknownFunctions(host){
      * @param {number} object @param {Uint8Array} iid @param {unknown} thread
      */
     async function queryInterface(object, iid, thread){
-        const block = host.allocate(20);
+        const block = host.allocate(16 + guest.pointerSize);
         if (block === 0)
         {
             return 0;
@@ -709,10 +709,10 @@ export function createUnknownFunctions(host){
         try
         {
             guest.setBytes(block, iid);
-            guest.set32(block + 16, 0);
+            guest.setPtr(block + 16, 0);
             const answer = await callMethod(object, SLOT_QUERY_INTERFACE, [block, block + 16],
                 thread);
-            return answer >= 0 ? guest.u32(block + 16) : 0;
+            return answer >= 0 ? guest.ptr(block + 16) : 0;
         }
         finally
         {

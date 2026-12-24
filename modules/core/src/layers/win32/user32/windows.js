@@ -1411,8 +1411,8 @@ export function createWindowFunctions(host){
      *
      * @param {number} address
      */
-    const entryReads = address=>(wideEntries.has(address >>> 0) ? false
-        : ansiEntries.has(address >>> 0) ? true : undefined);
+    const entryReads = address=>(wideEntries.has(address) ? false
+        : ansiEntries.has(address) ? true : undefined);
     /**
      * A window's procedure as GetWindowLong of one encoding reads it: as
      * procAs answers, save that a class keeping its window's encoding answers
@@ -1422,7 +1422,7 @@ export function createWindowFunctions(host){
      */
     const procOfWindow = (record, reader)=>{
         const reads = procReads(record);
-        const ansi = ansiEntries.get(record.wndProc >>> 0) ?? record.wndProc >>> 0;
+        const ansi = ansiEntries.get(record.wndProc) ?? record.wndProc;
         return keepsEncoding.has(ansi) && reads !== reader
             ? procHandle(reads ? wideEntries.get(ansi) ?? ansi : ansi, reads)
             : procAs(record.wndProc, reads, reader);
@@ -1446,7 +1446,7 @@ export function createWindowFunctions(host){
      * @param {any} record @param {number} address @param {number} message
      */
     const markReal = (record, address, message)=>{
-        const real = REAL_CLASSES[procedureClasses.get(address >>> 0) ?? ''];
+        const real = REAL_CLASSES[procedureClasses.get(address) ?? ''];
         if (record && real?.on.includes(message))
         {
             record.realClass = real.real;
@@ -4162,7 +4162,7 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const askCbt = (code, wParam, lParam, thread)=>(!nextHook(WH_CBT, thread) ? 0
-        : callHook(WH_CBT, null, [code, wParam >>> 0, lParam >>> 0], thread));
+        : callHook(WH_CBT, null, [code, wParam, lParam], thread));
 
     /**
      * A window record and the handle that names it, with everything a window
@@ -6506,7 +6506,7 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const showGotMessage = (out, remove, thread)=>(!nextHook(WH_GETMESSAGE, thread)
-        ? 0 : callHook(WH_GETMESSAGE, null, [HC_ACTION, remove ? PM_REMOVE : 0, out >>> 0],
+        ? 0 : callHook(WH_GETMESSAGE, null, [HC_ACTION, remove ? PM_REMOVE : 0, out],
             thread));
 
     /**
@@ -8522,7 +8522,7 @@ export function createWindowFunctions(host){
         }
         // Taken all the same, with nowhere to put it (msg.c: "PeekMessage
         // (NULL) fails, but still removes the message").
-        if (host.canWrite?.(out >>> 0, L.MSG.SIZE) === false)
+        if (host.canWrite?.(out, L.MSG.SIZE) === false)
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;
@@ -9955,7 +9955,7 @@ export function createWindowFunctions(host){
                 // (a bigint among a callback's arguments is the bridge's to widen)
                 const lParam = /** @type {number} */ (args[2]);
                 const call = host.call;
-                if (!call || (callback >>> 0) === 0)
+                if (!call || callback === 0)
                 {
                     return 0;
                 }
@@ -9993,7 +9993,7 @@ export function createWindowFunctions(host){
                 // (a bigint among a callback's arguments is the bridge's to widen)
                 const lParam = /** @type {number} */ (args[1]);
                 const call = host.call;
-                if (!call || (callback >>> 0) === 0)
+                if (!call || callback === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -10153,7 +10153,7 @@ export function createWindowFunctions(host){
                 // (a bigint among a callback's arguments is the bridge's to widen)
                 const lParam = /** @type {number} */ (args[2]);
                 const call = host.call;
-                if (!call || (callback >>> 0) === 0)
+                if (!call || callback === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;

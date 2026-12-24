@@ -19,6 +19,7 @@ import { formatToString, varargsSlots } from '../msvcrt/format.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 import { bothOf, one } from './text.js';
+import { STRRET, STRRET_CAPACITY } from '../common/strret.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -34,8 +35,6 @@ const CSTR_EQUAL = 2;
 const STRRET_WSTR = 0;
 const STRRET_OFFSET = 1;
 const STRRET_CSTR = 2;
-const STRRET_UNION = 4;
-const STRRET_CSTR_LENGTH = 260;
 
 /**
  * @typedef {Object} StringHost
@@ -281,16 +280,17 @@ export function createStringFunctions(host, { A, W }){
      * @param {import('./text.js').Width} width @param {number[]} args
      */
     const strRetToBuf = (width, [strret, item, buffer, room])=>{
-        if ((buffer >>> 0) === 0 || (room >>> 0) === 0 || (strret >>> 0) === 0)
+        if (buffer === 0 || room === 0 || strret === 0)
         {
             return E_FAIL;
         }
         const kind = guest.u32(strret);
-        const field = guest.u32(strret + STRRET_UNION);
+        const at = STRRET.at(guest.pointerSize);
         /** @type {string | null} */
         let text = null;
         if (kind === STRRET_WSTR)
         {
+            const field = guest.ptr(strret + at.pOleStr);
             text = W.read(field);
             if (text !== null)
             {
@@ -299,13 +299,13 @@ export function createStringFunctions(host, { A, W }){
         }
         else if (kind === STRRET_CSTR)
         {
-            text = A.read((strret >>> 0) + STRRET_UNION, STRRET_CSTR_LENGTH);
+            text = A.read(strret + at.cStr, STRRET_CAPACITY);
         }
-        else if (kind === STRRET_OFFSET && (item >>> 0) !== 0)
+        else if (kind === STRRET_OFFSET && item !== 0)
         {
-            text = A.read((item >>> 0) + field);
+            text = A.read(item + guest.u32(strret + at.uOffset));
         }
-        writeCut(width, buffer, text ?? '', room >>> 0);
+        writeCut(width, buffer, text ?? '', room);
         return text === null ? E_FAIL : S_OK;
     };
 

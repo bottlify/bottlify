@@ -368,6 +368,8 @@ const strippedRoot = path=>{
  * @property {{ stat(path: string): { exists: boolean, isDirectory: boolean } | null }} [files]
  * @property {(path: string) => string} [fullPath]
  * @property {(code: number) => void} [setLastError]
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
  *     [library]  kernel32, for the search PathSearchAndQualify makes.
  * @property {(bytes: number) => number} [allocate]
@@ -544,7 +546,7 @@ export function createPathFunctions(host, { A, W }){
      *
      * @param {number} address
      */
-    const countAt = address=>((address >>> 0) === 0
+    const countAt = address=>(address === 0
         ? null : guest.u32(address));
 
     /**
@@ -581,7 +583,7 @@ export function createPathFunctions(host, { A, W }){
      */
     const kernel32 = (name, args)=>{
         const entry = host.library?.('KERNEL32.dll')?.[name];
-        return entry ? /** @type {number} */ (entry.handler(args)) >>> 0 : null;
+        return entry ? /** @type {any} */ (host).callExport(entry, args) : null;
     };
 
     return {
@@ -696,7 +698,7 @@ export function createPathFunctions(host, { A, W }){
             const text = width.read(url);
             const room = countAt(count);
             const path = text === null ? null : pathFromFileUrl(text, width.char);
-            if (path === null || room === null || (buffer >>> 0) === 0)
+            if (path === null || room === null || buffer === 0)
             {
                 return E_INVALIDARG;
             }

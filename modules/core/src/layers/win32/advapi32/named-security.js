@@ -499,8 +499,8 @@ export function createNamedSecurityFunctions(host){
             descriptor])=>{
             const outs = [[OWNER_SECURITY_INFORMATION, owner], [GROUP_SECURITY_INFORMATION, group],
                 [DACL_SECURITY_INFORMATION, dacl], [SACL_SECURITY_INFORMATION, sacl]];
-            if (descriptor === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
-                || outs.some(([bit, out])=>(wanted & bit) !== 0 && (out >>> 0) === 0)))
+            if (descriptor === 0 && (outs.every(([, out])=>out === 0)
+                || outs.some(([bit, out])=>(wanted & bit) !== 0 && out === 0)))
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -519,7 +519,7 @@ export function createNamedSecurityFunctions(host){
             for (const [out, offset] of [[owner, offsets.owner], [group, offsets.group],
                 [dacl, offsets.dacl], [sacl, offsets.sacl]])
             {
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
                     guest.set32(out, offset === 0 ? 0 : block + offset);
                 }

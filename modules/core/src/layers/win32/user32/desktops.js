@@ -341,7 +341,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      */
     const enumNames = (objects, callback, lParam, text)=>{
         const call = host.call;
-        if (!call || (callback >>> 0) === 0 || !host.allocate)
+        if (!call || callback === 0 || !host.allocate)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -662,7 +662,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (!call || (callback >>> 0) === 0)
+                if (!call || callback === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }

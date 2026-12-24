@@ -620,7 +620,7 @@
   "src/layers/win32/advapi32/cred.js": {
    "block into block (.set)": 5,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 7,
    "guest read use": 1,
    "host -> guest (writeMemory)": 5
   },
@@ -682,7 +682,7 @@
    "block into a JS array ([...])": 3,
    "block into block (.set)": 2,
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 13
+   "host -> guest (writeMemory)": 12
   },
   "src/layers/win32/advapi32/services.js": {
    "block copied (.slice)": 1,
@@ -699,7 +699,7 @@
    "guest -> host (readMemory)": 3,
    "guest -> host, string": 4,
    "guest read use": 10,
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/advpack/functions.js": {
    "guest -> host, string": 1
@@ -1859,7 +1859,7 @@
    "guest -> host (readMemory)": 4,
    "guest -> host, string": 1,
    "guest read use": 4,
-   "host -> guest (writeMemory)": 22
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/setupapi/properties.js": {
    "block copied (.slice)": 1
@@ -1922,9 +1922,9 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/shlwapi/ordinals.js": {
-   "block into block (.set)": 4,
+   "block into block (.set)": 2,
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/shlwapi/path.js": {
    "host -> guest (writeMemory)": 16
@@ -2102,7 +2102,7 @@
    "block into block (.set)": 5,
    "guest -> host, string": 9,
    "guest -> unverified destination": 2,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/wsock32/sockaddr.js": {
    "host -> guest (writeMemory)": 1

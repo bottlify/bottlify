@@ -334,7 +334,7 @@ export function createRuntime(host){
     const unknownMethods = (refs, answers, destroy)=>[
         { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
             handler: (/** @type {number[]} */ [self, riid, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -367,7 +367,7 @@ export function createRuntime(host){
         {
             sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
             handler: ([buffer, riid, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -441,7 +441,7 @@ export function createRuntime(host){
                 const thread = host.callerThread();
                 for (const out of [ppProxy, ppv])
                 {
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
                         w32(out, 0);
                     }

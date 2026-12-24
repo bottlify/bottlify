@@ -218,7 +218,7 @@ export function createProfileFunctions(host){
     };
 
     /** @param {number} pointer @param {number} limit @returns {string | null} */
-    const text = (pointer, limit)=>((pointer >>> 0) === 0
+    const text = (pointer, limit)=>(pointer === 0
         ? null
         : guest.cstr(wholeAddress(pointer), limit));
 

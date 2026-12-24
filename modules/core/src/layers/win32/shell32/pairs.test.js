@@ -17,6 +17,7 @@ import { createShellFunctions } from './functions.js';
 import { registerInternetShortcutClass } from './internet-shortcut.js';
 import { registerShellLinkClasses } from './shelllink.js';
 import { SHELLEXECUTEINFO, fileOperationAt } from './structs.js';
+import { callExport } from '../../bridge/internal/host-call.js';
 
 const CSIDL_PROGRAM_FILES = 0x26;
 const FOLDER = 'C:\\Program Files';
@@ -78,6 +79,7 @@ const side = at=>sideOf({ ...at, make: guest=>{
         resolve: (/** @type {string} */ path)=>path,
         publish: ()=>0,
         icon: ()=>9,
+        callExport,
         library: (/** @type {string} */ name)=>(name === 'KERNEL32.dll' ? kernel32
             : name === 'USER32.dll' ? { MessageBoxW: { handler: (/** @type {number[]} */ args)=>{
                 seen.push(guest.W.read(args[1]), guest.W.read(args[2]));

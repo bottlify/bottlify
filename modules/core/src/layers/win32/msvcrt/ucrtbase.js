@@ -857,7 +857,7 @@ export function createUcrtbaseFunctions(crt, host){
                 [[base, stream + 2 * pointer], [place, stream],
                     [count, stream + fileLayout(pointer).cnt]]
                     .forEach(([out, field])=>{
-                        if ((out >>> 0) !== 0)
+                        if (out !== 0)
                         {
                             guest.setPtr(out, field);
                         }

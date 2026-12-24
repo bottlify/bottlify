@@ -160,6 +160,8 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
  *           Guest memory for the handle and counts a helper asks advapi32 for.
  * @property {(library: string, use: (exports: any) => any) => any} [arrived]  What `use`
  *     makes of another library's exports, waited for where it is not here yet
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
  *     [library]  Another library's exports, for the exports that are only another library's
  *           function under a number (`forwards.js`). Absent, those are not bound.
@@ -324,10 +326,10 @@ export function createShlwapiFunctions(host){
     const { guest } = host;
     /** @param {number} address */
     const pathAt = address=>
-        (address >>> 0) === 0 ? null : guest.cstr(address, MAX_LENGTH);
+        address === 0 ? null : guest.cstr(address, MAX_LENGTH);
 
     /** @param {number} address */
-    const widePathAt = address=>((address >>> 0) === 0
+    const widePathAt = address=>(address === 0
         ? null : guest.wstr(address, MAX_LENGTH * 2));
 
     /** In the ANSI page a path is read in. @param {string} text */

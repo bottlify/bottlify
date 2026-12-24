@@ -1168,7 +1168,7 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             writePoint(guest, out, dc[field]);
         }
@@ -1238,7 +1238,7 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             writeSize(guest, out, dc[field]);
         }

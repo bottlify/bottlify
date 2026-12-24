@@ -682,11 +682,11 @@ export function createDefaultHandlers(context){
         {
             return { hr: E_NOINTERFACE, pointer: 0 };
         }
-        return await util.withScratch(20, async block=>{
+        return await util.withScratch(16 + guest.pointerSize, async block=>{
             guest.setGuid(block, iid);
-            guest.set32(block + 16, 0);
+            guest.setPtr(block + 16, 0);
             const hr = await call(target, SLOT.QUERY_INTERFACE, [block, block + 16], thread);
-            return { hr, pointer: guest.u32(block + 16) };
+            return { hr, pointer: guest.ptr(block + 16) };
         }) ?? { hr: E_OUTOFMEMORY, pointer: 0 };
     };
 
@@ -769,12 +769,12 @@ export function createDefaultHandlers(context){
                 // An in-process server made now, unless it is to wait.
                 if ((flags & EMBDHLP_INPROC_SERVER) !== 0 && (flags & EMBDHLP_DELAYCREATE) === 0)
                 {
-                    const made = await util.withScratch(20, async block=>{
+                    const made = await util.withScratch(16 + guest.pointerSize, async block=>{
                         guest.setGuid(block, IID_IUNKNOWN);
-                        guest.set32(block + 16, 0);
+                        guest.setPtr(block + 16, 0);
                         const hr = await call(factory, SLOT.CREATE_INSTANCE, [0, block, block + 16],
                             thread);
-                        return hr < 0 ? 0 : guest.u32(block + 16);
+                        return hr < 0 ? 0 : guest.ptr(block + 16);
                     }) ?? 0;
                     state.serverUnknown = made;
                 }

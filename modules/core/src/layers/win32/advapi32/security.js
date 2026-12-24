@@ -16,7 +16,8 @@
 import { verifyGuestRange } from '../../../system/port.js';
 import {
     ACL_HEADER, DACL_SECURITY_INFORMATION, EXPLICIT_ACCESS, GROUP_SECURITY_INFORMATION,
-    LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SACL_SECURITY_INFORMATION, SD,
+    ABSOLUTE_SD, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    SACL_SECURITY_INFORMATION, SD,
     SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_DEFAULTED, SE_DACL_PRESENT,
     SE_DACL_PROTECTED, SE_GROUP_DEFAULTED, SE_OWNER_DEFAULTED, SE_SACL_AUTO_INHERITED,
     SE_SACL_AUTO_INHERIT_REQ, SE_SACL_DEFAULTED, SE_SACL_PRESENT, SE_SACL_PROTECTED,
@@ -585,7 +586,7 @@ export function createSecurityFunctions(host){
             if (present !== 0)
             {
                 control |= SE_SACL_PRESENT | (defaulted !== 0 ? SE_SACL_DEFAULTED : 0);
-                guest.set32(descriptor + SD.SACL, acl);
+                guest.setPtr(descriptor + ABSOLUTE_SD.at(guest.pointerSize).SACL, acl);
             }
             guest.set16(descriptor + SD.CONTROL, control);
             return 1;
@@ -1042,8 +1043,9 @@ export function createSecurityFunctions(host){
                 {
                     return fail(ERROR_BAD_DESCRIPTOR_FORMAT);
                 }
+                const at = ABSOLUTE_SD.at(guest.pointerSize);
                 const wanted = [
-                    [absoluteSize, SD.SIZE], [daclSize, parts.dacl?.length ?? 0],
+                    [absoluteSize, at.SIZE], [daclSize, parts.dacl?.length ?? 0],
                     [saclSize, parts.sacl?.length ?? 0], [ownerSize, parts.owner?.length ?? 0],
                     [groupSize, parts.group?.length ?? 0],
                 ];
@@ -1060,24 +1062,22 @@ export function createSecurityFunctions(host){
                     }
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                /** @param {Uint8Array | null | undefined} part @param {number} at */
-                const place = (part, at)=>{
+                /** @param {Uint8Array | null | undefined} part @param {number} to */
+                const place = (part, to)=>{
                     if (!part)
                     {
                         return 0;
                     }
-                    guest.setBytes(at, part);
-                    return at;
+                    guest.setBytes(to, part);
+                    return to;
                 };
-                const header = new Uint8Array(SD.SIZE);
-                const view = new DataView(header.buffer);
-                header[0] = 1;
-                view.setUint16(SD.CONTROL, parts.control & ~SE_SELF_RELATIVE, true);
-                view.setUint32(SD.OWNER, place(parts.owner, owner), true);
-                view.setUint32(SD.GROUP, place(parts.group, group), true);
-                view.setUint32(SD.SACL, place(parts.sacl, sacl), true);
-                view.setUint32(SD.DACL, place(parts.dacl, dacl), true);
-                guest.setBytes(absolute, header);
+                const slots = [place(parts.owner, owner), place(parts.group, group),
+                    place(parts.sacl, sacl), place(parts.dacl, dacl)];
+                guest.fill(absolute, 0, at.SIZE);
+                guest.set8(absolute, 1);
+                guest.set16(absolute + at.CONTROL, parts.control & ~SE_SELF_RELATIVE);
+                [at.OWNER, at.GROUP, at.SACL, at.DACL].forEach((slot, i)=>
+                    guest.setPtr(absolute + slot, slots[i]));
                 return 1;
             },
         },

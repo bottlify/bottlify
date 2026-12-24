@@ -298,7 +298,7 @@ export function createCryptoFunctions(host){
 
     /** @param {number} handle */
     const asProvider = handle=>{
-        const object = handles.get(handle >>> 0);
+        const object = handles.get(handle);
         return object && object.kind === 'provider' ? object : null;
     };
 
@@ -547,14 +547,14 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_NO_MEMORY);
                 }
-                guest.set32(handle, handle);
+                guest.setPtr(handle, handle);
             }
             else
             {
                 handle = next;
                 next += 4;
             }
-            guest.set32(out, handle);
+            guest.setPtr(out, handle);
             handles.set(handle, object);
             prov?.children.add(handle);
             published = true;
@@ -1101,7 +1101,7 @@ export function createCryptoFunctions(host){
                         // its heap. KP_SALT_EX is a CRYPT_DATA_BLOB, the size then the bytes.
                         const ex = param === KP_SALT_EX;
                         const length = ex ? guest.u32(data) : 11;
-                        const at = keep(ex ? guest.u32(data + 4) : data, length);
+                        const at = keep(ex ? guest.ptr(data + guest.pointerSize) : data, length);
                         if (at === 0)
                         {
                             return fail(NTE_NO_MEMORY);

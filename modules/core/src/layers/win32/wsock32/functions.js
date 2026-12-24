@@ -32,12 +32,12 @@
  */
 
 import {
-    ADDRINFO, AF_INET, AF_UNSPEC, AI_CANONNAME, AI_NUMERICHOST, AI_PASSIVE,
+    ADDRINFO as ADDRINFO_LAYOUT, AF_INET, AF_UNSPEC, AI_CANONNAME, AI_NUMERICHOST, AI_PASSIVE,
     FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_MAX_EVENTS, FD_READ, FD_WRITE, FIONBIO, FIONREAD,
     FROM_PROTOCOL_INFO, HOSTENT, INADDR_ANY, INADDR_LOOPBACK, INADDR_NONE, INVALID_SOCKET,
     NI_DGRAM, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, PROTOENT, SD_BOTH,
     SOCKET_ERROR, SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    SO_TYPE, WSADATA, WSADESCRIPTION, WSAOVERLAPPED, WSAPROTOCOL_INFO, WSASYSSTATUS,
+    SO_TYPE, WSADATA, WSADESCRIPTION, WSAPROTOCOL_INFO, WSASYSSTATUS,
     WSAEAFNOSUPPORT, WSAEFAULT, WSAEINVAL, WSAENOTSOCK, WSAEMSGSIZE, WSAEOPNOTSUPP,
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
     WSANO_RECOVERY, WSATYPE_NOT_FOUND, WSA_INVALID_HANDLE, WSA_INVALID_PARAMETER,
@@ -56,6 +56,7 @@ import { struct } from '../../../system/layout.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { utf16z } from '../common/utf16.js';
 import { readToEnd } from '../common/stream-read.js';
+import { OVERLAPPED } from '../common/overlapped.js';
 
 /** The name this host answers to, and the only one it can resolve to itself. */
 export const HOSTNAME = 'bottlify';
@@ -83,6 +84,8 @@ const SERVENT = {
 };
 /** WSABUF. */
 const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
+const WSAMSG = struct([['name', 'ptr'], ['namelen', 'i32'], ['lpBuffers', 'ptr'],
+    ['dwBufferCount', 'u32'], ['Control', WSABUF], ['dwFlags', 'u32']]);
 /** One of the head and tail descriptors in TRANSMIT_FILE_BUFFERS. */
 const TRANSMIT_BUFFER = struct([['buf', 'ptr'], ['len', 'u32']]);
 /** fd_set: a count, then that many handles (FD_SETSIZE room). */
@@ -747,6 +750,8 @@ export function createWinsockFunctions(host){
 
     /** A pointer's bytes in the caller's layout. */
     const POINTER = guest.pointerSize;
+    const WSAOVERLAPPED = OVERLAPPED.at(POINTER);
+    const ADDRINFO = ADDRINFO_LAYOUT.at(POINTER);
     const HOSTENT_HERE = HOSTENT.at(POINTER);
     const FDS = FD_SET.at(POINTER);
     /** How many bytes writeHostentAt needs, past what the caller already has room for. */
@@ -1161,8 +1166,8 @@ export function createWinsockFunctions(host){
     /** An operation begun and not yet done, as Internal says while it lasts. */
     const begin = (/** @type {number} */ overlapped)=>{
         failures.delete(overlapped);
-        guest.set32(overlapped + WSAOVERLAPPED.Internal, STATUS_PENDING);
-        guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, 0);
+        guest.setPtr(overlapped + WSAOVERLAPPED.Internal, STATUS_PENDING);
+        guest.setPtr(overlapped + WSAOVERLAPPED.InternalHigh, 0);
     };
 
     /**
@@ -1194,8 +1199,8 @@ export function createWinsockFunctions(host){
         {
             failures.set(overlapped, error);
         }
-        guest.set32(overlapped + WSAOVERLAPPED.Internal, statusOf(error));
-        guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, bytes);
+        guest.setPtr(overlapped + WSAOVERLAPPED.Internal, statusOf(error) >>> 0);
+        guest.setPtr(overlapped + WSAOVERLAPPED.InternalHigh, bytes);
         if (event !== 0)
         {
             signalEvent(event);
@@ -1254,7 +1259,7 @@ export function createWinsockFunctions(host){
             return fail(WSAEFAULT);
         }
         const taken = readBuffers(call.buffers, call.count >>> 0);
-        const overlapped = call.overlapped >>> 0;
+        const overlapped = call.overlapped;
         const event = overlapped === 0 ? 0 : eventOf(overlapped);
         const total = totalOf(taken);
         const put = scatter(taken);
@@ -1355,7 +1360,7 @@ export function createWinsockFunctions(host){
         {
             return noRoutine(api);
         }
-        const to = call.to >>> 0;
+        const to = call.to;
         if (to !== 0 && (call.toLength | 0) < SOCKADDR_IN_SIZE)
         {
             return fail(WSAEFAULT);
@@ -1365,7 +1370,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEFAULT);
         }
-        const overlapped = call.overlapped >>> 0;
+        const overlapped = call.overlapped;
         const event = overlapped === 0 ? 0 : eventOf(overlapped);
         const bytes = new GuestSend(guest, readBuffers(call.buffers, call.count >>> 0));
         /** @param {any} outcome */
@@ -1463,16 +1468,14 @@ export function createWinsockFunctions(host){
             addrinfoNodes.add(block);
             const addressAt = block + ADDRINFO.SIZE;
             const nameAt = addressAt + SOCKADDR_IN_SIZE;
-            const node = new DataView(new ArrayBuffer(ADDRINFO.SIZE));
-            node.setInt32(ADDRINFO.ai_flags, 0, true);
-            node.setInt32(ADDRINFO.ai_family, AF_INET, true);
-            node.setInt32(ADDRINFO.ai_socktype, hints.socktype, true);
-            node.setInt32(ADDRINFO.ai_protocol, hints.protocol, true);
-            node.setUint32(ADDRINFO.ai_addrlen, SOCKADDR_IN_SIZE, true);
-            node.setUint32(ADDRINFO.ai_canonname, name ? nameAt : 0, true);
-            node.setUint32(ADDRINFO.ai_addr, addressAt, true);
-            node.setUint32(ADDRINFO.ai_next, next, true);
-            guest.setBytes(block, new Uint8Array(node.buffer));
+            guest.fill(block, 0, ADDRINFO.SIZE);
+            guest.set32(block + ADDRINFO.ai_family, AF_INET);
+            guest.set32(block + ADDRINFO.ai_socktype, hints.socktype);
+            guest.set32(block + ADDRINFO.ai_protocol, hints.protocol);
+            guest.setPtr(block + ADDRINFO.ai_addrlen, SOCKADDR_IN_SIZE);
+            guest.setPtr(block + ADDRINFO.ai_canonname, name ? nameAt : 0);
+            guest.setPtr(block + ADDRINFO.ai_addr, addressAt);
+            guest.setPtr(block + ADDRINFO.ai_next, next);
             writeSockaddr(guest, addressAt, { host: addresses[at], port });
             if (name)
             {
@@ -2808,10 +2811,11 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                const at = message;
-                return sendCall({ handle, buffers: guest.u32(at + 8), count: guest.u32(at + 12),
-                    sent, to: guest.u32(at), toLength: guest.u32(at + 4), overlapped, routine },
-                'WSASendMsg');
+                const at = WSAMSG.at(POINTER);
+                return sendCall({ handle, buffers: guest.ptr(message + at.lpBuffers),
+                    count: guest.u32(message + at.dwBufferCount), sent,
+                    to: guest.ptr(message + at.name), toLength: guest.i32(message + at.namelen),
+                    overlapped, routine }, 'WSASendMsg');
             },
         },
 
@@ -3073,7 +3077,7 @@ export function createWinsockFunctions(host){
                     protocol = guest.i32(hintsPointer + ADDRINFO.ai_protocol);
                     // A hint's other members are documented to be zero.
                     if ([ADDRINFO.ai_addrlen, ADDRINFO.ai_canonname, ADDRINFO.ai_addr,
-                        ADDRINFO.ai_next].some(at=>guest.u32(hintsPointer + at) !== 0))
+                        ADDRINFO.ai_next].some(at=>guest.ptr(hintsPointer + at) !== 0))
                     {
                         return eai(WSANO_RECOVERY);
                     }
@@ -3170,7 +3174,7 @@ export function createWinsockFunctions(host){
                 let node = list;
                 while (node !== 0 && addrinfoNodes.has(node))
                 {
-                    const next = guest.u32(node + ADDRINFO.ai_next);
+                    const next = guest.ptr(node + ADDRINFO.ai_next);
                     addrinfoNodes.delete(node);
                     host.heap.free?.(node);
                     node = next;

@@ -5674,7 +5674,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         GetAsyncKeyState: {
             sig: 'SHORT GetAsyncKeyState(int vKey)',
             /** @param {number[]} args */
-            handler: ([key])=>host.asyncKeyState?.(key >>> 0) ?? 0,
+            handler: ([key])=>host.asyncKeyState?.(key) ?? 0,
         },
 
         /**
@@ -5685,8 +5685,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         GetKeyState: {
             sig: 'SHORT GetKeyState(int nVirtKey)',
             /** @param {number[]} args */
-            handler: ([key])=>host.queue?.syncedKeyState?.(key >>> 0)
-                ?? host.keyState?.(key >>> 0) ?? 0,
+            handler: ([key])=>host.queue?.syncedKeyState?.(key)
+                ?? host.keyState?.(key) ?? 0,
         },
 
         /**
