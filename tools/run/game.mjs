@@ -3359,6 +3359,20 @@ the run as it stands: ${path}`;
             delete result.cork.blockCounts;
             delete result.cork.regionBytes;
         }
+        // Every executor's live regions (`regionRows` in --cork-config), for
+        // tools/translator/two-writers.mjs.
+        if (result.cork?.regionRows)
+        {
+            const path = join(REPORTS_DIR, `game-${stamp}-regions.json`);
+            const rows = [{ index: 0, cork: result.cork }, ...result.executors?.remotes ?? []]
+                .filter(({ cork })=>cork?.regionRows).map(({ index, cork })=>{
+                    const { regionRows } = cork;
+                    delete cork.regionRows;
+                    return { index, cork: { regionRows } };
+                });
+            writeFileSync(path, JSON.stringify(rows));
+            console.log(`regions of executors ${rows.map(({ index })=>index).join(', ')}: ${path}`);
+        }
 
         // The graphics layer's whole account as JSON beside the report: the
         // frame records, the presenter's copies by source, every counter --

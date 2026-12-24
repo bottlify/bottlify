@@ -15,6 +15,7 @@
  */
 
 import { copiesOf } from './copies.js';
+import { heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
@@ -850,6 +851,8 @@ export function createDiagnostics(state){
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
+                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
                 : {},
