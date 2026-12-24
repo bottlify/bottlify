@@ -34,6 +34,8 @@ export function createExecutorNeed(rule = NEED_RULE){
     // In an array: added to at every slice, a variable a closure moves is a number made anew.
     const now = new Float64Array(COLUMNS);
     now[FROM] = -1;
+    // Asked at every turn, so kept as an answer and not worked out.
+    let wantsMore = false;
     return {
         /** Host ms a thread stood ready with every executor busy. @param {number} ms */
         waited(ms){
@@ -66,18 +68,20 @@ export function createExecutorNeed(rule = NEED_RULE){
             now[OVER] = now[SHARE] >= rule.share && !opening ? now[OVER] + windows : 0;
             const spare = open > 1 && !opening
                 && now[WAITED] + now[ALL_BUSY] < took * rule.share * rule.keep;
+            wantsMore = now[OVER] >= rule.openAfter;
             now[RESTED] = spare ? now[RESTED] + windows : 0;
             now[FROM] = at;
             now[WAITED] = now[ALL_BUSY] = 0;
             return true;
         },
         /** Whether one more is needed. */
-        wantsMore: ()=>now[OVER] >= rule.openAfter,
+        wantsMore: ()=>wantsMore,
         /** Whether one can go. */
         wantsFewer: ()=>now[RESTED] >= rule.closeAfter,
         /** One was asked for or let go: both are counted afresh. */
         changed(){
             now[OVER] = now[RESTED] = 0;
+            wantsMore = false;
         },
         /** The last window's share. */
         share: ()=>now[SHARE],

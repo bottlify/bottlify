@@ -2297,20 +2297,20 @@ test('a thread calling into the host often runs on the process\'s executor and n
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
         Object.assign(sound, { home: 0, priority: 15 });
-        Object.assign(main, { crossSeen: true, crossKnown: 1, crossRate: 1 / 100 });
+        Object.assign(main, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 });
         return { sched, main, sound, told };
     };
 
     // The sound thread computes: it takes the other executor, the renderer this one.
     const computing = two();
-    Object.assign(computing.sound, { crossSeen: true, crossKnown: 1, crossRate: 1 / 100_000 });
+    Object.assign(computing.sound, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100_000 });
     assert.equal(computing.sched.runOnce().ran, computing.main);
     assert.equal(computing.sched.processorOf(computing.sound), 1);
 
     // Both call into the host: they take turns here, as on one processor, the
     // one of higher priority first, and the other executor is not asked for.
     const calling = two();
-    Object.assign(calling.sound, { crossSeen: true, crossKnown: 1, crossRate: 1 / 150 });
+    Object.assign(calling.sound, { crossSeen: true, instructions: 1e9, crossRate: 1 / 150 });
     assert.equal(calling.sched.runOnce().ran, calling.sound);
     assert.equal(calling.sched.processorOf(calling.main), 0,
         'the renderer waits for its turn here');
@@ -2606,7 +2606,7 @@ test('a thread this executor keeps calling back from the other one stays here a 
     const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
     // The renderer calls into the host and stays here, computing a whole slice;
     // the sound thread, a fifth of that beside it (it ran 3% of the instructions).
-    Object.assign(main, { crossSeen: true, crossKnown: 1, crossRate: 1 / 100 });
+    Object.assign(main, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 });
     cpu.runSlice = (/** @type {number} */ max)=>max;
     /** Both ready: where the sound thread goes, then the renderer waits on it. */
     const round = ()=>{
@@ -2741,7 +2741,7 @@ test('an executor is opened for a ready thread that may run on it, and for no ot
                 tebAddress: 0xa000 + index * 0x1000, name: `thread ${index}` });
             if (mask === 'host')
             {
-                Object.assign(thread, { crossSeen: true, crossKnown: 1, crossRate: 1 / 100 });
+                Object.assign(thread, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 });
             }
             else if (mask !== 0)
             {
@@ -2799,7 +2799,7 @@ test('a thread called back after doing as much beside this executor as it did ke
             wall: ()=>0 });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const render = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'render' });
-        Object.assign(main, { crossSeen: true, crossKnown: 1, crossRate: 1 / 100 });
+        Object.assign(main, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 });
         cpu.runSlice = (/** @type {number} */ max)=>max;
         /** Both ready, then the main thread waits on the render thread. */
         const round = ()=>{
@@ -2847,7 +2847,7 @@ test('a thread elsewhere that wakes none of this executor\'s is called back only
             wall: ()=>clock });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const loader = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'loader' });
-        Object.assign(main, { crossSeen: true, crossKnown: 1, crossRate: 1 / 100 });
+        Object.assign(main, { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 });
         cpu.runSlice = (/** @type {number} */ max)=>max;
         assert.equal(sched.runOnce().ran, main);
         assert.equal(sched.processorOf(loader), 1, 'the loader goes to the other executor');
