@@ -245,8 +245,10 @@ sequenceDiagram
   The graph and audio renderers expose IBasicAudio. Volume spans -10000 to 0 and
   balance spans -10000 to 10000 in hundredths of a decibel. Positive balance
   attenuates the left channel. The graph adjusts decoded PCM in place. The
-  DirectSound and waveOut renderers feed PCM and 32-bit float samples into the
-  mixer's ring and apply the levels on its track. A flush discards queued sound.
+  DirectSound and waveOut renderers propose audio with an unspecified subtype.
+  A WAVEFORMATEX can supply the encoding. They feed PCM or float samples into the
+  mixer's ring and apply the levels on its track. They narrow 64-bit floats to
+  the mixer's 32-bit precision in that ring. A flush discards queued sound.
   An audio sample marked as preroll satisfies a pending pause. It returns
   without waiting for Run and never reaches the output.
   IBasicAudio publishes its dispatch type through oleaut32. Property names and

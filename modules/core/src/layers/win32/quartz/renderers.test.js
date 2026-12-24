@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFilterBase, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
+import { createFilterBase, GUID_NULL, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
     FORMAT_VIDEO_INFO } from './filter.js';
 import { CLSID_DSOUND_RENDER, CLSID_NULL_RENDERER, createRenderers } from './renderers.js';
 import { createComObject } from '../ole32/objects.js';
@@ -249,21 +249,22 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         let preroll = false;
         const track = {
             balance: [1, 1], closed: false, at: 0,
-            room: ()=>4,
+            room: ()=>doubles ? 8 : 4,
             /**
              * @param {number} bytes @param {import('../common/guest.js').Guest['snapshot']} produce
              * @param {number} from
              */
             writeMade(bytes, produce, from){
-                assert.equal(bytes, 4);
+                assert.equal(bytes, doubles ? 8 : 4);
                 produce(from, bytes, pcm, this.at);
                 this.at += bytes;
             },
             close(){ this.closed = true; },
         };
+        let doubles = false;
         const mixer = { open: (/** @type {any} */ format)=>{
-            assert.deepEqual(format, { sampleRate: 44100, channels: 2, bitsPerSample: 16,
-                float: false });
+            assert.deepEqual(format, { sampleRate: 44100, channels: 2,
+                bitsPerSample: doubles ? 32 : 16, float: doubles });
             return track;
         } };
         let held = false;
@@ -284,7 +285,7 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
                 }
                 if (slot === 11)
                 {
-                    return 8;
+                    return doubles ? 16 : 8;
                 }
                 assert.equal(slot, 3);
                 guest.setPtr(args[1], 1024);
@@ -301,7 +302,7 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         header.setUint32(4, 44100, true);
         header.setUint16(12, 4, true);
         header.setUint16(14, 16, true);
-        pin.type = { sub: PCM, format };
+        pin.type = { major: MEDIATYPE_AUDIO, sub: PCM, formatType: FORMAT_WAVE_FORMAT_EX, format };
         object.state.state = 2;
         guest.set32(1024, 0x04030201);
         guest.set32(1028, 0x08070605);
@@ -332,4 +333,26 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         assert.equal(track.at, 8);
         await pin.spec.disconnected(pin);
         assert.equal(track.closed, true);
+
+        const offered = pin.spec.types(pin);
+        assert.equal(offered.length, 1);
+        assert.equal(offered[0].major, MEDIATYPE_AUDIO);
+        assert.equal(offered[0].sub, GUID_NULL);
+        assert.equal(offered[0].formatType, GUID_NULL);
+        assert.equal(pin.spec.accepts(pin, offered[0]), false);
+        pin.type.sub = GUID_NULL;
+        assert.equal(pin.spec.accepts(pin, pin.type), true);
+        header.setUint16(0, 7, true);
+        assert.equal(pin.spec.accepts(pin, pin.type), false, 'compressed stream');
+        header.setUint16(0, 3, true);
+        header.setUint16(12, 16, true);
+        header.setUint16(14, 64, true);
+        assert.equal(pin.spec.accepts(pin, pin.type), true);
+        doubles = true;
+        failure = track.at = 0;
+        guest.setF64(1024, -0.5);
+        guest.setF64(1032, 0.25);
+        assert.equal(await pin.spec.receive(pin, sample), 0);
+        assert.deepEqual([...new Float32Array(pcm.buffer)], [-0.5, 0.25]);
+        await pin.spec.disconnected(pin);
     });

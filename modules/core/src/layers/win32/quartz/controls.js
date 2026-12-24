@@ -4,9 +4,10 @@
  * See LICENSE for details
  */
 
+import { floatBits } from '../../../system/floats.js';
 import { struct } from '../../../system/layout.js';
 import { dispatch } from './automation.js';
-import { waitForFilter } from './filter.js';
+import { FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, waitForFilter } from './filter.js';
 import { describe } from '../common/com-interface.js';
 import { lowDword } from '../common/pointers.js';
 import { IBASIC_AUDIO_SLOTS, IID_IBASIC_AUDIO } from './interfaces.js';
@@ -21,6 +22,7 @@ const gain = level=>level <= SILENT ? 0 : 10 ** (level / 2000);
 
 export function audioControls(){
     return { volume: 0, balance: 0, levels: [1, 1], stride: 0,
+        at: 0, narrow: /** @type {import('./filter.js').CopyInto | null} */ (null),
         track: /** @type {import('./filter.js').AudioTrack | null} */ (null) };
 }
 
@@ -97,35 +99,67 @@ const E_FAIL = 0x80004005;
 const GET_POINTER = 3;
 const GET_ACTUAL_DATA_LENGTH = 11;
 
+const PCM = '{00000001-0000-0010-8000-00AA00389B71}';
+const IEEE_FLOAT = '{00000003-0000-0010-8000-00AA00389B71}';
+
 /**
+ * A missing subtype leaves the choice of encoding to WAVEFORMATEX. QueryAccept
+ * and the track must agree on which sample widths the mixer can consume.
  * @param {import('./filter.js').FilterHost} host
- * @param {AudioControls} audio @param {import('./filter.js').MediaType | null} type
+ * @param {import('./filter.js').MediaType | null} type
+ * @param {AudioControls} [audio]  Open the track at the first sample.
  */
-function startTrack(host, audio, type){
+export function audioFormat(host, type, audio){
     const W = WAVE.at(host.guest.pointerSize);
-    if (!type || type.format.length < W.SIZE)
+    if (!type || type.major !== MEDIATYPE_AUDIO || type.formatType !== FORMAT_WAVE_FORMAT_EX)
+    {
+        return VFW_E_INVALIDMEDIATYPE;
+    }
+    if (!type.format.length && !audio && (type.sub === PCM || type.sub === IEEE_FLOAT))
+    {
+        return S_OK;
+    }
+    if (type.format.length < W.SIZE)
     {
         return VFW_E_INVALIDMEDIATYPE;
     }
     const view = new DataView(type.format.buffer, type.format.byteOffset, type.format.length);
     const channels = view.getUint16(W.nChannels, true);
     const sampleRate = view.getUint32(W.nSamplesPerSec, true);
-    const bitsPerSample = view.getUint16(W.wBitsPerSample, true);
+    const bits = view.getUint16(W.wBitsPerSample, true);
     const stride = view.getUint16(W.nBlockAlign, true);
     const tag = view.getUint16(W.wFormatTag, true);
     const float = tag === 3;
-    if (!channels || !sampleRate || stride !== channels * bitsPerSample / 8
-        || (float ? bitsPerSample !== 32 : tag !== 1 || ![8, 16, 24, 32].includes(bitsPerSample)))
+    if (!channels || !sampleRate || stride !== channels * bits / 8
+        || type.sub !== GUID_NULL && type.sub !== (float ? IEEE_FLOAT : PCM)
+        || (float ? bits !== 32 && bits !== 64
+            : tag !== 1 || bits !== 8 && bits !== 16 && bits !== 24 && bits !== 32))
     {
         return VFW_E_INVALIDMEDIATYPE;
     }
+    if (!audio)
+    {
+        return S_OK;
+    }
+    const bitsPerSample = bits === 64 ? 32 : bits;
     const track = host.openOutput?.()?.open({ channels, sampleRate, bitsPerSample, float });
     if (!track || track.slot < 0)
     {
         track?.close();
         return VFW_E_NO_AUDIO_HARDWARE;
     }
-    audio.stride = stride;
+    audio.stride = channels * bitsPerSample / 8;
+    // The device takes floats at single precision. Each wrap starts on a whole float.
+    audio.narrow = bits === 64 ? (from, length, into, at)=>{
+        for (let i = 0; i < length; i += 4)
+        {
+            const word = floatBits(host.guest.f64(audio.at + (from + i) * 2));
+            into[at + i] = word;
+            into[at + i + 1] = word >>> 8;
+            into[at + i + 2] = word >>> 16;
+            into[at + i + 3] = word >>> 24;
+        }
+    } : null;
     audio.track = track;
     track.balance = audio.levels;
     return S_OK;
@@ -160,14 +194,15 @@ export async function playSample(host, pin, sample, state){
     }
     if (!audio.track)
     {
-        const started = startTrack(host, audio, pin.type);
+        const started = audioFormat(host, pin.type, audio);
         if (started !== S_OK)
         {
             return started;
         }
     }
     const track = audio.track;
-    if (!track || bytes % audio.stride)
+    const size = audio.narrow ? bytes / 2 : bytes;
+    if (!track || size % audio.stride)
     {
         return E_INVALIDARG;
     }
@@ -197,14 +232,14 @@ export async function playSample(host, pin, sample, state){
         host.free(scratch);
     }
     let stalls = 0;
-    for (let sent = 0; sent < bytes && generation === state.generation;)
+    for (let sent = 0; sent < size && generation === state.generation;)
     {
         if (track.paused)
         {
             await waitForFilter(state.held, 0xffffffff);
             continue;
         }
-        const room = Math.min(track.room(), bytes - sent);
+        const room = Math.min(track.room(), size - sent);
         const take = room - room % audio.stride;
         if (!take)
         {
@@ -216,7 +251,15 @@ export async function playSample(host, pin, sample, state){
             await waitForFilter(state.held, 10);
             continue;
         }
-        track.writeMade(take, guest.snapshot, at + sent);
+        audio.at = at;
+        try
+        {
+            track.writeMade(take, audio.narrow ?? guest.snapshot, audio.narrow ? sent : at + sent);
+        }
+        finally
+        {
+            audio.at = 0;
+        }
         sent += take;
         stalls = 0;
     }
