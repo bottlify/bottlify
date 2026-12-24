@@ -36,6 +36,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
+import { keepsCodeByBytes } from './store-link.js';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -3122,6 +3123,7 @@ export function createCorkHost(config){
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,
+            codeByBytes: keepsCodeByBytes(),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
         // The code the translator forms, where its frames put it (`placed`): past the

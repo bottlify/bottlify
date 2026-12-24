@@ -63,7 +63,8 @@ function process(config){
             imports: { trap: ()=>0, rdtsc: ()=>0 },
             // A batch here is a few kilobytes: by what a module costs beside them, all are whole.
             config: { store: { ...store }, bundleId: 'gate', batchRegions: BATCH,
-                maxBatchRegions: BATCH, moduleBytes: 0, relinkAfter: 0, regionRows: true,
+                maxBatchRegions: BATCH, moduleBytes: 0, relinkAfter: 0, codeByBytes: true,
+                regionRows: true,
                 sharedCode: { at, index }, charge: {
                     take: (/** @type {number} */ bytes)=>{
                         charged.bytes += bytes;
@@ -160,6 +161,32 @@ test('the executor left with a module takes up its whole charge', async()=>{
     await second.runtime.translatePending();
     assert.equal(second.charged.bytes, held);
 });
+
+test('an engine that keeps no code by bytes cuts as before, and each pays for what it holds',
+    async()=>{
+        for (const step of [1, 8, 32])
+        {
+            /** @param {Record<string, unknown>} config */
+            const run = async config=>{
+                const { executors: [first, second] } = process(config);
+                await first.translate(ALL, FUNCTIONS);
+                await second.translate(shuffled(ALL, step), step);
+                assert.deepEqual(ALL.map(i=>second.run(i)), ALL.map(i=>i + 5050));
+                assert.equal(first.charged.bytes, first.held());
+                return { rows: second.rows().map(({ entry, module, cutFrom })=>
+                    ({ entry, module, cutFrom })), held: second.held(),
+                charged: second.charged.bytes };
+            };
+            const [none, cut] = [await run({ codeByBytes: false }), await run({
+                sharedWholeBytes: 0 })];
+            assert.deepEqual(none.rows, cut.rows, `${step} at a time: cut otherwise`);
+            assert.ok(none.rows.some(({ cutFrom })=>cutFrom !== null));
+            // Batches it came to take whole by their cost are its own as well.
+            assert.ok(none.rows.some(({ module })=>module !== null));
+            assert.equal(none.charged, none.held);
+            assert.ok(cut.charged < cut.held, 'where code is kept, those are in part the first\'s');
+        }
+    });
 
 test('a module past the size a thread may walk at a time is cut as if nobody ran it', async()=>{
     const { executors: [first, second] } = process({ sharedWholeBytes: 64 });
