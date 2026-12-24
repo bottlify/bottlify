@@ -1020,6 +1020,36 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
+test('a region left to another executor is asked for again with no word from the host', async()=>{
+    // The host tells of a start as hot but once, and a thread may stand in it.
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
+    const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+    const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
+    const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+    const view = new DataView(ram.buffer);
+    const entry = 0x100000;
+    const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+    bytes.set([0x05, 1, 0, 0, 0, 0xf4], entry);
+    const one = createCorkRuntime({ memory: ram, layout,
+        read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
+        config: { store: { getNow: ()=>null, get: async()=>null, put: async()=>{} },
+            bundleId: 'test', formingMarkMs: 100, sharedCode: { at, index: 0 } },
+        imports: { trap: ()=>0, rdtsc: ()=>0 } });
+    // Another executor that marked it and never comes back with it.
+    createSharedCode(ram, at, 1).markForming(keyOf(entry, 0));
+    one.noteHot(entry, 0, 64);
+    await one.translatePending();
+    assert.ok(one.entryOf(entry) < 0);
+    const until = performance.now() + 5000;
+    while (one.entryOf(entry) < 0 && performance.now() < until)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 10));
+    }
+    assert.ok(one.entryOf(entry) >= 0, 'formed here once the mark was old');
+    assert.ok(Number(one.diagnostics().formingElsewhere) > 1);
+    await one.flush();
+});
+
 test('a relink is the executor\'s till its last region has moved, one that waits for its large'
     + ' function too', async()=>{
     const { a, at, ram, place } = executorPair(32,
