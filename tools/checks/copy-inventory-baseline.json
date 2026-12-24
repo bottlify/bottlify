@@ -807,6 +807,9 @@
   "src/layers/win32/common/compound-writer.js": {
    "block into block (.set)": 7
   },
+  "src/layers/win32/common/find-data.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/common/guest.js": {
    "guest -> supplied destination": 1,
    "host -> guest (writeMemory)": 1
@@ -1039,7 +1042,7 @@
    "block into a JS array (Array.from)": 1
   },
   "src/layers/win32/gdi32/functions.js": {
-   "block into block (.set)": 3,
+   "block into block (.set)": 6,
    "guest -> host (readMemory)": 5,
    "guest -> host, string": 3,
    "guest -> unverified destination": 4,
@@ -2166,7 +2169,8 @@
    "block into block (.set)": 1
   },
   "src/system/guest-code.js": {
-   "block copied (new TypedArray)": 1
+   "block copied (new TypedArray)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/system/guid.js": {
    "host -> guest (writeMemory)": 1

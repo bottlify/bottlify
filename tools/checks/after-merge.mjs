@@ -20,7 +20,7 @@
 import { execFileSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 import { runChecks } from './run-checks.mjs';
 
@@ -185,7 +185,7 @@ export async function afterMerge(say, where = {}){
         { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
     const names = (/** @type {string[]} */ ...args)=>git(...args).split('\n').filter(Boolean);
     const jobs = availableParallelism();
-    const open = existsSync(join(root, git('rev-parse', '--git-path', 'MERGE_HEAD').trim()));
+    const open = existsSync(resolve(root, git('rev-parse', '--git-path', 'MERGE_HEAD').trim()));
     const [mine, other] = open ? ['HEAD', 'MERGE_HEAD'] : ['HEAD^1', 'HEAD^2'];
     let base;
     try
