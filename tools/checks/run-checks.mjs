@@ -54,7 +54,7 @@ export const CHECKS = [
     'tools/checks/check-crossings.mjs',
     'tools/checks/check-decision-numbers.mjs',
     'tools/checks/check-emit-options.mjs',
-    'tools/checks/check-engine-thread.mjs',
+    'tools/checks/check-thread-loads.mjs',
     'tools/checks/check-frame-writes.mjs',
     'tools/checks/check-gl-state-writes.mjs',
     'tools/checks/check-guest-access.mjs',

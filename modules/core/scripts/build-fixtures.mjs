@@ -92,18 +92,6 @@ const IMPORTS = {
         ],
     },
     // Visual C++ 2013's two, each C++ name as either width decorates it.
-    'MSVCR120.dll': {
-        decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
-            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
-    },
-    'MSVCP120.dll': {
-        decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
-            '?_Xlength_error@std@@YAXPEBD@Z', '?_Xout_of_range@std@@YAXPBD@Z',
-            '?_Xout_of_range@std@@YAXPEBD@Z', '?_Syserror_map@std@@YAPBDH@Z',
-            '?_Syserror_map@std@@YAPEBDH@Z', '?_Winerror_map@std@@YAPBDH@Z',
-            '?_Winerror_map@std@@YAPEBDH@Z', '??0id@locale@std@@QAE@I@Z',
-            '??0id@locale@std@@QEAA@_K@Z'],
-    },
     'SHELL32.dll': {
         undecorated: ['CommandLineToArgvW@8'],
     },
@@ -234,6 +222,20 @@ const IMPORTS = {
     'VCRUNTIME140_1.dll': {
         undecorated: ['__CxxFrameHandler4'],
     },
+    // Last: the linker takes a name from the first library that has it, and a fixture
+    // that does not ask for this runtime is not to be given it.
+    'MSVCR120.dll': {
+        decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
+            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
+    },
+    'MSVCP120.dll': {
+        decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
+            '?_Xlength_error@std@@YAXPEBD@Z', '?_Xout_of_range@std@@YAXPBD@Z',
+            '?_Xout_of_range@std@@YAXPEBD@Z', '?_Syserror_map@std@@YAPBDH@Z',
+            '?_Syserror_map@std@@YAPEBDH@Z', '?_Winerror_map@std@@YAPBDH@Z',
+            '?_Winerror_map@std@@YAPEBDH@Z', '??0id@locale@std@@QAE@I@Z',
+            '??0id@locale@std@@QEAA@_K@Z'],
+    },
 };
 
 /**
@@ -241,7 +243,7 @@ const IMPORTS = {
  * have its tables rewritten for `__CxxFrameHandler4` (`fh4`), and the frames
  * of the functions whose names contain `guestHandler` handed to the program's
  * `guest_language_handler`; `runtime` names the libraries whose exports it
- * takes first where two export the same name.
+ * takes first where two export the same name; a `library` is a DLL entered at `library`.
  */
 const PROGRAMS = [
     { name: 'seh', source: 'seh.c', cxx: false },
@@ -278,6 +280,10 @@ const PROGRAMS = [
     { name: 'context64', source: 'context.c', cxx: false, x64: true },
     { name: 'resent', source: 'resent.c', cxx: false },
     { name: 'resent64', source: 'resent.c', cxx: false, x64: true },
+    { name: 'crowded', source: 'crowded.c', cxx: false },
+    { name: 'crowded64', source: 'crowded.c', cxx: false, x64: true },
+    { name: 'crowded_guard', source: 'crowded_guard.c', cxx: false, library: true },
+    { name: 'crowded_guard64', source: 'crowded_guard.c', cxx: false, x64: true, library: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'pool64', source: 'pool64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
@@ -418,8 +424,11 @@ try
     run('clang', ['--target=i686-pc-windows-msvc', '-c', join(SOURCES, 'support.c'),
         '-o', support]);
 
-    for (const { name, source, cxx, x64, fh4, guestHandler, runtime = [] } of chosen)
+    for (const { name, source, cxx, x64, fh4, guestHandler, library, runtime = [] } of chosen)
     {
+        const file = `${name}.${library ? 'dll' : 'exe'}`;
+        const kind = library ? ['/dll', '/entry:library', `/implib:${join(work, `${name}.lib`)}`]
+            : ['/entry:mainCRTStartup', '/subsystem:console'];
         const object = join(work, `${name}.obj`);
         if (x64)
         {
@@ -457,10 +466,9 @@ try
             {
                 run('clang', [...flags, '-c', join(SOURCES, source), '-o', object]);
             }
-            run('lld-link', ['/nologo', '/entry:mainCRTStartup', '/subsystem:console',
-                '/nodefaultlib', '/Brepro', `/out:${join(FIXTURES, `${name}.exe`)}`, object,
-                ...runtimeFirst(libraries64, runtime)]);
-            console.log(`test/fixtures/${name}.exe`);
+            run('lld-link', ['/nologo', ...kind, '/nodefaultlib', '/Brepro',
+                `/out:${join(FIXTURES, file)}`, object, ...runtimeFirst(libraries64, runtime)]);
+            console.log(`test/fixtures/${file}`);
             continue;
         }
         run('clang', [
@@ -469,12 +477,12 @@ try
             '-c', join(SOURCES, source), '-o', object,
         ]);
         run('lld-link', [
-            '/nologo', '/entry:mainCRTStartup', '/subsystem:console', '/nodefaultlib',
-            '/safeseh:no', '/fixed', '/base:0x400000', '/Brepro',
-            `/out:${join(FIXTURES, `${name}.exe`)}`, object, support,
+            '/nologo', ...kind, '/nodefaultlib', '/safeseh:no',
+            ...library ? [] : ['/fixed', '/base:0x400000'], '/Brepro',
+            `/out:${join(FIXTURES, file)}`, object, support,
             ...runtimeFirst(libraries, runtime).flat(),
         ]);
-        console.log(`test/fixtures/${name}.exe`);
+        console.log(`test/fixtures/${file}`);
     }
 }
 finally

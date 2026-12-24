@@ -23,6 +23,9 @@ import { glRun } from './opengl/run.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
+import { bringDrawingApis } from './api-code.fixture.js';
+
+await bringDrawingApis();
 
 /** A host that hands over only what the module declares it requires. */
 async function hostWith(){

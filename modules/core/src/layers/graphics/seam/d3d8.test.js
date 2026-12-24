@@ -56,6 +56,9 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { floatBits } from '../../../system/floats.js';
 import { stagingRun } from './staging.fixture.js';
 import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
