@@ -19,8 +19,10 @@
  * @property {boolean} hasAudio
  * @property {number} sampleRate  The film's own rate, not the device's.
  * @property {number} channels
- * @property {() => 'frame' | 'end'} decode   The picture, by one frame.
- * @property {() => 'audio' | 'end'} decodeAudio
+ * @property {() => 'frame' | 'wait' | 'end'} decode
+ *           The picture, by one frame. 'wait': the file's bytes are on their
+ *           way, and the film stands still until a later call.
+ * @property {() => 'audio' | 'wait' | 'end'} decodeAudio
  *           The sound, on its own and by as much as the decoder holds: a file
  *           may lay its sound out seconds behind its picture, and it is read as
  *           far ahead as a device needs without decoding the picture there.

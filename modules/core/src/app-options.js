@@ -256,6 +256,8 @@
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           executorIdleMs?: number,
  *           stretch?: boolean,
+ *           outlived?: { space: (at: number, page: number, pages: number) => void,
+ *               thread: (id: number) => void },
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -275,6 +277,8 @@
  *           program is told of stay `cores`.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
+ *           `outlived`, a process's in a worker of its own: told what the run's thread ends
+ *           for it where it is killed (`process/outlived.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.
@@ -319,6 +323,7 @@
  *           serve?: import('./layers/cache/module.js').Serve | null,
  *           own?: import('./layers/cache/module.js').Own | null,
  *           room?: ((bytes: number) => boolean) | null,
+ *           pageFile?: import('@bottlify/cellar').PageFile | null,
  *           home?: import('./layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *           answerAsked?: (() => void) | null
  *           }} [cache]  The run's
@@ -330,7 +335,8 @@
  *           `serve`, a channel a worker that writes the cache (the graphics worker) calls
  *           the keeper through, `own`, names an owner on the process's thread holds
  *           alone, numbered by the keeper, `room`, room made in the run's account,
- *           cold bodies let go for it, `home`, the cache as the bundles' blocks are
+ *           cold bodies let go for it, `pageFile`, where a process's cold frames go and come
+ *           back from, `home`, the cache as the bundles' blocks are
  *           kept in it, and `answerAsked`, what those channels asked answered at once,
  *           where the keeper is on the process's thread -- all set by the run, not by
  *           its caller.

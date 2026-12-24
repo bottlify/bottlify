@@ -1048,13 +1048,57 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     }
 }
 
+test('a frame out for which no page can be made, as the disk refuses those that would leave, is'
+    + ' a fault said once, not asked for without end', async()=>{
+    const pageFile = testPageFile();
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile, run: await spaceRun(), onLoss: (/** @type {string} */ detail)=>{
+        losses.push(detail);
+    } });
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    h.writePhysical(0x40000008, Uint8Array.of(0x5a));
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x10000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 1);
+    // As the frames answer there: the put-outs begun wait for this thread's section, and
+    // outside it each is refused.
+    const { fault } = frames;
+    let asked = 0;
+    frames.fault = ()=>{
+        assert.ok(++asked < 20, 'asked again and again');
+        return asked % 2 === 1 ? 'later' : 'failed';
+    };
+    assert.throws(()=>h.readPhysical(0x40000008, 1), { code: 'GUEST_ACCESS' });
+    assert.equal(asked, 2);
+    assert.equal(losses.length, 1);
+    assert.match(losses[0], /could not be brought back/);
+    // Its bytes are where they were: there once the disk takes the others again.
+    frames.fault = fault;
+    h.back(0x40010000, 0x40020000);
+    frames.evictNow(0x40010000, 0x10000);
+    frames.settle();
+    h.readPhysical(0x40010000, 1);
+    assert.deepEqual([...h.readPhysical(0x40000008, 1)], [0x5a]);
+});
+
 // A fill whose bytes are on their way answers 'later': the thread waits for them where its
 // source waits, outside its section, and its access then reads them.
 test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const source = testSource({ later: [0x4001] });
     assert.equal(h.source(0x40000000, 0x40020000, source), true);
+    // The figures look at every page of the run: a short machine faults thousands a second.
+    const frames = h.frames();
+    const { figures } = frames;
+    let asked = 0;
+    frames.figures = ()=>{
+        asked++;
+        return figures.call(frames);
+    };
     assert.deepEqual([...h.readPhysical(0x40010004, 1)], [0x01]);
+    assert.equal(asked, 0, 'a fault asks the frames for no figures');
     assert.deepEqual([...source.fills], [[0x4001, 1]]);
     assert.equal(h.frames().figures().fillLater, 1, 'once on its way, not lost');
     assert.equal(h.frames().figures().fillFailed, 0);
@@ -2149,6 +2193,37 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     assert.equal(frames.figures().pinsNow, 0, 'let go of with its frames');
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
 });
+
+test('a stack put out before it is named is brought back and pinned, in a RAM with no page free',
+    async()=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });
+        const pageFile = testPageFile();
+        /** @type {string[]} */
+        const losses = [];
+        const h = spaceHost({ pageFile, run,
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        assert.equal(h.back(0x40000000, 0x40020000), true);
+        h.writePhysical(0x40000000, Uint8Array.of(1, 2, 3, 4));
+        // Frames that can go for the stack, and nothing free.
+        assert.equal(h.back(0x41000000, 0x41080000), true);
+        for (let at = 0x41000000; at < 0x41080000; at += 0x10000)
+        {
+            h.writePhysical(at, Uint8Array.of(9));
+        }
+        const frames = h.frames();
+        assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+        frames.settle();
+        while (run.pages.take() !== null)
+        {
+            // The rest is another's.
+        }
+        // Asked as a call of the program asks: in its section, which its own put-outs wait for.
+        assert.equal(h.viewStands(h.readPhysical(0x41000000, 4), 0x41000000), true);
+        assert.equal(h.pinRange(0x40000000, 0x40020000), true, losses.join('; '));
+        assert.equal(frames.figures().pinsNow, 2);
+        assert.deepEqual([...h.readPhysical(0x40000000, 4)], [1, 2, 3, 4]);
+        assert.deepEqual(losses, []);
+    });
 
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never

@@ -182,10 +182,11 @@ export const SOUND_PUMP_MS = 1;
  * @param {number} state.spun       Turns in a row that retired no instruction.
  * @param {boolean} [state.others]  The process's other executors still run its
  *     threads, the last turn having left without waiting for them.
+ * @param {boolean} [state.ready]  A thread can run now, and the last turn did not have it.
  * @returns {{ phase: string, timer: boolean } | null} null to go straight on.
  */
-export function idleWait({ fetching, idlers, suspended, spun, others = false }){
-    if (idlers === 0 && suspended === 0)
+export function idleWait({ fetching, idlers, suspended, spun, others = false, ready = false }){
+    if (ready || idlers === 0 && suspended === 0)
     {
         return null;
     }
