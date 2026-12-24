@@ -180,7 +180,15 @@ async function open(canvas, refused){
             }
             await done();
         }],
-        end: ['Unconfigure the canvas and destroy the device', async()=>{
+        unconfigure: ['Unconfigure the canvas (after `canvas`), the device left', async()=>{
+            await done();
+            context?.unconfigure();
+        }],
+        destroy: ['Destroy the device, the canvas left as it is: what the engine does', async()=>{
+            await done();
+            device.destroy();
+        }],
+        end: ['Both: the canvas unconfigured, the device destroyed', async()=>{
             await done();
             context?.unconfigure();
             device.destroy();
@@ -256,7 +264,7 @@ try
     const go = (name, of)=>{
         busy = busy.then(async()=>{
             const began = performance.now();
-            for (let k = 0; k < (name === 'end' ? 1 : times); k++)
+            for (let k = 0; k < (['end', 'destroy', 'unconfigure'].includes(name) ? 1 : times); k++)
             {
                 say(`${name}: running${times > 1 ? ` ${k + 1} of ${times}` : ''}`);
                 await run(name);

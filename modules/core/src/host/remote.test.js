@@ -1253,6 +1253,47 @@ test('visibility reaches the engine as pacing, never as an event', async()=>{
     }
 });
 
+test('a page that goes for good ends the run and its device; one kept to come back to does not',
+    async()=>{
+        const global = /** @type {any} */ (globalThis);
+        const { document } = global;
+        /** @type {Set<(event: any) => void>} */
+        const leaving = new Set();
+        global.document = { hidden: false, addEventListener(){}, removeEventListener(){},
+            defaultView: {
+                addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
+                    void (name === 'pagehide' && leaving.add(fn)),
+                removeEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
+                    leaving.delete(fn),
+            } };
+        try
+        {
+            const { remote, app, built } = await connect();
+            await settled();
+            let destroyed = 0;
+            let disposed = 0;
+            const { dispose } = app;
+            app.dispose = ()=>{
+                disposed++;
+                return dispose?.call(app);
+            };
+            built().device.device.destroy = ()=>destroyed++;
+            assert.equal(leaving.size, 1);
+            leaving.forEach(fn=>fn({ persisted: true }));
+            await settled();
+            assert.deepEqual([disposed, destroyed], [0, 0], 'kept to come back to');
+            leaving.forEach(fn=>fn({ persisted: false }));
+            await settled();
+            assert.deepEqual([disposed, destroyed], [1, 1]);
+            await remote.dispose();
+            assert.equal(leaving.size, 0);
+        }
+        finally
+        {
+            global.document = document;
+        }
+    });
+
 test('a refused start lets go of the keeper, the visibility listener and the engine', async()=>{
     const global = /** @type {any} */ (globalThis);
     const { document, Worker } = global;
