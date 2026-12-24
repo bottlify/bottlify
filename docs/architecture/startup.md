@@ -86,7 +86,7 @@ The order matters in three places.
 
 With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead,
 without loading the layers only a process's machine has ([`layers/machine.js`](../../modules/core/src/layers/machine.js);
-`tools/checks/check-engine-thread.mjs` holds the list of what it does load):
+`tools/checks/check-thread-loads.mjs` holds the list of what it does load):
 it mounts the bundle, lays the session and the page's files on the volume, makes the registry and
 opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
 the layers to the program's first instruction run in the program's process thread.
