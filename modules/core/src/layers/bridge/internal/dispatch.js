@@ -2150,14 +2150,25 @@ class Dispatcher {
         }
     }
 
-    diagnostics(){
-        this.measureRates();
-        const entries = /** @type {Entry[]} */ (this.functions.filter(Boolean));
+    /** What is counted as calls come, no function looked at. */
+    figures(){
         return {
             implemented: this.implemented,
             calls: this.callCount,
             lastCall: this.ringCount === 0 ? null
                 : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
+            // The functions going to the host too often or for too long a
+            // second, over the last whole second measured (`measureRates`).
+            chatty: this.chatty,
+        };
+    }
+
+    /** And what every function is walked for, for a report. */
+    diagnostics(){
+        this.measureRates();
+        const entries = /** @type {Entry[]} */ (this.functions.filter(Boolean));
+        return {
+            ...this.figures(),
             // What the guest has been doing, rather than the one thing it did
             // last. A program stuck in a loop says so here in a line; a stack
             // trace only shows where the loop was when it was interrupted.
@@ -2165,9 +2176,6 @@ class Dispatcher {
             // Where the host's time went, by function, since the start: the
             // calls made and the ms the timed ones stand for, the heaviest
             // first.
-            // The functions going to the host too often or for too long a
-            // second, over the last whole second measured (`measureRates`).
-            chatty: this.chatty,
             hostMs: Math.round(entries.reduce((sum, entry)=>sum + entry.sampledMs, 0)
                 * TRAP_SAMPLE),
             byFunction: entries

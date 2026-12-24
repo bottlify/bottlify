@@ -757,7 +757,7 @@ async function engineOf(root){
         const started = performance.now();
         const code = await app.run({ timeoutMs: 600000, maxTurns: 1e9 });
         const ms = performance.now() - started;
-        const calls = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge')
+        const calls = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge')
             ?.metrics?.calls ?? 0;
         await app.dispose();
         if (code !== 0)
