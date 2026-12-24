@@ -299,13 +299,24 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
-    enteredMs: { kind: 'debug', value: 20_000,
+    enteredMs: { kind: 'host', value: 10_000,
         doc: 'Milliseconds a window of an executor, one it ran nothing in not counted: in which'
             + ' of its last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
             + ' `entered` in the diagnostics says what of the held code was last entered how many'
             + ' windows ago, and how many entries came back after how many without one (0: only'
             + ' whether a region ever was).' },
+    quietWindows: { kind: 'host', value: 3,
+        doc: 'Windows (`enteredMs`) in a row a region is not entered in before it is let go to'
+            + ' the store, once half of its module is so and a translator can build the rest'
+            + ' anew (0: never); twice as many each time it was asked for again.' },
+    leastGiven: { kind: 'test', value: 128 << 10,
+        doc: 'Wasm bytes a relink for quiet regions is to give back at least: the wasm engine'
+            + ' compiles and optimises again what it moves.' },
+    worthTranslator: { kind: 'test', value: 1 << 20,
+        doc: 'Wasm bytes quiet regions are to give back for a pool\'s translator to be asked for'
+            + ' where none is here, as when a level has settled: a worker holds some 15 MB while it'
+            + ' stays, and a megabyte of wasm costs the tab three.' },
     copyCauses: { kind: 'debug', value: false,
         doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
             + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'

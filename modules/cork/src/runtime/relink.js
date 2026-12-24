@@ -19,6 +19,7 @@
 import { storedIn } from './stored-functions.js';
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
+import { AHEAD_WINDOWS } from './entered.js';
 import { readableFrameOffset } from './pages.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -1065,8 +1066,8 @@ export function createRelink(state){
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
                 alone: true,
                 // What a program runs now is compiled there; the rest as it is next called.
-                ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
-                    : [])) };
+                ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry, AHEAD_WINDOWS)
+                    ? [`r${at}`] : [])) };
             rt.postBatch(translator, pending, relink, transfer);
             return true;
         }
@@ -1083,6 +1084,9 @@ export function createRelink(state){
         pagesFor,
         sweepHeat: ()=>foldHeat(regions, true),
         relinkStep,
+        relinkChunk,
+        /** Whether a relink of the running regions is under way, between its chunks too. */
+        relinking: ()=>relinkQueue !== null || adopting !== null || claimed,
         relinkEnded,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
         readModules,

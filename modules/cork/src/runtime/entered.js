@@ -24,6 +24,10 @@ const EVER_SHIFT = Math.log2(ENTERED_EVER / ENTERED_NOW);
 const perAge = ()=>Object.fromEntries([...Array(WINDOWS).keys(), 'older', 'never']
     .map(age=>[age, 0]));
 
+/** The windows over a region was entered in lately for its function to be compiled ahead: at the
+ * most half a minute, what a relink moves being compiled anew. */
+export const AHEAD_WINDOWS = 2;
+
 /** How many windows ago a byte's region was last entered. @param {number} marks */
 const ageOf = marks=>{
     const recent = marks & ~ENTERED_EVER;
@@ -82,22 +86,25 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
     /** @param {number} entry */
     const marksOf = entry=>new Uint8Array(buffer(), at + usedSlot(entry), 1)[0];
     return {
-        /** Ends the window that is over, where one is: between slices. */
+        /** Ends the window that is over, where one is, and says so: between slices. */
         step(){
-            if (everyMs > 0 && due())
+            const over = everyMs > 0 && due();
+            if (over)
             {
                 endWindow();
             }
+            return over;
         },
         /** Whether the region at `entry` was ever entered, by any executor of the process as
          * far as its last window over. @param {number} entry */
         ever: entry=>marksOf(entry) !== 0 || shared?.everEntered(usedSlot(entry)) === true,
         /**
-         * Whether it was entered in this window or the one before it: one just begun says
-         * nothing yet. With no windows, whether it ever was.
-         * @param {number} entry
+         * Whether it was entered in this window, just begun as a rule, or in the last few over.
+         * With no windows, whether it ever was.
+         * @param {number} entry @param {number} [over]  how many of those over
          */
-        lately: entry=>(marksOf(entry) & (everyMs > 0 ? 3 : 0xff)) !== 0,
+        lately: (entry, over = 1)=>(marksOf(entry)
+            & (everyMs > 0 ? (2 << over) - 1 : 0xff)) !== 0,
         /**
          * The held regions and their wasm bytes by the windows since they were last entered,
          * each module's bytes shared out by the guest code its regions hold, what no region

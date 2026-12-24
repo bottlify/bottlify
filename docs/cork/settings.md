@@ -41,6 +41,8 @@ page or the core's `EngineConfig` parts from it.
 | `crossTailCalls` | `true` | HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671): `false` keeps every tail call inside its own instance, as iOS 27, which kills the page on a tail call into another instance ([WebKit bug 325447](https://bugs.webkit.org/show_bug.cgi?id=325447)), is given it. |
 | `dispatch` | `false` | Each module placed in a range of the table, a transfer inside it a direct tail call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls: false`, where it is asked for. |
 | `callDepth` | 256 | With `callReturn`, the calls made as wasm calls that may wait at once. Unset, the engine measures its own thread's native stack at start (a probe recursion shaped like a region's call, once per thread) and takes what it holds with a margin, 256 at most; a depth named here is used as given. A call past it goes through the dispatcher. Translated code reads it from the thread's state, so a translation is the same on every thread. (`withoutFaultingTailCalls` names 64 where it is asked for.) |
+| `enteredMs` | 10000 | Milliseconds a window of an executor, one it ran nothing in not counted: in which of its last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
+| `quietWindows` | 3 | Windows (`enteredMs`) in a row a region is not entered in before it is let go to the store, once half of its module is so and a translator can build the rest anew (0: never); twice as many each time it was asked for again. |
 <!-- /settings -->
 
 The core also takes `cork.pool`, `cork.poolPerProcess`, `cork.poolCapacity`, `cork.poolWindowMs` and `cork.poolDriver`
@@ -79,7 +81,6 @@ the reference arm of a differential gate.
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
 | `x87Shapes` | `true` | `false` checks every x87 register access rather than the stack's shape once at an entry. |
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
-| `enteredMs` | 20000 | Milliseconds a window of an executor, one it ran nothing in not counted: in which of its last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
@@ -98,6 +99,8 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `leastGiven` | 2^17 | Wasm bytes a relink for quiet regions is to give back at least: the wasm engine compiles and optimises again what it moves. |
+| `worthTranslator` | 1 MiB | Wasm bytes quiet regions are to give back for a pool's translator to be asked for where none is here, as when a level has settled: a worker holds some 15 MB while it stays, and a megabyte of wasm costs the tab three. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |

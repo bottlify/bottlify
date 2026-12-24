@@ -496,6 +496,19 @@ export function createModules(state){
             evict(held);
         }
     };
+    /** Regions let go to the store: one asked for again is kept the longer for it.
+     * @param {RegionRecord[]} records */
+    const noteEvicted = records=>{
+        for (const record of records)
+        {
+            const key = keyOf(record.entry, record.entryTop);
+            if (evictedKeys.size >= MISSES_CAP && !evictedKeys.has(key))
+            {
+                evictedKeys.clear();
+            }
+            evictedKeys.set(key, (evictedKeys.get(key) ?? 0) + 1);
+        }
+    };
     /**
      * A module let go: its regions leave the entry hash, the table and its
      * range of it, as a write into their code takes them (`unpublish`), and
@@ -507,15 +520,7 @@ export function createModules(state){
      */
     const evict = held=>{
         const records = [...held.records];
-        for (const record of records)
-        {
-            const key = keyOf(record.entry, record.entryTop);
-            if (evictedKeys.size >= MISSES_CAP && !evictedKeys.has(key))
-            {
-                evictedKeys.clear();
-            }
-            evictedKeys.set(key, (evictedKeys.get(key) ?? 0) + 1);
-        }
+        noteEvicted(records);
         // A cache eviction must also free idle compiled code. A second runtime
         // still running it releases its own instance on its own schedule.
         const key = instanceKeys.get(held.instance);
@@ -687,6 +692,8 @@ export function createModules(state){
         compiledBytes,
         sharedModules,
         evictedKeys,
+        noteEvicted,
+        evict,
         EVICT_HOLD,
         joinHeld,
         leaveHeld,

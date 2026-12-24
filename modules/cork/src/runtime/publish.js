@@ -19,6 +19,7 @@
 import { Cut } from './cut-module.js';
 import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
 import { emitBatch, relinkJob } from './emit-built.js';
+import { AHEAD_WINDOWS } from './entered.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { packRegion } from './cache.js';
@@ -746,7 +747,7 @@ export function createPublish(state, onPublished){
                 }
             }
             // One the program asked for, or one it runs that another executor relinked.
-            if (relink === undefined || rt.entered.lately(one.entry))
+            if (relink === undefined || rt.entered.lately(one.entry, AHEAD_WINDOWS))
             {
                 ahead.push(built.exportName ?? 'r0');
             }
