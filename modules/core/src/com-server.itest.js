@@ -7,13 +7,14 @@
 /**
  * A class served out of process, beside its client.
  *
- * The compiled program is both: as the client it registers itself as the
+ * Each compiled program is both: as the client it registers itself as the
  * class's LocalServer32 and asks for an instance; COM starts it again with
  * -Embedding as the server, which registers its class object and serves the
  * call from its message loop. The client checks what it was handed and what
  * the call wrote back, one property per line, and the server leaves once the
  * client let go. With processes at once each is in a worker of its own, and
- * the class table is the run's (`com-link.js`).
+ * the class table is the run's (`com-link.js`). A client and a server of
+ * different widths are `com-pairs.itest.js`'s.
  */
 
 import { test } from 'node:test';
@@ -22,57 +23,6 @@ import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { createHive, HKEY_LOCAL_MACHINE, REG_SZ } from './layers/win32/advapi32/registry.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-
-// The same program at either width, the client's named first: every pointer
-// and slot is the process's own on each side, and what crosses knows no width.
-for (const [client, server, concurrencies] of /** @type {const} */ ([
-    ['com', 'com', [1, 2, 4]], ['com64', 'com64', [1, 2]],
-    ['com', 'com64', [1, 2]], ['com64', 'com', [1, 2]]]))
-{
-    for (const concurrency of concurrencies)
-    {
-        test(`a client's call reaches the server COM started for it, and comes back answered`
-            + ` (concurrency ${concurrency}, ${client} to ${server})`, { timeout: 120000 },
-        async t=>{
-            const [program, served] = await Promise.all([client, server].map(async name=>
-                new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
-                    import.meta.url)))));
-            const app = await createApp({
-                executable: program,
-                imagePath: 'C:\\App\\client.exe',
-                machine: 'amd64',
-                concurrency,
-                storage: { load: async()=>({
-                    files: [{ path: 'C:\\App\\com.exe', bytes: served }],
-                }) },
-            });
-            t.after(()=>app.dispose());
-            /** @type {string[]} */
-            const output = [];
-            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
-                output.push(text));
-            /** @type {any[]} */
-            const servers = [];
-            app.on('process-server', (/** @type {any} */ event)=>servers.push(event));
-            /** @type {any[]} */
-            const started = [];
-            app.on('process-started', (/** @type {any} */ event)=>started.push(event));
-            assert.equal(await app.run({ timeoutMs: 60000 }), 0, output.join(''));
-            const lines = output.join('');
-            assert.match(lines, /ok {3}server: class object registered/);
-            assert.match(lines, /ok {3}client: an instance from the server it started/);
-            assert.match(lines, /ok {3}client: a call made in the server, its answer written back/);
-            assert.match(lines, /ok {3}client: a method that faults in the server is answered RPC/);
-            assert.match(lines, /ok {3}client: and the server goes on serving/);
-            assert.doesNotMatch(lines, /FAIL/);
-            assert.equal(servers.length, 1, 'one server started');
-            assert.match(servers[0].clsid, /6B2F0C1E-3D4A-4E8B-9A51-2C7D10E348B6/i);
-            // With room for it, the server is a process in a worker of its own,
-            // its client in another, and the call between them crosses the run.
-            assert.equal(started.filter(event=>event.worker).length, concurrency > 1 ? 2 : 0);
-        });
-    }
-}
 
 for (const concurrency of /** @type {const} */ ([1, 2, 4]))
 {
