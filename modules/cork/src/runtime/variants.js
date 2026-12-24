@@ -42,6 +42,7 @@ const HELD_OWN = 64;
 const HELD_SPAN = 2 ** 25;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
+const LAST_LOW_PAGE = 0xfffff;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -189,6 +190,29 @@ export function createVariants(state, onStackChecks, onFramesMapped){
      */
     const watchable = page=>!loose || page >= LOW_PAGES
         || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
+    /**
+     * The first page from `page` to `last` whose stores go untested (`watchable`), or `last + 1`.
+     * @param {number} page @param {number} last @returns {number}
+     */
+    const untestedFrom = (page, last)=>{
+        const low = Math.min(last, LAST_LOW_PAGE);
+        if (!loose || page > low)
+        {
+            return last + 1;
+        }
+        if (codeShared)
+        {
+            const shared = codeShared.stackFrom(page, low);
+            return shared > low ? last + 1 : shared;
+        }
+        // Page by page: an iterator of the set was garbage at every look.
+        let first = stackPages.size === 0 ? low + 1 : page;
+        while (first <= low && !stackPages.has(first))
+        {
+            first++;
+        }
+        return first > low ? last + 1 : first;
+    };
     /**
      * Whether code run at `entry` may bring in code at `address`: code on a stack only where
      * `entry` lies on one too. A block no one has run yet - a case of a table read wrong, a
@@ -598,7 +622,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         runHoled,
         get loose(){ return loose && (mapped || !holed); },
         stackPages,
-        watchable,
+        watchable, untestedFrom,
         bringsIn,
         get stacksTestedFor(){ return stacksTestedFor; },
         stackCodeSeen,

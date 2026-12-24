@@ -33,7 +33,28 @@ import { wholeAddress } from '../../../system/address.js';
 
 const PAGE = 4096;
 
-/** The snapshots of the executors' counts kept, a ring: a page keeps its snapshot's number. */
+/** The pages one block of the clock's own marks covers, a power of two: 1 MiB. */
+const BLOCK_PAGES = 256;
+
+/**
+ * What the clock keeps of a run of pages, made once one of them is found written: a page not
+ * written since the clock began has none, and costs a look nothing.
+ */
+class Block {
+    /** The tick each page was last found written at. */
+    writtenAt = new Float64Array(BLOCK_PAGES);
+    /** The latest of them. */
+    latest = 0;
+    /**
+     * For a page armed while another executor ran guest code, the place of the counts'
+     * snapshot then: found written at every look until each odd one has moved on. -1: settled.
+     */
+    unsettled = new Int8Array(BLOCK_PAGES).fill(-1);
+    /** How many are not settled. */
+    waiting = 0;
+}
+
+/** The snapshots of the executors' counts kept, a ring: a page keeps its snapshot's place. */
 const SNAPSHOTS = 64;
 
 /**
@@ -60,39 +81,25 @@ export function createWriteClock({ take, epochs }){
     let tick = 0;
     /** Only look reads these marks. Watches keep their own results. @type {number[]} */
     const marks = [];
-    /** The tick each page was last found written at. @type {Map<number, number>} */
-    const writtenAt = new Map();
-    /**
-     * The pages armed while another executor ran guest code, with the number of the
-     * counts' snapshot then: found written at every look until each odd one has moved on.
-     * A page settled keeps its entry, at -1: let go of and taken again at every look, the
-     * map's entries were made anew. `unsettledCount` is how many are not -1.
-     *
-     * @type {Map<number, number>}
-     */
-    const unsettled = new Map();
+    /** By the number of its first page over `BLOCK_PAGES`. @type {Map<number, Block>} */
+    const blocks = new Map();
     let unsettledCount = 0;
-    /** @param {number} page @param {number} number  a snapshot's, or -1: settled */
-    const unsettle = (page, number)=>{
-        const was = unsettled.get(page);
-        if (was === undefined ? number >= 0 : (was >= 0) !== (number >= 0))
-        {
-            unsettledCount += number >= 0 ? 1 : -1;
-        }
-        if (was !== undefined || number >= 0)
-        {
-            unsettled.set(page, number);
-        }
+    /** @param {Block} block @param {number} index @param {number} place  a snapshot's, or -1: settled */
+    const unsettle = (block, index, place)=>{
+        const change = (place >= 0 ? 1 : 0) - (block.unsettled[index] >= 0 ? 1 : 0);
+        block.unsettled[index] = place;
+        block.waiting += change;
+        unsettledCount += change;
     };
     /**
-     * The counts' snapshots, snapshot `n` in `snapshots[n % SNAPSHOTS]`, each list filled
-     * again when the ring comes round to it; `newest` is the last one's number.
+     * The counts' snapshots, each list filled again when the ring comes round to it; `newest`
+     * is the last one's place.
      */
     const snapshots = Array.from({ length: SNAPSHOTS }, ()=>/** @type {number[]} */ ([]));
     let newest = -1;
 
     /**
-     * The number of the counts' snapshot now, as the pages armed while an executor runs
+     * The place of the counts' snapshot now, as the pages armed while an executor runs
      * keep it, if any executor runs guest code; -1 if none does.
      * @param {ArrayLike<number | undefined>} now
      */
@@ -111,7 +118,7 @@ export function createWriteClock({ take, epochs }){
      * within one run of guest code; else a new one. @param {ArrayLike<number | undefined>} now
      */
     const snapshotOf = now=>{
-        const last = newest < 0 ? null : snapshots[newest % SNAPSHOTS];
+        const last = newest < 0 ? null : snapshots[newest];
         let same = last !== null && last.length === now.length;
         for (let index = 0; same && index < now.length; index++)
         {
@@ -119,8 +126,8 @@ export function createWriteClock({ take, epochs }){
         }
         if (!same)
         {
-            newest++;
-            const into = snapshots[newest % SNAPSHOTS];
+            newest = (newest + 1) % SNAPSHOTS;
+            const into = snapshots[newest];
             into.length = now.length;
             for (let index = 0; index < now.length; index++)
             {
@@ -130,14 +137,14 @@ export function createWriteClock({ take, epochs }){
         return newest;
     };
     /**
-     * Whether every executor that ran guest code at snapshot `number` has ended that run.
+     * Whether every executor that ran guest code at the snapshot in `place` has ended that run.
      * A snapshot the ring came round to reads as the later one in its place, which waits
      * for every run that one saw: never settled sooner, at most a look or two later.
      *
-     * @param {number} number @param {ArrayLike<number | undefined>} now
+     * @param {number} place @param {ArrayLike<number | undefined>} now
      */
-    const settled = (number, now)=>{
-        const then = snapshots[number % SNAPSHOTS];
+    const settled = (place, now)=>{
+        const then = snapshots[place];
         for (let index = 0; index < then.length; index++)
         {
             if ((then[index] & 1) !== 0 && now[index] === then[index])
@@ -166,28 +173,42 @@ export function createWriteClock({ take, epochs }){
         for (let index = 0; index < count; index++)
         {
             const page = marks[index];
-            writtenAt.set(page, tick);
-            unsettle(page, during);
-        }
-        if (unsettledCount > 0)
-        {
-            for (let page = first; page <= last; page++)
+            const number = Math.floor(page / BLOCK_PAGES);
+            let block = blocks.get(number);
+            if (block === undefined)
             {
-                const then = unsettled.get(page);
-                if (then !== undefined && then >= 0 && writtenAt.get(page) !== tick)
+                block = new Block();
+                blocks.set(number, block);
+            }
+            block.writtenAt[page % BLOCK_PAGES] = block.latest = tick;
+            unsettle(block, page % BLOCK_PAGES, during);
+        }
+        /** @type {Block | undefined} */
+        let block;
+        for (let page = unsettledCount > 0 ? first : last + 1; page <= last; page++)
+        {
+            const index = page % BLOCK_PAGES;
+            block = page === first || index === 0 ? blocks.get(Math.floor(page / BLOCK_PAGES))
+                : block;
+            if (block === undefined || block.waiting === 0)
+            {
+                page += BLOCK_PAGES - 1 - index;
+                continue;
+            }
+            const then = block.unsettled[index];
+            if (then >= 0 && block.writtenAt[index] !== tick)
+            {
+                block.writtenAt[index] = block.latest = tick;
+                if (settled(then, /** @type {any} */ (now)))
                 {
-                    writtenAt.set(page, tick);
-                    if (settled(then, /** @type {any} */ (now)))
-                    {
-                        unsettle(page, -1);
-                    }
+                    unsettle(block, index, -1);
                 }
             }
         }
         return tick;
     };
 
-    const clock = { look, writtenAt, pages: /** @type {number[]} */ ([]) };
+    const clock = { look, blocks, pages: /** @type {number[]} */ ([]) };
     return {
         /**
          * Watches `[address, address + length)`: the caller reads the bytes
@@ -215,9 +236,19 @@ export function createWriteClock({ take, epochs }){
             const last = Math.floor((start + Math.max(length, 1) - 1) / PAGE);
             look(first, last);
             let latest = 0;
+            /** @type {Block | undefined} */
+            let block;
             for (let page = first; page <= last; page++)
             {
-                latest = Math.max(latest, writtenAt.get(page) ?? 0);
+                const index = page % BLOCK_PAGES;
+                block = page === first || index === 0
+                    ? blocks.get(Math.floor(page / BLOCK_PAGES)) : block;
+                if (block === undefined || block.latest <= latest)
+                {
+                    page += BLOCK_PAGES - 1 - index;
+                    continue;
+                }
+                latest = Math.max(latest, block.writtenAt[index]);
             }
             return latest;
         },
@@ -229,13 +260,6 @@ export function createWriteClock({ take, epochs }){
 /** What a look that found nothing written answers. @type {number[]} */
 const NO_PAGES = /** @type {any} */ (Object.freeze([]));
 
-/** @param {number[]} pages @param {number} page */
-const onePage = (pages, page)=>{
-    pages[0] = page;
-    pages.length = 1;
-    return pages;
-};
-
 /**
  * A watch's own state, its `take` shared by all: a caller may hold tens of thousands
  * (the GL ranges a draw reads), and a closure, its context and a page array each was
@@ -246,7 +270,7 @@ const onePage = (pages, page)=>{
 class Watch {
     /**
      * @param {{ look: (first: number, last: number) => number,
-     *     writtenAt: Map<number, number>, pages: number[] }} clock
+     *     blocks: Map<number, Block>, pages: number[] }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */
@@ -254,7 +278,14 @@ class Watch {
         this.clock = clock;
         this.first = first;
         this.last = last;
-        /** The tick each page was last looked at. @type {number | Float64Array} */
+        /** Nothing written up to this tick is still to be answered. */
+        this.since = at;
+        /**
+         * The tick each page was last answered as written at, or the watch's first: one not
+         * written keeps it, as a write to come is later than both.
+         *
+         * @type {number | Float64Array}
+         */
         this.seen = first === last ? at : new Float64Array(last - first + 1).fill(at);
     }
 
@@ -270,23 +301,39 @@ class Watch {
         }
         const at = clock.look(low, high);
         const seen = this.seen;
-        if (typeof seen === 'number')
-        {
-            this.seen = at;
-            return (clock.writtenAt.get(first) ?? 0) > seen ? onePage(clock.pages, first)
-                : NO_PAGES;
-        }
         // Most looks find nothing written: those answer the one empty list. Never emptied,
         // the clock's list keeps its room.
         const pages = clock.pages;
         let count = 0;
+        /** @type {Block | undefined} */
+        let block;
         for (let page = low; page <= high; page++)
         {
-            if ((clock.writtenAt.get(page) ?? 0) > seen[page - first])
+            const index = page % BLOCK_PAGES;
+            block = page === low || index === 0
+                ? clock.blocks.get(Math.floor(page / BLOCK_PAGES)) : block;
+            if (block === undefined || block.latest <= this.since)
+            {
+                page += BLOCK_PAGES - 1 - index;
+                continue;
+            }
+            if (typeof seen === 'number')
+            {
+                if (block.writtenAt[index] > seen)
+                {
+                    pages[count++] = page;
+                    this.seen = at;
+                }
+            }
+            else if (block.writtenAt[index] > seen[page - first])
             {
                 pages[count++] = page;
+                seen[page - first] = at;
             }
-            seen[page - first] = at;
+        }
+        if (low === first && high === last)
+        {
+            this.since = at;
         }
         if (count === 0)
         {
