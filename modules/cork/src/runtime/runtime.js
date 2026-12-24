@@ -110,17 +110,22 @@ export function createCorkRuntime(env){
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
+    let ranBefore = 0;
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
-        spansOf: record=>rt.facts.spans(record.facts),
+        spansOf: record=>rt.facts.spans(record.facts), shared: codeShared,
         due: ()=>{
-            if (codeShared !== null)
+            const now = rt.nowMs();
+            if (now - windowBegan < settings.enteredMs)
             {
-                return codeShared.endWindow(settings.enteredMs);
+                return false;
             }
-            const over = rt.nowMs() - windowBegan >= settings.enteredMs;
-            windowBegan = over ? rt.nowMs() : windowBegan;
-            return over;
+            // A window nothing ran in ages nothing: an executor back from a sleep finds the
+            // code it left.
+            const ran = rt.corkRetired !== ranBefore;
+            windowBegan = now;
+            ranBefore = rt.corkRetired;
+            return ran;
         } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,

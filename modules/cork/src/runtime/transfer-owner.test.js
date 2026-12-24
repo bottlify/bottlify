@@ -13,7 +13,7 @@ import { features } from '../wasm/features.js';
 import { memoryTranslationStore, packRegion, unpackRegion } from './cache.js';
 import { createEntries, slotOf } from './entries.js';
 import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, sharedLayout,
-    tablesSize } from './layout.js';
+    tablesSize, usedAt, usedSlot } from './layout.js';
 import { createCorkRuntime } from './runtime.js';
 import { sharedCodeBytes } from './shared-code.js';
 
@@ -93,6 +93,26 @@ test('neither hash sentinel can own a slot', ()=>{
         assert.equal(entries.at(index).slot, -1);
     }
 });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a region entered is marked for the executor that entered it alone, ${bits}-bit`,
+        async()=>{
+            const both = machines(bits, {}, 2);
+            for (const m of both)
+            {
+                await m.translate(CALLER, [0x90, 0xf4]);
+            }
+            const marked = ()=>both.map(({ layout, view })=>
+                view.getUint8(usedAt(layout) + usedSlot(CALLER)));
+            assert.deepEqual(marked(), [0, 0]);
+            for (const [i, m] of [...both.entries()].reverse())
+            {
+                assert.equal(m.runtime.run(m.runtime.entryOf(CALLER), 100).kind, 'halt');
+                assert.deepEqual(marked(), i === 1 ? [0, 1] : [1, 1]);
+            }
+        });
+}
 
 test('a predicted call in a loop checks its own copy of a shared callee', requiresTable,
     async()=>{
