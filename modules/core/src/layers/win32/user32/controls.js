@@ -2624,7 +2624,8 @@ export function createControlProcedures(host){
                 return 0;
             case WM_SETTEXT: {
                 const address = messageAddress(message);
-                record.title = address === 0 ? '' : guest.cstr(address, MAX_TEXT);
+                record.title = address === 0 ? ''
+                    : guest.text(address, message.unicode === true, 2 * MAX_TEXT);
                 state.selStart = state.selEnd = 0;
                 state.firstLine = 0;
                 state.modified = false;
@@ -3186,8 +3187,9 @@ export function createControlProcedures(host){
         const state = listState(record);
         const items = state.items;
         const strings = keepsStrings(record);
+        const wide = message.unicode === true;
         const text = ()=>(messageAddress(message) === 0
-            ? '' : guest.cstr(messageAddress(message), MAX_TEXT));
+            ? '' : guest.text(messageAddress(message), wide, 2 * MAX_TEXT));
         switch (message.message){
             case LB_ADDSTRING:
                 return strings ? addItem(record, sorted, text())
@@ -3290,11 +3292,12 @@ export function createControlProcedures(host){
                         item.data);
                     return guest.pointerSize;
                 }
-                return guest.writeAnsi(messageAddress(message), item.text);
+                return guest.setText(messageAddress(message), item.text, wide);
             }
             case LB_GETTEXTLEN: {
                 const item = items[message.wParam | 0];
-                return item ? (strings ? guest.A.length(item.text) : guest.pointerSize) : LB_ERR;
+                return item ? (strings ? (wide ? guest.W : guest.A).length(item.text)
+                    : guest.pointerSize) : LB_ERR;
             }
             case LB_GETITEMDATA: {
                 const item = items[message.wParam | 0];
@@ -3767,7 +3770,7 @@ export function createControlProcedures(host){
             combo.title = text;
             return 0;
         }
-        const bytes = encodeAnsi(`${text}\0`);
+        const bytes = utf16z(text);
         const at = host.allocate?.(bytes.length) ?? 0;
         if (at === 0)
         {
@@ -3777,7 +3780,7 @@ export function createControlProcedures(host){
         guest.setBytes(at, bytes);
         const state = stateOf(combo);
         state.quiet = true;
-        return after(host.send(edit.hwnd, WM_SETTEXT, 0, at, thread), ()=>{
+        return after(host.send(edit.hwnd, WM_SETTEXT, 0, at, thread, true), ()=>{
             state.quiet = false;
             host.release?.(at);
             return host.focus() === edit.hwnd ? host.send(edit.hwnd, EM_SETSEL, 0, -1, thread) : 0;

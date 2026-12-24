@@ -6805,7 +6805,8 @@ export function createWindowFunctions(host){
                     : 0;
             case WM_SETTEXT: {
                 const address = messageAddress(message);
-                record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
+                record.title = address === 0 ? ''
+                    : guest.text(address, message.unicode === true, 2 * MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
                 if (geometry.frame(record).caption > 0 && shown(record))
@@ -9167,10 +9168,10 @@ export function createWindowFunctions(host){
                 {
                     return 0;
                 }
+                // A procedure on this side takes either, a dialog's hands it on.
                 const own = procedures.get(record.wndProc);
-                const readsWide = own
-                    ? own === controlProcedures['#32770'] && record.unicode === true
-                    : procReads(record);
+                const readsWide = !own ? procReads(record)
+                    : own === controlProcedures['#32770'] ? record.unicode === true : text.wide;
                 if (readsWide !== text.wide && !host.allocate && wholeAddress(string) !== 0)
                 {
                     return 0;

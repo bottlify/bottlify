@@ -377,18 +377,18 @@ const CASES = {
     GetWindowText: (s, text)=>{
         const window = windowOf(s, 'Static');
         s.call('SetWindowText', window, s.put(text));
-        return answered(s, onPage(s, text), (at, room)=>s.call('GetWindowText', window, at, room));
+        return answered(s, s.kept(text), (at, room)=>s.call('GetWindowText', window, at, room));
     },
-    // Set wide, a text the page cannot hold reaches the ANSI reader as the page has it.
+    // Set wide, it comes back whole to a wide reader and as the page has it to an ANSI one.
     SetWindowText: (s, text)=>{
         const window = windowOf(s, 'Static');
         assert.equal(s.fns.SetWindowTextW.handler([window, wideAt(s, text)]), 1);
-        return answered(s, onPage(s, text), (at, room)=>s.call('GetWindowText', window, at, room));
+        return answered(s, s.kept(text), (at, room)=>s.call('GetWindowText', window, at, room));
     },
     GetDlgItemText: (s, text)=>{
         const { dialog } = dialogOf(s);
         assert.equal(s.call('SetDlgItemText', dialog, EDIT_ID, s.put(text)), 1);
-        return answered(s, onPage(s, text), (at, room)=>
+        return answered(s, s.kept(text), (at, room)=>
             s.call('GetDlgItemText', dialog, EDIT_ID, at, room));
     },
     SetDlgItemText: (s, text)=>s.call('SetDlgItemText', dialogOf(s).dialog, 999, s.put(text)),

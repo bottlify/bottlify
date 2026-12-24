@@ -319,9 +319,13 @@ export function translated(memory, message, toUnicode, call, style = undefined){
     }
 }
 
+/** What a procedure on this side holds the text of: a window's own, a list's items'. */
+const HELD_TEXT = new Set([WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, ...ITEM_STRING_IN,
+    ...ITEM_STRING_OUT.keys(), ...ITEM_STRING_OUT.values()]);
+
 /**
- * A message to a procedure on this side: converted to the ANSI page, but for the two that ask
- * what text it holds. It holds UTF-16 and answers those by `message.unicode`, so that a wide
+ * A message to a procedure on this side: converted to the ANSI page, but for those of text it
+ * holds. It holds UTF-16 and takes and answers those by `message.unicode`, so that a wide
  * caller loses nothing to the page.
  *
  * @template {TextMessage} M
@@ -330,7 +334,7 @@ export function translated(memory, message, toUnicode, call, style = undefined){
  * @returns {number | Promise<number>}
  */
 export const toOurs = (memory, message, call, style = undefined)=>(
-    message.message === WM_GETTEXT || message.message === WM_GETTEXTLENGTH ? call(message)
+    HELD_TEXT.has(message.message) ? call(message)
         : translated(memory, message, false, call, style));
 
 /**

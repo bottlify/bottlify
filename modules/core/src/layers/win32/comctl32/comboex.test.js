@@ -227,6 +227,50 @@ test('the box\'s own text is its edit\'s, set and read', async()=>{
     assert.equal(await list.context.fns.GetWindowTextLengthA.handler([list.hwnd]), 3);
 });
 
+test('a letter of no code page stays itself: the box\'s text, its edit\'s, an item\'s', async()=>{
+    // A folder's name in 7-Zip's address box, a program of wide text.
+    const { context, hwnd } = await comboEx();
+    const { fns, memory } = context;
+    const [CBEM_INSERTITEMW, CBEM_SETITEMW, CBEM_GETITEMW] = [0x040b, 0x040c, 0x040d];
+    const CB_SELECTSTRING = 0x014d;
+    const edit = context.send([hwnd, CBEM_GETEDITCONTROL, 0, 0]);
+    const combo = context.send([hwnd, CBEM_GETCOMBOCONTROL, 0, 0]);
+    const send = (/** @type {number[]} */ ...args)=>fns.SendMessageW.handler(args);
+    const wide = (/** @type {number} */ at)=>memory.guest.text(at, true, 80);
+    const textOf = async(/** @type {number} */ window)=>{
+        memory.bytes.fill(0x55, BUFFER, BUFFER + 100);
+        assert.equal(await fns.GetWindowTextW.handler([window, BUFFER, 40]),
+            await fns.GetWindowTextLengthW.handler([window]));
+        return wide(BUFFER);
+    };
+    const folder = 'C:\\\u0416ork\u4e2d';
+    memory.putWide(STRINGS, folder);
+    assert.equal(await fns.SetWindowTextW.handler([hwnd, STRINGS]), 1);
+    assert.deepEqual([await textOf(hwnd), await textOf(edit)], [folder, folder]);
+
+    /** @param {number} message @param {number} index @param {number} text */
+    const item = (message, index, text)=>{
+        memory.bytes.fill(0, ITEM, ITEM + 36);
+        memory.put32s(ITEM, [CBEIF_TEXT, index, text, 40]);
+        return send(hwnd, message, 0, ITEM);
+    };
+    const [first, second] = ['\u0416one', '\u4e2dtwo'];
+    memory.putWide(STRINGS, first);
+    assert.equal(await item(CBEM_INSERTITEMW, -1, STRINGS), 0);
+    await send(combo, CB_GETLBTEXT, 0, BUFFER);
+    assert.equal(wide(BUFFER), first, 'the combo box\'s own copy');
+    memory.putWide(STRINGS, second);
+    await item(CBEM_SETITEMW, 0, STRINGS);
+    await send(combo, CB_GETLBTEXT, 0, BUFFER);
+    assert.equal(wide(BUFFER), second, 'and once it is changed');
+    assert.equal(await send(hwnd, CB_SELECTSTRING, -1, STRINGS), 0, 'found by its text');
+    memory.putWide(STRINGS, first);
+    await item(CBEM_SETITEMW, -1, STRINGS);
+    assert.equal(await textOf(edit), first, 'item -1 is the edit');
+    await item(CBEM_GETITEMW, -1, BUFFER);
+    assert.equal(wide(BUFFER), first);
+});
+
 test('a field left to the parent is asked for, and kept when the parent says so', async()=>{
     const { context, hwnd, send, item } = await comboEx();
     /** @type {number[]} */
@@ -378,3 +422,21 @@ test('in a 64-bit process LPSTR_TEXTCALLBACK, all ones, asks the parent for the 
         await control.send(CBEM_GETITEMA, 0, item);
         assert.equal(guest.cstr(HIGH + 0x200), 'asked');
     });
+
+test('at 64 bits the box\'s text goes to its edit by its whole address and its width', async()=>{
+    const EDIT = 0x77;
+    /** @type {any[][]} */
+    const sent = [];
+    const own = wideControl((host, tk)=>createComboBoxExProcedure(host, tk), undefined,
+        { send: (/** @type {any[]} */ ...args)=>sent.push(args) });
+    await own.send(CBEM_GETEDITCONTROL, 0, 0);
+    /** @type {any} */ (own.record).held.edit = EDIT;
+    const procedure = createComboBoxExProcedure(/** @type {any} */ (own.host), { stateOf: ()=>own.record.held });
+    for (const unicode of [true, false])
+    {
+        await procedure(own.record, { hwnd: 0x10010, message: 0x000c, wParam: 0, lParam: 0x100,
+            unicode, wide: { w: 0n, l: BigInt(HIGH + 0x100) } });
+    }
+    assert.deepEqual(sent.map(([hwnd, message, , at, , wide])=>[hwnd, message, at, wide]),
+        [[EDIT, 0x000c, HIGH + 0x100, true], [EDIT, 0x000c, HIGH + 0x100, false]]);
+});
