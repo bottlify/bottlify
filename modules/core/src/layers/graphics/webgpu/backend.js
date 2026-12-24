@@ -1931,7 +1931,7 @@ export function createBackend(options){
             return /** @type {any} */ (device).createComputePipelineAsync(descriptor);
         },
 
-        /** @param {{ code: string, label?: string }} request */
+        /** @param {Parameters<typeof shaders.build>[0]} request */
         createShaderModule(request){
             return shaders.build(request);
         },

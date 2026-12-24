@@ -427,10 +427,10 @@ export function createProgramCache({ backend }){
             }
             const building = (async()=>{
                 const [vertexModule, pixelModule] = await Promise.all([
-                    backend.createShaderModule(
-                        { code: program.vertex.wgsl, label: `vs:${program.key}` }),
-                    backend.createShaderModule(
-                        { code: program.pixel.wgsl, label: `ps:${program.key}` }),
+                    backend.createShaderModule({ code: program.vertex.wgsl,
+                        text: program.vertex.text, label: `vs:${program.key}` }),
+                    backend.createShaderModule({ code: program.pixel.wgsl,
+                        text: program.pixel.text, label: `ps:${program.key}` }),
                 ]);
                 const descriptor = pipelineDescriptor(state, null);
                 const bound = layoutsFor(program.pixel.samplers.map(samplerBindingOf),
@@ -468,10 +468,15 @@ export function createProgramCache({ backend }){
 }
 
 /**
+ * @typedef {{ entry: string, wgsl?: string, text?: import('./shader-text.js').ShaderText }}
+ *     StageSource  its code, held or by a text that is let go of
+ */
+
+/**
  * @typedef {Object} ProgramSource
  *     What a programmable pipeline is built from.
  * @property {string} key   Names the shader pair and the layout, for the cache.
- * @property {{ wgsl: string, entry: string, samplers?: { index: number, type: string }[] }} vertex
- * @property {{ wgsl: string, entry: string, samplers: { index: number, type: string }[] }} pixel
+ * @property {StageSource & { samplers?: { index: number, type: string }[] }} vertex
+ * @property {StageSource & { samplers: { index: number, type: string }[] }} pixel
  * @property {VertexInputLayout} layout
  */
