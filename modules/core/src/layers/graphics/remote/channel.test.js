@@ -526,6 +526,26 @@ test('a present waits only once the played side owes more than its bound', async
     assert.equal(sent.sent().batches, 2, 'each present sends what was written before it');
 });
 
+test('presents held are let go in order, and every one as the sender closes', async()=>{
+    const rings = { calls: createRingMemory({ capacity: 64 << 10, align: 8 }),
+        replies: createRingMemory({ capacity: 64 << 10, align: 8 }) };
+    const seen = /** @type {number[]} */ ([]);
+    const back = openRingOut(rings.replies);
+    const sent = createSender({ rings, serve: false, framesAhead: 0 });
+    for (const answer of [0, 0x80004005, 1])
+    {
+        sent.called(WAIT.PACED, 'Present', answer).then((/** @type {number} */ value)=>
+            seen.push(value));
+    }
+    writePresent(back, 2);
+    sent.take();
+    await Promise.resolve();
+    assert.deepEqual(seen, [0, 0x80004005]);
+    sent.close();
+    await Promise.resolve();
+    assert.deepEqual(seen, [0, 0x80004005, 1], 'no answer can arrive after close');
+});
+
 test('a sender closed hands its owner nothing the played side said before it was read: the root has'
     + ' ended, its process with it', ()=>{
     const rings = { calls: createRingMemory({ capacity: 64 << 10, align: 8 }),

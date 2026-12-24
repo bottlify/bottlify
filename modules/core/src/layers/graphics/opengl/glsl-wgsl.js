@@ -49,7 +49,7 @@ import {
 import { vertexFetch } from '../d3d10/wgsl.js';
 import { BUILTIN_ATTRIBUTES, BUILTIN_VARIABLES } from './glsl-builtins.js';
 import { canonicalAttribName } from './arb-program.js';
-import { CLIP_REMAP, samplerBinding } from './arb-wgsl.js';
+import { stageStruct, CLIP_REMAP, samplerBinding } from './arb-wgsl.js';
 import { membersLayout, typeLayout } from './glsl-layout.js';
 import { IMAGE_FORMATS } from './glsl-storage.js';
 import { BUFFER_ROW } from './objects.js';
@@ -423,6 +423,8 @@ export function textureLayoutOf(type){
  * @property {number} targets  the colour targets the fragment stage writes
  * @property {string[]} [targetScalars]  each target's scalar, `f32` by default:
  *     `i32` or `u32` for an integer format
+ * @property {(p: string) => string[]} [clipped]  the lines that end a vertex shader's stage
+ *     where user clip planes cut its draws, `p` the prefix of its names
  * @property {(func: number, value: string, reference: string) => string} compare
  *     `wgsl.js`'s comparison, for the alpha test
  * @property {FixedVaryings} [fixed]  what the fixed fragment stage reads, when it is
@@ -459,7 +461,9 @@ export function textureLayoutOf(type){
 /**
  * @typedef {Object} FixedVaryings
  * @property {number[]} texcoords  the coordinate sets the fixed fragment stage samples
- * @property {string | null} fog  the fog factor of the coordinate `c`, when fog is on
+ * @property {boolean} back  whether the colours of a polygon's back travel beside the front's
+ * @property {(fogCoordinate: string) => string[]} end  the lines every vertex stage ends with
+ *     (`wgsl.js` vertexEnd)
  */
 
 /**
@@ -527,15 +531,12 @@ export function intLiteral(value){
  * a location for each field the vertex stage chose, the colours flat under
  * GL_FLAT.
  *
- * @param {Interface} fields
+ * @param {Interface} fields @param {import('./arb-wgsl.js').ClipState | null} [clip]
  * @returns {string}
  */
-export function interfaceStruct(fields){
-    return `struct VertexOut {
-    @builtin(position) @invariant position: vec4f,
-${fields.map((f, k)=>`    @location(${k}) ${f.interpolate ?? (f.flat
-        ? '@interpolate(flat) ' : '')}${f.field}: ${f.type},`).join('\n')}
-};`;
+export function interfaceStruct(fields, clip = null){
+    return stageStruct(fields.map(f=>`${f.interpolate ?? (f.flat
+        ? '@interpolate(flat) ' : '')}${f.field}: ${f.type}`), clip);
 }
 
 /** How many vec4 slots a value takes in a block. @param {GlslType} type @returns {number} */
@@ -3857,11 +3858,14 @@ ${[...used.map(([name])=>`    ${p}${name} = ${name}In;`), ...prologue, ...initia
                 {
                     continue;
                 }
-                pass(linked.uses.has(front) ? `${p}${front}` : 'vec4f(0.0f)', BUILTIN_TYPES.vec4,
+                // Clamped as every vertex colour is (2.1 section 2.14.6).
+                const clamped = (/** @type {string} */ name)=>(linked.uses.has(name)
+                    ? `clamp(${p}${name}, vec4f(0.0f), vec4f(1.0f))` : 'vec4f(0.0f)');
+                pass(clamped(front), BUILTIN_TYPES.vec4,
                     options.flat);
                 if (options.twoSide)
                 {
-                    pass(linked.uses.has(back) ? `${p}${back}` : 'vec4f(0.0f)',
+                    pass(clamped(back),
                         BUILTIN_TYPES.vec4, options.flat);
                 }
             }
@@ -3934,15 +3938,18 @@ ${[...used.map(([name])=>`    ${p}${name} = ${name}In;`), ...prologue, ...initia
             inputs.push('@builtin(instance_index) instanceIndex: u32');
             prologue.push(`    ${p}gl_InstanceID = i32(instanceIndex);`);
         }
+        const clipLines = options.clipped?.(p) ?? [];
+        const output = clipLines.some(line=>line.includes('clipDistances'))
+            ? 'VertexOutClipped' : 'VertexOut';
         entry = geometry ? geometryEntry()
             : tessEvaluation ? /** @type {NonNullable<StageOptions['entry']>} */ (options.entry)(
                 entryContext(out))
                 : options.compute ? vertexComputeEntry() : `@vertex
-fn vertexMain(${inputs.join(', ')}) -> VertexOut {
-${[...prologue, ...initial, `    ${p}main();`, '    var out: VertexOut;',
+fn vertexMain(${inputs.join(', ')}) -> ${output} {
+${[...prologue, ...initial, `    ${p}main();`, `    var out: ${output};`,
         `    let clip = ${p}gl_Position;`,
         `    out.position = ${CLIP_REMAP};`,
-        ...out, '    return out;'].join('\n')}
+        ...out, ...clipLines, '    return out;'].join('\n')}
 }`;
     }
     else
@@ -4268,15 +4275,19 @@ function fixedOutputs(linked, p, fixed){
     const lines = [
         `    out.color = ${from('gl_FrontColor', 'vec4f(1.0f)')};`,
         `    out.secondary = ${from('gl_FrontSecondaryColor', 'vec4f(0.0f)')};`,
-        fixed.fog === null ? '    out.fog = 1.0f;'
-            : `    let c = ${from('gl_FogFragCoord', '0.0f')};\n    out.fog = clamp(${fixed.fog},`
-                + ' 0.0f, 1.0f);',
+        '    out.fog = 1.0f;',
     ];
+    if (fixed.back)
+    {
+        lines.push(`    out.backColor = ${from('gl_BackColor', 'vec4f(1.0f)')};`,
+            `    out.backSecondary = ${from('gl_BackSecondaryColor', 'vec4f(0.0f)')};`);
+    }
     for (const set of fixed.texcoords)
     {
         lines.push(`    out.tc${set} = ${linked.uses.has('gl_TexCoord') ? `${p}gl_TexCoord[${set}]`
             : 'vec4f(0.0f, 0.0f, 0.0f, 1.0f)'};`);
     }
+    lines.push(...fixed.end(from('gl_FogFragCoord', '0.0f')));
     return lines;
 }
 

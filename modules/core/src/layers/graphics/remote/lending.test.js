@@ -11,6 +11,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/c
 import { settledBytes } from '../opengl/allocation.fixture.js';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
 
 /** Room asked for and not waited for: -1 where there is none. */
@@ -167,6 +168,9 @@ test('a lender that has ended answers from its last figures and claims nothing: 
     ram.set([9, 9, 9, 9], 0x100);
     assert.deepEqual(lender.diagnostics(), before);
     assert.equal(lender.claim(0x100, 4), true);
+    lender.claimAtEnd(0x100, 4);
+    lender.recordEnded();
+    assert.deepEqual(lender.diagnostics(), before);
     assert.equal(lender.settled(slot), true);
     assert.equal(lender.readsInPlace(slot), false);
 });
@@ -508,6 +512,63 @@ test('a claim inside an open record over a lend not sent whose copy finds no roo
     assert.equal(lender.reader.reads(24 << 20, 8192), -1);
 });
 
+test('a claim inside an open record made to be owed waits for the record\'s end, and then for'
+    + ' the read', async()=>{
+    let open = false;
+    let sends = 0;
+    /** @type {() => void} */
+    let send = ()=>{};
+    const { ram, lender, borrower } = await pair(40 << 20, -1, ()=>{
+        sends++;
+        send();
+    }, { recordOpen: ()=>open });
+    assert.ok(lender.lend(0, STASH_BYTES - 4096) >= 0);
+    assert.equal(lender.claim(0, 1), true);
+    ram.fill(7, 24 << 20, (24 << 20) + 8192);
+    const unsent = lender.lend(24 << 20, 8192);
+    const fits = lender.lend(26 << 20, 64);
+    open = true;
+    lender.claimAtEnd(24 << 20, 8192);
+    lender.claimAtEnd(26 << 20, 64);
+    assert.equal(sends, 0, 'nothing can be sent inside the record');
+    assert.equal(lender.reader.reads(24 << 20, 8192), unsent, 'the one with no room is owed');
+    assert.equal(lender.reader.reads(26 << 20, 64), -1, 'the one with room is copied at once');
+    open = false;
+    /** @type {number[]} */
+    let seen = [];
+    send = ()=>assert.ok(borrower.lends.borrow(unsent, (bytes, offset, length)=>{
+        seen = [...bytes.subarray(offset, offset + length)];
+    }));
+    lender.recordEnded();
+    assert.equal(sends, 1);
+    assert.equal(seen.length, 8192);
+    assert.ok(seen.every(byte=>byte === 7), 'read as it was lent');
+    assert.equal(lender.reader.reads(24 << 20, 8192), -1, 'safe to write over');
+    lender.recordEnded();
+    assert.equal(sends, 1, 'owed once');
+    assert.ok(fits >= 0);
+});
+
+test('a lend stashed at once inside an open record owes the older one over it that has no room',
+    async()=>{
+        let open = false;
+        const { ram, lender, borrower, read } = await pair(40 << 20, -1,
+            ()=>assert.ok(borrower.lends.borrow(older, ()=>{})), { recordOpen: ()=>open });
+        assert.ok(lender.lend(0, STASH_BYTES - 8192, 'other', true) >= 0);
+        const at = 24 << 20;
+        ram.fill(7, at, at + 65536);
+        const older = lender.lend(at, 65536);
+        open = true;
+        const stashed = lender.lend(at + 4096, 4096, 'dynamic', false, true);
+        assert.ok(stashed >= 0);
+        assert.equal(lender.reader.reads(at, 65536), older);
+        open = false;
+        lender.recordEnded();
+        assert.equal(lender.reader.reads(at, 65536), -1, 'read before the program goes on');
+        ram.fill(9, at, at + 65536);
+        assert.ok(read(stashed, at + 4096).every(byte=>byte === 7));
+    });
+
 test('the page reader answers what reads a range in place by guest address, and claims it',
     async()=>{
         const { ram, lender, read } = await pair(0x30000 + 0x40000, 0x30000);
@@ -526,3 +587,21 @@ test('the page reader answers what reads a range in place by guest address, and 
         assert.equal(lender.reader.closed(), true);
         assert.equal(lender.reader.reads(0x10000, 4096), -1);
     });
+
+test('the played side sees a place whole, though its thread sees the memory short', async()=>{
+    const { ram, lending, placed, borrowing } = await lendingOver(1 << 16);
+    ram.set([5, 6, 7], 0x200);
+    const { memory, goStale } = staleMemory(/** @type {WebAssembly.Memory} */ (lending.memory));
+    const from = ram.byteOffset;
+    const borrower = createBorrower({ ...lending, memory }, placed, borrowing, unexpected, from);
+    goStale();
+    const at = from + 0x200;
+    assert.deepEqual([...borrower.memory(at + 3).subarray(at, at + 3)], [5, 6, 7]);
+    goStale();
+    assert.deepEqual([...borrower.past(0x203).subarray(0x200, 0x203)], [5, 6, 7]);
+    const { memory: seen } = borrower;
+    goStale();
+    assert.equal(seen(at), seen(at + 3), 'one that reaches is kept, the memory not asked');
+    assert.throws(()=>borrower.memory(2 ** 33), RangeError, 'never one cut short');
+    borrower.close();
+});

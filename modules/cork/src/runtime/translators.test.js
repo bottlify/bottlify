@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { relinkBatch } from './emit-built.js';
+import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 
@@ -188,6 +189,35 @@ test('a worker that says it goes on keeps its batch past the limit, and the answ
             await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
             assert.ok(m.runtime.entryOf(0x2000) >= 0, 'published from the late answer');
             assert.ok(!fake.terminated());
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
+test('a worker is given the whole memory, though this thread sees it as before another grew it',
+    async()=>{
+        // Node hands a worker the whole of a short buffer; Chrome as short as it is here, and
+        // a page past its end read as zeros is a batch refused.
+        const m = machine({ worker: true, translators: 0 }, { shared: true, room: 1 });
+        const fake = fakeTranslator();
+        try
+        {
+            m.runtime.attachTranslator?.(fake.adapter);
+            m.write(0x2000, piece(1, 100, 3).code);
+            const { at, buffer } = growElsewhere(m.memory, 1);
+            assert.equal(m.memory.buffer.byteLength, at);
+            m.runtime.noteHot(0x2000, 0, 2);
+            while (fake.batches.length === 0)
+            {
+                await m.runtime.translatePending();
+                await later(5);
+            }
+            const [{ id, relink, layout, features, options }] = fake.batches;
+            assert.equal(relink.ram.buffer.byteLength, buffer.byteLength);
+            fake.say({ id, batch: relinkBatch(relink, layout, features, options), compiled: null });
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
         }
         finally
         {
@@ -404,4 +434,65 @@ test('a silent loan names the current job and a late answer cannot read its work
         run.give(space);
         run.give(at);
     }
+});
+
+test('what holds the engine\'s thread past its share is told, by what it was and for how long',
+    async t=>{
+        const m = machine({ worker: true, translators: 1, timings: true });
+        try
+        {
+            await untilTranslatorsLoaded(m, 1);
+            // Every look at the clock finds a millisecond gone.
+            let passed = 0;
+            const { now } = performance;
+            t.mock.method(performance, 'now', ()=>now.call(performance) + ++passed);
+            m.write(0x2000, piece(0, 100, 3).code);
+            m.runtime.noteHot(0x2000, 0, 64);
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+            const { held, heldOver } = /** @type {any} */ (m.runtime.diagnostics());
+            assert.ok(held['a batch\'s answer'].times === 1, JSON.stringify(held));
+            for (const { times, longestMs } of Object.values(held))
+            {
+                assert.ok(times >= 1 && longestMs >= heldOver);
+            }
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
+test('a run that ends in the middle of publishing a batch has stored the whole of it', async()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            records.set(key, bytes.slice());
+        } };
+    // A share of the thread so small that a call publishes one region.
+    const m = machine({ worker: true, translators: 0, store, bundleId: 'test', holdMs: 1e-6,
+        leafCalls: false, formsApart: false });
+    const fake = fakeTranslator();
+    const starts = Array.from({ length: 12 }, (_, k)=>0x2000 + k * 0x200);
+    m.runtime.attachTranslator?.(fake.adapter);
+    starts.forEach((at, k)=>m.write(at, piece(k, 20, 2).code));
+    starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    const published = ()=>starts.filter(at=>m.runtime.entryOf(at) >= 0).length;
+    let answered = 0;
+    while (published() === 0)
+    {
+        await m.runtime.translatePending();
+        await later(1);
+        for (; answered < fake.batches.length; answered++)
+        {
+            const { id, relink, layout, features, options } = fake.batches[answered];
+            fake.say({ id, compiled: null,
+                batch: relinkBatch(relink, layout, features, options) });
+        }
+    }
+    const made = fake.batches.reduce((sum, { relink })=>sum + relink.jobs.length, 0);
+    assert.ok(published() < made, `${published()} of ${made} published`);
+    await m.runtime.flush();
+    const regions = [...records.keys()].filter(key=>!key.includes('/module/'));
+    assert.equal(regions.length, made, regions.join(' '));
 });

@@ -29,6 +29,7 @@
  *   between its slices or in a call into the host.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
 
 const PAGE = 4096;
@@ -134,7 +135,7 @@ export function createWriteClock({ take, epochs }, run){
             blocks.set(number, null);
             return null;
         }
-        const block = new Block(run.memory.buffer, at);
+        const block = new Block(bufferReaching(run.memory, at + BLOCK_BYTES), at);
         blocks.set(number, block);
         if (found === null)
         {

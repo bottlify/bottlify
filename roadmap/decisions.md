@@ -2316,6 +2316,21 @@ other cost to the translation too. Measured by part, a byte of wasm held costs 5
 
 Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
 were about 660 MB, 4.1 a byte at most.
+*2026-12-24:* measured in two programs as they play, Doom 3 (32-bit, one executor, Linux) and
+Crysis (one executor and two, on another machine), one run each reading, a byte costs 4:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| compiled code | 1.7-2.0 | executable pages past V8's code space: Doom 3 2.0 (150 MB for 75, Chromium 158), Crysis 1.69 (509 for 301) and 1.99 (828 for 417) |
+| V8's copy of the bytes | 1.05 | Doom 3, malloc by site, sampled (Electron 45.8.1) |
+| branch hints 0.14, records of compiled code 0.11, the rest of wasm's malloc 0.09 | 0.34 | the same |
+| the translator's records on the JavaScript heap | 0.1 | Doom 3, a snapshot of the engine's worker collected: some 9 of its 64 MB, for 90 MB held |
+
+Together 3.2 to 3.5, rounded up: too low a figure lets a phone's tab run over. The wasm held in
+Crysis is its account's charge divided by the 5 it was weighed with. There all of malloc is 1.8 to
+1.9 a byte, a bound and not a part: of 551 MB collected on one executor the 1.39 above explains
+418. The collected heaps, 214 and 269 MB, are likewise a bound, the engine's own code and objects
+among them. Safari's engine is not measured.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -3168,6 +3183,23 @@ Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads
 structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
 wrong. *2026-12-22.*
 
+**A310. Eight checks of Wine's ddraw tests are left failing.**
+Of 116000 (winetest 8233e7e4b in Chromium, SwiftShader; 199 failed before), these say something of
+Windows that is not a rule we could follow:
+- ddraw1.c:5771, 5778, 6478, 6505: DeleteAttachedSurface leaves a reference too many on the next
+  surface of the chain, in one case on the front buffer and in the other not. Wine marks them to do.
+  Copied, a program that lets go of all it took would keep the surface and its memory. Another look
+  if a program is found that counts on it, or a rule that gives both cases.
+- ddraw4.c:16287, twice: ComputeSphereVisibility answers that a small sphere well within a volume
+  scaled by ten crosses every plane. Wine marks it to do. The planes' distances do not say so in
+  any scaling tried. Another look with the formula.
+- ddraw7.c:14618: DrawIndexedPrimitiveVB of nothing from a buffer never locked fails, once. Wine
+  marks it to do. Another look if a program stops at it.
+- dsurface.c:1950: a depth buffer asked for by 24 bits is described as 24 bits a pixel. Wine's test
+  says it is the hardware's to choose; ours is 32 with the top byte unused, which Wine's
+  test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
+*2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it
@@ -3240,3 +3272,21 @@ for an object already in the collection. `IGameExplorer` (from Windows Vista) li
 `GameUX\Games` without reading its definition file and lets everybody play. Each says once that
 nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
 statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
+
+**A321. A Reset makes its surfaces beside the ones it replaces, so it needs room for both.**
+Windows lets the old ones go first. Here a Reset the heap has no room for answers E_OUTOFMEMORY,
+keeps the surfaces there are and leaves the device to be reset again, said once as a loss. Given
+back first, they could not always be had again when the second try is refused too: storage a read
+back is still coming to is held until it has come, and another thread may take what is free. A
+device without surfaces, or with addresses no longer its own, would be written through by the
+program all the same. It takes a moment's 6 to 25 MB; a program in a bottle with less left than
+that is refused a mode Windows would have set. *2026-12-24.*
+
+**A322. A Direct3D 10 or 11 call past the pipeline's slots is ignored whole where it sets, and
+answered for the slots there are where it gets.** The documentation gives each count its range
+(from 0 to the kind's slots less the first) and does not say what a call outside it does; none of
+Wine's tests makes one, and no real Windows was asked. A setter does nothing at all, as the runtime
+does with too many viewports; a getter writes as many places as there are slots at the most, null
+for a slot that is not there, so that a program releasing what it was handed finds nothing of its
+own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
+held to 10.1's thirty-two. *2026-12-24.*

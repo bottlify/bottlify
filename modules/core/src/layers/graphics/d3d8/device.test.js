@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
@@ -289,6 +290,23 @@ test('Reset puts every render state back to its default', ()=>{
     assert.equal(device.GetRenderState(D3DRS.ZBIAS, out), D3D_OK);
     assert.equal(out.value, 0);
 
+    assertFullyReleased(device);
+});
+
+test('Reset clears the shader constants, with the rest of the state it loses', ()=>{
+    const device = createDevice();
+    for (const stage of ['Vertex', 'Pixel'])
+    {
+        assert.equal(device[`Set${stage}ShaderConstant`](3, [1, 2, 3, 4], 1), D3D_OK);
+    }
+    assert.equal(device.Reset(), D3D_OK);
+    for (const stage of ['Vertex', 'Pixel'])
+    {
+        /** @type {{ values?: ArrayLike<number> }} */
+        const out = {};
+        assert.equal(device[`Get${stage}ShaderConstant`](3, 1, out), D3D_OK);
+        assert.deepEqual([.../** @type {any} */ (out.values)], [0, 0, 0, 0], stage);
+    }
     assertFullyReleased(device);
 });
 
@@ -690,6 +708,43 @@ test('a Reset played as the recording answered it goes ahead over a count of thi
     device.injectDeviceLoss(false);
     assert.equal(device.Reset(undefined, true), D3DERR_DEVICELOST, 'a lost device is lost alike');
     assert.equal(texture.texture.release(), 0);
+});
+
+test('Reset binds nothing the program had bound, and lets go of what it held for it', ()=>{
+    // "All state information" is lost: textures, streams, indices and shaders with it.
+    const device = createDevice();
+    /** @type {{ texture?: any, buffer?: any, handle?: number }} */
+    const out = {};
+    assert.equal(device.CreateTexture(16, 16, 1, 0, D3DFMT.R5G6B5, D3DPOOL.MANAGED, out), D3D_OK);
+    assert.equal(device.CreateVertexBuffer(64, 0, 0, D3DPOOL.MANAGED, out), D3D_OK);
+    const vertices = out.buffer;
+    assert.equal(device.CreateIndexBuffer(64, 0, D3DFMT_INDEX.INDEX16, D3DPOOL.MANAGED, out),
+        D3D_OK);
+    const { texture, buffer: indices } = out;
+    assert.equal(device.SetTexture(1, texture), D3D_OK);
+    assert.equal(device.SetStreamSource(1, vertices, 16), D3D_OK);
+    assert.equal(device.SetIndices(indices, 3), D3D_OK);
+    assert.equal(device.SetVertexShader(FVF_XYZ_DIFFUSE), D3D_OK);
+    // Bound, each outlives the program's last reference.
+    for (const one of [texture, vertices, indices])
+    {
+        assert.equal(one.release(), 0);
+        assert.equal(one.destroyed, false);
+    }
+
+    assert.equal(device.Reset(), D3D_OK);
+    assert.deepEqual([texture, vertices, indices].map(one=>one.destroyed), [true, true, true]);
+    assert.equal(device.GetTexture(1, out), D3D_OK);
+    assert.equal(out.texture, null);
+    /** @type {{ buffer?: any, stride?: number, baseVertexIndex?: number }} */
+    const bound = {};
+    assert.equal(device.GetStreamSource(1, bound), D3D_OK);
+    assert.deepEqual([bound.buffer, bound.stride], [null, 0]);
+    assert.equal(device.GetIndices(bound), D3D_OK);
+    assert.deepEqual([bound.buffer, bound.baseVertexIndex], [null, 0]);
+    assert.equal(device.GetVertexShader(out), D3D_OK);
+    assert.equal(out.handle, 0);
+    assertFullyReleased(device);
 });
 
 test('a resource outside the default pool never blocks a Reset', ()=>{
@@ -1643,7 +1698,7 @@ test('recording for a device that draws elsewhere, a copy between two targets mo
                 D3D_OK);
             assert.equal(out.moves?.length, elsewhere ? 0 : 1,
                 elsewhere ? 'nothing moved' : 'drawing itself without a GPU, the bytes move');
-            assert.equal(device.ringState().elsewhere, elsewhere ? 1 : 0,
+            assert.equal(ringStateOf(device).elsewhere, elsewhere ? 1 : 0,
                 'and the guest\'s routines know which');
             source.surface.release();
             destination.surface.release();

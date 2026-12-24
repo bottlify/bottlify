@@ -133,6 +133,7 @@ async function guestMemory(lend, reuse = false){
         /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
         writing: (address, length)=>shared?.writing(address, length),
         watchWrites: shared?.watchWrites,
+        lastWrite: shared?.lastWrite,
         /** @param {number} bytes */
         allocate: bytes=>{
             const size = ((Math.max(bytes, 1) + 0xff) & ~0xff) + 0x100;
@@ -246,7 +247,8 @@ async function rig(version, way, caps = {}){
     const services = {
         ...caps,
         ...(way.endsWith('watched') ? { watchWrites: everyPage }
-            : memory.watchWrites ? { watchWrites: memory.watchWrites } : {}),
+            : memory.watchWrites
+                ? { watchWrites: memory.watchWrites, lastWrite: memory.lastWrite } : {}),
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
@@ -268,6 +270,12 @@ async function rig(version, way, caps = {}){
     const given = [];
     /** The guest bytes the batches lent, by what for; null where nothing is batched. @type {() => Record<string, number> | null} */
     let lent = ()=>null;
+    /**
+     * Whether the object made last on the recording side is the twin's last as well: each
+     * side numbers what its calls hand out, and one numbered on one side alone has every call
+     * after it made on another's object, unseen while that has a method of the name.
+     */
+    let numbered = async()=>true;
     /** @type {any} */
     let d3d;
     if (way === 'direct')
@@ -304,9 +312,29 @@ async function rig(version, way, caps = {}){
         });
         // Every call the played device is given, as it is given it.
         const play = played.play;
+        let probing = false;
+        let reached = 0;
         played.play = (/** @type {any} */ call)=>{
             given.push(JSON.stringify(plain(callFields(call))));
-            return play(call);
+            const answer = play(call);
+            if (probing && call.m === 'CreateDevice')
+            {
+                call.a[1].device.BeginScene = ()=>{
+                    reached++;
+                    return D3D_OK;
+                };
+            }
+            return answer;
+        };
+        numbered = async()=>{
+            await settle();
+            probing = true;
+            /** @type {{ device?: any }} */
+            const out = {};
+            assert.equal(d3d.CreateDevice({ ...PARAMETERS }, out), D3D_OK);
+            out.device.BeginScene();
+            await settle();
+            return reached === 1;
         };
         if (way.startsWith('held'))
         {
@@ -384,7 +412,7 @@ async function rig(version, way, caps = {}){
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
-        losses };
+        losses, numbered };
 }
 
 /**
@@ -703,6 +731,10 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
         try
         {
             await scenario(played);
+            if (!await played.on.numbered().catch(()=>false))
+            {
+                found.push(`[${way}] the two sides number their objects otherwise`);
+            }
         }
         finally
         {
@@ -1025,6 +1057,62 @@ test('Direct3D 9: buffers locked plain, with DISCARD and with NOOVERWRITE, drawn
         await run.call('Release indices', ()=>indices.release());
         await run.call('Release device', ()=>device.release());
         await run.look('end');
+    });
+});
+
+test('Direct3D 9: locks of any bytes, one beginning where the one before it ends and written before'
+    + ' that is let go, play what the device drew itself', async()=>{
+    await same(9, async run=>{
+        const { device } = await device9(run);
+        // Its last byte in a word of its own.
+        const length = 16 * STRIDE + 1;
+        const next = seeded(0x0dd);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
+        for (const [name, usage, pool, flags] of /** @type {const} */ ([
+            ['dynamic', D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT, D3DLOCK.NOOVERWRITE],
+            ['managed', 0, D3DPOOL.MANAGED, 0]]))
+        {
+            /** @type {{ buffer?: any }} */
+            const made = {};
+            await run.call(`CreateVertexBuffer ${name}`, ()=>device.CreateVertexBuffer(length,
+                usage, FVF_LIT, pool, made), [made]);
+            await run.call(`SetStreamSource ${name}`, ()=>device.SetStreamSource(0, made.buffer, 0,
+                STRIDE));
+            for (let frame = 0; frame < 12; frame++)
+            {
+                // Batches of a byte or more, all written, then each locked and let go.
+                const sizes = frame === 0 ? [length]
+                    : frame === 1 ? [1] : Array.from({ length: 3 }, ()=>1 + next(23));
+                const bytes = sizes.reduce((sum, size)=>sum + size, 0);
+                let at = frame === 0 ? 0 : frame === 1 ? length - 1 : next(length - bytes);
+                for (let batch = 0; batch < sizes.length; batch++)
+                {
+                    /** @type {{ pBits?: number }} */
+                    const locked = {};
+                    await run.call(`Lock ${name} ${frame}/${batch}`, ()=>made.buffer.Lock(at,
+                        sizes[batch], locked, flags), [locked]);
+                    if (batch === 0)
+                    {
+                        const written = new Uint8Array(run.on.memory.ram.buffer,
+                            byteAt(run, /** @type {number} */ (locked.pBits), bytes), bytes);
+                        for (let k = 0; k < bytes; k++)
+                        {
+                            written[k] = frame === 0 ? 1 : next(120);
+                        }
+                    }
+                    await run.call(`Unlock ${name} ${frame}/${batch}`, ()=>made.buffer.Unlock());
+                    at += sizes[batch];
+                }
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await run.call(`DrawPrimitive ${name} ${frame}`, ()=>device.DrawPrimitive(
+                    D3DPT.TRIANGLESTRIP, 0, 14));
+                await run.call('EndScene', ()=>device.EndScene());
+                await run.call('Present', ()=>device.Present());
+                await run.call('idle', ()=>device.idle());
+                await run.look(`${name} ${frame}`);
+            }
+        }
     });
 });
 
@@ -1937,6 +2025,61 @@ test('Direct3D 9: a lockable back buffer and a render-target texture locked -- t
             await run.call(`Release ${name}`, ()=>object.release());
         }
         await run.look('end');
+    });
+});
+
+test('Direct3D 9: a device context over a surface of every kind, drawn through and given back,'
+    + ' plays what the device drew itself, and so do the objects made after it', async()=>{
+    await same(9, async run=>{
+        const { device, vertices, indices } = await device9(run, { lockableBackBuffer: true });
+        const made = await makeTexture(run, device, 'before', { levels: 1, seed: 21 });
+        /** @type {{ surface?: any }} */
+        const level = {};
+        await run.call('GetSurfaceLevel', ()=>made.GetSurfaceLevel(0, level), [level]);
+        /** @type {{ surface?: any }} */
+        const back = {};
+        await run.call('GetBackBuffer', ()=>device.GetBackBuffer(0, 0, 0, back), [back]);
+        /** @type {{ surface?: any }} */
+        const video = {};
+        await run.call('CreateOffscreenPlainSurface', ()=>device.CreateOffscreenPlainSurface(8, 8,
+            D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT, video), [video]);
+        // The caller's service, asked on the program's side alone.
+        let contexts = 0x100;
+        let bits = 0;
+        const gdi = {
+            createSurfaceDc: (/** @type {{ bits: number }} */ section)=>{
+                bits = section.bits;
+                return ++contexts;
+            },
+            deleteSurfaceDc: ()=>true,
+        };
+        for (const [name, surface] of /** @type {[string, any][]} */ ([['video', video.surface],
+            ['level', level.surface], ['back', back.surface]]))
+        {
+            /** @type {{ dc?: number }} */
+            const held = {};
+            await run.call(`GetDC ${name}`, ()=>surface.GetDC(gdi, held), [held]);
+            fillRows(run, bits, 32, 4, 16, 31 + contexts);
+            await run.call(`ReleaseDC ${name}`, ()=>surface.ReleaseDC(held.dc, gdi));
+            // Two objects of kinds that share no method the next calls name.
+            /** @type {{ query?: any }} */
+            const query = {};
+            await run.call(`CreateQuery ${name}`, ()=>device.CreateQuery(D3DQUERYTYPE.EVENT, query),
+                [query]);
+            const after = await makeTexture(run, device, `after ${name}`,
+                { levels: 1, seed: contexts });
+            await run.call(`Issue ${name}`, ()=>query.query.Issue(D3DISSUE.END));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await drawQuad9(run, device, name, after, 0);
+            await drawQuad9(run, device, `${name}, before`, made, 0);
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.call('idle', ()=>device.idle());
+            await run.look(name);
+        }
     });
 });
 

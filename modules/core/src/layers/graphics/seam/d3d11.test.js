@@ -20,7 +20,8 @@ import { createPublisher } from './com.js';
 import { createDirect3D10Seam } from './d3d10.js';
 import { COMPILED as D3D10_LONG } from './d3d10-inguest.x64.js';
 import {
-    ID3D11DEVICE1_SLOTS, ID3D11DEVICECHILD_SLOTS, ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS,
+    ID3D11DEVICE1_SLOTS, ID3D11DEVICECHILD_SLOTS, ID3D11DEVICECONTEXT1_SLOTS,
+    ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS,
     ID3D11RESOURCEDESC_SLOTS, ID3D11VIEWDESC_SLOTS, miscFlagsIn, miscFlagsOut,
 } from './d3d11.js';
 import {
@@ -37,6 +38,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
+import { callPastSlots } from './slot-runs.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
 /** @param {readonly [string, number, string?][]} slots @param {string} name */
@@ -767,3 +769,16 @@ test('recorded D3D11 textures preserve split initial data and updates on the pla
         assert.deepEqual(sent, [initial, update]);
         assert.deepEqual(s.divergences, []);
     });
+
+test('a run past the slots is held to them before a list is made of its count', async()=>{
+    const s = seamed();
+    const { context } = s.create();
+    const one = s.query(context, IID.ID3D11DeviceContext1);
+    assert.notEqual(one, 0);
+    const names = ID3D11DEVICECONTEXT1_SLOTS.map(([name])=>name);
+    const met = await callPastSlots({ names, place: s.place, readU32: s.memory.readU32,
+        divergences: s.divergences,
+        call: (name, args)=>s.call(one, slot(ID3D11DEVICECONTEXT1_SLOTS, name), args) });
+    // Four kinds of six stages set and got, and the ten of the other parts.
+    assert.equal(met.length, 6 * 4 * 2 + 12);
+});

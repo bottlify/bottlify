@@ -99,3 +99,35 @@ test('a worker that does not answer is an error, not an empty profile', async()=
         heaps.stop();
     }
 });
+
+test('a worker\'s answer is taken between two pieces of code, not in the midst of one', async()=>{
+    const worker = new Worker('setInterval(()=>{}, 1000)', { eval: true, name: 'idle' });
+    const heaps = await sampleHeaps();
+    const disarm = globalThis.clearTimeout;
+    let running = false;
+    let amid = 0;
+    // An answer clears the timer that waits for it: node's queue of timers is not to be
+    // rearranged while node itself rearranges it.
+    globalThis.clearTimeout = timer=>{
+        amid += Number(running);
+        disarm(timer);
+    };
+    try
+    {
+        for (let round = 0; round < 10; round++)
+        {
+            const held = heaps.live();
+            running = true;
+            for (const from = performance.now(); performance.now() - from < 60;);
+            running = false;
+            assert.equal((await held).length, 2);
+        }
+        assert.equal(amid, 0);
+    }
+    finally
+    {
+        globalThis.clearTimeout = disarm;
+        heaps.stop();
+        await worker.terminate();
+    }
+});

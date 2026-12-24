@@ -20,7 +20,8 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { formRegion, formationOf, formedWith } from '../region.js';
+import { formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { observedBytes } from './live-bytes.js';
 import { stopKinds } from './block-profile.js';
 import { formFirst } from './first-form.js';
 import { ownSpan } from './translated-once.js';
@@ -266,23 +267,29 @@ export function createStore(state){
      *     had */
     const summed = one=>(settings.summaries === false || one.summary === null ? {}
         : { summary: one.summary ?? summaryOf(one.region, one.entryTop) });
+    /** The runs a batch's bytes are observed in. @type {Int16Array[]} */
+    const batchRuns = [];
+    /** Those of a region formed alone, which may be while a batch is. @type {Int16Array[]} */
+    const loneRuns = [];
+    /** What the regions of one batch are formed over: the bytes as first read, and what forming
+     * found in them. @param {Int16Array[]} [runs] */
+    const formTogether = (runs = batchRuns)=>({ bytes: observedBytes(read, runs),
+        shared: formShared() });
     /**
-     * A region formed at `eip` as a record, job or shape says it was (`formedWith`).
-     *
-     * @param {number} eip
-     * @param {{ targets?: [number, number[]][], stops?: number[],
-     *     bases?: [number, number][], ran?: (address: number) => boolean }} told
-     * @param {import('../region.js').FormShared} [shared]
+     * The one way a region is formed on this thread, as a record, job or shape says it was:
+     * over bytes read once, as another executor may write them meanwhile.
+     * @param {number} eip @param {Parameters<typeof formedWith>[0]} told
+     * @param {ReturnType<typeof formTogether>} [together]  with the batch's others
      * @param {(reg: number) => number | null} [baseOf]  where told no bases, the registers'
      * @returns {import('../region.js').Region}
      */
-    const formAt = (eip, told, shared, baseOf)=>{
+    const formAt = (eip, told, together = formTogether(loneRuns), baseOf = undefined)=>{
         const formable = formableFrom(eip);
         // What forming finds shared between the regions of a call is found under their
         // own pages: a region entered on a page of stubs may form on less than the others.
-        const sharing = stubPage(eip >>> 12) ? undefined : shared;
-        return formRegion(read, eip, { ...formHere, translatable: formable, shared: sharing,
-            ...baseOf === undefined ? {} : { baseOf }, ...formedWith(told) });
+        const sharing = stubPage(eip >>> 12) ? undefined : together.shared;
+        return formRegion(together.bytes.stable, eip, { ...formHere, translatable: formable,
+            shared: sharing, ...baseOf === undefined ? {} : { baseOf }, ...formedWith(told) });
     };
     /**
      * A long-mode register's value as the guest holds it now, below 4 GiB, else null: the
@@ -317,16 +324,16 @@ export function createStore(state){
      * `translateOnce` is off, and where its code never ran (`first-form.js`).
      *
      * @param {number} eip @param {number} entryTop
-     * @param {import('../region.js').FormShared} [shared]
+     * @param {ReturnType<typeof formTogether>} [together]
      * @returns {import('../region.js').Region}
      */
-    const formNew = (eip, entryTop, shared)=>{
+    const formNew = (eip, entryTop, together)=>{
         /** @type {ReturnType<typeof stopKinds> | null} */
         let stoppedAt = null;
         let whole = [0, 0];
         const seam = rt.seamStops.get(keyOf(eip, entryTop));
         const { region: stopped, unrun, held } = formFirst({
-            form: (told, first)=>formAt(eip, told, shared, first ? liveBase : undefined),
+            form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
                 : { holderAt: entries.holderAt, holds: rt.facts.holds },
@@ -344,7 +351,7 @@ export function createStore(state){
                 {
                     // What lies past them is seen in the region formed without them alone.
                     const everything = formAt(eip, { stops: seam === undefined ? [] : [seam] },
-                        shared, liveBase);
+                        together, liveBase);
                     stoppedAt = stopKinds(everything, stops);
                     whole = ownSpan(everything);
                 }
@@ -1490,6 +1497,7 @@ export function createStore(state){
         relinkedElsewhere,
         formAt,
         formNew,
+        formTogether,
         unrunHulls,
         pastStops,
         get seen(){ return seen; },

@@ -31,6 +31,7 @@
  * follows on that link in order with reads, including the first one.
  */
 
+import { bufferNow } from '../system/buffer-now.js';
 import { openLink } from '@bottlify/cellar';
 import { linkSide } from '../system/run-link.js';
 import { createLogReader } from '../layers/log/reader.js';
@@ -78,8 +79,7 @@ export function journalPlaces(value, memory){
             }
             else
             {
-                out[key] = item === 'shared' && memory instanceof WebAssembly.Memory
-                    ? memory.buffer : memory;
+                out[key] = item === 'shared' ? bufferNow(memory) : memory;
             }
         }
         else

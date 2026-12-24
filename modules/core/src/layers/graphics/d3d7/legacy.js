@@ -43,15 +43,21 @@ import {
     D3DNEXT_NEXT, D3DNEXT_TAIL, D3DPT, D3DRENDERSTATE_D3D7_ONLY, D3DTA, D3DTBLEND, D3DTOP,
     D3DTRANSFORMSTATE, D3D_OK, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from './constants.js';
-import { D3DTSS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DTSS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { DDERR_OUTOFMEMORY, DDPF_ALPHAPIXELS } from '../ddraw/constants.js';
+import { DDERR_OUTOFMEMORY, DDPF_ALPHAPIXELS, DDSCAPS_ZBUFFER } from '../ddraw/constants.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { putBytes } from '../internal/guest-span.js';
 import { floatBits } from '../../../system/floats.js';
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/**
+ * A rectangle of one surface copied to the same place of another.
+ *
+ * @typedef {(from: any, to: any, rect: { left: number, top: number, right: number,
+ *     bottom: number }) => number | Promise<number>} CopyRect
+ */
 /** @typedef {import('../../../system/byte-range.js').ByteRun} ByteRun */
 
 /**
@@ -437,15 +443,14 @@ export function createTextureHandles(){
 
 /**
  * A viewport, which a program makes on the Direct3D object and adds to one
- * device. Its data is kept as a D3DVIEWPORT2; the first generation's scale
- * form is converted each way the way Wine's ddraw4.c test_viewport_object
- * pins it: a scale is the rectangle over the clip extent, the volume is
- * centred, and the depth range read or written through it is always zero
- * to one.
+ * device. Its data is kept as a D3DVIEWPORT2; the first generation's form is
+ * converted as Wine's ddraw4.c test_viewport_object pins it: a scale is the
+ * rectangle over the clip extent, the volume centred, the depths zero to one.
  *
  * @param {(handle: number) => any} materialOf  The Direct3D object's material handles.
+ * @param {CopyRect} [copyRect]
  */
-function createViewport(materialOf){
+function createViewport(materialOf, copyRect){
     /** @type {ViewportData | null} */
     let data = null;
     /** @type {any} */
@@ -599,11 +604,12 @@ function createViewport(materialOf){
         },
 
         /**
-         * Clear with the background: the background material's diffuse
-         * colour, or black without one; depth to the far plane.
+         * Clear with the background: its material's diffuse colour, or black; depth to the
+         * picture set for it (SetBackgroundDepth), or the far plane.
          *
          * @param {readonly any[] | null} rects D3DRECTs
          * @param {number} flags D3DCLEAR
+         * @returns {number | Promise<number>}
          */
         clear(rects, flags){
             if (!device)
@@ -611,8 +617,26 @@ function createViewport(materialOf){
                 return D3DERR_VIEWPORTHASNODEVICE;
             }
             const material = materialOf(background);
-            return viewport.clear2(rects, flags,
-                material ? colourToArgb(material.data.diffuse) : 0, 1, 0);
+            const colour = material ? colourToArgb(material.data.diffuse) : 0;
+            const depth = copyRect && backgroundDepth && (flags & D3DCLEAR.ZBUFFER) !== 0
+                ? device.depthBuffer() : null;
+            if (!copyRect || !depth || !rects)
+            {
+                return viewport.clear2(rects, flags, colour, 1, 0);
+            }
+            const rest = flags & ~D3DCLEAR.ZBUFFER;
+            const hr = rest === 0 ? D3D_OK : viewport.clear2(rects, rest, colour, 1, 0);
+            const picture = backgroundDepth;
+            const { x, y, width, height } = data ?? { x: 0, y: 0, width: depth.width,
+                height: depth.height };
+            return hr !== D3D_OK ? hr : rects.reduce((/** @type {any} */ before, rect)=>{
+                const area = { left: Math.max(rect.x1, x, 0), top: Math.max(rect.y1, y, 0),
+                    right: Math.min(rect.x2, x + width, depth.width, picture.width),
+                    bottom: Math.min(rect.y2, y + height, depth.height, picture.height) };
+                const copy = ()=>(area.left < area.right && area.top < area.bottom
+                    ? copyRect(picture, depth, area) : D3D_OK);
+                return typeof before?.then === 'function' ? before.then(copy) : copy();
+            }, D3D_OK);
         },
 
         /**
@@ -759,16 +783,16 @@ function createLight(){
 }
 
 /**
- * The Direct3D object of the older versions, over one Direct3D 7 object.
- * Its materials' handles are small numbers a program passes back in a light
- * state, a background or an execute buffer, from the process's table.
+ * The Direct3D object of the older versions, over one Direct3D 7 object. Its materials'
+ * handles are small numbers a program passes back, from the process's table.
  *
  * @param {any} d3d7  What createDirect3D7 made for the same DirectDraw object.
  * @param {ReturnType<typeof createTextureHandles>} textures  The process's handles:
  *        surfaces', materials' and matrices'.
  * @param {ByteRun} [run]
+ * @param {CopyRect} [copyRect]
  */
-export function createLegacyDirect3D(d3d7, textures, run){
+export function createLegacyDirect3D(d3d7, textures, run, copyRect){
     const materials = textures.materials;
 
     /** @param {number} handle @returns {any | null} */
@@ -782,7 +806,7 @@ export function createLegacyDirect3D(d3d7, textures, run){
         devices: ()=>d3d7.enumDevices().filter((/** @type {any} */ device)=>
             LEGACY_DEVICES.includes(device.id)),
 
-        createViewport: ()=>createViewport(materialOf),
+        createViewport: ()=>createViewport(materialOf, copyRect),
         createLight,
 
         createMaterial(){
@@ -1353,6 +1377,17 @@ function createLegacyDevice(inner, version, legacy, storage){
             const hr = inner.Clear(rects.length, rects, flags, colour, z, stencil);
             inner.SetViewport(kept.viewport);
             return hr;
+        },
+
+        /** The depth buffer attached to its target, or null; no reference is taken. */
+        depthBuffer(){
+            /** @type {{ surface?: any }} */
+            const held = {};
+            inner.GetRenderTarget(held);
+            const { surface: depth } = held.surface.getAttachedSurface(DDSCAPS_ZBUFFER);
+            held.surface.release();
+            depth?.release();
+            return depth ?? null;
         },
 
         // --- target and scene ---

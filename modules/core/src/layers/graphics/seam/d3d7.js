@@ -120,12 +120,12 @@ export function tellTaken(records, taken){
     const header = COMMAND.ARGS >>> 2;
     for (let at = 0; at < (records.byteLength >>> 2);)
     {
+        const name = LEGACY_TAKEN.get(commandWord(all, at));
         const length = commandWord(all, at + 1) >>> 2;
         if (length === 0)
         {
             break;
         }
-        const name = LEGACY_TAKEN.get(commandWord(all, at));
         if (name)
         {
             const args = D3D7_COMMANDS.COMMANDS[name].args;
@@ -839,7 +839,7 @@ export function createDirect3D7Seam(
         }
         else if (locking)
         {
-            buffer.LockInPlace({});
+            buffer.LockInPlace(null);
             unseen.add(buffer);
         }
         const hr = processVertices({ memory: { from: memory.guest, into: memory.guest },
@@ -912,7 +912,7 @@ export function createDirect3D7Seam(
      * it, in place before that (`drawingFrom` reads it whole then).
      *
      * @param {any} buffer @param {number} flags DDLOCK
-     * @param {{ data?: number, size?: number }} locked
+     * @param {{ data?: number, size?: number } | null} locked
      * @returns {number}
      */
     const lockOnHost = (buffer, flags, locked)=>{
@@ -960,7 +960,7 @@ export function createDirect3D7Seam(
             const hr = lockOnHost(buffer, flags, locked);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out, locked.data ?? 0);
+                memory.guest.setPtr(out, /** @type {number} */ (locked.data));
                 if (sizeOut !== 0)
                 {
                     fields.writeU32(sizeOut, locked.size ?? 0);

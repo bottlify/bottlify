@@ -40,8 +40,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test --test-timeout=60000 \"src/**/*.test.js\"",
-    "test:integration": "node --test --test-timeout=60000 \"src/**/*.itest.js\"",
+    "test": "node ../../tools/run/test-stages.mjs unit installer",
+    "test:integration": "node ../../tools/run/test-stages.mjs integration installer",
     "typecheck": "tsc -p jsconfig.json",
     "bottles": "node src/server/cli.js",
     "prepack": "node -e \"require('node:fs').copyFileSync('../../LICENSE', 'LICENSE')\""

@@ -183,7 +183,7 @@ export function describeHeldTwice(corks){
  * how many of them had been let go before.
  *
  * @param {{ regions: number, afterSeconds: Record<string, number>,
- *     byTime: Record<string, number> } | undefined} returns
+ *     byTime: Record<string, number>, from: Record<string, number> } | undefined} returns
  * @returns {string}
  */
 export function describeReturns(returns){
@@ -263,6 +263,29 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
     return memoryDumps.length === 0 || by.length === 0 ? null
         : `the memory dump is not the run's own: ${by.join(' and ')} beside it put tens to hundreds`
             + ' of MB on the renderer\'s malloc; take each in a run of its own';
+}
+
+/**
+ * What mapping files (images, views) held the program's thread for, and what its waits for
+ * pages of memory did, in one line.
+ *
+ * @param {{ mappings: { count: number, ms: number, most: number, missed: number,
+ *     left: number },
+ *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
+ *     | undefined} told  the cpu layer's `frames`
+ * @returns {string}
+ */
+export function describeMappings(told){
+    if (!told)
+    {
+        return 'files mapped: not measured';
+    }
+    const { mappings, roomWaits } = told;
+    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
+        + ` ${mappings.most.toFixed(0)} ms; ${mappings.missed} met bytes not here yet,`
+        + ` ${mappings.left} of them left to their first access; the thread waited for pages`
+        + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
+        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
 }
 
 /**
