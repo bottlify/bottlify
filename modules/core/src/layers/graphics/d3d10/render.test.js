@@ -468,7 +468,7 @@ test('recorded: the triangle is one pipeline, its state, and one draw', async()=
     }
 });
 
-test('each new pipeline of a frame is built from its own draw\'s state, not the last one\'s', async()=>{
+test('each new pipeline of a frame is built from its own draw\'s state, not the last\'s', async()=>{
     // The state is one object filled again at each draw, and a pipeline is built over turns.
     const h = harness();
     const { vertices } = bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);

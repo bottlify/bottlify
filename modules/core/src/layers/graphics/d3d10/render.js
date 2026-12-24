@@ -792,8 +792,14 @@ export function createRenderer(services){
     };
     /** @type {Promise<void>} */
     let chain = Promise.resolve();
-    /** @type {any[]} */
+    /** The commands of the last frame replayed. @type {any[]} */
     let lastFrame = [];
+    /** A command as a test reads it, without the promise a draw carries. @param {any} command */
+    const withoutPromise = command=>{
+        const copy = { ...command };
+        delete copy.pipeline;
+        return copy;
+    };
     /** Whether a count the GPU gave only as some or none has been reported. */
     let assumedCountReported = false;
     /**
@@ -6023,6 +6029,7 @@ export function createRenderer(services){
 
         /** @returns {any} */
         diagnostics(){
+            const frameShown = lastFrame;
             // lastFrame is not enumerable: its commands hold live resources,
             // and a table posted to the page must not walk the device.
             return Object.defineProperty({
@@ -6039,7 +6046,7 @@ export function createRenderer(services){
                 shaders: backend?.shaderStats?.() ?? null,
                 tessellation: tessellation ? tessellation.diagnostics() : null,
                 geometry: geometryPasses ? geometryPasses.diagnostics() : null,
-            }, 'lastFrame', { value: lastFrame });
+            }, 'lastFrame', { get: ()=>frameShown.map(withoutPromise) });
         },
     };
 
@@ -6567,15 +6574,6 @@ export function createRenderer(services){
                 }
             }
         }
-        // The record a test reads, without the promise a draw carried.
-        lastFrame = recorded.map(command=>{
-            if (!command.pipeline)
-            {
-                return command;
-            }
-            const copy = { ...command };
-            delete copy.pipeline;
-            return copy;
-        });
+        lastFrame = recorded;
     }
 }
