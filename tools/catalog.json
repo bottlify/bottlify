@@ -188,6 +188,17 @@
    "read": "Microseconds, each run's median over 400 batches, the runs in the order they ran: send is the sender's cost of handing one batch over, arrival the time until the reader had it on the clock both read. A transferred buffer costs the same at 2 and 64 KiB; the ring's notify costs half the post and arrives some 50 us sooner. The clock's resolution in a cross-origin-isolated page is 5 us, so the send figures are steps of it."
   },
   {
+   "path": "tools/run/safari-memory.mjs",
+   "category": "run",
+   "browser": true,
+   "question": "What does a tab of Safari hold: an empty page, the engine's page, a small program, a game's menu and its level?",
+   "command": "node tools/run/safari-memory.mjs [<bundle-id>] [--memory 512]",
+   "tests": [
+    "tools/run/safari-memory.test.js"
+   ],
+   "kind": "instrument"
+  },
+  {
    "path": "tools/run/play.mjs",
    "category": "run",
    "browser": true,
