@@ -13,8 +13,8 @@ import {
 } from './constants.js';
 import { createDirect3D9 } from './device.js';
 import {
-    createReferenceCount, createSurface, createTexture, createVolumeTexture, packBits, packColour,
-    packPixels, rectMoveOf, writePixels,
+    HeldBindings, createReferenceCount, createSurface, createTexture, createVolumeTexture, packBits,
+    packColour, packPixels, rectMoveOf, writePixels,
 } from './resources.js';
 import { SURFACE_TYPE } from './validity.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
@@ -463,7 +463,7 @@ test('releasing a context is an unlock after a write, so what GDI drew is taken 
     const unlock = surface.UnlockRect;
     // What a renderer tracking the level puts in place.
     surface.UnlockRect = ()=>{
-        const hr = unlock();
+        const hr = unlock.call(surface);
         unlocks += hr === D3D_OK ? 1 : 0;
         return hr;
     };
@@ -1211,5 +1211,70 @@ test('wide readbacks reuse the exact input range for half and fixed-point surfac
         assert.equal(calls, 1);
         assert.equal(buffer[0], 0xa7);
         assert.equal(buffer.at(-1), 0xa7);
+    }
+});
+
+test('a run of bindings leaves held what every binding counted at once leaves held', ()=>{
+    // Seeded: sets, unbindings and clears of a few keys, in and out of runs, one run within
+    // another, over resources some of which the program has let go of already.
+    let state = 7;
+    /** @param {number} n */
+    const below = n=>{
+        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+        return (state >>> 16) % n;
+    };
+    for (let program = 0; program < 200; program++)
+    {
+        const make = ()=>({ map: new HeldBindings(), all: Array.from({ length: 5 },
+            ()=>createReferenceCount()) });
+        const runs = make();
+        const plain = make();
+        let open = 0;
+        let kept = 5;
+        for (let step = 0; step < 60; step++)
+        {
+            const roll = below(12);
+            const key = below(3);
+            const which = below(5);
+            if (roll < 6)
+            {
+                // A pointer whose object is gone resolves to none.
+                const live = !plain.all[which].destroyed;
+                plain.map.set(key, live ? plain.all[which] : null);
+                runs.map.set(key, live ? runs.all[which] : null);
+            }
+            else if (roll < 8)
+            {
+                plain.map.delete(key);
+                runs.map.delete(key);
+            }
+            else if (roll === 8)
+            {
+                plain.map.clear();
+                runs.map.clear();
+            }
+            else if (roll < 11)
+            {
+                runs.map.begin();
+                open++;
+            }
+            if (open > 0 && below(5) === 0)
+            {
+                runs.map.settle();
+                open--;
+            }
+            if (open === 0)
+            {
+                assert.deepEqual(runs.all.map(one=>[one.held, one.destroyed]),
+                    plain.all.map(one=>[one.held, one.destroyed]), `program ${program}, ${step}`);
+                // The program's own Release, which no run is open for.
+                if (below(6) === 0 && kept > 0)
+                {
+                    kept--;
+                    plain.all[kept].release();
+                    runs.all[kept].release();
+                }
+            }
+        }
     }
 });

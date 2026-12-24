@@ -145,6 +145,11 @@ function toy(sides){
                 };
                 return D3D_OK;
             },
+            /** One that hands out an object and asks a service. @param {{ create: () => number }} gdi @param {{ dc?: number }} out */
+            GetContext(gdi, out){
+                out.dc = gdi.create();
+                return D3D_OK;
+            },
             /** @param {{ thing?: any }} out */
             CreateCounted(out, owned = false){
                 // One its device owns starts at zero and lives on there, as an
@@ -841,7 +846,7 @@ test('a method the caller wraps is its own: what it calls through is played once
     let wrapped = 0;
     thing.Unlock = ()=>{
         wrapped++;
-        return unlock();
+        return unlock.call(thing);
     };
     assert.equal(thing.Unlock(), D3D_OK);
     assert.equal(wrapped, 1);
@@ -859,6 +864,221 @@ test('a service the caller passes answers the played device as it answered the r
     assert.equal(made, 0x41, 'the caller\'s service is asked once');
     assert.deepEqual(recorded.seen, [0x41]);
     assert.deepEqual(played.seen, [0x41]);
+});
+
+test('a service handed to a call that hands out objects is no object of the device: what is made'
+    + ' after it has one number on both sides', async()=>{
+    const { root, played, ram } = await toyLoop();
+    /** @type {{ dc?: number }} */
+    const context = {};
+    assert.equal(root.GetContext({ create: ()=>0x41 }, context), D3D_OK);
+    assert.equal(context.dc, 0x41);
+    /** @type {{ thing?: any }[]} */
+    const made = [{}, {}];
+    made.forEach(out=>root.CreateThing(out));
+    ram.set([1, 2, 3, 4], made[0].thing.base);
+    ram.set([5, 6, 7, 8], made[1].thing.base);
+    assert.equal(made[1].thing.Peek(), D3D_OK);
+    assert.equal(made[0].thing.Peek(), D3D_OK);
+    assert.deepEqual(played.seen, [[5, 6, 7, 8], [1, 2, 3, 4]]);
+});
+
+/**
+ * A root whose objects know which they are: each side counts what it makes, so the same one has
+ * the same `id` on both, and every call says which it was made on. Wrong ones go to `wrong`.
+ *
+ * @param {string[]} wrong
+ */
+function knowing(wrong){
+    return (/** @type {any} */ services)=>{
+        void services;
+        let ids = 0;
+        /** @type {any[]} */
+        const alive = [];
+        /** Methods of a class, and a count: how Direct3D 9's resources are. */
+        class Counted {
+            id = ++ids;
+            count = createReferenceCount({ implicit: false,
+                onLastRef: ()=>void alive.splice(alive.indexOf(this), 1) });
+            get refCount(){
+                return this.count.value;
+            }
+            get destroyed(){
+                return this.count.destroyed;
+            }
+            addRef(){
+                return this.count.addRef();
+            }
+            release(){
+                return this.count.release();
+            }
+            /** @param {number} id @param {any} [beside] @param {number} [other] */
+            Touch(id, beside, other){
+                if (this.id !== id || beside?.id !== other)
+                {
+                    wrong.push(`${id} beside ${other} was ${this.id} beside ${beside?.id}`);
+                }
+                return D3D_OK;
+            }
+        }
+        /** Methods of its own and no count: how OpenGL's contexts are. */
+        const uncounted = ()=>{
+            const id = ++ids;
+            return { id, Touch: (/** @type {number} */ named)=>{
+                if (named !== id)
+                {
+                    wrong.push(`${named} was ${id}`);
+                }
+                return D3D_OK;
+            } };
+        };
+        const make = (/** @type {number} */ kind)=>{
+            const one = kind === 0 ? uncounted() : new Counted();
+            alive.push(one);
+            return one;
+        };
+        const device = ()=>({
+            ...uncounted(),
+            CreateOne: (/** @type {number} */ kind, /** @type {any} */ out)=>{
+                out.one = make(kind);
+                return D3D_OK;
+            },
+            CreateRefused: (/** @type {any} */ out)=>{
+                out.one = null;
+                return 0x8876086c;
+            },
+            /** @param {any} service @param {any} beside @param {any} out */
+            CreateWith: (service, beside, out)=>{
+                void beside;
+                out.answer = service.answer();
+                out.one = make(1);
+                return D3D_OK;
+            },
+            GetContext: (/** @type {any} */ service, /** @type {any} */ out)=>{
+                out.dc = service.answer();
+                return D3D_OK;
+            },
+            GetSome: (/** @type {number} */ from, /** @type {any} */ out)=>{
+                out.list = alive.slice(from, from + 3);
+                return D3D_OK;
+            },
+            EnumNew: (/** @type {any} */ out)=>{
+                out.one = make(0);
+                out.other = make(1);
+                return D3D_OK;
+            },
+            Present: ()=>D3D_OK,
+        });
+        return { CreateDevice: (/** @type {any} */ out)=>{
+            out.device = device();
+            return D3D_OK;
+        } };
+    };
+}
+
+test('seeded objects made, let go of and made again on two devices, services handed in between:'
+    + ' every call is played on the object it was made on', async()=>{
+    for (let seed = 1; seed <= 24; seed++)
+    {
+        let state = seed * 0x9e3779b1 >>> 0;
+        const next = (/** @type {number} */ below)=>{
+            state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39 >>> 0;
+            return (state >>> 8) % below;
+        };
+        /** @type {string[]} */
+        const wrong = [];
+        const { d3d, pump, sender } = await carried(knowing(wrong), { held: seed % 2 === 0 });
+        const devices = [{}, {}].map((/** @type {{ device?: any }} */ out)=>{
+            d3d.CreateDevice(out);
+            return out.device;
+        });
+        /** @type {any[]} */
+        const objects = [];
+        let answers = 0;
+        const service = { answer: ()=>++answers };
+        for (let step = 0; step < 240; step++)
+        {
+            const device = devices[next(2)];
+            /** @type {any} */
+            const out = {};
+            const at = next(objects.length || 1);
+            const one = objects[at];
+            switch (next(9))
+            {
+                case 0:
+                    device.CreateOne(next(2), out);
+                    break;
+                case 1:
+                    device.CreateRefused(out);
+                    break;
+                case 2:
+                    device.CreateWith(service, one ?? null, out);
+                    break;
+                case 3:
+                    device.GetContext(service, out);
+                    break;
+                case 4:
+                    device.GetSome(next(6), out);
+                    out.list.forEach((/** @type {any} */ got)=>got.Touch(got.id));
+                    break;
+                case 5:
+                    device.EnumNew(out);
+                    break;
+                case 6:
+                    device.Present();
+                    break;
+                case 7:
+                    if (one?.release && one.release() === 0)
+                    {
+                        objects.splice(at, 1);
+                    }
+                    break;
+                default:
+                    one?.addRef?.();
+            }
+            objects.push(...[out.one, out.other].filter(Boolean));
+            device.Touch(device.id);
+            const some = objects[next(objects.length || 1)];
+            const beside = objects[next(objects.length || 1)];
+            if (some?.addRef)
+            {
+                some.Touch(some.id, beside, beside.id);
+            }
+            else
+            {
+                some?.Touch(some.id);
+            }
+            if (next(40) === 0)
+            {
+                sender.flush();
+                pump();
+            }
+        }
+        sender.flush();
+        pump();
+        assert.deepEqual(wrong.slice(0, 3), [], `seed ${seed}`);
+    }
+});
+
+test('a call on an object that has no such method on the played side names the object, what it'
+    + ' is there and the call', async()=>{
+    /** @type {any[]} */
+    const sides = [];
+    const { d3d } = await carried(toy(sides), { played: services=>({ ...toy(sides)(services),
+        CreateThing(/** @type {{ thing?: any }} */ out){
+            out.thing = { Draw: ()=>D3D_OK, Finish: ()=>D3D_OK };
+            services.allocate(16);
+            return D3D_OK;
+        } }) });
+    /** @type {{ thing?: any }} */
+    const out = {};
+    d3d.CreateThing(out);
+    // Said where the program next waits on the played side.
+    assert.throws(()=>{
+        out.thing.Peek();
+        d3d.GetData({});
+    },
+    /Peek called on object 1, which is an object with Draw, Finish on the played side/);
 });
 
 test('a call the renderer answers is answered, out-structure and all, by the played device',

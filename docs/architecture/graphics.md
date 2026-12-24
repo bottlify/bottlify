@@ -212,7 +212,13 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. The glyphs GDI draws
+  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  there only where its constants hold other bits than the last draw's of the frame
+  (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
+  registers up to the last its shader reads and the few the renderer adds, or the fixed
+  function's, and one that holds the same is read again, laid in the uniform ring once.
+  A stage's integer and boolean registers are blocks of their own, bound only where its
+  shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
   and a run of 32 codes: a record a code (its advance, its box, where its coverage starts) and
   the coverage of the glyphs drawn so far, a glyph drawn for the first time putting its page

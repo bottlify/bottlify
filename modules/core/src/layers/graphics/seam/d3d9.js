@@ -105,6 +105,7 @@ import {
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
 import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
+import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -407,7 +408,7 @@ export function createDirect3D9Seam(
                     levelLocks.hostLock(owners.get(object) ?? owners.get(object.container), object,
                         levelIndex(args));
                 }
-                shadow?.sync();
+                shadow?.sync(name);
                 return method(object, args);
             }])), ...rest);
 
@@ -534,7 +535,7 @@ export function createDirect3D9Seam(
      */
     const retire = resource=>{
         privateData.released(resource);
-        shadowOf(owners.get(resource))?.sync();
+        shadowOf(owners.get(resource))?.sync('a resource let go of');
     };
     /**
      * @param {(at: number) => Uint8Array} code
@@ -1231,7 +1232,7 @@ export function createDirect3D9Seam(
             // not made yet is made before the buffer's count is touched: the
             // device holds what is bound, and a Release of the last reference
             // must find it held.
-            buffer.settleGuestRefs = ()=>shadow.sync();
+            buffer.settleGuestRefs = ()=>shadow.sync('a buffer\'s count');
         }
     };
 
@@ -3635,9 +3636,19 @@ export function createDirect3D9Seam(
                 countCell: surface=>publisher.countCell(surface),
                 name: 'IDirect3DDevice9',
                 commands: { take: records=>{
+                    ringTally.finding();
                     const objects = commandObjects(records, publisher.objectAt, null,
                         runObjects);
-                    const made = held.device.commands(records, objects);
+                    ringTally.making();
+                    let made;
+                    try
+                    {
+                        made = held.device.commands(records, objects);
+                    }
+                    finally
+                    {
+                        ringTally.handed();
+                    }
                     if (shadow.stale())
                     {
                         // A state block applied or a target set in the ring:
@@ -3664,7 +3675,7 @@ export function createDirect3D9Seam(
             held.device.guestState = ()=>shadow.address();
             // The device's count holds what is bound at a count of zero
             // until it is unbound, which may be a record in the ring.
-            held.device.settleGuestRefs = ()=>shadow.sync();
+            held.device.settleGuestRefs = ()=>shadow.sync('the device\'s count');
         }
         // The window is now this resolution; the reported screen is too.
         // Fullscreen, the device's window follows the mode, as the real

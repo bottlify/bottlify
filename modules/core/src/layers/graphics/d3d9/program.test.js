@@ -29,6 +29,7 @@ import {
 } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { drawsOf } from '../webgpu/internal/shader-reads.fixture.js';
 import { GROUP_GENERATION } from '../webgpu/internal/bindings.js';
 import { multiplyMatrices } from '../d3d8/matrix.js';
 import { UNIFORM_FLOATS, normalMatrixOf } from '../d3d8/render.js';
@@ -274,20 +275,17 @@ test('a shader pair draws: layout from the declaration, modules, constants, text
 
         // The constants each stage was bound to, byte for byte: the vertex
         // floats to c5 and then the viewport's scale for the half-pixel move
-        // of the position, all sixteen integers, the booleans.
+        // of the position. No integer or boolean, which neither shader reads.
         const groups = h.groupsOfDraw();
         const viewport = h.device.viewportState.scale;
         assert.deepEqual([...new Float32Array(h.boundBytes(groups.get(0), 0).buffer)],
             [...matrix, 0, 0, 0, 0, 0.5, 0.5, 0.5, 1, ...viewport, 0, 0].map(Math.fround));
-        const ints = new Int32Array(h.boundBytes(groups.get(0), 1).buffer);
-        assert.deepEqual([...ints.subarray(4, 8)], [3, 4, 5, 6]);
-        assert.equal(ints.length, 64);
+        assert.equal(groups.get(0).descriptor.entries.length, 1);
         const pixelFloats = new Float32Array(h.boundBytes(groups.get(1), 0).buffer);
         assert.equal(pixelFloats.length, 12);
         assert.deepEqual([...pixelFloats.subarray(8, 12)].map(v=>Math.round(v * 10) / 10),
             [0.1, 0.2, 0.3, 0.4]);
-        const bools = new Uint32Array(h.boundBytes(groups.get(1), 2).buffer);
-        assert.deepEqual([...bools], [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert.equal(groups.get(1).descriptor.entries.length, 1);
 
         // The texture at sampler zero, through a sampler carrying the state
         // the program set: linear magnification, point everything else.
@@ -1016,9 +1014,9 @@ test('a vertex shader over the fixed pixel stage is prepared once for the state 
         assert.equal(h.device.diagnostics().prepared.built, 2);
         assert.equal(h.device.diagnostics().statesNamed, 2);
 
-        const firsts = h.gpu.of('setBindGroup')
-            .filter((/** @type {any} */ call)=>call.index === 0)
-            .map((/** @type {any} */ call)=>new Float32Array(call.resolved[0].range.buffer)[0]);
+        const firsts = drawsOf(h.gpu.calls)
+            .map(({ vertex })=>new Float32Array(
+                /** @type {Uint32Array} */ (vertex.bits.c).buffer)[0]);
         assert.deepEqual(firsts, [1, 2, 3, 4, 4], 'each draw its own c0');
         const buffers = h.gpu.of('setVertexBuffer')
             .map((/** @type {any} */ call)=>call.buffer);
@@ -1855,9 +1853,8 @@ test('draws that change only their constants share a preparation and read their 
     assert.equal(h.device.Present(), D3D_OK);
     await h.device.idle();
 
-    const colours = h.gpu.of('setBindGroup')
-        .filter((/** @type {any} */ call)=>call.index === 0)
-        .map((/** @type {any} */ call)=>[...new Float32Array(call.resolved[0].range.buffer)]
+    const colours = drawsOf(h.gpu.calls)
+        .map(({ vertex })=>[...new Float32Array(/** @type {Uint32Array} */ (vertex.bits.c).buffer)]
             .slice(20, 24));
     assert.deepEqual(colours, [[0, 0, 0, 1], [1, 1, 1, 1], [2, 2, 2, 1], [2, 2, 2, 1]]);
     assert.equal(h.gpu.of('createRenderPipeline').length, 2, 'one pipeline per state');

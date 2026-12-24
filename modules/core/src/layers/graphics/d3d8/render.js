@@ -55,9 +55,10 @@ import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.j
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../d3d9/resources.js';
 import { D3DRS as D3DRS9, sampledOnes } from '../d3d9/constants.js';
 import { resourceId } from '../webgpu/internal/bindings.js';
+import { KeptBlock, UniformBlock } from '../webgpu/internal/kept-block.js';
 import {
-    constantBlocks, createProgramCache, keptBlocks, programKey, samplerDimension, shapeKey,
-    vertexLayoutOf,
+    constantsStand, createProgramCache, formConstants, keptConstants, layConstants, programKey,
+    samplerDimension, shapeKey, vertexLayoutOf,
 } from '../webgpu/internal/programmable.js';
 import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, HYBRID_LIGHTING, VERTEX_SAMPLER_BINDING, fixedVertexStage,
@@ -67,7 +68,7 @@ import {
     D3DSAMP, D3DTSS9, D3DVERTEXTEXTURESAMPLER0, SAMPLER_COUNT, SAMPLER_STATE_KEY,
 } from '../d3d9/samplerstates.js';
 import { D3DDECLUSAGE, MAX_STREAMS } from '../d3d9/declaration.js';
-import { OPCODE, REGISTER, SHADER_KIND } from '../d3d9/shader.js';
+import { LEGACY_STAGES, OPCODE, REGISTER } from '../d3d9/shader.js';
 import { createS3tcDecoder, decodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
@@ -154,45 +155,6 @@ const PLANAR_ROWS = Object.freeze([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7,
 
 /** What those elements hold when the transform moves nothing: the identity, by columns. */
 const PLANAR_IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-
-/**
- * The stages a 1.x pixel shader samples: four below 1.4, six in it.
- */
-const LEGACY_STAGES = 6;
-
-/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
-const DECLARED_DIMENSION = Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' });
-
-/** @type {WeakMap<object, { index: number, dimension: string | null }[]>} */
-const declaredSamplerLists = new WeakMap();
-
-/**
- * The samplers a shader reads, each with the dimension it declares: a 1.x pixel
- * shader's are its stages, of whatever dimension is bound there; every other
- * shader's are its `dcl`s.
- *
- * @param {import('../d3d9/shader.js').ParsedShader} parsed
- * @returns {{ index: number, dimension: string | null }[]}
- */
-function declaredSamplers(parsed){
-    let list = declaredSamplerLists.get(parsed);
-    if (!list)
-    {
-        list = parsed.version.kind === SHADER_KIND.PIXEL && parsed.version.major < 2
-            ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
-            : parsed.instructions
-                .filter(instruction=>instruction.opcode === OPCODE.DCL
-                    && instruction.dest?.type === REGISTER.SAMPLER)
-                .map(instruction=>({
-                    index: /** @type {import('../d3d9/shader.js').Operand} */ (instruction.dest)
-                        .index,
-                    dimension: /** @type {Record<number, string>} */ (DECLARED_DIMENSION)[
-                        /** @type {any} */ (instruction.declaration).samplerType] ?? '2d',
-                }));
-        declaredSamplerLists.set(parsed, list);
-    }
-    return list;
-}
 
 /**
  * A list of `onesAt`'s, for a key: each sampler's channels, empty for none.
@@ -1634,9 +1596,9 @@ export function createUniformArena(floats, hold){
     const outgrown = /** @type {ReturnType<typeof generation>[]} */ ([]);
     /**
      * The blocks laid in the generation, by their length: a frame's nth block of a length
-     * is the view its nth was the frame before, where one made a draw was its garbage.
+     * is the one its nth was the frame before, where one made a draw was its garbage.
      *
-     * @type {Map<number, { views: Float32Array[], used: number }>}
+     * @type {Map<number, { blocks: UniformBlock[], used: number }>}
      */
     const blocks = new Map();
     /** The floats of the generation laid in blocks, and those this frame has taken. */
@@ -1672,9 +1634,9 @@ export function createUniformArena(floats, hold){
          * @param {number} count
          * @param {boolean} [written]  the caller writes every float of the
          *     block, which then need not be cleared of an earlier frame's
-         * @returns {Float32Array}
+         * @returns {UniformBlock}
          */
-        take(count, written = false){
+        block(count, written = false){
             // Blocks are bound at a 256-byte alignment on the GPU side; kept
             // here at a 4-float one, which every field of a block already has.
             const room = Math.ceil(count / 4) * 4;
@@ -1683,7 +1645,7 @@ export function createUniformArena(floats, hold){
             {
                 current = generation(Math.max(floats, room));
             }
-            if ((same === undefined || same.used === same.views.length)
+            if ((same === undefined || same.used === same.blocks.length)
                 && laid + room > current.floats.length)
             {
                 // Twice what this frame needs, not twice what is laid: some of that
@@ -1697,18 +1659,20 @@ export function createUniformArena(floats, hold){
             }
             if (same === undefined)
             {
-                same = { views: [], used: 0 };
+                same = { blocks: [], used: 0 };
                 blocks.set(count, same);
             }
-            if (same.used === same.views.length)
+            if (same.used === same.blocks.length)
             {
-                same.views.push(current.floats.subarray(laid, laid + count));
+                same.blocks.push(new UniformBlock(current.floats.subarray(laid, laid + count)));
                 laid += room;
             }
-            const block = same.views[same.used++];
+            const block = same.blocks[same.used++];
+            // Another block's bytes now, wherever the ring laid the one before.
+            block.laying = 0;
             if (!written)
             {
-                block.fill(0);
+                block.floats.fill(0);
             }
             taken += room;
             return block;
@@ -1980,17 +1944,17 @@ const INVERSE = new Float64Array(9);
 /**
  * @typedef {Object} ProgramState
  *     The programmable half of a draw, as the device holds it.
- * @property {import('../d3d9/shader.js').ParsedShader | null} vertex
- * @property {object | null} vertexShader   The shader object, for caching by identity.
+ * @property {import('../d3d9/shader.js').ShaderFacts | null} vertex
+ * @property {any} vertexShader   The shader object, for caching by identity.
  * @property {number} vertexId
- * @property {import('../d3d9/shader.js').ParsedShader | null} pixel
- * @property {object | null} pixelShader
+ * @property {import('../d3d9/shader.js').ShaderFacts | null} pixel
+ * @property {any} pixelShader
  * @property {number} pixelId
  * @property {readonly import('../webgpu/internal/programmable.js').VertexElement[] | null}
  *           declaration
  * @property {number} declarationId
- * @property {{ floats: Float32Array, ints: Int32Array, bools: Uint32Array }} vertexConstants
- * @property {{ floats: Float32Array, ints: Int32Array, bools: Uint32Array }} pixelConstants
+ * @property {import('../d3d9/shader.js').ConstantFile} vertexConstants
+ * @property {import('../d3d9/shader.js').ConstantFile} pixelConstants
  */
 
 /**
@@ -2519,8 +2483,11 @@ function generatesFromNormal(model, everyStage = false){
     return false;
 }
 
+/** A block's bytes where they lie. @param {Float32Array} floats */
+const bytesOfFloats = floats=>new Uint8Array(floats.buffer, floats.byteOffset, floats.byteLength);
+
 /** What a preparation's block field holds before its first draw writes one. */
-const EMPTY_BLOCK = new Float32Array(0);
+const EMPTY_BLOCK = new UniformBlock(new Float32Array(0));
 
 /**
  * The first stage of a cascade whose operation read a texture where none is
@@ -3586,9 +3553,9 @@ const CLEAR_STRIDE = 20;
  *     Whether a DXT surface uploads as BC blocks (true, when its base is also
  *     block-aligned) or decodes to `bgra8unorm` (false, the default). Never
  *     whether a DXT surface may be created -- that is the device's to say.
- * @property {boolean} [keepConstantBlocks]  Whether a shader draw's integer and
- *     boolean blocks are the last draw's while their files hold still (the
- *     default) or taken again for every draw: the gate's second path.
+ * @property {boolean} [keepConstantBlocks]  Whether a draw whose uniform block holds the
+ *     bits of the last draw's reads that one (the default) or every draw takes blocks of
+ *     its own: the gate's second path.
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]
  *     The root's names in the run's cache (`channelSpace`), where the texels of an
  *     upload that waits for its frame's replay are kept (`uploadTexels`); none only
@@ -4421,9 +4388,7 @@ export function createRenderer(options){
             return '/vst';
         }
         const vertex = model.stageProcessing.program?.vertex;
-        const writes = vertex?.instructions.some((/** @type {any} */ instruction)=>
-            instruction.dest?.type === REGISTER.RASTOUT && instruction.dest.index === 1);
-        return vertex ? `/vsv${writes ? '+' : '-'}` : '/ps';
+        return vertex ? `/vsv${vertex.writesFog ? '+' : '-'}` : '/ps';
     };
 
     /**
@@ -4716,7 +4681,7 @@ export function createRenderer(options){
     const dumpDraw = (model, prepared, vertices, stride, indices)=>{
         const state = prepared.state;
         const geometry = {
-            worldViewProjection: prepared.uniforms.subarray(
+            worldViewProjection: prepared.uniforms.floats.subarray(
                 UNIFORM_AT.worldViewProjection, UNIFORM_AT.worldViewProjection + 16),
             viewport: model.viewport,
             preTransformed: prepared.layout.preTransformed,
@@ -4762,10 +4727,9 @@ export function createRenderer(options){
             ? ` geo=v:${drawText(vertices)};i:${indices
                 ? toBase64(new Uint8Array(Uint16Array.from({ length: indices.length },
                     (_, i)=>indexAt(indices, i)).buffer))
-                : '-'};m:${Array.from(prepared.uniforms.subarray(
+                : '-'};m:${Array.from(prepared.uniforms.floats.subarray(
                 UNIFORM_AT.worldViewProjection, UNIFORM_AT.worldViewProjection + 16)).join(',')}`
-                + `;u:${toBase64(new Uint8Array(prepared.uniforms.buffer,
-                    prepared.uniforms.byteOffset, prepared.uniforms.byteLength))}`
+                + `;u:${toBase64(bytesOfFloats(prepared.uniforms.floats))}`
                 + `;s:${toBase64(new TextEncoder().encode(JSON.stringify(state)))}`
             : '';
         const cascade = state.stages.map((/** @type {any} */ stage, /** @type {number} */ at)=>
@@ -4819,9 +4783,9 @@ export function createRenderer(options){
             // The whole block the draw was shaded with, as one word: two draws
             // that read the same in every field above and shade differently
             // differ in a field this line does not print, and the word says so.
-            + ` u=${hashOf(prepared.uniforms)}`
+            + ` u=${hashOf(prepared.uniforms.floats)}`
             + ` wvp=${[0, 5, 10, 12, 13, 14, 15]
-                .map(index=>round(prepared.uniforms[UNIFORM_AT.worldViewProjection + index]))
+                .map(index=>round(prepared.uniforms.floats[UNIFORM_AT.worldViewProjection + index]))
                 .join(',')}`
             + ` sampler=${Object.values(samplerDescriptorOf(model.stageStates(0), mipsApplied))
                 .join(',')}`
@@ -4941,8 +4905,10 @@ export function createRenderer(options){
                 // stride is read from the vertex's last bytes.
                 + ` strides=${Array.from({ length: PROGRAM_STREAMS }, (_, stream)=>
                     strideOf(model, stream)).join('/')}`
-                + ` vc=${describeConstants(held.vertex, held.vertexConstants.floats)}`
-                + ` pc=${describeConstants(held.pixel, held.pixelConstants.floats)}` : ''));
+                + ` vc=${describeConstants(held.vertexShader?.read?.() ?? null,
+                    held.vertexConstants.floats)}`
+                + ` pc=${describeConstants(held.pixelShader?.read?.() ?? null,
+                    held.pixelConstants.floats)}` : ''));
     };
 
     /**
@@ -5199,8 +5165,7 @@ export function createRenderer(options){
             bytes: retainedDrawBytes(vertices),
             // The block as recorded, because the arena it lives in is reused
             // before the read-back lands.
-            uniforms: new Uint8Array(prepared.uniforms.buffer, prepared.uniforms.byteOffset,
-                prepared.uniforms.byteLength).slice(),
+            uniforms: bytesOfFloats(prepared.uniforms.floats).slice(),
             offset,
             stride,
             texCoord: prepared.layout.attributes.find(
@@ -6851,19 +6816,11 @@ export function createRenderer(options){
                 // The level's own storage, made if the program never touched
                 // it: a level it left unwritten is sampled as whatever lies
                 // there, which is what a real device does with such a level.
-                /** @type {{ surface?: any }} */
-                const held = {};
-                if ((record.faces === 6
-                    ? texture.GetCubeMapSurface(face, level, held)
-                    : texture.GetSurfaceLevel(level, held)) !== D3D_OK || !held.surface)
-                {
-                    continue;
-                }
-                held.surface.release();
+                const base = texture.levelBase(face, level);
+                const pitch = texture.levelPitch(level);
                 const part = isCompressed(record.format) ? undefined
                     : record.dirtyRects.get(subresource);
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
-                const pitch = held.surface.pitch;
                 // A rectangle's rows alone, read and widened, where all of the
                 // level is not wanted here: a dump takes the whole of it, and
                 // a level small enough keeps its texels whole (`tails`).
@@ -6873,7 +6830,7 @@ export function createRenderer(options){
                 {
                     const across = part.right - part.left;
                     const rows = part.bottom - part.top;
-                    const start = held.surface.base + part.top * pitch + part.left * texel;
+                    const start = base + part.top * pitch + part.left * texel;
                     uploadTexels(record.gpu, { format: gpuFormat, mipLevel: level,
                         width: across, height: rows,
                         layer: face, x: part.left, y: part.top }, ordered,
@@ -6888,9 +6845,9 @@ export function createRenderer(options){
                 }
                 uploadTexels(record.gpu,
                     { format: gpuFormat, mipLevel: level, width, height, layer: face },
-                    ordered, held.surface.base, record.format, pitch, keepsBlocks,
+                    ordered, base, record.format, pitch, keepsBlocks,
                     face === 0 && !keepsBlocks ? record : null);
-                tookIn?.(held.surface.base, isCompressed(record.format)
+                tookIn?.(base, isCompressed(record.format)
                     ? surfaceBytes(record.format, width, height) : height * pitch);
                 if (level === 0)
                 {
@@ -7737,30 +7694,53 @@ export function createRenderer(options){
         const { pixel, vertex, samplerPlan } = pieces;
         const samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
         const arena = ensureFrame().arena;
-        const take = arena.take;
-        const vertexBlocks = program.vertex
-            ? shaderVertexBlocks(model, program, vertex, take, arena.serial)
-            : hybridBlocks(model, take, vertex);
-        const pixelBlocks = constantBlocks(program.pixelConstants, pixel.constants, take,
-            keptPixelBlocks, arena.serial);
+        // The fixed function's vertex stage reads the world, which no version tells.
+        const vertexState = program.vertex ? version : undefined;
+        if (!constantsStand(program.vertexConstants, vertex, keptVertex, arena, vertexState))
+        {
+            if (program.vertex)
+            {
+                const floats = formVertexConstants(model, program, vertex);
+                if (vertex.biasRegister !== undefined)
+                {
+                    levelBiases(model, floats, vertex.biasRegister, D3DVERTEXTEXTURESAMPLER0);
+                }
+            }
+            else
+            {
+                formHybridConstants(model, vertex);
+            }
+            layConstants(program.vertexConstants, vertex, keptVertex, arena, vertexState);
+        }
+        if (!constantsStand(program.pixelConstants, pixel, keptPixel, arena, version))
+        {
+            formPixelConstants(model, program, pixel);
+            layConstants(program.pixelConstants, pixel, keptPixel, arena, version);
+        }
+        return preparedThrough(pieces, keptVertex.blocks, keptPixel.blocks, samplerBindings);
+    };
+
+    /**
+     * The floats a pixel shader reads, formed: its file, and what the renderer adds past it.
+     *
+     * @param {RenderModel} model @param {ProgramState} program
+     * @param {import('../d3d9/wgsl.js').TranslatedShader} pixel
+     */
+    const formPixelConstants = (model, program, pixel)=>{
+        const floats = formConstants(program.pixelConstants, pixel, keptPixel);
         if (pixel.bumpRegister !== undefined)
         {
-            bumpMatrices(model, pixelBlocks[0], pixel.bumpRegister);
+            bumpMatrices(model, floats, pixel.bumpRegister);
         }
         if (pixel.alphaRegister !== undefined)
         {
-            pixelBlocks[0][pixel.alphaRegister * 4] =
+            floats[pixel.alphaRegister * 4] =
                 ((model.renderStates.get(D3DRS.ALPHAREF) ?? 0) & 0xff) / 255;
         }
         if (pixel.biasRegister !== undefined)
         {
-            levelBiases(model, pixelBlocks[0], pixel.biasRegister, 0);
+            levelBiases(model, floats, pixel.biasRegister, 0);
         }
-        if (program.vertex && vertex.biasRegister !== undefined)
-        {
-            levelBiases(model, vertexBlocks[0], vertex.biasRegister, D3DVERTEXTEXTURESAMPLER0);
-        }
-        return preparedThrough(pieces, vertexBlocks, pixelBlocks, samplerBindings);
     };
 
     /**
@@ -7768,7 +7748,7 @@ export function createRenderer(options){
      * `record` copies what its command keeps of it.
      *
      * @param {any} pieces  what the state's draws share
-     * @param {Float32Array[]} vertex @param {Float32Array[]} pixel  its stages' constants
+     * @param {UniformBlock[]} vertex @param {UniformBlock[]} pixel  its stages' constants
      * @param {any[]} bindings  its samplers'
      * @param {(any | null)[]} [sampled]
      */
@@ -7910,11 +7890,12 @@ export function createRenderer(options){
         return undefined;
     };
     /**
-     * Each stage's integer and boolean blocks while their files hold still
-     * (`constantBlocks`); off, every draw takes blocks of its own.
+     * The constants the last draw laid, each stage's and the fixed function's block, which a
+     * draw of the same bits reads again; off, every draw takes blocks of its own.
      */
-    const keptVertexBlocks = keepConstantBlocks ? keptBlocks() : undefined;
-    const keptPixelBlocks = keepConstantBlocks ? keptBlocks() : undefined;
+    const keptVertex = keptConstants(keepConstantBlocks);
+    const keptPixel = keptConstants(keepConstantBlocks);
+    const keptFixed = new KeptBlock(keepConstantBlocks);
     /** What `samplerBindingsOf` worked out for each planned sampler of the draw. */
     /** @type {any[]} */
     const boundTextures = [];
@@ -8076,7 +8057,7 @@ export function createRenderer(options){
      * @type {any[]}
      */
     const NO_TEXTURES = /** @type {any[]} */ (/** @type {unknown} */ (Object.freeze([])));
-    /** @returns {{ source: any, vertexBlocks: Float32Array[], pixelBlocks: Float32Array[], samplerBindings: any[], held: any }} */
+    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[], samplerBindings: any[], held: any }} */
     const blankProgram = ()=>({ source: null, vertexBlocks: [], pixelBlocks: [],
         samplerBindings: [], held: null });
     /** @type {PreparedDraw} */
@@ -8094,18 +8075,18 @@ export function createRenderer(options){
      * and has nothing filled.
      *
      * @param {RenderModel} model
-     * @param {import('../d3d9/shader.js').ParsedShader | null} parsed
+     * @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
      * @returns {number[] | null}
      */
-    const onesAt = (model, parsed, first)=>{
-        if (!parsed)
+    const onesAt = (model, facts, first)=>{
+        if (!facts)
         {
             return null;
         }
         /** @type {number[] | null} */
         let ones = null;
-        for (const { index, dimension } of declaredSamplers(parsed))
+        for (const { index, dimension } of facts.samplers)
         {
             const texture = model.textures.get(first + index);
             const bound = texture
@@ -8128,18 +8109,18 @@ export function createRenderer(options){
      * declares no dimension, is addressed as the texture bound there is.
      *
      * @param {RenderModel} model
-     * @param {import('../d3d9/shader.js').ParsedShader | null} parsed
+     * @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
      * @returns {import('../d3d9/wgsl.js').SamplerVariant[] | null}
      */
-    const variantsAt = (model, parsed, first)=>{
-        if (!parsed)
+    const variantsAt = (model, facts, first)=>{
+        if (!facts)
         {
             return null;
         }
         /** @type {import('../d3d9/wgsl.js').SamplerVariant[] | null} */
         let variants = null;
-        for (const { index, dimension } of declaredSamplers(parsed))
+        for (const { index, dimension } of facts.samplers)
         {
             variantStates = model.stageStates(first + index);
             const lodBias = lodBiasOf(variantState(D3DTSS.MIPMAPLODBIAS));
@@ -8335,22 +8316,21 @@ export function createRenderer(options){
                 + (srgbWrite ? '|srgb' : '') + (luminance ? '|lum' : '')
                 + (rectangleBump ? '|rb' : '')
                 + (discards ? `|k${planes.count}` : ''),
-            ()=>translateShader(
-                /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.pixel), {
-                    ...(fog.source === FOG_SOURCE.NONE
-                        ? {} : { fog: fog.mode, fogSource: fog.source }),
-                    flatColours: flat,
-                    stageDimensions: sampling.stageDimensions,
-                    projectedBy: sampling.projectedBy,
-                    ...(sampling.pixelOnes ? { ones: sampling.pixelOnes } : {}),
-                    ...(sampling.pixelVariants ? { sampling: sampling.pixelVariants } : {}),
-                    ...(alphaFunc === undefined ? {} : { alphaTest: alphaFunc }),
-                    ...(srgbWrite ? { srgbWrite } : {}),
-                    ...(luminance ? { luminance } : {}),
-                    ...(nanProbe ? { nanProbe } : {}),
-                    ...(rectangleBump ? { rectangleBump } : {}),
-                    ...(discards ? { clip: planes } : {}),
-                }));
+            ()=>translateShader(program.pixelShader.read(), {
+                ...(fog.source === FOG_SOURCE.NONE
+                    ? {} : { fog: fog.mode, fogSource: fog.source }),
+                flatColours: flat,
+                stageDimensions: sampling.stageDimensions,
+                projectedBy: sampling.projectedBy,
+                ...(sampling.pixelOnes ? { ones: sampling.pixelOnes } : {}),
+                ...(sampling.pixelVariants ? { sampling: sampling.pixelVariants } : {}),
+                ...(alphaFunc === undefined ? {} : { alphaTest: alphaFunc }),
+                ...(srgbWrite ? { srgbWrite } : {}),
+                ...(luminance ? { luminance } : {}),
+                ...(nanProbe ? { nanProbe } : {}),
+                ...(rectangleBump ? { rectangleBump } : {}),
+                ...(discards ? { clip: planes } : {}),
+            }));
         if (liveDump)
         {
             liveShaders.set(`ps${program.pixelId}`, pixelShader);
@@ -8371,8 +8351,7 @@ export function createRenderer(options){
         if (program.vertex)
         {
             const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(
-                    /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex)));
+                ()=>translateShader(program.vertexShader.read()));
             if (base.error)
             {
                 skip('program');
@@ -8412,8 +8391,7 @@ export function createRenderer(options){
         // was left in the register.
         const written = program.vertex
             ? translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(
-                    /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex)))
+                ()=>translateShader(program.vertexShader.read()))
                 .outputs
             : wanted
                 .filter(element=>element.usage === D3DDECLUSAGE.COLOR
@@ -8463,8 +8441,7 @@ export function createRenderer(options){
                     + (sampling.vertexOnes ? `|o${onesKey(sampling.vertexOnes)}` : '')
                     + (sampling.vertexVariants ? `|s${variantsKey(sampling.vertexVariants)}` : '')
                     + clipKey + (tableFogOverDepth ? '|zfog' : ''),
-                ()=>translateShader(
-                    /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex),
+                ()=>translateShader(program.vertexShader.read(),
                     { inputs: layout.shapes, alsoWrite: missing, flatColours: flat,
                         fogSource: fog.source, ...(points ? { points } : {}),
                         ...(tableFogOverDepth ? { tableFogOverDepth } : {}),
@@ -8625,12 +8602,13 @@ export function createRenderer(options){
         }
         const samplerBindings = boundBindings(pieces, plan);
         const arena = ensureFrame().arena;
-        const take = arena.take;
-        const vertexBlocks = shaderVertexBlocks(model, program, pieces.vertex, take, arena.serial);
-        mixedList[0] = pixelUniformsOf(model, take, mipsApplied, pieces.tail);
-        mixedList[1] = take(64);
-        mixedList[2] = take(16);
-        return preparedThrough(pieces, vertexBlocks, mixedList, samplerBindings, sampled);
+        formVertexConstants(model, program, pieces.vertex);
+        const vertexBlocks = layConstants(program.vertexConstants, pieces.vertex, keptVertex,
+            arena);
+        pixelUniformsOf(model, keptPixel.floats.take, mipsApplied, pieces.tail);
+        const pixelBlocks = layConstants(program.pixelConstants, pieces.source.pixel, keptPixel,
+            arena);
+        return preparedThrough(pieces, vertexBlocks, pixelBlocks, samplerBindings, sampled);
     };
 
     /**
@@ -8646,8 +8624,7 @@ export function createRenderer(options){
      */
     const mixedPiecesOf = (model, stride, topology, program)=>{
         const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-            ()=>translateShader(
-                /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex)));
+            ()=>translateShader(program.vertexShader.read()));
         if (base.error)
         {
             skip('program');
@@ -8689,8 +8666,7 @@ export function createRenderer(options){
                 ? `|p${points.sprite ? 's' : ''}w${spriteSets.join(',')}` : ''}`
                 + (planes ? `|k${planes.count}${planes.distances ? 'd' : 'v'}` : '')
                 + (table ? `|f${FOG_SOURCE.TABLE}${tableFogOverDepth ? '|zfog' : ''}` : ''),
-            ()=>translateShader(
-                /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex),
+            ()=>translateShader(program.vertexShader.read(),
                 { inputs: layout.shapes, flatColours: flat,
                     ...(points ? { points, alsoWrite: spriteSets } : {}),
                     ...(planes ? { clip: planes } : {}),
@@ -8903,46 +8879,43 @@ export function createRenderer(options){
     };
 
     /**
-     * The constant blocks a vertex shader reads: its file, and the viewport's
+     * The floats a vertex shader reads, formed: its file, and the viewport's
      * scale in the register past it, for the half-pixel move of its position.
      *
      * @param {RenderModel} model @param {ProgramState} program
      * @param {import('../d3d9/wgsl.js').TranslatedShader} vertex
-     * @param {(floats: number) => Float32Array} take
-     * @param {number} serial  the arena's
      */
-    const shaderVertexBlocks = (model, program, vertex, take, serial)=>{
-        const blocks = constantBlocks(program.vertexConstants, vertex.constants, take,
-            keptVertexBlocks, serial);
+    const formVertexConstants = (model, program, vertex)=>{
+        const floats = formConstants(program.vertexConstants, vertex, keptVertex);
         if (vertex.viewportRegister !== undefined)
         {
-            blocks[0].set(model.viewport.scale, vertex.viewportRegister * 4);
+            floats.set(model.viewport.scale, vertex.viewportRegister * 4);
         }
         if (vertex.pointRegister !== undefined)
         {
-            putPointLimits(blocks[0], vertex.pointRegister * 4, model);
+            putPointLimits(floats, vertex.pointRegister * 4, model);
         }
         if (vertex.fogRegister !== undefined)
         {
             // What the fixed vertex stage reads for the same: the colour,
-            // then the curve's range, as `hybridVertexBlocks` writes them.
+            // then the curve's range, as `formHybridConstants` writes them.
             // A curve the shader's oFog does not run (decisions.md A43) runs
             // over the depth, z or w as the fixed projection says, as the
             // fixed function's: a program sets a range in eye units for its
             // shader draws and leaves the projection set for its fixed ones,
             // and Windows takes w through a shader under a perspective
             // projection (Wine's d3d9 test_fog).
-            putD3DColor(blocks[0], vertex.fogRegister * 4,
+            putD3DColor(floats, vertex.fogRegister * 4,
                 model.renderStates.get(D3DRS.FOGCOLOR) ?? 0);
-            putFogRange(blocks[0], (vertex.fogRegister + 1) * 4, model);
+            putFogRange(floats, (vertex.fogRegister + 1) * 4, model);
         }
         // The user planes, as set: a vertex shader's are in clip space.
         if (vertex.clipRegister !== undefined)
         {
-            blocks[0].set(clipPlanesOf(model, clipMaskOf(model), null, clipScratch),
+            floats.set(clipPlanesOf(model, clipMaskOf(model), null, clipScratch),
                 vertex.clipRegister * 4);
         }
-        return blocks;
+        return floats;
     };
 
     /**
@@ -8951,12 +8924,12 @@ export function createRenderer(options){
      * viewport's offset and scale, world-view and the stage transforms for a
      * generated coordinate.
      *
-     * @param {RenderModel} model @param {(floats: number) => Float32Array} take
+     * @param {RenderModel} model
      * @param {import('../d3d9/wgsl.js').TranslatedShader} vertex  The stage, for
      *     how many registers it reads and where its clip planes go.
      */
-    const hybridBlocks = (model, take, vertex)=>{
-        const floats = take(vertex.constants * 4);
+    const formHybridConstants = (model, vertex)=>{
+        const floats = keptVertex.floats.form(vertex.constants * 4);
         const world = transformOf(model, D3DTS.WORLD);
         const view = transformOf(model, D3DTS.VIEW);
         const worldView = multiplyMatrices(world, view, WORLD_VIEW);
@@ -9015,16 +8988,7 @@ export function createRenderer(options){
                     + index * HYBRID_LIGHTING.LIGHT_ROWS) * 4, light);
             }
         }
-        hybridList[0] = floats;
-        hybridList[1] = take(64);
-        hybridList[2] = take(16);
-        return hybridList;
     };
-    /** The blocks `hybridBlocks` answers and the pixel ones of `prepareMixed`: a draw's command copies each list. */
-    /** @type {Float32Array[]} */
-    const hybridList = [];
-    /** @type {Float32Array[]} */
-    const mixedList = [];
 
     /**
      * The levels of each texture a draw samples that makes its own and whose
@@ -9332,10 +9296,10 @@ export function createRenderer(options){
             const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`);
             const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`);
             const blocks = command.program
-                ? ` vc=${describeConstants(vertexShader?.parsed ?? null,
-                    command.program.vertexBlocks?.[0] ?? new Float32Array(0))}`
-                    + ` pc=${describeConstants(pixelShader?.parsed ?? null,
-                        command.program.pixelBlocks?.[0] ?? new Float32Array(0))}`
+                ? ` vc=${describeConstants(vertexShader?.read?.() ?? null,
+                    command.program.vertexBlocks[0]?.floats ?? new Float32Array(0))}`
+                    + ` pc=${describeConstants(pixelShader?.read?.() ?? null,
+                        command.program.pixelBlocks[0]?.floats ?? new Float32Array(0))}`
                 : '';
             lines.push(`#${lines.length} vs=${command.state?.vertexShader ?? '?'}`
                 + ` ps=${command.state?.pixelShader ?? '?'}`
@@ -9758,7 +9722,10 @@ export function createRenderer(options){
     });
     /** @template T @param {T[]} into @param {readonly T[]} from */
     const copyList = (into, from)=>{
-        into.length = from.length;
+        if (into.length !== from.length)
+        {
+            into.length = from.length;
+        }
         for (let index = 0; index < from.length; index++)
         {
             into[index] = from[index];
@@ -9774,7 +9741,7 @@ export function createRenderer(options){
      * @property {number} stride
      * @property {string} topology
      * @property {import('../webgpu/internal/pipeline.js').PipelineState} state
-     * @property {Float32Array} uniforms        This draw's block: the one field that is per draw.
+     * @property {UniformBlock} uniforms        This draw's block: the one field that is per draw.
      * @property {Float32Array | null} template
      *     The block every draw of this state copies, with the two world rows still to write.
      * @property {number | null} [packedLights]
@@ -9982,7 +9949,7 @@ export function createRenderer(options){
      * given its slot in the uniform ring: one list per length, written for
      * each draw, as the group is looked up and made from them at once.
      *
-     * @param {any} pass @param {Float32Array[]} blocks
+     * @param {any} pass @param {UniformBlock[]} blocks
      * @returns {{ binding: number, resource: any }[]}
      */
     const blockEntries = (pass, blocks)=>{
@@ -10489,7 +10456,7 @@ export function createRenderer(options){
      *
      * @param {RenderModel} model
      * @param {PreparedDraw} prepared
-     * @returns {Float32Array}
+     * @returns {UniformBlock}
      */
     const blockFor = (model, prepared)=>{
         const template = /** @type {Float32Array} */ (prepared.template);
@@ -10506,7 +10473,7 @@ export function createRenderer(options){
                 prepared.packedLights = model.lightsVersion ?? null;
             }
         }
-        const block = ensureFrame().arena.take(template.length);
+        const block = keptFixed.form(template.length, true);
         block.set(template);
         const world = transformOf(model, D3DTS.WORLD);
         const worldMoved = !sameBits(world, formedWorld);
@@ -10557,7 +10524,7 @@ export function createRenderer(options){
             const planes = clipPlanesOf(model, mask, formedWorld, clipScratch);
             block.set(planes, block.length - planes.length);
         }
-        return block;
+        return keptFixed.lay(ensureFrame().arena);
     };
 
     /**
@@ -11406,7 +11373,7 @@ export function createRenderer(options){
             if (typeof releaseTexture === 'function')
             {
                 texture.release = ()=>{
-                    const left = releaseTexture();
+                    const left = releaseTexture.call(texture);
                     if (left === 0 && roster.has(entry))
                     {
                         roster.delete(entry);
@@ -11440,7 +11407,6 @@ export function createRenderer(options){
                 entry.dirty = true;
                 contentVersion++;
             };
-            const surfaceLevel = texture.GetSurfaceLevel;
             /**
              * Whether an unlock leaves the GPU's copy as it is: a managed
              * texture's does after a read-only lock or one that asked for no
@@ -11448,47 +11414,33 @@ export function createRenderer(options){
              * d3d9 add_dirty_rect_test). Any other pool's lock writes the
              * texture it draws from.
              *
-             * @param {any} surface  A level's surface, or a volume texture's level.
+             * @param {number} flags  D3DLOCK
              */
-            const keepsCopy = surface=>texture.pool === D3DPOOL.MANAGED
-                && ((surface?.lockFlags ?? 0) & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
+            const keepsCopy = flags=>texture.pool === D3DPOOL.MANAGED
+                && (flags & (D3DLOCK.READONLY | D3DLOCK_NO_DIRTY_UPDATE)) !== 0;
             if (texture.volume === true)
             {
-                trackVolumeLevels(texture, entry, soiled, keepsCopy);
+                trackVolumeLevels(texture, entry, soiled,
+                    (/** @type {any} */ volume)=>keepsCopy(volume?.lockFlags ?? 0));
                 return;
             }
-            /**
-             * The rectangle a level's lock in force names, which is all its
-             * unlock adds to the dirty region (Wine's d3d9 add_dirty_rect_test);
-             * undefined for the whole level.
-             *
-             * @param {any} surface
-             */
-            const lockedPart = surface=>{
-                const rect = surface?.locked ? surface.lockRect : null;
-                return rect ? { left: rect.left, top: rect.top, right: rect.right,
-                    bottom: rect.bottom } : undefined;
-            };
-            const unlockLevel = texture.UnlockRect;
-            texture.UnlockRect = (/** @type {number} */ level)=>{
-                /** @type {{ surface?: any }} */
-                const held = {};
-                const got = surfaceLevel(level, held) === D3D_OK;
-                const keeps = texture.pool === D3DPOOL.MANAGED && got && keepsCopy(held.surface);
-                const rect = lockedPart(held.surface);
-                held.surface?.release();
-                const hr = unlockLevel(level);
-                if (hr === D3D_OK && !keeps)
+            // An unlock adds to the dirty region the rectangle its lock named, and all of the
+            // level for one that named none (Wine's d3d9 add_dirty_rect_test).
+            texture.watchUnlocks((/** @type {number} */ place, /** @type {number} */ flags,
+                /** @type {{ left: number, top: number, right: number, bottom: number }
+                 *     | null} */ rect)=>
+            {
+                if (!keepsCopy(flags))
                 {
-                    soiled(level, rect);
+                    soiled(place, rect ? { left: rect.left, top: rect.top, right: rect.right,
+                        bottom: rect.bottom } : undefined);
                 }
-                return hr;
-            };
+            });
             const addDirtyRect = texture.AddDirtyRect;
             if (typeof addDirtyRect === 'function')
             {
                 texture.AddDirtyRect = (/** @type {any} */ rect, /** @type {number} */ face = 0)=>{
-                    const hr = addDirtyRect(rect, face);
+                    const hr = addDirtyRect.call(texture, rect, face);
                     if (hr === D3D_OK)
                     {
                         for (let level = 0; level < levels; level++)
@@ -11507,65 +11459,32 @@ export function createRenderer(options){
                     return hr;
                 };
             }
-            const cubeSurface = texture.GetCubeMapSurface;
-            const unlockCube = texture.UnlockCubeRect;
-            if (faces === 6)
-            {
-                texture.UnlockCubeRect = (/** @type {number} */ face, /** @type {number} */ level)=>{
-                    /** @type {{ surface?: any }} */
-                    const held = {};
-                    const got = cubeSurface(face, level, held) === D3D_OK;
-                    const keeps = texture.pool === D3DPOOL.MANAGED && got
-                        && keepsCopy(held.surface);
-                    const rect = lockedPart(held.surface);
-                    held.surface?.release();
-                    const hr = unlockCube(face, level);
-                    if (hr === D3D_OK && !keeps)
-                    {
-                        soiled(face * levels + level, rect);
-                    }
-                    return hr;
-                };
-            }
             // Each level's storage is reachable through the level's own
             // surface too -- one object however many times it is asked for --
             // and a copy names that rather than the texture it belongs to. The
-            // surfaces are made on demand, so each is taken into care as it is
-            // first handed out.
-            const hooked = new WeakSet();
+            // surfaces are made on demand, so each is known as it is handed out.
+            const surfaceLevel = texture.GetSurfaceLevel;
+            const cubeSurface = texture.GetCubeMapSurface;
             /** @param {any} surface @param {number} face @param {number} level */
-            const hook = (surface, face, level)=>{
-                if (!surface || hooked.has(surface))
+            const known = (surface, face, level)=>{
+                if (surface && !textures.has(surface))
                 {
-                    return;
+                    textures.set(surface, entry);
+                    surfaceLevels.set(surface, level);
+                    surfaceFaces.set(surface, face);
                 }
-                hooked.add(surface);
-                textures.set(surface, entry);
-                surfaceLevels.set(surface, level);
-                surfaceFaces.set(surface, face);
-                const unlockSurface = surface.UnlockRect;
-                surface.UnlockRect = ()=>{
-                    const keeps = keepsCopy(surface);
-                    const rect = lockedPart(surface);
-                    const unlocked = unlockSurface();
-                    if (unlocked === D3D_OK && !keeps)
-                    {
-                        soiled(face * levels + level, rect);
-                    }
-                    return unlocked;
-                };
             };
             texture.GetSurfaceLevel = (/** @type {number} */ level, /** @type {any} */ out)=>{
-                const hr = surfaceLevel(level, out);
-                hook(hr === D3D_OK ? out.surface : null, 0, level);
+                const hr = surfaceLevel.call(texture, level, out);
+                known(hr === D3D_OK ? out.surface : null, 0, level);
                 return hr;
             };
             if (faces === 6)
             {
                 /** @param {number} face @param {number} level @param {any} out */
                 texture.GetCubeMapSurface = (face, level, out)=>{
-                    const hr = cubeSurface(face, level, out);
-                    hook(hr === D3D_OK ? out.surface : null, face, level);
+                    const hr = cubeSurface.call(texture, face, level, out);
+                    known(hr === D3D_OK ? out.surface : null, face, level);
                     return hr;
                 };
             }
@@ -11579,7 +11498,7 @@ export function createRenderer(options){
             if (typeof setLod === 'function')
             {
                 texture.SetLOD = (/** @type {number} */ lod)=>{
-                    const was = setLod(lod);
+                    const was = setLod.call(texture, lod);
                     if (texture.GetLOD() !== was)
                     {
                         contentVersion++;
@@ -11587,14 +11506,7 @@ export function createRenderer(options){
                     return was;
                 };
             }
-            /** @type {{ surface?: any }} */
-            const top = {};
-            if ((faces === 6 ? texture.GetCubeMapSurface(0, 0, top)
-                : texture.GetSurfaceLevel(0, top)) === D3D_OK)
-            {
-                top.surface.release();
-                entry.base = top.surface.base;
-            }
+            entry.base = texture.levelBase(0, 0);
         },
 
         /**
@@ -12115,13 +12027,13 @@ export function createRenderer(options){
                 stride: CLEAR_STRIDE,
                 topology: 'triangle-list',
                 state,
-                uniforms: uniformBlock({
+                uniforms: new UniformBlock(uniformBlock({
                     worldViewProjection: IDENTITY,
                     viewport: drawn.viewport,
                     textureFactor: 0,
                     fogColor: 0,
                     alphaRef: 0,
-                }),
+                })),
                 template: null,
                 stageBindings: [],
                 lighting: null,

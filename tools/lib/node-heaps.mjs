@@ -109,6 +109,19 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
             return [{ name: MAIN, profile },
                 ...of.map(({ name, answer })=>({ name, profile: answer.profile }))];
         },
+        /**
+         * What each thread holds now, after a full collection: its heap's bytes in use, and
+         * those of the buffers it holds outside.
+         * @returns {Promise<{ name: string, heap: number, buffers: number }[]>}
+         */
+        async live(){
+            await askAll('HeapProfiler.collectGarbage');
+            await session.post('HeapProfiler.collectGarbage');
+            const of = await askAll('Runtime.getHeapUsage');
+            const main = /** @type {any} */ (await session.post('Runtime.getHeapUsage'));
+            return [{ name: MAIN, answer: main }, ...of].map(({ name, answer })=>({ name,
+                heap: answer.usedSize, buffers: answer.backingStorageSize ?? 0 }));
+        },
         /** Lets the workers go. */
         stop: ()=>session.disconnect(),
     };

@@ -901,11 +901,11 @@ export function createBackend(options){
         }
 
         /**
-         * A uniform block for one draw, at its own offset in the ring: one
-         * buffer rewritten between draws would show every draw in the pass
-         * the last write, and the draws would render, with the wrong values.
+         * A uniform block at its own offset in the ring: one rewritten between
+         * draws would show every draw in the pass the last write.
          *
-         * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot} block
+         * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot
+         *     | import('./internal/kept-block.js').UniformBlock} block
          * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
          *     Where the slot is written, for a caller that binds it at
          *     once and keeps nothing; an object of its own otherwise.

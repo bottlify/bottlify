@@ -577,6 +577,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
+ * @property {(address: number, length: number) => number | null} [lastWrite]
+ *     The number of the last write to a range's pages, another after any.
+ * @property {import('../d3d8/drawn.js').IndexReads} [indexReads]  Counted into.
  * @property {(base: number, length: number) => void} [tookIn]
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
@@ -674,7 +677,8 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, lastWrite, indexReads, tookIn,
+        keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
     /** @type {DeviceCaps} */
@@ -687,7 +691,8 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, lastWrite, indexReads, tookIn,
+        keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
     {
@@ -1053,6 +1058,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * its stream already had, and the shaders and the declaration, which a
      * renderer keys its preparations by apart from the rest -- a program that
      * switches shaders between draws has changed no render state.
+     * What changes other state too raises `drawStateVersion` alone, or the
+     * difference would say that nothing changed.
      */
     let drawStateVersion = 1;
     let bindingVersion = 0;
@@ -1140,7 +1147,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const streams = new BindingMap();
     /** @type {Map<number, number>} */
     const streamFrequencies = new Map();
-    /** Each held while a sampler binds it (`HeldBindings`). @type {Map<number, any>} */
+    /** Each held while a sampler binds it. @type {HeldBindings} */
     const textures = new HeldBindings();
     /** @type {Map<number, any>} */
     const renderTargets = new Map();
@@ -1183,11 +1190,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const count = createReferenceCount({ onLastRef: ()=>teardown() });
 
     /**
-     * The vertices each range of a static index buffer named, while none of its
-     * pages is written: an indexed draw from a dynamic buffer reads them to send
-     * only those (`drawn.js`).
+     * The vertices each range of an index buffer named, while none of its pages is written:
+     * an indexed draw from a dynamic buffer reads them to send only those (`drawn.js`).
      */
-    const indexRanges = services.drawsFrom ? createIndexRanges(services.watchWrites) : null;
+    const indexRanges = services.drawsFrom ? createIndexRanges(services.lastWrite,
+        services.indexReads) : null;
     /** What an indexed draw hands `drawn.js`, its base filled in for each; none without memory. */
     /** @type {import('../d3d8/drawn.js').IndexedRead | undefined} */
     const indexedRead = services.guest
@@ -2568,6 +2575,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         vertexDeclaration = { declaration: null, fvf: 0 };
         vertexShader = null;
         pixelShader = null;
+        vertexConstants.clear();
+        pixelConstants.clear();
         streams.clear();
         streamFrequencies.clear();
         textures.clear();
@@ -2881,8 +2890,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects = [], from, to){
-            return runCommands(/** @type {any} */ (device), records, objects,
-                refusedCommand, from, to);
+            textures.begin();
+            try
+            {
+                return runCommands(/** @type {any} */ (device), records, objects,
+                    refusedCommand, from, to);
+            }
+            finally
+            {
+                textures.settle();
+            }
         },
 
         BeginScene(){
@@ -3842,10 +3859,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             answer.fixedFunctionVertex = !vertex;
             answer.pixelShader = pixelShader ? pixelShader.id : 0;
             answer.program = vertex || pixelShader ? program : null;
-            program.vertex = vertex?.parsed ?? null;
             program.vertexShader = vertex ?? null;
             program.vertexId = vertex?.id ?? 0;
-            program.pixel = pixelShader?.parsed ?? null;
             program.pixelShader = pixelShader ?? null;
             program.pixelId = pixelShader?.id ?? 0;
             program.declaration = vertexDeclaration.declaration?.elements ?? null;

@@ -525,7 +525,8 @@ export function functionOf(tokens){
  * @property {string} kind
  * @property {ShaderVersion} version
  * @property {Uint32Array} tokens   The function, end token included.
- * @property {ParsedShader} parsed
+ * @property {ShaderFacts} facts
+ * @property {() => ParsedShader} read
  * @property {number} refCount
  * @property {boolean} destroyed  whether its last reference has gone for good
  * @property {any} counter  its count, which guest code may keep (`ReferenceCount.place`)
@@ -535,11 +536,123 @@ export function functionOf(tokens){
  *           GetFunction
  */
 
+/** The stages a 1.x pixel shader samples: four below 1.4, six in it. */
+export const LEGACY_STAGES = 6;
+
+/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
+const DECLARED_DIMENSION = /** @type {Readonly<Record<number, string>>} */ (
+    Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' }));
+
+/**
+ * What a draw asks of a shader beside its translation. `samplers` are those it reads, each
+ * with the dimension it declares: a 1.x pixel shader's are its stages, of whatever dimension
+ * is bound there, every other shader's are its `dcl`s. `writesFog`: a vertex shader's oFog.
+ *
+ * @typedef {{ version: ShaderVersion, writesFog: boolean,
+ *     samplers: { index: number, dimension: string | null }[] }} ShaderFacts
+ */
+
+/** @param {ParsedShader} parsed @returns {ShaderFacts} */
+const factsOf = ({ version, instructions })=>({
+    version,
+    writesFog: instructions.some(({ dest })=>dest?.type === REGISTER.RASTOUT && dest.index === 1),
+    samplers: version.kind === SHADER_KIND.PIXEL && version.major < 2
+        ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
+        : instructions.filter(({ opcode, dest })=>opcode === OPCODE.DCL
+            && dest?.type === REGISTER.SAMPLER).map(({ dest, declaration })=>({
+            index: /** @type {Operand} */ (dest).index,
+            dimension: DECLARED_DIMENSION[/** @type {any} */ (declaration).samplerType] ?? '2d',
+        })),
+});
+
+/**
+ * A shader's function and what every draw through it asks. Its instructions are read again
+ * for each translation and not kept: they are ten times the function's size, 21 MB in each
+ * thread of a game with 1209 shaders, and reading them costs less than a tenth of a
+ * millisecond beside a module the GPU then compiles.
+ */
+export class ShaderFunction {
+    /** @type {ShaderFacts | null} */
+    #facts = null;
+    #read;
+
+    /**
+     * @param {Uint32Array} tokens  end token included
+     * @param {(tokens: Uint32Array) => ParsedShader} [read]
+     */
+    constructor(tokens, read = parseShader){
+        this.tokens = tokens;
+        this.version = /** @type {ShaderVersion} */ (versionOf(tokens[0]));
+        this.#read = read;
+    }
+
+    get facts(){
+        return this.#facts ??= factsOf(this.read());
+    }
+
+    /** @returns {ParsedShader} */
+    read(){
+        return this.#read(this.tokens);
+    }
+}
+
 /** Shader ids are never reused: a pipeline keyed by one must not find another. */
 let lastShaderId = 0;
 
+class Shader9 extends ShaderFunction {
+    /** @param {string} kind @param {Uint32Array} tokens @param {any} count */
+    constructor(kind, tokens, count){
+        super(tokens);
+        this.id = ++lastShaderId;
+        this.kind = kind;
+        // Where guest code may count its references (`ReferenceCount.place`),
+        // as a declaration's: set before every draw, as a declaration is.
+        this.counter = count;
+    }
+
+    get refCount(){
+        return this.counter.value;
+    }
+
+    get destroyed(){
+        return this.counter.destroyed;
+    }
+
+    addRef(){
+        return this.counter.addRef();
+    }
+
+    release(){
+        return this.counter.release();
+    }
+
+    /**
+     * The bytecode, and how many bytes it is.
+     *
+     * `room` is the caller's buffer size in bytes, or null for a caller
+     * only asking the size. A buffer too small is refused, and the size is
+     * reported either way so the caller can come back with enough.
+     *
+     * @param {{ bytes?: number, tokens?: Uint32Array }} out
+     * @param {number | null} [room]
+     */
+    GetFunction(out, room = null){
+        out.bytes = this.tokens.length * 4;
+        if (room === null)
+        {
+            return D3D_OK;
+        }
+        if (room < this.tokens.length * 4)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        out.tokens = this.tokens;
+        return D3D_OK;
+    }
+}
+
 /**
- * A shader object: the bytecode it was made from, read once.
+ * A shader object over the bytecode it was made from.
  *
  * @param {Object} options
  * @param {string} options.kind
@@ -547,52 +660,8 @@ let lastShaderId = 0;
  * @param {import('./resources.js').ReferenceCount} options.count
  * @returns {Shader}
  */
-export function createShader(options){
-    const tokens = functionOf(options.tokens);
-    const parsed = parseShader(tokens);
-    return {
-        id: ++lastShaderId,
-        kind: options.kind,
-        version: parsed.version,
-        tokens,
-        parsed,
-        get refCount(){
-            return options.count.value;
-        },
-        get destroyed(){
-            return options.count.destroyed;
-        },
-        // Where guest code may count its references (`ReferenceCount.place`),
-        // as a declaration's: set before every draw, as a declaration is.
-        counter: options.count,
-        addRef: ()=>options.count.addRef(),
-        release: ()=>options.count.release(),
-
-        /**
-         * The bytecode, and how many bytes it is.
-         *
-         * `room` is the caller's buffer size in bytes, or null for a caller
-         * only asking the size. A buffer too small is refused, and the size is
-         * reported either way so the caller can come back with enough.
-         *
-         * @param {{ bytes?: number, tokens?: Uint32Array }} out
-         * @param {number | null} [room]
-         */
-        GetFunction(out, room = null){
-            out.bytes = tokens.length * 4;
-            if (room === null)
-            {
-                return D3D_OK;
-            }
-            if (room < tokens.length * 4)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.tokens = tokens;
-            return D3D_OK;
-        },
-    };
-}
+export const createShader = options=>
+    new Shader9(options.kind, functionOf(options.tokens), options.count);
 
 /**
  * @typedef {Object} ConstantFile
@@ -611,6 +680,9 @@ export function createShader(options){
  * @property {(start: number, count: number, out: { values?: Uint32Array }) => number} getB
  * @property {() => ConstantFile} copy
  * @property {(other: ConstantFile) => void} assign
+ * @property {() => void} clear  every register zero, as a new device has them
+ * @property {number} sets  raised by each of the above that writes: the files hold what they
+ *           held while it stands. Whoever writes them writes them so.
  */
 
 /**
@@ -644,9 +716,9 @@ export function createConstantFile(sizes){
 
     /**
      * @template {Float32Array | Int32Array | Uint32Array} T
-     * @param {T} file @param {number} width @param {number} limit
+     * @param {T} registers @param {number} width @param {number} limit
      */
-    const accessors = (file, width, limit)=>({
+    const accessors = (registers, width, limit)=>({
         /**
          * @param {number} start @param {ArrayLike<number>} values @param {number} count
          */
@@ -655,9 +727,10 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
+            file.sets++;
             for (let index = 0; index < count * width; index++)
             {
-                file[start * width + index] = values[index];
+                registers[start * width + index] = values[index];
             }
             return D3D_OK;
         },
@@ -669,7 +742,7 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.values = file.slice(start * width, (start + count) * width);
+            out.values = registers.slice(start * width, (start + count) * width);
             return D3D_OK;
         },
     });
@@ -684,6 +757,7 @@ export function createConstantFile(sizes){
         bools,
         intBits: new Float32Array(ints.buffer),
         boolBits: new Float32Array(bools.buffer),
+        sets: 0,
         setF: f.set,
         getF: f.get,
         setI: i.set,
@@ -700,6 +774,13 @@ export function createConstantFile(sizes){
             floats.set(other.floats);
             ints.set(other.ints);
             bools.set(other.bools);
+            file.sets++;
+        },
+        clear(){
+            file.sets++;
+            floats.fill(0);
+            ints.fill(0);
+            bools.fill(0);
         },
     };
     return file;

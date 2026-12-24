@@ -284,6 +284,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             flush();
             mark(number);
         }
+        if (open === 0)
+        {
+            lender?.recordEnded();
+        }
     };
     let serial = 0;
     /** The fences sent, and the last the played side reached. */

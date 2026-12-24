@@ -38,7 +38,7 @@ import { byteOf, putBytes } from '../../../system/byte-source.js';
  *   for as long as the device works.
  */
 
-import { attachCom } from './com.js';
+import { ComObject, attachCom } from './com.js';
 import {
     D3D10_APPEND_ALIGNED_ELEMENT, D3D10_BIND, D3D10_CREATE_DEVICE, D3D10_CREATE_DEVICE_MASK,
     D3D10_DRIVER_TYPE,
@@ -689,6 +689,34 @@ function elementAlignment(format){
         ? Math.min(4, bits[0] / 8) : 4;
 }
 
+/** A shader of Direct3D 10 or 11: what it reads as when it is asked for (`container`). */
+class Shader extends ComObject {
+    #container;
+    #read;
+    #deviceInto;
+
+    /**
+     * @param {any} container  read already, or null @param {() => any} read
+     * @param {boolean} passThrough @param {(target: { device?: any }) => number} deviceInto
+     */
+    constructor(container, read, passThrough, deviceInto){
+        super();
+        this.#container = container;
+        this.#read = read;
+        this.#deviceInto = deviceInto;
+        this.passThrough = passThrough;
+    }
+
+    get container(){
+        return this.#container ??= this.#read();
+    }
+
+    /** @param {{ device?: any }} target */
+    GetDevice(target){
+        return this.#deviceInto(target);
+    }
+}
+
 /**
  * @param {DeviceOptions & { flags?: number, api?: 'd3d10' | 'd3d11', featureLevel?: number }}
  *     [options]  `api` is the version whose entry point made it; `featureLevel` the
@@ -1083,6 +1111,13 @@ function createDevice(options = {}){
         return held;
     };
 
+    /** ID3D10DeviceChild::GetDevice of a shader. @param {{ device?: any }} target */
+    const deviceInto = target=>{
+        retainDevice();
+        target.device = self;
+        return S_OK;
+    };
+
     /**
      * A shader is made from a container holding a program of the kind the
      * create is for. Anything else -- an older shader model's tokens, a pixel
@@ -1126,19 +1161,16 @@ function createDevice(options = {}){
             kept?.release();
             return E_INVALIDARG;
         }
-        out.shader = attachCom({
-            container,
+        // Read again when a renderer asks, from the bytes kept: held, it was the most of what
+        // a shader costs a thread that hands its draws to another.
+        const lasting = made || !kept ? container : null;
+        const read = ()=>parseShaderOfKind(/** @type {any} */ (kept).bytes, kind, shaderModel);
+        const programKind = /** @type {any} */ (container.shader).kind;
+        out.shader = attachCom(new Shader(lasting, read,
             // A geometry shader made of a vertex or domain shader's bytecode
             // to stream its vertices out: no stage of its own.
-            passThrough: /** @type {any} */ (container.shader).kind === SHADER_KIND.VERTEX
-                || /** @type {any} */ (container.shader).kind === SHADER_KIND.DOMAIN,
-            /** @param {{ device?: any }} target */
-            GetDevice(target){
-                retainDevice();
-                target.device = self;
-                return S_OK;
-            },
-        }, {
+            programKind === SHADER_KIND.VERTEX || programKind === SHADER_KIND.DOMAIN,
+            deviceInto), {
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,

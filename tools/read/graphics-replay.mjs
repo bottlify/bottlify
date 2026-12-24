@@ -15,7 +15,7 @@
  * what it handed the device -- draws, bind groups, bytes to copy.
  *
  *     node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N] [--profile OUT]
- *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT]
+ *         [--heap OUT] [--all] [--uploads] [--constants] [--json] [--digest OUT]
  *
  * `--reps` plays the capture that many times, each on a worker of its own,
  * and reports every one: the first frames of the measured window are warm
@@ -41,6 +41,10 @@
  * work, and the first line that differs is where they parted. The device then
  * keeps its log, so the times are not a measurement.
  *
+ * `--constants` counts, over the measured frames, what each draw's shaders read and what of it
+ * changed since the draw before, stage by stage, with the samplers that changed: counts alone,
+ * nothing of what the program set. The device then keeps its log too.
+ *
  * `--root DIR` names a checkout whose graphics worker takes each root's calls
  * through its rings (`remote/ring.js`), as this one's does.
  */
@@ -55,6 +59,9 @@ import { FNV_OFFSET, FNV_PRIME } from '../../modules/core/src/system/hash.js';
 import { IN_PLACE, createMemory } from '@bottlify/cellar';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
+import { watchDraws }
+    from '../../modules/core/src/layers/graphics/webgpu/internal/shader-reads.fixture.js';
+import { changeLines, createDrawChanges } from '../lib/draw-changes.mjs';
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -65,7 +72,8 @@ const file = args.find((arg, index)=>!arg.startsWith('--')
 if (!file)
 {
     console.error('usage: node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N]'
-        + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--json] [--digest OUT]');
+        + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--constants] [--json]'
+        + ' [--digest OUT]');
     process.exit(2);
 }
 const root = pathToFileURL(`${resolve(flag('--root', '.'))}/`).href;
@@ -76,6 +84,12 @@ const json = args.includes('--json');
 const all = args.includes('--all');
 const uploads = args.includes('--uploads');
 const digestOut = flag('--digest', '');
+const constants = args.includes('--constants');
+if (constants && digestOut !== '')
+{
+    console.error('--constants and --digest each read the device\'s log: ask for one');
+    process.exit(2);
+}
 
 const graphics = `${root}modules/core/src/layers/graphics/`;
 const { serveGraphics } = await import(`${graphics}remote/worker.js`);
@@ -260,7 +274,7 @@ function replayBorrower(run){
 
 /** @param {boolean} profiled */
 const play = async profiled=>{
-    const gpu = createFakeDevice({ quiet: digestOut === '' });
+    const gpu = createFakeDevice({ quiet: digestOut === '' && !constants });
     const digest = digestOut === '' ? null : createDigest();
     if (digest)
     {
@@ -312,6 +326,11 @@ const play = async profiled=>{
     }
     await settle();
     let measuring = all;
+    const changes = constants ? createDrawChanges() : null;
+    if (changes)
+    {
+        watchDraws({ calls: gpu.device.calls }, changes.draw, ()=>measuring);
+    }
     /**
      * The device's diagnostics the run asked for while measuring: the first
      * and the last answer.
@@ -409,6 +428,7 @@ const play = async profiled=>{
                     frame.texels = now.texels - before.texels;
                     before = { ...now };
                     frames.push(frame);
+                    changes?.frame();
                     frame = { ms: 0, draws: 0, bindGroups: 0, written: 0, writes: 0, texels: 0 };
                 }
             }
@@ -481,7 +501,7 @@ const play = async profiled=>{
     served.close();
     run.close();
     machine.close();
-    return { frames, told, digests };
+    return { frames, told, digests, changes: changes?.counts() ?? null };
 };
 
 /**
@@ -525,7 +545,7 @@ const uploadsBetween = (from, to)=>{
 const results = [];
 for (let rep = 0; rep < reps; rep++)
 {
-    const { frames, told, digests } = await play(rep === reps - 1);
+    const { frames, told, digests, changes } = await play(rep === reps - 1);
     if (digestOut !== '' && rep === reps - 1)
     {
         writeFileSync(digestOut, `${digests.join('\n')}\n`);
@@ -555,6 +575,7 @@ for (let rep = 0; rep < reps; rep++)
         texelsKBPerFrame: sum('texels') / 1024 / Math.max(1, frames.length),
         ...(uploads ? { uploads: told.length < 2 ? null
             : uploadsBetween(told[0], told[1]) } : {}),
+        ...(changes ? { changes } : {}),
     });
 }
 if (json)
@@ -572,6 +593,11 @@ else
             + ` ${one.writesPerFrame.toFixed(0)} buffer writes`
             + ` of ${one.writtenKBPerFrame.toFixed(0)} KB,`
             + ` ${one.texelsKBPerFrame.toFixed(0)} KB of texels a frame`);
+        if (one.changes)
+        {
+            console.log('  (the device kept its log: the times above are not a measurement)');
+            changeLines(one.changes).forEach(line=>console.log(line));
+        }
         if (uploads)
         {
             if (!one.uploads)

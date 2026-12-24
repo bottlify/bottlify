@@ -137,13 +137,15 @@ const HEL_OF_HAL_FIELDS = D3DDD.COLORMODEL | D3DDD.DEVCAPS | D3DDD.TRANSFORMCAPS
  * @property {(surface: any) => any} [ownerOf]
  *           The DirectDraw object that made a surface, as it was published: a
  *           first-generation device is asked of a surface, not of an object.
+ * @property {import('../d3d7/legacy.js').CopyRect} [copyRect]
  */
 
 /**
  * @param {LegacyDeps} deps
  */
 export function createLegacyDirect3DSeam(
-    { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null })
+    { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null,
+        copyRect })
 {
     const fields = createFields(memory);
     const DDSURFACEDESC = SURFACE_DESC.at(memory.guest.pointerSize);
@@ -166,7 +168,8 @@ export function createLegacyDirect3DSeam(
         let made = objects.get(root);
         if (!made)
         {
-            made = createLegacyDirect3D(d3d7.d3dFor(root), textureHandles, byteRun);
+            made = createLegacyDirect3D(d3d7.d3dFor(root), textureHandles, byteRun,
+                copyRect);
             objects.set(root, made);
         }
         return made;

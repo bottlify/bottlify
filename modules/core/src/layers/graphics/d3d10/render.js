@@ -4392,7 +4392,7 @@ export function createRenderer(services){
             view.counterSet = false;
             const lock = counter.lock(0, 4, LockFlags.DISCARD);
             new DataView(lock.data.buffer, lock.data.byteOffset, 4)
-                .setUint32(0, view.counter >>> 0, true);
+                .setUint32(0, view.hiddenCount >>> 0, true);
             counter.unlock(lock);
         }
         counter.markRead();

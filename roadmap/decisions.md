@@ -3169,6 +3169,23 @@ Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads
 structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
 wrong. *2026-12-22.*
 
+**A310. Eight checks of Wine's ddraw tests are left failing.**
+Of 116000 (winetest 8233e7e4b in Chromium, SwiftShader; 199 failed before), these say something of
+Windows that is not a rule we could follow:
+- ddraw1.c:5771, 5778, 6478, 6505: DeleteAttachedSurface leaves a reference too many on the next
+  surface of the chain, in one case on the front buffer and in the other not. Wine marks them to do.
+  Copied, a program that lets go of all it took would keep the surface and its memory. Another look
+  if a program is found that counts on it, or a rule that gives both cases.
+- ddraw4.c:16287, twice: ComputeSphereVisibility answers that a small sphere well within a volume
+  scaled by ten crosses every plane. Wine marks it to do. The planes' distances do not say so in
+  any scaling tried. Another look with the formula.
+- ddraw7.c:14618: DrawIndexedPrimitiveVB of nothing from a buffer never locked fails, once. Wine
+  marks it to do. Another look if a program stops at it.
+- dsurface.c:1950: a depth buffer asked for by 24 bits is described as 24 bits a pixel. Wine's test
+  says it is the hardware's to choose; ours is 32 with the top byte unused, which Wine's
+  test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
+*2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

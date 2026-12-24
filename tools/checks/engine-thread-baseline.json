@@ -105,6 +105,7 @@
  "layers/graphics/webgpu/internal/compose.js",
  "layers/graphics/webgpu/internal/depth.js",
  "layers/graphics/webgpu/internal/fixedfunction.js",
+ "layers/graphics/webgpu/internal/kept-block.js",
  "layers/graphics/webgpu/internal/latency.js",
  "layers/graphics/webgpu/internal/object-cache.js",
  "layers/graphics/webgpu/internal/occlusion.js",

@@ -36,7 +36,7 @@ ones need the graphics worker.
 | `textureStats('t642')` | adds to each dump what that texture's top level holds in guest memory |
 | `occlusion(mode)` | how occlusion counts are answered from now on ('' as measured) |
 | `bufferLocks(mode)` | how buffer locks are taken ('' as asked, 'rename' renaming at each) |
-| `checkDraws(on)` | every draw from a buffer compares what it reads with what the graphics worker was sent, from now on; the report's `drawChecks` gains an entry each time it is turned on (`stale` draws, the first ones as samples) |
+| `checkDraws(on)` | every draw from a buffer compares what it reads with what the graphics worker was sent, from now on; the report's `drawChecks` gains an entry each time it is turned on (`stale` draws, the first ones as samples; `sentAgain` of `sentBytes` were there already) |
 | `captureFrames(n)`, then `captured()` | in a run whose graphics worker captures what it is sent (`game.mjs --graphics-capture`): the frames to measure begin here and the capture ends n presents later; `captured()` ends it if it has not ended and answers `{ bytes, counts }`, the gzip stream and how many batches, presents and bytes it saw and zeroed |
 | `handleWords(on)` | `false`: every wait on an event, mutex or semaphore, SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore crosses into the host, as with `win32.handleWords: false`; `true` gives the guest its answers back |
 | `windows()`, `desktop()` | every live window as the window manager lists it; the desktop picture |
@@ -44,6 +44,7 @@ ones need the graphics worker.
 | `read(address, length)` | guest memory |
 | `hook(address, how)` | a watch in front of a routine: its calls in the trace with arguments and answer |
 | `ringTrace(n)` | keeps the last n Direct3D calls the guest's command rings carried (calls that never cross to the host one by one), 0 stops; answers what was kept |
+| `ringPlay(on)` | `true` counts from now on what plays the Direct3D 8 and 9 command rings on the engine's thread and where the time goes, `false` stops; answers the lines so far, a second: plays, calls and ms by what asked, a run's objects found, calls made and recording, and each kind's calls with its time from one run in sixteen, the clock's own read in it |
 | `callRingSkip('A,B')` | names kept out of the bridge's call ring, the one `app.diagnostics()` reads as the bridge's `recentDetailed` (each call with its caller `from`, arguments and answer) |
 | `processes()`, `diagnosticsOf(id)`, `framesOf(id, count)`, `readOf(id, address, length)`, `hookOf(id, address, how)` | every process standing, those running beside their parent (children, COM servers, services) marked `beside`; one process's diagnostics; the frames it presented (`log.frames`, `log.drops` and `log.profile` read the process that presents: with concurrency, `presentingLog(read, arg)`), its pipes among them (`win32.pipes`: each handle and what holds the other end); its memory; a watch (`hook`) in front of one of its routines, its calls in the `guest-return` events |
 | `figures('sharedTime,runCache')` | any part of the layers' diagnostics by name, of every process, and what the run keeps, as JSON; no name lists the names ([which to ask for](DIAGNOSING.md#the-figures-by-name)) |

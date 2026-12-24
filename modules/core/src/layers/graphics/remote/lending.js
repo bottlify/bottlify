@@ -199,6 +199,10 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     overlaps made safe to write over; false where a read under way did not end
  *     in time, or where inside an open record a lend not sent has no room for its copy
  *     (`lost` said)
+ * @property {(address: number, length: number) => void} claimAtEnd  the same for a write that
+ *     comes only once the open record has ended: what has no room for its copy inside it is
+ *     claimed at its end (`recordEnded`), where it can be sent and its read waited for
+ * @property {() => void} recordEnded  the last open record ended: what was owed is claimed
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
  * @property {() => Record<string, any>} diagnostics  the lending's figures (the bytes
@@ -300,6 +304,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
     };
     let safe = true;
+    /** Whether the claim being made may be owed, and whether it is. */
+    let mayOwe = false;
+    let owes = false;
+    /** The claims owed to the open record's end: an address and a length each. */
+    const owed = new NumberList();
     /** What `outOver` found: three numbers a lend, the first lend first. @type {number[]} */
     const found = [];
     /**
@@ -331,6 +340,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 }
                 if (unsentOver(place, length))
                 {
+                    if (mayOwe)
+                    {
+                        owes = true;
+                        return true;
+                    }
                     lost(`a claim of ${length} bytes inside an open record: a lend not sent`
                         + ' found no room in the stash for its copy, and is written under');
                     safe = false;
@@ -350,6 +364,24 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         safe = true;
         eachRun(address, length, claimRun);
         return safe;
+    };
+    /** @param {number} address @param {number} length */
+    const claimAtEnd = (address, length)=>{
+        mayOwe = true;
+        owes = false;
+        try
+        {
+            claim(address, length);
+        }
+        finally
+        {
+            mayOwe = false;
+        }
+        if (owes)
+        {
+            owed.push(address);
+            owed.push(length);
+        }
     };
     let readsLend = -1;
     /** @param {number} place @param {number} length */
@@ -415,7 +447,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 // Its room taken at the lend, the copy is made now, before the program
                 // runs on to store there.
                 refusals.stashedAtOnce++;
-                claim(address, length);
+                claimAtEnd(address, length);
             }
             return lend;
         },
@@ -454,6 +486,14 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             reader.look?.();
         },
         claim,
+        claimAtEnd,
+        recordEnded(){
+            for (let at = 0; at < owed.length; at += 2)
+            {
+                claim(owed.at(at), owed.at(at + 1));
+            }
+            owed.clear();
+        },
         reader,
         close(){
             // Once: a sender ended twice (its root and then its process) ends its side once.
