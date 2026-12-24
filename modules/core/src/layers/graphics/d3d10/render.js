@@ -360,14 +360,14 @@ const DEFAULT_BLEND = Object.freeze({
  * @property {{ vs: StageBindings, hs: StageBindings, ds: StageBindings, gs: StageBindings,
  *     ps: StageBindings, cs: StageBindings }} stages
  * @property {any} inputLayout
- * @property {any[]} vertexBuffers
+ * @property {any[] & { used?: number }} vertexBuffers  `used`: one past the last ever bound
  * @property {number[]} vertexStrides
  * @property {number[]} vertexOffsets
  * @property {any} indexBuffer
  * @property {number} indexFormat
  * @property {number} indexOffset
  * @property {number} topology
- * @property {any[]} renderTargets
+ * @property {any[] & { used?: number }} renderTargets
  * @property {any} depthStencilView
  * @property {any[]} [pixelViews]    what a pixel shader writes through, by slot
  * @property {any[]} [computeViews]  what a compute shader writes through, by slot
@@ -3395,8 +3395,6 @@ export function createRenderer(services){
     const drawRecords = new DrawRecords();
     /** What a draw's targets are found in: read into its record before the next. @type {any[]} */
     const boundTargets = [];
-    /** @type {any[]} */
-    const colourList = [];
     /** @type {WeakMap<object, { positioned: boolean, layered: boolean, routed: boolean }>} */
     const rasterFacts = new WeakMap();
     /** What the stage before the rasterizer says of its vertices. @param {any} shader */
@@ -5117,6 +5115,18 @@ export function createRenderer(services){
         return out;
     };
 
+    /**
+     * A list made `count` long, where it is not: setting a length costs as much where it is.
+     *
+     * @param {any[]} list @param {number} count
+     */
+    const sized = (list, count)=>{
+        if (list.length !== count)
+        {
+            list.length = count;
+        }
+    };
+
     /** The first there is of a draw's targets, by slot. @param {readonly any[]} list */
     const firstOf = list=>{
         for (let slot = 0; slot < list.length; slot++)
@@ -5162,7 +5172,8 @@ export function createRenderer(services){
         // no colour one draws depth alone.
         let depth = targetAtLayer(pipeline.depthStencilView, layerPass?.index ?? 0);
         const bound = boundTargets;
-        bound.length = pipeline.renderTargets.length;
+        // Past those ever bound there is nothing.
+        sized(bound, pipeline.renderTargets.used ?? pipeline.renderTargets.length);
         /** The first target, else the depth: what sizes the pass. @type {any} */
         let sizing = null;
         for (let slot = 0; slot < bound.length; slot++)
@@ -5187,8 +5198,8 @@ export function createRenderer(services){
             counters.skipped.noTarget++;
             return;
         }
-        const colour = colourList;
-        colour.length = 0;
+        /** One slot past the last drawn into. */
+        let slots = 0;
         for (let slot = 0; slot < bound.length; slot++)
         {
             const entry = bound[slot];
@@ -5197,18 +5208,15 @@ export function createRenderer(services){
             {
                 lose('a render target of another size than the first is not drawn into:'
                     + ' the targets of a pass are one size');
-                continue;
+                bound[slot] = null;
             }
-            if (entry)
+            else if (entry)
             {
-                // Slots with nothing up to it; none past the last bound.
-                while (colour.length < slot)
-                {
-                    colour.push(null);
-                }
-                colour.push(entry);
+                slots = slot + 1;
             }
         }
+        const colour = bound;
+        sized(colour, slots);
         // Direct3D draws where the targets and the depth buffer overlap,
         // whatever their sizes; WebGPU takes attachments of one size. A
         // depth buffer the draw neither tests nor writes is left out; one
@@ -5283,7 +5291,8 @@ export function createRenderer(services){
         state.depthStencilState = pipeline.depthStencilState;
         state.rasterizerState = pipeline.rasterizerState;
         state.topology = topology;
-        state.targetFormats.length = state.targetWriteMasks.length = colour.length;
+        sized(state.targetFormats, colour.length);
+        sized(state.targetWriteMasks, colour.length);
         for (let slot = 0; slot < colour.length; slot++)
         {
             state.targetFormats[slot] = colour[slot] ? colour[slot].format : null;
@@ -5335,9 +5344,11 @@ export function createRenderer(services){
         }
         const { pulling } = key;
         const command = drawRecords.take();
-        for (let slot = 0; slot < pipeline.vertexBuffers.length; slot++)
+        const { vertexBuffers } = pipeline;
+        const streams = vertexBuffers.used ?? vertexBuffers.length;
+        for (let slot = 0; slot < streams; slot++)
         {
-            const buffer = pipeline.vertexBuffers[slot];
+            const buffer = vertexBuffers[slot];
             const gpu = buffer ? backingOf(buffer).gpu : null;
             // The bytes this draw reads have to survive a later write into
             // the same buffer, which is what makes such a write rename.
