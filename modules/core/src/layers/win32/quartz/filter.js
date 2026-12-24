@@ -795,28 +795,42 @@ export function createFilterBase(host){
     };
 
     /**
-     * An output pin tries one type on the peer.
-     *
+     * ReceiveConnection can ask the connector for its peer and proposed type.
      * @param {Pin} pin @param {number} peer @param {MediaType} type
-     * @returns {Promise<number>}
+     * @param {number} given  The caller's complete type, or zero for an offer.
      */
-    const tryType = async(pin, peer, type)=>{
+    const tryType = async(pin, peer, type, given)=>{
         if (!await pinAccepts(pin, type))
         {
             return VFW_E_TYPE_NOT_ACCEPTED;
         }
-        const at = createMediaType(type);
+        const at = given || createMediaType(type);
         if (!at)
         {
             return E_OUTOFMEMORY;
         }
+        let accepted = false;
         try
         {
-            return await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]) | 0;
+            await addRef(peer);
+            pin.peer = peer;
+            pin.type = type;
+            const answer = await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]);
+            accepted = answer === S_OK;
+            return answer | 0;
         }
         finally
         {
-            deleteMediaType(at);
+            if (!given)
+            {
+                deleteMediaType(at);
+            }
+            if (!accepted && pin.peer === peer && pin.type === type)
+            {
+                pin.peer = 0;
+                pin.type = null;
+                await release(peer);
+            }
         }
     };
 
@@ -869,7 +883,7 @@ export function createFilterBase(host){
                     .filter(type=>!wanted || fits(wanted, type));
             for (const type of candidates)
             {
-                const answer = await tryType(pin, peer, type);
+                const answer = await tryType(pin, peer, type, type === wanted ? given : 0);
                 if (answer === E_OUTOFMEMORY)
                 {
                     return answer;
@@ -878,9 +892,6 @@ export function createFilterBase(host){
                 {
                     continue;
                 }
-                await addRef(peer);
-                pin.peer = peer;
-                pin.type = type;
                 if (pin.spec.allocator)
                 {
                     pin.memInput = await queryInterface(peer, IID_IMEM_INPUT_PIN);
