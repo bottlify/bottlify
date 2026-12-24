@@ -22,8 +22,8 @@ import { createJudge } from '../testing/sequences-judge.js';
 import { LOCKED_POOL } from '../testing/locked-sequences.js';
 import { bodyOf, namesOf, preambleOf, random } from '../testing/sequences.js';
 import {
-    LOW_STATE, PAGE, blockFields, executorBytes, executorLayout, ownLayout, sharedLayout,
-    statePageOf, tablesSize,
+    LOW_STATE, PAGE, Tables, blockFields, codeRangesAt, executorBytes, executorLayout, mmuAt,
+    ownLayout, pageFlagsAt, sharedLayout, statePageOf, tablesSize, usedAt,
 } from './layout.js';
 
 const COUNT = Number(process.env.EXECUTOR_SEQUENCES ?? 2000);
@@ -70,11 +70,31 @@ test('an executor\'s layout moves its state and tables, and only those', ()=>{
     assert.equal(moved.regs, base + own.regs);
     assert.equal(moved.eflags, base + own.eflags);
     assert.equal(moved.nanFirst, base + /** @type {number} */ (own.nanFirst));
-    assert.equal(moved.tables, base + PAGE);
+    assert.equal(moved.tables + Tables.OWN, base + PAGE, 'its own tables past its state page');
     assert.equal(moved.ramBase, own.ramBase, 'guest RAM is the process\'s');
     assert.equal(moved.gsBase, -1, 'an absent field stays absent');
     assert.notEqual(moved.id, own.id, 'its translations are its own');
     assert.throws(()=>executorLayout(own, own.tables), /not one past the first's/);
+});
+
+test('an executor past the first has room for its own tables and none for the process\'s', ()=>{
+    const own = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, processors: 2 });
+    const base = Math.ceil((own.tables + tablesSize(own)) / PAGE) * PAGE;
+    const moved = executorLayout(own, base);
+    const hash = (1 << 16) * Tables.HASH_SLOT;
+    const undo = 16 + Tables.UNDO_ENTRIES * Tables.UNDO_ENTRY;
+    assert.equal(executorBytes(own), PAGE + Math.ceil((undo + hash) / PAGE) * PAGE);
+    for (const [name, at] of Object.entries({ flags: pageFlagsAt(moved), used: usedAt(moved),
+        granules: codeRangesAt(moved), frames: mmuAt(moved) }))
+    {
+        assert.ok(at >= own.tables && at < own.tables + Tables.OWN, `${name}: the first's`);
+    }
+    for (const at of [Tables.STALE_LOW, Tables.STALE_END, Tables.UNDO_HEAD, Tables.UNDO_RING,
+        Tables.TRANSFERS, Tables.HASH])
+    {
+        assert.ok(moved.tables + at >= base + PAGE
+            && moved.tables + at < base + executorBytes(own), `${at}: its own`);
+    }
 });
 
 test('RAM from the memory\'s start puts the state page at LOW_STATE, each field where it lies'
@@ -92,8 +112,8 @@ test('RAM from the memory\'s start puts the state page at LOW_STATE, each field 
     assert.equal(blockFields(low).eflags, paged.eflags);
     const base = Math.ceil((low.tables + tablesSize(low)) / PAGE) * PAGE;
     const moved = executorLayout(low, base, 1);
-    assert.deepEqual([moved.regs, moved.eflags, moved.tables], [base, base + paged.eflags,
-        base + PAGE]);
+    assert.deepEqual([moved.regs, moved.eflags, moved.tables + Tables.OWN],
+        [base, base + paged.eflags, base + PAGE]);
     assert.equal(moved.lockWord, low.lockWord, 'the first executor\'s, where it is');
     const shared = sharedLayout(low);
     assert.equal(shared.lockWord, low.lockWord);
