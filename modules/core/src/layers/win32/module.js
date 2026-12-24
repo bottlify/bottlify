@@ -17,6 +17,7 @@ import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
     ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, STACKS,
+    TABLE_ROWS,
     TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
@@ -7683,6 +7684,8 @@ export function createWin32Module(){
                  * the host, and how many crossings the contended ones cost.
                  */
                 criticalSections: ()=>critical.diagnostics(),
+                /** The rows of kernel32's tables of pages (heap.js `TABLE_ROWS`). */
+                pageTables: ()=>/** @type {any} */ (libraries['KERNEL32.dll'])[TABLE_ROWS](),
                 /** The run's constant tables this process made, read from the cache and kept. */
                 runTables: ()=>tables.figures(),
                 /** Calls across processes this one sends, runs and has waiting. */
@@ -7983,6 +7986,7 @@ export function createWin32Module(){
                     // layer that takes from it and never gives back does not merely
                     // leak -- it tells the program to stop keeping things.
                     heap: current ? current.heap().diagnostics() : null,
+                    pageTables: current ? current.pageTables() : null,
                     mappings: current ? current.mappings() : null,
                     refusedOpens: current ? current.refusedOpens() : [],
                     pipes: current ? current.pipes() : [],

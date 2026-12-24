@@ -307,6 +307,11 @@ export const PROCESS_ALLOCATE = Symbol('process heap allocation');
  */
 export const PAGE_STATE = Symbol('page state');
 /**
+ * The rows each table these calls keep on the host holds now, for the report: `rows`,
+ * and of a table of page runs the `runs` in all of them. Counted when asked.
+ */
+export const TABLE_ROWS = Symbol('table rows');
+/**
  * The guard pages of the reservations, for the exception dispatch: `touch`
  * takes a committed page's PAGE_GUARD away, as the processor's first touch of
  * it does on Windows, and says whether it had one; `commitGuard` commits a
@@ -1324,7 +1329,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                 ? 'none' : typeof owner === 'number' ? `0x${(owner >>> 0).toString(16)}`
                     : typeof owner === 'string' ? owner
                         : String(owner.name ?? owner.kind ?? 'object'));
-            return { blocks: liveBlocks, used, free, largestFree, handedTo, refused,
+            return { blocks: liveBlocks,
+                // A block or a span gone leaves its row empty until they are written anew.
+                rows: { live: live.size, byBase: byBase.size, byEnd: byEnd.size },
+                used, free, largestFree, handedTo, refused,
                 keptFrames: kept.size,
                 highest: highest === null ? null : { address: highest.address,
                     capacity: highest.capacity, owner: ownerOf(highest.owner) } };
@@ -4836,6 +4844,21 @@ export function createHeapFunctions(host){
          */
         /** @param {number} address @param {number} [until] */
         [PAGE_STATE]: (address, until)=>regionAnswer(address, pageState, 0, until),
+        [TABLE_ROWS]: ()=>{
+            /** @param {Iterable<{ readonly size: number }>} tables */
+            const runs = tables=>[...tables].reduce((sum, { size })=>sum + size, 0);
+            const ranges = (/** @type {Map<number, any[]>} */ kept)=>({ rows: kept.size,
+                runs: [...kept.values()].reduce((sum, list)=>sum + list.length, 0) });
+            return {
+                committed: ranges(committed),
+                decommitted: ranges(decommitted),
+                protections: { rows: protections.size,
+                    runs: runs([...protections.values()].map(one=>one.pages)) },
+                unreadable: { rows: unreadable.size, runs: runs(unreadable.values()) },
+                imageProtections: { rows: imageProtections.size,
+                    runs: runs([...imageProtections.values()].map(one=>one.pages)) },
+            };
+        },
         VirtualAllocEx: {
             wholeSizes: true,
             sig: 'LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD)',
