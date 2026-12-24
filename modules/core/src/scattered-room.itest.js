@@ -47,7 +47,11 @@ const parent = blocks=>buildExe({
         const call = (/** @type {string} */ name)=>[0xff, 0x15, ...u32(iat(name))];
         const exit = (/** @type {number} */ code)=>[0x6a, code, ...call('ExitProcess')];
         const list = u32(at('list'));
-        /** `body` for edi from `from` by `step` below `blocks`. @param {number} from @param {number} step @param {number[]} body */
+        /**
+         * `body` for edi from `from` by `step` below `blocks`.
+         *
+         * @param {number} from @param {number} step @param {number[]} body
+         */
         const each = (from, step, body)=>{
             const whole = [...body, 0x83, 0xc7, step, 0x81, 0xff, ...u32(blocks)];
             return [0xbf, ...u32(from), ...whole, 0x0f, 0x82, ...u32(-(whole.length + 6))];
@@ -79,14 +83,14 @@ const parent = blocks=>buildExe({
     },
 });
 
-// As many as the bottle holds beside what the run keeps for itself, more with a worker.
+// As many blocks as the bottle holds beside the run's own pages, which are more with a worker.
 for (const [concurrency, blocks] of /** @type {[1 | 2, number][]} */ ([[1, 478], [2, 446]]))
 {
     test('a program whose bottle is free only here and there, with no page file, starts a child '
         + (concurrency === 1 ? 'on its own thread' : 'in a worker of its own'), {
         timeout: 60_000 }, async()=>{
-        const app = await createApp({ executable: parent(blocks), imagePath: 'C:\\parent.exe', concurrency,
-            memorySize: RAM, cpu: { cores: 1 }, pageFile: false,
+        const app = await createApp({ executable: parent(blocks), imagePath: 'C:\\parent.exe',
+            concurrency, memorySize: RAM, cpu: { cores: 1 }, pageFile: false,
             storage: { load: async()=>({ files: [{ path: 'C:\\child.exe', bytes: child }] }) } });
         try
         {
