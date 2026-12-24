@@ -13,7 +13,7 @@ import { createSListFunctions } from './slist.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { createChangeNotifications } from './changes.js';
 import { SELECTORS } from './seh.js';
-import { MAXIMUM_PROCESSORS } from './processor.js';
+import { maximumProcessors } from './processor.js';
 import { createThreadInfoFunctions } from './thread-info.js';
 import { createProcessPolicyFunctions } from './process-policy.js';
 import { askChild, threadArg, threadEnd } from './cross-process.js';
@@ -1260,7 +1260,7 @@ export function createSyncFunctions(host){
                 }
                 const previous = thread.idealProcessor ?? 0;
                 const asked = wholeAddress(ideal);
-                if (asked === MAXIMUM_PROCESSORS)
+                if (asked === maximumProcessors(guest.pointerSize))
                 {
                     return previous;
                 }

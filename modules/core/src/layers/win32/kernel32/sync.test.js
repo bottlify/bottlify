@@ -942,6 +942,15 @@ test('SetThreadIdealProcessor refuses a processor the machine does not have', ()
     assert.deepEqual(host.errors, [87, 87, 6]);
 });
 
+test('MAXIMUM_PROCESSORS is the bits of a mask: 64 in a 64-bit process', ()=>{
+    const host = fakeHost(0, 8);
+    const fns = createSyncFunctions(host);
+    assert.equal(fns.SetThreadIdealProcessor.handler([0xfffffffe, 64]), 0);
+    assert.equal(fns.SetThreadIdealProcessor.handler([0xfffffffe, 65]), 0xffffffff);
+    assert.equal(fns.SetThreadIdealProcessor.handler([0xfffffffe, 32]), 0xffffffff, 'the 33rd');
+    assert.deepEqual(host.errors, [87, 87]);
+});
+
 test('a thread resumed while queued behind a released section takes it', ()=>{
     // Suspended behind a section, a thread is passed over by the release that
     // nobody else could take; resuming it wakes it then.
