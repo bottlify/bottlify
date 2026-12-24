@@ -101,6 +101,6 @@ test('sound given as it is makes nothing for the expanding it does not need', as
             piece.fed = 0;
             player.feed(track, piece, 4);
         }
-    }) / 10_000;
+    }, { windows: 4 }) / 10_000;
     assert.ok(made < 8, `${made} bytes a piece`);
 });

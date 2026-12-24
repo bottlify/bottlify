@@ -215,7 +215,7 @@ test('a turn credited from the machine\'s clock hands no fraction from call to c
         {
             credit();
         }
-    });
+    }, { windows: 4 });
     assert.ok(made / TURNS < 24, `${made / TURNS} bytes a turn`);
     assert.ok(heard[0] > 0);
 });

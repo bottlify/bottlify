@@ -435,7 +435,7 @@ test('a word taken and given back makes nothing', async()=>{
             sync.setEvent(event);
             sync.resetEvent(event);
         }
-    }) / ROUNDS;
+    }, { windows: 4 }) / ROUNDS;
     assert.ok(taken() - before >= 2 * ROUNDS, 'both crossed to the host each round');
     assert.ok(made < 8, `${made} bytes a round`);
 });
