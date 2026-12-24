@@ -28,7 +28,7 @@ import { createParts } from '../../system/parts.js';
 
 /**
  * `around` runs each library's making, for a check of what it did; `brought` is waited for
- * with each library's code: the guest code it declares; `windows`, the major version of
+ * with each library's code: the guest code it declares; `windows`, the number of
  * the machine's, which has no class of a later one.
  *
  * @param {{ around?: (name: string, make: () => Library) => Library,

@@ -3214,3 +3214,13 @@ included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `
 `Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
 where a region is one column before them. A picture from Windows of any of these settles it.
 *2026-12-24.*
+
+**A319. The firewall's manager keeps what it is told and keeps nothing out, and the Games Explorer
+lists games nobody sees.** A bottle has no firewall, no Games folder and no parental controls.
+`HNetCfg.FwMgr` (from XP on) reads as off, answers that every port is allowed, and keeps the
+programs and ports a setup lets through in the registry, where XP's own firewall keeps them, for
+every Windows; a program added again takes the place of its entry, where the page has E_UNEXPECTED
+for an object already in the collection. `IGameExplorer` (from Windows Vista) lists a game under
+`GameUX\Games` without reading its definition file and lets everybody play. Each says once that
+nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
+statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
