@@ -78,7 +78,8 @@ const IMPORTS = {
             'RtlUnwindEx@24', 'SetFilePointer@16', 'GetFileSize@8', 'QueryPerformanceCounter@4',
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
-            'SetUnhandledExceptionFilter@4',
+            'SetUnhandledExceptionFilter@4', 'VirtualProtect@16',
+            'AddVectoredExceptionHandler@8',
         ],
     },
     'SHELL32.dll': {
@@ -236,6 +237,7 @@ const PROGRAMS = [
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },
     { name: 'far64', source: 'far.c', cxx: false, x64: true },
     { name: 'pages64', source: 'pages.c', cxx: false, x64: true },
+    { name: 'stretch64', source: 'stretch64.c', cxx: false, x64: true },
     { name: 'jit64', source: 'jit64.c', cxx: false, x64: true },
     { name: 'seh64', source: 'seh64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },
