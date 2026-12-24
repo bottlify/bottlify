@@ -25,6 +25,13 @@ import {
 import { VkPhysicalDeviceLimits } from './structs.js';
 
 /**
+ * @typedef {Object} Surface
+ * @property {'surface'} kind
+ * @property {number} instance
+ * @property {number} hwnd
+ */
+
+/**
  * The part of the rendering backend the device level uses.
  *
  * @typedef {Object} Backend

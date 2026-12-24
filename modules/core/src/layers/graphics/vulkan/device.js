@@ -1254,7 +1254,7 @@ export function createDeviceCommands(context){
                         device.journal.push({ kind: 'present', target: image.surface.label });
                         flushFrame(device);
                         context.backend().markPresent();
-                        /** @type {import('./instance.js').Surface | null} */
+                        /** @type {import('./physical.js').Surface | null} */
                         const into = objectOf(swapchain.surface, 'surface', 'vkQueuePresentKHR');
                         if (into)
                         {
