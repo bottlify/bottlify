@@ -81,10 +81,20 @@ function readsOutput(view, output, depth){
         : (flags & D3D11_DSV_FLAG.READ_ONLY_DEPTH) === 0;
 }
 
-/** @param {number} count @returns {any[]} */
+/**
+ * The slots of one kind, and `used`: how many of them anything was ever bound in, from the
+ * first. Past it every slot is empty, and nobody looks.
+ *
+ * @typedef {any[] & { used: number }} Slots
+ */
+
+/** @param {number} count @returns {Slots} */
 function emptySlots(count){
-    return new Array(count).fill(null);
+    return Object.assign(new Array(count).fill(null), { used: 0 });
 }
+
+/** @param {Slots} slots @returns {Slots} */
+const copySlots = slots=>Object.assign([...slots], { used: slots.used });
 
 /**
  * A binding is not ownership in Direct3D 10, so what a slot holds may already
@@ -98,6 +108,23 @@ function emptySlots(count){
  */
 function stillAlive(object){
     return object && (object.refCount > 0 || object.bound > 0) ? object : null;
+}
+
+/**
+ * Slots as a draw sees them, renewed in place: what is alive of `slots`, and nothing else.
+ *
+ * @param {Slots} seen @param {Slots} slots
+ */
+function renewSlots(seen, slots){
+    for (let slot = 0; slot < slots.used; slot++)
+    {
+        seen[slot] = stillAlive(slots[slot]);
+    }
+    if (seen.used > slots.used)
+    {
+        seen.fill(null, slots.used, seen.used);
+    }
+    seen.used = slots.used;
 }
 
 /** The per-stage half of the pipeline, the same for every shader stage. */
@@ -198,18 +225,19 @@ export function copyPipeline(bound){
         ...bound,
         stages: /** @type {Pipeline['stages']} */ (Object.fromEntries(Object.entries(bound.stages)
             .map(([name, stage])=>[name, { shader: stage.shader,
-                constantBuffers: [...stage.constantBuffers],
-                shaderResources: [...stage.shaderResources], samplers: [...stage.samplers] }]))),
-        vertexBuffers: [...bound.vertexBuffers],
+                constantBuffers: copySlots(stage.constantBuffers),
+                shaderResources: copySlots(stage.shaderResources),
+                samplers: copySlots(stage.samplers) }]))),
+        vertexBuffers: copySlots(bound.vertexBuffers),
         vertexStrides: [...bound.vertexStrides],
         vertexOffsets: [...bound.vertexOffsets],
-        renderTargets: [...bound.renderTargets],
-        pixelViews: [...bound.pixelViews],
-        computeViews: [...bound.computeViews],
+        renderTargets: copySlots(bound.renderTargets),
+        pixelViews: copySlots(bound.pixelViews),
+        computeViews: copySlots(bound.computeViews),
         blendFactor: [...bound.blendFactor],
         viewports: bound.viewports.map(viewport=>({ ...viewport })),
         scissorRects: bound.scissorRects.map(rect=>({ ...rect })),
-        streamOutput: [...bound.streamOutput],
+        streamOutput: copySlots(bound.streamOutput),
         streamOutputOffsets: [...bound.streamOutputOffsets],
     };
 }
@@ -230,6 +258,45 @@ export function bindingsOf(bound){
 }
 
 /**
+ * The bindings as a draw sees them, renewed in place: whatever was released since is nothing.
+ *
+ * @param {Pipeline} seen @param {Pipeline} bound
+ */
+function renew(seen, bound){
+    // By index: a walk of a frozen array makes an object a stage.
+    for (let index = 0; index < STAGES.length; index++)
+    {
+        const stage = seen.stages[STAGES[index]];
+        const from = bound.stages[STAGES[index]];
+        stage.shader = stillAlive(from.shader);
+        renewSlots(stage.constantBuffers, from.constantBuffers);
+        renewSlots(stage.shaderResources, from.shaderResources);
+        renewSlots(stage.samplers, from.samplers);
+    }
+    renewSlots(seen.vertexBuffers, bound.vertexBuffers);
+    renewSlots(seen.renderTargets, bound.renderTargets);
+    renewSlots(seen.pixelViews, bound.pixelViews);
+    renewSlots(seen.computeViews, bound.computeViews);
+    renewSlots(seen.streamOutput, bound.streamOutput);
+    seen.inputLayout = stillAlive(bound.inputLayout);
+    seen.indexBuffer = stillAlive(bound.indexBuffer);
+    seen.depthStencilView = stillAlive(bound.depthStencilView);
+    seen.blendState = stillAlive(bound.blendState);
+    seen.depthStencilState = stillAlive(bound.depthStencilState);
+    seen.rasterizerState = stillAlive(bound.rasterizerState);
+    seen.vertexStrides = bound.vertexStrides;
+    seen.vertexOffsets = bound.vertexOffsets;
+    seen.indexFormat = bound.indexFormat;
+    seen.indexOffset = bound.indexOffset;
+    seen.topology = bound.topology;
+    seen.blendFactor = bound.blendFactor;
+    seen.sampleMask = bound.sampleMask;
+    seen.stencilRef = bound.stencilRef;
+    seen.viewports = bound.viewports;
+    seen.scissorRects = bound.scissorRects;
+}
+
+/**
  * A context's bindings and the methods over them.
  *
  * @param {{ diverge: (detail: string) => void, uavSlots?: number, keepsBound?: boolean,
@@ -245,6 +312,8 @@ export function createPipelineState(services){
     const keeps = services.keepsBound === true;
     const keepsRasterizer = !keeps && services.keepsRasterizer === true;
     let pipeline = emptyPipeline();
+    /** What `snapshot` hands out where a binding may be gone. */
+    const seen = emptyPipeline();
 
     /** @param {any} object */
     const hold = object=>{
@@ -284,7 +353,7 @@ export function createPipelineState(services){
             ...bound.streamOutput, bound.predicate].forEach(each);
     };
     /**
-     * @param {any[]} slots
+     * @param {any[] & { used?: number }} slots
      * @param {number} startSlot
      * @param {ArrayLike<any>} values  read here and not kept: a command ring's
      *     words may be handed over as they lie
@@ -292,6 +361,10 @@ export function createPipelineState(services){
      */
     const writeSlots = (slots, startSlot, values, absent = null)=>{
         const count = Math.min(values.length, slots.length - startSlot);
+        if (slots.used !== undefined && count > 0)
+        {
+            slots.used = Math.max(slots.used, startSlot + count);
+        }
         if (keeps && absent === null && count > 1)
         {
             // Object ranges are arrays. Acquire all incoming references
@@ -672,46 +745,22 @@ export function createPipelineState(services){
             return pipeline;
         },
         /**
-         * Everything bound, with anything released since read as nothing: the
-         * one moment a draw looks at the pipeline.
+         * Everything bound, with anything released since read as nothing: the one moment a draw
+         * looks at the pipeline. It is the draw's while it runs and no longer: the next binding
+         * or snapshot writes over it.
+         *
+         * A context that keeps its bindings alive has none released, so it hands out the
+         * bindings themselves; any other renews one view of them, kept for all its draws.
          *
          * @returns {import('./render.js').PipelineSnapshot}
          */
         snapshot(){
-            /** @param {any[]} slots */
-            const live = slots=>slots.map(stillAlive);
-            /** @param {ReturnType<typeof createStage>} stage */
-            const stageOf = stage=>({
-                shader: stillAlive(stage.shader),
-                constantBuffers: live(stage.constantBuffers),
-                shaderResources: live(stage.shaderResources),
-                samplers: live(stage.samplers),
-            });
-            return {
-                stages: /** @type {any} */ (Object.fromEntries(STAGES.map(stage=>[stage,
-                    stageOf(pipeline.stages[stage])]))),
-                inputLayout: stillAlive(pipeline.inputLayout),
-                vertexBuffers: live(pipeline.vertexBuffers),
-                vertexStrides: pipeline.vertexStrides,
-                vertexOffsets: pipeline.vertexOffsets,
-                indexBuffer: stillAlive(pipeline.indexBuffer),
-                indexFormat: pipeline.indexFormat,
-                indexOffset: pipeline.indexOffset,
-                topology: pipeline.topology,
-                renderTargets: live(pipeline.renderTargets),
-                depthStencilView: stillAlive(pipeline.depthStencilView),
-                pixelViews: live(pipeline.pixelViews),
-                computeViews: live(pipeline.computeViews),
-                blendState: stillAlive(pipeline.blendState),
-                blendFactor: pipeline.blendFactor,
-                sampleMask: pipeline.sampleMask,
-                depthStencilState: stillAlive(pipeline.depthStencilState),
-                stencilRef: pipeline.stencilRef,
-                rasterizerState: stillAlive(pipeline.rasterizerState),
-                viewports: pipeline.viewports,
-                scissorRects: pipeline.scissorRects,
-                streamOutput: live(pipeline.streamOutput),
-            };
+            if (!keeps)
+            {
+                renew(seen, pipeline);
+                return seen;
+            }
+            return pipeline;
         },
         /**
          * Everything a program set goes back to the value a fresh device holds:
