@@ -1831,6 +1831,54 @@ test('a page past 4 GiB of a process in one run is held for a reader, and a stor
         assert.equal(h.pagesHeld(FAR, 0x1000), false);
     });
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`cold code run between two hot turns leads esp off the run, and no plain access follows:`
+        + ` ${bits} bits`, async()=>{
+        const [LOOP, COLD, WORDS] = [0x20000, 0x28000, 0x600000];
+        const [STACK, OFF] = [0x110000, 0x60010000];
+        const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
+            Int32Array.of(value).buffer)];
+        // The interpreter runs the cold code from inside wasm, and hands over there too.
+        const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
+            window: 2 ** 31 } }), ...bits === 64 ? { bits, space: SPACE_64 } : {},
+        cork: { flatSpace: true, looseStacks: true, clock: 'virtual', wasmInterpreterAfter: 0,
+            hotThreshold: 128 } });
+        for (const at of [LOOP, STACK - 0x10000, STACK, WORDS, OFF - 0x10000, OFF])
+        {
+            assert.ok(h.back(at, at + 0x10000));
+        }
+        // L: push ecx; pop eax; add ebx, eax; dec ecx; jz out; test cx, 0xfff; jnz L;
+        // jmp [WORDS]; out: hlt
+        h.writePhysical(LOOP, Uint8Array.from([0x51, 0x58, 0x01, 0xc3, 0xff, 0xc9, 0x74, 0x0e,
+            0x66, 0xf7, 0xc1, 0xff, 0x0f, 0x75, 0xf1,
+            ...bits === 64 ? [0xff, 0x24, 0x25] : [0x90, 0xff, 0x25], ...u32(WORDS), 0xf4]));
+        // cmp ecx, 0x20000; ja L; mov esp, [WORDS + 8]; jmp L
+        const cold = [0x81, 0xf9, ...u32(0x20000), 0x0f, 0x87, ...u32(LOOP - COLD - 12),
+            ...bits === 64 ? [0x48] : [], 0x8b, 0x24, 0x25, ...u32(WORDS + 8)];
+        h.writePhysical(COLD, Uint8Array.from([...cold,
+            0xe9, ...u32(LOOP - COLD - cold.length - 5)]));
+        h.writePhysical(WORDS, new Uint8Array(BigUint64Array.of(BigInt(COLD), BigInt(OFF))
+            .buffer));
+        const turns = 0x40000;
+        for (const [name, value] of Object.entries({ eax: 0, ebx: 0, ecx: turns, esp: STACK,
+            eip: LOOP }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        h.cork().noteHot(LOOP, 0, 256);
+        await h.cork().translatePending();
+        while (!h.halted() && h.fault() === null)
+        {
+            h.runSlice(1e6);
+        }
+        assert.deepEqual([h.fault(), h.readReg32('ebx') >>> 0],
+            [null, turns * (turns + 1) / 2 % 2 ** 32]);
+        const { stackFar, exits } = h.corkDiagnostics();
+        assert.deepEqual([stackFar, exits.interpreted], [1, 1]);
+    });
+}
+
 test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
     const records = new Map();
     const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
