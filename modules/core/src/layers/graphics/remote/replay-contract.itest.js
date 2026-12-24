@@ -115,13 +115,17 @@ const turns = async(count = 8)=>{
  *
  * @param {boolean} lend
  */
-async function guestMemory(lend){
+async function guestMemory(lend, reuse = false){
     const shared = lend ? await sharedGuest({ ramBytes: RAM_SIZE, base: RAM_BASE,
         lost: detail=>assert.fail(detail) }) : null;
     const ram = shared?.ram ?? new Uint8Array(RAM_SIZE);
     let next = RAM_BASE + 0x10000;
     /** @type {Set<number>} */
     const given = new Set();
+    /** @type {Map<number, number>} */
+    const sizes = new Map();
+    /** @type {{ at: number, size: number }[]} */
+    const free = [];
     const raw = shared?.raw ?? portOver(ram, {}, 4, RAM_BASE);
     return {
         ram,
@@ -131,12 +135,27 @@ async function guestMemory(lend){
         watchWrites: shared?.watchWrites,
         /** @param {number} bytes */
         allocate: bytes=>{
+            const size = ((Math.max(bytes, 1) + 0xff) & ~0xff) + 0x100;
+            // As a heap does: a block given back that is large enough.
+            const again = reuse ? free.findIndex(block=>block.size >= size) : -1;
+            if (again >= 0)
+            {
+                const [block] = free.splice(again, 1);
+                given.delete(block.at);
+                // Zeros in place, as `allocateCleared` hands one out: no call says so.
+                shared?.writing(block.at, size);
+                ram.fill(0, block.at - RAM_BASE, block.at - RAM_BASE + size);
+                sizes.set(block.at, block.size);
+                return block.at;
+            }
             const at = next;
-            next += ((Math.max(bytes, 1) + 0xff) & ~0xff) + 0x100;
+            next += size;
+            sizes.set(at, size);
             return at;
         },
         free: (/** @type {number} */ address)=>{
             given.add(address);
+            free.push({ at: address, size: sizes.get(address) ?? 0 });
         },
         /** Whether the program's block at `address` was given back: none is handed out again. */
         gone: (/** @type {number} */ address)=>given.has(address),
@@ -202,7 +221,7 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way !== 'direct';
-    const memory = await guestMemory(lend);
+    const memory = await guestMemory(lend, /** @type {any} */ (caps).reuse === true);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
     // copies have landed: the bytes its draws read.
@@ -3281,6 +3300,152 @@ test('Direct3D 8: a read back the GPU fails leaves the target\'s memory no pictu
     finally
     {
         close();
+    }
+});
+
+test('Direct3D 8: a surface copied into while the pixels of an earlier copy are coming ends with'
+    + ' the later one', async()=>{
+    await same(8, async run=>{
+        const { device } = await device8(run);
+        /** @type {any[]} */
+        const targets = [];
+        for (const colour of [0xff112233, 0xff445566])
+        {
+            /** @type {{ surface?: any }} */
+            const target = {};
+            await run.call('CreateRenderTarget', ()=>device.CreateRenderTarget(16, 16,
+                D3DFMT.X8R8G8B8, false, target), [target]);
+            await run.call('SetRenderTarget', ()=>device.SetRenderTarget(target.surface, null));
+            await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET, colour, 1, 0));
+            targets.push(target.surface);
+        }
+        /** @type {any[]} */
+        const images = [];
+        for (let index = 0; index < 2; index++)
+        {
+            /** @type {{ surface?: any }} */
+            const image = {};
+            await run.call('CreateImageSurface', ()=>device.CreateImageSurface(16, 16,
+                D3DFMT.X8R8G8B8, image), [image]);
+            images.push(image.surface);
+        }
+        const [first, second] = targets;
+        const [written, into] = images;
+        /** @type {{ pBits?: number, Pitch?: number }} */
+        const rect = {};
+        await run.call('LockRect', ()=>written.LockRect(rect, null, 0), [rect]);
+        fillRows(run, /** @type {number} */ (rect.pBits), /** @type {number} */ (rect.Pitch), 16,
+            64, 77);
+        await run.call('UnlockRect', ()=>written.UnlockRect());
+        const part = [{ left: 0, top: 0, right: 16, bottom: 5 }];
+        // The last into the surface: from memory, whole and in part, and out of a target whose
+        // pixels an earlier copy asked for, after one that asked later.
+        for (const copies of /** @type {[any, typeof part | null][][]} */ ([
+            [[first, null], [written, null]], [[first, null], [written, part]],
+            [[first, null], [second, null], [first, part]], [[written, null], [second, part]]]))
+        {
+            await run.call('SetRenderTarget', ()=>device.SetRenderTarget(first, null));
+            await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET, 0xff778899, 1, 0));
+            for (const [from, rects] of copies)
+            {
+                /** @type {{ moves?: any[] }} */
+                const held = {};
+                await run.call('CopyRects', ()=>device.CopyRects(from, rects, rects ? 1 : 0, into,
+                    rects && [{ x: 0, y: 0 }], held));
+                applyMoves(run, held);
+            }
+            /** @type {{ pBits?: number }} */
+            const pixels = {};
+            await run.call('LockRect', ()=>into.LockRect(pixels, null, D3DLOCK.READONLY),
+                [pixels]);
+            run.bytes('into', /** @type {number} */ (pixels.pBits), 16 * 16 * 4);
+            await run.call('UnlockRect', ()=>into.UnlockRect());
+        }
+    });
+});
+
+test('Direct3D 8: textures over memory others were in are drawn with their own bytes: updated,'
+    + ' copied into, or never written, whether played at once or late', async()=>{
+    /** @param {ReturnType<typeof runner>} run @param {boolean} late */
+    const scenario = async(run, late)=>{
+        const { device, vertices, indices } = await device8(run);
+        await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices, 0));
+        /** @param {number} side @param {number} levels @param {number} pool */
+        const texture = async(side, levels, pool)=>{
+            /** @type {{ texture?: any }} */
+            const out = {};
+            await run.call('CreateTexture', ()=>device.CreateTexture(side, side, levels, 0,
+                D3DFMT.A8R8G8B8, pool, out), [out]);
+            return out.texture;
+        };
+        // The later ones start at a smaller level of their source, or are never written.
+        for (const [step, [side, levels, updated]] of /** @type {const} */ ([[8, 4, true],
+            [2, 2, true], [4, 1, false], [4, 2, true]]).entries())
+        {
+            // What a texture never written holds once its memory is another's is no one's.
+            if (late && !updated)
+            {
+                continue;
+            }
+            // One never written takes the block of an earlier source, which nobody read.
+            const source = updated ? await texture(8, 4, D3DPOOL.SYSTEMMEM) : null;
+            const into = await texture(side, levels, D3DPOOL.DEFAULT);
+            for (const level of source ? [0, 1, 2, 3] : [])
+            {
+                /** @type {{ pBits?: number, Pitch?: number }} */
+                const rect = {};
+                await run.call('LockRect', ()=>source.LockRect(level, rect, null, 0), [rect]);
+                fillRows(run, /** @type {number} */ (rect.pBits), /** @type {number} */ (
+                    rect.Pitch), 8 >> level, (8 >> level) * 4, 40 + level + 10 * step);
+                await run.call('UnlockRect', ()=>source.UnlockRect(level));
+            }
+            /** @type {{ moves?: any[] }} */
+            const held = {};
+            if (source)
+            {
+                await run.call('UpdateTexture', ()=>device.UpdateTexture(source, into, held));
+                applyMoves(run, held);
+            }
+            await run.call('SetTexture', ()=>device.SetTexture(0, into));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            await run.call('Draw', ()=>device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 4, 0,
+                2));
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('SetTexture none', ()=>device.SetTexture(0, null));
+            await run.call('Release source', ()=>source?.release());
+            await run.call('Release into', ()=>into.release());
+            await run.call('Present', ()=>device.Present(null, null, 0, null));
+            if (!late)
+            {
+                await run.call('idle', ()=>device.idle());
+                await run.look(`${side}, ${levels} levels`);
+            }
+        }
+        await run.call('idle', ()=>device.idle());
+        await run.look('end');
+    };
+    await same(8, run=>scenario(run, false), WAYS, { reuse: true });
+    // Played late the frames' own calls fall in another order: the texels are compared.
+    const uploads = async(/** @type {string} */ way)=>{
+        const run = runner(await rig(8, way, { reuse: true }));
+        try
+        {
+            await scenario(run, true);
+        }
+        finally
+        {
+            run.on.close();
+        }
+        return run.looks.flatMap(look=>look.stream).map(line=>JSON.parse(line))
+            .filter(call=>call.op === 'writeTexture').map(call=>call.bytes);
+    };
+    const direct = await uploads('direct');
+    assert.ok(direct.length >= 8, `${direct.length} levels uploaded`);
+    for (const way of WAYS)
+    {
+        assert.deepEqual(await uploads(way), direct, way);
     }
 });
 

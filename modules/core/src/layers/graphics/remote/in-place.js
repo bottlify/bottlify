@@ -195,6 +195,19 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     };
 
     /**
+     * The lends told over one run of the memory given back.
+     *
+     * @param {number} place @param {number} _ @param {number} take
+     */
+    const letGoAll = (place, _, take)=>{
+        const count = place >= 0 ? lends.over(place, take, over) : 0;
+        for (let k = 0; k < count; k++)
+        {
+            lends.release(over[3 * k]);
+        }
+    };
+
+    /**
      * The device has a copy of its own of `[base, base + length)` and reads it here no more
      * during this call: the lends inside the range are done now, not once the call is played.
      * A call may be a run of a whole frame's draws, and a store of the program's to a page
@@ -527,6 +540,16 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             one.length = length;
             one.where = NOT_BEGUN;
             one.in = false;
+        },
+        /**
+         * A block of memory given to a new object of the played device. What an earlier one
+         * there was lent and nobody read is no one's: found by a read of the new one, whose
+         * bytes the memory has, it would be read for them.
+         *
+         * @param {number} address @param {number} length
+         */
+        renewed(address, length){
+            eachRun(wholeAddress(address), length, letGoAll, undefined);
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: read where
