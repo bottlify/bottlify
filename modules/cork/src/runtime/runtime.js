@@ -228,8 +228,15 @@ export function createCorkRuntime(env){
             {
                 return code;
             }
-            // It went there itself.
-            view().setUint32(layout.eip, NOWHERE, true);
+            // It went there itself: answered as a call is, it leaves as code that is not
+            // translated does (`writeCarried`).
+            const data = view();
+            const origin = /** @type {number} */ (layout.origin);
+            const left = data.getInt32(layout.regs + CallStack.BUDGET, true);
+            data.setInt32(layout.counter, data.getInt32(layout.counter, true)
+                + data.getInt32(origin, true) - left, true);
+            data.setInt32(origin, left, true);
+            data.setUint32(layout.eip, NOWHERE, true);
             return Exit.UNTRANSLATED;
         }
         finally
