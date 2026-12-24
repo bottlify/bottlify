@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { serveWhileWaiting } from '@bottlify/cellar';
 import { CapturedProgram } from './image-resources.js';
 import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
@@ -425,6 +426,7 @@ export function processesBeside(deps){
             { api: 'process', detail: `process ${request.id}: ${detail}` }) });
         /** Its link served until it closes, once attached. @type {Promise<void> | null} */
         let answering = null;
+        let unserve = ()=>{};
         /**
          * What the teardown lets go, as far as the start got: a start that
          * failed half-way - its worker refused - leaves nothing standing either.
@@ -630,6 +632,11 @@ export function processesBeside(deps){
             link = side.open(link);
             held.attached = true;
             answering = link.serve();
+            // It may hold a frame busy that this thread waits for the page of: every wait here
+            // answers what it asks of the page file and the cache.
+            unserve = serveWhileWaiting(()=>{
+                link.closed() || link.pump(WORDS_ONLY);
+            }, { bell: link.bell.memory });
             // Private bytes are sent. A run range waits for process.built.
             image.executable = undefined;
             image.transfer = undefined;
@@ -710,6 +717,7 @@ export function processesBeside(deps){
                 },
                 ()=>com.gone(),
                 async()=>{
+                    unserve();
                     link?.close();
                     await answering;
                 },
@@ -1396,6 +1404,8 @@ function settled(){
 /** The last frames a process is weighed by for which presents (`presentingLog`): the profiler's ring. */
 const PRESENTING_FRAMES = 240;
 
+/** A process's calls in place alone, no record of it handled (`Link.pump`). */
+const WORDS_ONLY = { words: true };
 /** What a process Windows found no memory for ends with (STATUS_NO_MEMORY). */
 const STATUS_NO_MEMORY = 0xc0000017;
 
