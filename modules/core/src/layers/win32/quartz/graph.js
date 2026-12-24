@@ -13,14 +13,14 @@
 import {
     CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, CLSID_FILTER_MAPPER, CLSID_FILTER_MAPPER2,
     IFILTER_MAPPER_SLOTS, IID_IFILTER_MAPPER,
-    IBASIC_VIDEO_SLOTS, IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
-    IGRAPH_BUILDER_SLOTS, IID_IBASIC_VIDEO, IID_IFILTER_GRAPH,
+    IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
+    IGRAPH_BUILDER_SLOTS, IID_IFILTER_GRAPH,
     IID_IFILTER_MAPPER2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IVIDEO_WINDOW,
     IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_POSITION_SLOTS,
     IMEDIA_SEEKING_SLOTS, IVIDEO_WINDOW_SLOTS, IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS,
     IID_IBASE_FILTER, VTABLE,
-    IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS, IID_IBASIC_VIDEO2, IBASIC_VIDEO2_SLOTS,
+    IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS,
     IID_IFILTER_MAPPER3, IFILTER_MAPPER3_SLOTS, IID_IGRAPH_CONFIG, IGRAPH_CONFIG_SLOTS,
     IID_IGRAPH_VERSION, IGRAPH_VERSION_SLOTS, IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
     IID_IOBJECT_WITH_SITE, IOBJECT_WITH_SITE_SLOTS, IID_IVIDEO_FRAME_STEP, IVIDEO_FRAME_STEP_SLOTS,
@@ -46,6 +46,7 @@ import { createFilterBase, IID_IENUM_FILTERS } from './filter.js';
 import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { dispatch } from './automation.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
+import { basicVideo, videoControls } from './video.js';
 import { createRenderers } from './renderers.js';
 import { checkCapabilities, createParsers } from './splitters.js';
 import { createTransforms } from './transforms.js';
@@ -186,10 +187,7 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  * @property {GraphEvent[]} events
  * @property {Record<string, number>} window
  * @property {import('./controls.js').AudioControls} audio
- * @property {{ width: number, height: number }} video
- * @property {{ source: [number, number, number, number] | null,
- *     destination: [number, number, number, number] | null }} placement
- *           IBasicVideo's rectangles, left, top, width, height; null for the default.
+ * @property {ReturnType<typeof videoControls>} video
  * @property {VideoClip | null} clip   What RenderFile opened, when it opened one.
  * @property {number} film             Which clip this is, so that whoever plays
  *                                     the sound can tell one from the next.
@@ -296,8 +294,7 @@ function newGraphState(){
             Height: DEFAULT_VIDEO_HEIGHT,
         },
         audio: audioControls(),
-        video: { width: DEFAULT_VIDEO_WIDTH, height: DEFAULT_VIDEO_HEIGHT },
-        placement: { source: null, destination: null },
+        video: videoControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
         clip: null,
         film: 0,
         shown: 0,
@@ -743,6 +740,7 @@ function createQuartz(host, base){
         graph.finished = false;
         return clip=>{
             graph.clip = clip;
+            graph.video.seconds = clip?.fps ? 1 / clip.fps : 0;
             if (clip)
             {
                 graph.video.width = clip.width;
@@ -1176,6 +1174,7 @@ function createQuartz(host, base){
             graph.loaded = true;
             graph.video.width = clip.width;
             graph.video.height = clip.height;
+            graph.video.seconds = clip.fps ? 1 / clip.fps : 0;
             // The caller's reference; the graph keeps the one it was made with.
             source.filter.addRef();
             return answerPointer(out, stream.publish(source.filter, IID_IBASE_FILTER));
@@ -1633,128 +1632,6 @@ function createQuartz(host, base){
 
         /** HRESULT IsCursorHidden(long *CursorHidden) */
         IsCursorHidden: (graph, [out])=>answerLong(out, 0),
-    };
-
-    /**
-     * The rectangles IBasicVideo places: the part of the frame shown (the
-     * source, which must lie inside the frame) and where in the window it is
-     * shown (the destination, which only needs a size). Unset, each is its
-     * default - the whole frame, and the window's client area, which a video
-     * window keeps at the frame's size.
-     *
-     * @param {FilterGraphState} graph @param {'source' | 'destination'} which
-     * @returns {[number, number, number, number]} left, top, width, height
-     */
-    const placed = (graph, which)=>graph.placement[which]
-        ?? [0, 0, graph.video.width, graph.video.height];
-
-    /**
-     * Places a rectangle, as the documentation bounds it.
-     *
-     * @param {FilterGraphState} graph @param {'source' | 'destination'} which
-     * @param {[number, number, number, number]} rect
-     */
-    const placeRect = (graph, which, [left, top, width, height])=>{
-        if (width <= 0 || height <= 0)
-        {
-            return E_INVALIDARG;
-        }
-        if (which === 'source' && (left < 0 || top < 0 || left + width > graph.video.width
-            || top + height > graph.video.height))
-        {
-            return E_INVALIDARG;
-        }
-        graph.placement[which] = [left, top, width, height];
-        return S_OK;
-    };
-
-    /**
-     * get_ and put_ for one side of a rectangle: a put keeps the other three.
-     *
-     * @param {'source' | 'destination'} which @param {string} prefix @returns {Record<string,
-     *     (graph: FilterGraphState, args: number[]) => number>}
-     */
-    const sides = (which, prefix)=>{
-        /** @param {number} index @param {FilterGraphState} graph @param {number} value */
-        const put = (index, graph, value)=>{
-            const rect = /** @type {[number, number, number, number]} */ (
-                [...placed(graph, which)]);
-            rect[index] = value | 0;
-            return placeRect(graph, which, rect);
-        };
-        return Object.fromEntries(['Left', 'Top', 'Width', 'Height'].flatMap((side, index)=>[
-            [`get_${prefix}${side}`, (/** @type {FilterGraphState} */ graph,
-                /** @type {number[]} */ [out])=>answerLong(out, placed(graph, which)[index])],
-            [`put_${prefix}${side}`, (/** @type {FilterGraphState} */ graph,
-                /** @type {number[]} */ [value])=>put(index, graph, value)],
-        ]));
-    };
-
-    /**
-     * SetSourcePosition and the like: four longs in, or four addresses out.
-     *
-     * @param {'source' | 'destination'} which
-     */
-    const position4 = which=>({
-        /** @param {FilterGraphState} graph @param {number[]} args */
-        set: (graph, args)=>placeRect(graph, which,
-            /** @type {[number, number, number, number]} */ (args.map(value=>value | 0))),
-        /** @param {FilterGraphState} graph @param {number[]} args */
-        get: (graph, args)=>{
-            if (args.some(out=>out === 0))
-            {
-                return E_POINTER;
-            }
-            const rect = placed(graph, which);
-            args.forEach((out, index)=>answerLong(out, rect[index]));
-            return S_OK;
-        },
-    });
-
-    /** @param {FilterGraphState} graph @param {'source' | 'destination'} which */
-    const isDefault = (graph, which)=>{
-        const rect = placed(graph, which);
-        return rect[0] === 0 && rect[1] === 0 && rect[2] === graph.video.width
-            && rect[3] === graph.video.height ? S_OK : S_FALSE;
-    };
-
-    /** @type {Record<string, import('../common/com-interface.js').Method<FilterGraphState>>} */
-    const basicVideo = {
-        ...dispatch(host.filters, IID_IBASIC_VIDEO),
-        /** HRESULT get_AvgTimePerFrame(REFTIME *pAvgTimePerFrame) */
-        get_AvgTimePerFrame: (graph, [out])=>answerDouble(out,
-            graph.clip ? 1 / graph.clip.fps : 0),
-
-        /** HRESULT get_VideoWidth(long *pVideoWidth) */
-        get_VideoWidth: (graph, [out])=>answerLong(out, graph.video.width),
-
-        /** HRESULT get_VideoHeight(long *pVideoHeight) */
-        get_VideoHeight: (graph, [out])=>answerLong(out, graph.video.height),
-
-        ...sides('source', 'Source'),
-        ...sides('destination', 'Destination'),
-
-        SetSourcePosition: position4('source').set,
-        GetSourcePosition: position4('source').get,
-        SetDefaultSourcePosition: graph=>{
-            graph.placement.source = null;
-            return S_OK;
-        },
-        SetDestinationPosition: position4('destination').set,
-        GetDestinationPosition: position4('destination').get,
-        SetDefaultDestinationPosition: graph=>{
-            graph.placement.destination = null;
-            return S_OK;
-        },
-
-        /** HRESULT GetVideoSize(long *pWidth, long *pHeight) */
-        GetVideoSize: (graph, args)=>videoSize(graph, args),
-
-        /** HRESULT IsUsingDefaultSource(void) */
-        IsUsingDefaultSource: graph=>isDefault(graph, 'source'),
-
-        /** HRESULT IsUsingDefaultDestination(void) */
-        IsUsingDefaultDestination: graph=>isDefault(graph, 'destination'),
     };
 
     /**
@@ -2274,20 +2151,8 @@ function createQuartz(host, base){
         CancelStep: ()=>S_OK,
     };
 
-    /** IBasicVideo2's one addition: the picture's own aspect, its size. */
-    const basicVideo2 = {
-        ...basicVideo,
-        /** @param {FilterGraphState} graph @param {number[]} args */
-        GetPreferredAspectRatio: (graph, [x, y])=>{
-            if (x === 0 || y === 0)
-            {
-                return E_POINTER;
-            }
-            answerLong(x, graph.video.width);
-            answerLong(y, graph.video.height);
-            return S_OK;
-        },
-    };
+    const videoInterface = basicVideo(guest, host.filters, (/** @type {FilterGraphState} */ graph)=>
+        graph.video);
 
     /** @returns {import('../ole32/objects.js').ComClassDefinition} */
     const filterGraph = ()=>{
@@ -2365,7 +2230,7 @@ function createQuartz(host, base){
                 { ...describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
                     also: [IID_IMEDIA_EVENT] },
                 describe(IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, videoWindow),
-                describe(IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS, basicVideo),
+                videoInterface,
                 basicAudio(guest, (/** @type {FilterGraphState} */ graph)=>graph.audio,
                     host.filters),
                 describe(IID_IMEDIA_POSITION, IMEDIA_POSITION_SLOTS, mediaPosition),
@@ -2374,7 +2239,6 @@ function createQuartz(host, base){
                 // The graph is also the system's filter mapper, as quartz's is,
                 // and answers for the faces Windows' graph has.
                 describe(IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS, graphBuilder),
-                describe(IID_IBASIC_VIDEO2, IBASIC_VIDEO2_SLOTS, basicVideo2),
                 describe(IID_IFILTER_MAPPER, IFILTER_MAPPER_SLOTS, firstMapper),
                 describe(IID_IFILTER_MAPPER2, IFILTER_MAPPER2_SLOTS,
                     handlersOf(IFILTER_MAPPER2_SLOTS, filterMapper)),
@@ -2470,7 +2334,7 @@ function createQuartz(host, base){
                 took(clip);
                 return clip !== null;
             },
-            size: ()=>({ ...graph.video }),
+            size: ()=>({ width: graph.video.width, height: graph.video.height }),
             place: place=>{
                 const window = graph.window;
                 window.Owner = place.owner ?? window.Owner;

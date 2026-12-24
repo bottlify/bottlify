@@ -321,9 +321,16 @@ sequenceDiagram
   unconnected renderer reports completion each time the graph enters Run.
   IMediaEvent and IMediaEventEx share one pointer and the IMediaEvent dispatch
   type. Event handles and parameters follow the process width. The event code
-  stays 32 bits. IBasicAudio and the graph's IBasicVideo also publish dispatch
+  stays 32 bits. IBasicAudio and IBasicVideo also publish dispatch
   types through oleaut32. Name lookup and Invoke use the same description as the returned
   ITypeInfo, which holds a reference to its containing library until Release.
+  The graph and the video renderer share IBasicVideo and IBasicVideo2.
+  The renderer reads size, frame time and bit rates from the connected
+  VIDEOINFOHEADER. The bitmap depth determines the stride even if the
+  subtype disagrees. I420 frames include both chroma planes.
+  GetCurrentImage can report the DIB size before Pause.
+  It writes the header and pixels directly to the caller's buffer only
+  while Receive holds a paused frame. Run, Stop and flushing release it.
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors

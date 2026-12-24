@@ -179,8 +179,58 @@ export function audioFormat(host, type, audio){
  * @property {number} generation
  * @property {(() => void)[]} held
  * @property {number[]} self
+ * @property {number} address
+ * @property {number} length
  * @property {number[]} pointer
  */
+
+/**
+ * The sample lends its buffer to Receive. Stop or a flush can withdraw
+ * the loan while a sample method is running.
+ * @param {import('./filter.js').FilterHost} host
+ * @param {number} sample @param {Playback} state @param {any} thread
+ */
+export async function sampleBuffer(host, sample, state, thread){
+    const { guest } = host;
+    const { generation, pointer, self } = state;
+    self[0] = sample;
+    const bytes = await host.callGuest(guest.method(sample, GET_ACTUAL_DATA_LENGTH), self,
+        thread) | 0;
+    if (bytes <= 0 || state.generation !== generation)
+    {
+        return bytes < 0 ? E_INVALIDARG : S_OK;
+    }
+    const scratch = host.allocate(guest.pointerSize);
+    if (!scratch)
+    {
+        return E_OUTOFMEMORY;
+    }
+    try
+    {
+        pointer[0] = sample;
+        pointer[1] = scratch;
+        const got = await host.callGuest(guest.method(sample, GET_POINTER), pointer, thread);
+        if (got !== S_OK)
+        {
+            return got;
+        }
+        const at = guest.ptr(scratch);
+        if (!at)
+        {
+            return E_POINTER;
+        }
+        if (state.generation === generation)
+        {
+            state.address = at;
+            state.length = bytes;
+        }
+        return S_OK;
+    }
+    finally
+    {
+        host.free(scratch);
+    }
+}
 
 /**
  * Receive holds the caller's sample until the device has taken every frame.
@@ -191,13 +241,12 @@ export function audioFormat(host, type, audio){
  */
 export async function playSample(host, pin, sample, state, thread){
     const { guest } = host;
-    const { audio, generation, pointer, self } = state;
-    self[0] = sample;
-    const bytes = await host.callGuest(guest.method(sample, GET_ACTUAL_DATA_LENGTH), self,
-        thread) | 0;
-    if (bytes <= 0 || state.generation !== generation)
+    const { audio, generation } = state;
+    const hr = await sampleBuffer(host, sample, state, thread);
+    const { address: at, length: bytes } = state;
+    if (hr !== S_OK || !bytes || state.generation !== generation)
     {
-        return bytes < 0 ? E_INVALIDARG : S_OK;
+        return hr;
     }
     if (!audio.track)
     {
@@ -212,31 +261,6 @@ export async function playSample(host, pin, sample, state, thread){
     if (!track || size % audio.stride)
     {
         return E_INVALIDARG;
-    }
-    const scratch = host.allocate(guest.pointerSize);
-    if (!scratch)
-    {
-        return E_OUTOFMEMORY;
-    }
-    let at;
-    try
-    {
-        pointer[0] = sample;
-        pointer[1] = scratch;
-        const got = await host.callGuest(guest.method(sample, GET_POINTER), pointer, thread);
-        if (got !== S_OK)
-        {
-            return got;
-        }
-        at = guest.ptr(scratch);
-        if (!at)
-        {
-            return E_POINTER;
-        }
-    }
-    finally
-    {
-        host.free(scratch);
     }
     for (let sent = 0; sent < size && generation === state.generation;)
     {
