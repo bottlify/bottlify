@@ -153,7 +153,7 @@ what every run uses.
 | `graphics.draw` | `true` | `false` draws nothing: no API reaches the GPU or the graphics worker, OpenGL is not rasterised, and every API keeps the state a program sets and answers what it asks. A Direct3D 9 occlusion query then counts every pixel of the target, so a program culls nothing it would draw. For measuring a program's own work. |
 | `graphics.raster` | `true` | `false` leaves OpenGL primitives drawn without a GPU unrasterised. |
 | `graphics.verifyDynamic` | `false` | With a graphics worker: every Direct3D draw from a dynamic buffer compares the bytes its indices reach in the worker's copy of guest memory with the buffer's copy as the draw is recorded, and with the GPU buffer it binds once its frame is submitted (4 MB a frame read back); the report's `verifyDynamic` counts the ranges that differ (`copyStale`, `gpuStale`) and the vertices indices reach past a draw's declared range (`beyond`). |
-| `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
+| `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `digestTexels` (every OpenGL upload's bytes digested for the diagnostics; a production bundle has none), `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
 | `audio.mp3` | `true` | `false`: the program decodes MP3 with the library it ships rather than the engine's provider for Miles. |
 
 While a program runs, `app.debug` switches more of these from that moment on: `checkDraws(on)`
@@ -207,8 +207,9 @@ counts the frames that went so.
 
 | Member | What it does |
 | --- | --- |
-| `run({ maxTurns? })` | Runs the program; resolves with its exit code. Rejects with an error whose `reason` is `disposed` when the run is disposed under it. |
-| `pause()`, `resume()`, `stop()` | Hold, continue, or end the run. |
+| `run({ maxTurns? })` | Runs the program; resolves with its exit code. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it. |
+| `pause()`, `resume()` | Hold the run, and go on from the same place. |
+| `stop()` | Ends the run - the program, paused or not, and every process it started: `run()` rejects once they are gone. No `error` event is told, and the engine still answers (its report, its files) until `dispose()`. Nothing when no run is under way. |
 | `dispose()` | Ends the run - the program and every process it started - and frees the engine; the worker stays with the canvas. |
 | `on(name, handler)` | Subscribes to an event (below); returns the function that unsubscribes. |
 | `answerMessageBox(id, button)` | Answers a `message-box` event with the id of the button pressed. |
