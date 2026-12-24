@@ -18,7 +18,7 @@
  * holds by kind instead. What no module leads to is V8's own, said as `(none)`.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from '../lib/common.mjs';
 
@@ -237,9 +237,9 @@ function read(file, dist){
         }
         if (!known.has(url))
         {
-            const path = join(dist, new URL(url).pathname);
-            known.set(url, path.endsWith('.js') && existsSync(path)
-                ? modulesOf(readFileSync(path, 'utf8')) : null);
+            // The build is served under `/dist/`; the page's other scripts are the instrument's.
+            const [, own] = /^\/dist\/(.+\.js)$/.exec(new URL(url).pathname) ?? [];
+            known.set(url, own ? modulesOf(readFileSync(join(dist, own), 'utf8')) : null);
         }
         return known.get(url) ?? null;
     });

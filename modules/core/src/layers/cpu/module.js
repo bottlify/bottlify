@@ -1258,7 +1258,7 @@ export function createCpuModule(){
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
                         cacheIndex: ()=>cache.join()?.shared,
-                        bringBody });
+                        bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
                         // What a bare host is made as to play it (`playStretch`).

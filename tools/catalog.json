@@ -34,7 +34,7 @@
    "kind": "gate",
    "browser": false,
    "question": "Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed.",
-   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [--limit 180]  (state: tools/run/reports/test-progress.txt)",
+   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [<folder or test file> ...] [--limit 180]  (state: tools/run/reports/test-progress.txt)",
    "tests": [
     "tools/run/test-stages.test.js"
    ]
@@ -104,12 +104,12 @@
    "category": "run",
    "browser": true,
    "question": "What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?",
-   "command": "node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--shown-there] [--snapshots DIR] [--json]",
+   "command": "node tools/run/thread-heaps.mjs <program.exe | bundle-id> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas | --shown-there | --fake-gpu] [--args '...'] [--memory MB] [--snapshots DIR] [--js-flags '...'] [--json]",
    "tests": [],
    "kind": "instrument",
    "sample": "dist  engine  heap MiB 5.72 [5.72-5.72] of 1\ndist  engine  source MB 2.60 [2.60-2.60] of 1\ndist  process  heap MiB 24.43 [24.43-24.43] of 1\ndist  process  source MB 8.45 [8.45-8.45] of 1\ndist  graphics  heap MiB 4.12 [4.12-4.12] of 1\ndist  renderer  RSS MiB 277.95 [277.95-277.95] of 1",
    "source": "node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-program.mjs), headless Chromium 1243 on SwiftShader, a 4-core VM, 2026-12-22; six of its lines",
-   "read": "The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure."
+   "read": "The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure. A bundle (BOTTLIFY_BUNDLES names where they lie) is a game in its level once --settle is long enough: the frames shown say it ran. --fake-gpu keeps a software card out of the way. --snapshots DIR writes each thread's heap for heap-code.mjs and heap-held.mjs. --js-flags is for a ceiling: with --stress-flush-code V8 lets every idle function's code go at the collection."
   },
   {
    "path": "tools/run/graphics-worker.mjs",
@@ -188,6 +188,17 @@
    "read": "Microseconds, each run's median over 400 batches, the runs in the order they ran: send is the sender's cost of handing one batch over, arrival the time until the reader had it on the clock both read. A transferred buffer costs the same at 2 and 64 KiB; the ring's notify costs half the post and arrives some 50 us sooner. The clock's resolution in a cross-origin-isolated page is 5 us, so the send figures are steps of it."
   },
   {
+   "path": "tools/run/safari-memory.mjs",
+   "category": "run",
+   "browser": true,
+   "question": "What does a tab of Safari hold: an empty page, the engine's page, a small program, a game's menu and its level?",
+   "command": "node tools/run/safari-memory.mjs [<bundle-id>] [--memory 512]",
+   "tests": [
+    "tools/run/safari-memory.test.js"
+   ],
+   "kind": "instrument"
+  },
+  {
    "path": "tools/run/play.mjs",
    "category": "run",
    "browser": true,
@@ -233,8 +244,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, and which wasm tail call takes its page down?",
-   "command": "open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, and do draws go wrong as the buffers they read are written about their submit?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html or index-order.html from the launcher on the phone",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -273,6 +284,20 @@
    "sample": "  code KB   data KB  module\n   9931.6    9666.0  all 1136\n   2342.8    2733.4  (none)\n    183.1     239.6  src/layers/audio/asi/mp3.js\n     62.8     343.9  src/layers/bridge/internal/dispatch.js\n    316.2      57.3  src/app.js\n     54.1     299.2  src/system/layout.js\n    294.8      32.7  src/layers/cpu/internal/cork-host.js\n    179.5     146.0  src/layers/win32/module.js\n      7.5     279.1  src/layers/graphics/opengl/glsl-library.js",
    "source": "the engine's thread of a program that only sleeps: thread-heaps.mjs none.exe --dist DIST --runs 1 --shown-there --concurrency 1 --snapshots DIR on a build made with --readable, headless Chrome 159 on SwiftShader, a 4-core VM, 2026-12-24",
    "read": "Code is what V8 compiled and what it needs to compile again; data is everything else in the heap. What two modules hold alike is given to the nearer, so a small module can stand for a shared table: read a surprise with `--within`. `(none)` is V8's own and hidden classes. A readable build's heap is a tenth to an eighth larger than the shipped one's: take shares from here and totals from thread-heaps on the shipped build."
+   },
+   {
+   "path": "tools/read/heap-code.mjs",
+   "category": "read",
+   "browser": false,
+   "question": "What of a thread's heap is its code: machine code, bytecode, feedback and the rest, by kind, by module and by function?",
+   "command": "node tools/read/heap-code.mjs <file.heapsnapshot> [--dist DIR] [--top 25] (run/thread-heaps.mjs --snapshots writes it; the build with its names: npm run build -- --readable)",
+   "tests": [
+    "tools/read/heap-code.test.js"
+   ],
+   "kind": "instrument",
+   "sample": "program.engine.heapsnapshot: 28.58 MiB of code data, 34351 functions, 453 scripts\n   6.93  machine code, baseline (0.09 of no function)\n   4.27  machine code, optimised\n   3.76  TrustedByteArray (0.00 of no function)\n   2.88  BytecodeArray\nby module: all, optimised, baseline, bytecode, functions with bytecode of all\n   1.65    0.00    0.01    0.54  155/155  (before any module)\n   0.86    0.29    0.19    0.04  167/291  home/user/cellar/src/keeper.js\n   0.72    0.16    0.24    0.05  215/348  src/layers/cpu/internal/cork-host.js\n   0.57    0.02    0.28    0.07  220/276  cork/src/emit/region.js\nby function: all, optimised, baseline, bytecode, letters of source\n   0.47    0.00    0.00    0.14  2181940  (no name)  (before any module)\n   0.38    0.00    0.00    0.16  6528651  (no name)  (before any module)\n   0.20    0.00    0.12    0.03  31266  emitForm  cork/src/emit/x87.js\n   0.17    0.00    0.00    0.00  1046  parseFrameHeader  src/layers/audio/asi/mp3.js",
+   "source": "thread-heaps.mjs doom3 --concurrency 1 --fake-gpu --memory 512 --settle 150000 --snapshots DIR on a readable build of 68160993f with Doom 3's demo in game/demo_mc_underground, 667 frames shown, one run, headless Chrome 159 on a 4-core cloud VM, 2026-12-24",
+   "read": "MiB. A function's machine code, bytecode and what they need are counted to it, an inlined one's code to the function it was compiled into. \"(before any module)\" is the chunks' own top level, which runs once. The line ends are the instrument's: V8 counts them for a debugger, and the heap figure of thread-heaps.mjs is taken before."
   },
   {
    "path": "tools/read/heap-held.mjs",
@@ -527,6 +552,20 @@
    "read": "A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch: a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `code` is the guest's own translated code, in both of V8's tiers, and nothing else: judge what a change does to the emitted code by it. `start` is all the process does in the first 300 million instructions, V8's compiles too, most of it our JavaScript and V8 at work on both; `whole` the same over all of the program. Each is base and new, then new over base. Two verdicts, by `code` and by `start`; under 0.0005 a row is level. The line under a row tells the whole by kind of code: `optimised` and `baseline` make up `code`; `helpers` is cork's other wasm (its interpreter, a module's own functions); `js` our JavaScript as V8 compiled it; `builtins`, `compile`, `gc` V8's own; `other` the rest of node, its parser first, and its libraries. A program that keeps coming to new code (entities, spread) does the start's work all along, so its `whole` says nothing of the code: until 2026-12-23 one column held the guest's code and our JavaScript together, and a verdict on the first was read off it. Wasm code V8 names nowhere stops the run with an error. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded."
   },
   {
+   "path": "tools/translator/two-writers.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "When two executors of one process translate the same guest code, how much of what they made is the same, and what makes the rest differ?",
+   "command": "node tools/translator/two-writers.mjs PROGRAM.exe [ARGUMENT...] [--cork JSON] [--save FILE] | REPORT.json [--pair FIRST,LATER] (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{\"regionRows\":true}')",
+   "tests": [
+    "tools/translator/two-writers.test.js"
+   ],
+   "sample": "executor 0: 639 regions,    244 KB of guest code,   4606 KB of wasm; executor 1, beside it:\n                                      regions  guest  common   wasm KB, of its wasm\n  the same, one module                    451    157    157   2795   65.2 %\n  the same, cut out of a module            75     26     26    525   12.2 %\n  the same, made by each                   32     24     24    481   11.2 %\n  the same entry, written otherwise         9      4      4     80    1.9 %\n    calls                                   8      4      4     76    1.8 %\n    form                                    1      0      0      4    0.1 %\n  starts inside one of the first's         47     25     25    408    9.5 %\n  all                                     614    236    236   4290  100.0 %\n  for guest code executor 0 holds:   4289 KB, 100.0 %\ncut out of stored modules into modules of their own:\n  executor 0: 21 KB of its 4606 KB, 3 regions\n    of modules another executor runs whole: 21 KB, 3 regions; the modules: 3, 163 KB there\n    of modules it runs whole itself: 5 KB, 1 regions\n  executor 1: 507 KB of its 4290 KB, 73 regions\n    of modules another executor runs whole: 507 KB, 73 regions; the modules: 24, 1552 KB there\n    of modules it runs whole itself: 323 KB, 50 regions\nheld alike by 2 executors: the same bytes 197 modules again, 3.5 MB of 10.1; the same regions, whatever module they lie in: 559 regions again, 3.6 MB of 8.7",
+   "source": "two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threads, each held to its processor, the same four tasks begun half way round (tools/translator/programs/two-threads.c, made by translator-bench-setup.mjs), node 24.24.0, 4 cores with other work on them, 2026-12-24",
+   "read": "Every live region of the later executor is on one line, by the region of the first nearest it; `common` is how much of its guest code the first holds, and the last line is the wasm for it. `one module` is the same bytes, compiled once where the browser shares them: the later pays its instance and its table, not the code. `cut out of a module` is the same function copied out of the stored batch because the executor runs no instance of the whole batch: the same bytes held twice. `made by each`: both translated it before either stored it. `written otherwise` says by which causes: the x87 top, the form, calls formed in, a stop at code its executor held in another region or that had not run there, a jump table's base. `starts inside` is a region begun where the code got hot on the later while the first's begins elsewhere, as a rule at the same function's start. A region's wasm is its share of its module's by guest bytes, an estimate; functions of a module no region runs any more are in no line. The last lines are by executor what it cut out of stored modules into modules of its own, how much of that came from modules another executor runs whole, which it could have shared, and how much from modules it runs whole itself. All of it is as the rows were read: a game's other executors are asked some seconds before its end, the first at it, and a relink between the two shows as modules nobody runs. The sample ended before a relink; after one, an executor may hold most of the other's gathered module as cuts. The very last line is a game report's own: whole modules by their bytes, dead functions with them, where the lines above count live regions alone. Who translates first is a matter of time: over three runs `one module` moved by up to 21 points in a hundred.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/stretch-play.mjs",
    "category": "translator",
    "browser": false,
@@ -558,7 +597,8 @@
    "command": "node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]",
    "tests": [],
    "parts": [
-    "tools/translator/programs/pieces.c"
+    "tools/translator/programs/pieces.c",
+    "tools/translator/programs/two-threads.c"
    ],
    "kind": "generator"
   },
@@ -1058,6 +1098,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-texel-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded?",
+   "command": "npm run cdp:texels",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-texel-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1088,17 +1140,17 @@
    "tests": []
   },
   {
-   "path": "tools/checks/check-engine-thread.mjs",
+   "path": "tools/checks/check-thread-loads.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "The engine's own thread loads no module of a layer it did not",
-   "command": "node tools/checks/check-engine-thread.mjs",
+   "question": "No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's",
+   "command": "node tools/checks/check-thread-loads.mjs",
    "tests": [
-    "tools/checks/check-engine-thread.test.js"
+    "tools/checks/check-thread-loads.test.js"
    ],
    "parts": [
-    "tools/checks/engine-thread-baseline.json"
+    "tools/checks/thread-loads-baseline.json"
    ]
   },
   {
@@ -1375,6 +1427,20 @@
    ],
    "parts": [
     "tools/checks/crossings-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-no-room.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does every exported function tell what it answers when there is no memory for the call, by its result's type or `noRoom`?",
+   "command": "node tools/checks/check-no-room.mjs [--write] [--list [LIBRARY]]",
+   "tests": [
+    "tools/checks/check-no-room.test.js"
+   ],
+   "parts": [
+    "tools/checks/no-room-baseline.json"
    ]
   },
   {
@@ -2052,6 +2118,17 @@
    ]
   },
   {
+   "path": "tools/lib/region-pairs.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Two runtimes' live regions laid side by side, for two-writers.mjs",
+   "command": "",
+   "tests": [
+    "tools/lib/region-pairs.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/common.mjs",
    "category": "lib",
    "kind": "library",
@@ -2234,6 +2311,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/fake-gpu.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "A GPU for the shipped build that takes every call and draws nothing: a module its workers import first",
+   "command": "import { fakeGpuModule } from '../lib/fake-gpu.mjs'",
+   "tests": []
+  },
+  {
    "path": "tools/lib/canvas-texture.mjs",
    "category": "lib",
    "kind": "library",
@@ -2314,6 +2400,17 @@
    "sample": "copies of the guest memory and buffers made, by worker and the line that made them:\n  worker.js (70908E): 492403 copies and buffers made, 2592.2 MB in 406 s, 204 sites\n     598.80 MB      781 x  made Uint8Array          room (.../layers/cpu/internal/record-frame.js:244:27) <- inflateRaw (...record-frame.js:376:13) <- unframe (...record-frame.js:92:20)\n     451.75 MB     2900 x  set-in                   pour (.../bundle-fetch.js:70:27) <- .../bundle-fetch.js:117:9 <- .../process/bundle-mount.js:75:17\n  graphics.worker.js (A76645): 200408 copies and buffers made, 741.2 MB in 406 s, 62 sites\n     170.80 MB     1327 x  made Uint8Array          copyOf (.../graphics/remote/replay.js:3126:21) <- window (...replay.js:3398:20) <- guestBytes (.../opengl/context-textures.js:1236:22)",
    "source": "tools/run/reports/game-2026-12-04T19-25-51-403Z.txt (Doom 3 demo, launcher-config stand, --allocations, 400 s; lines shortened)",
    "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site. `posted <type>` is a message handed to postMessage to clone, by its `type` and its sender: the bytes of its values, estimated, without what it transfers or shares."
+  },
+  {
+   "path": "tools/lib/gpu-trace.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)",
+   "command": "",
+   "tests": [
+    "tools/lib/gpu-trace.test.js"
+   ]
   },
   {
    "path": "tools/lib/tab-account.mjs",
@@ -2566,6 +2663,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d9-scene-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame",
+   "command": "node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]",
    "tests": []
   },
   {

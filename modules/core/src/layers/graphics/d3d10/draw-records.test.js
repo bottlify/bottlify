@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DrawRecord, DrawRecords } from './draw-records.js';
+import { ClearRecord, DrawRecord, DrawRecords, PassRequest, WaitingClears }
+    from './draw-records.js';
+import { D3D10_CLEAR } from './constants.js';
 
 /** Every object of `gpu`'s reachable from a value by its open properties. @param {any} value */
 const heldIn = value=>{
@@ -109,4 +111,65 @@ test('no more records are kept than the larger of the last two frames had draws'
     assert.equal(frame(5000), 300);
     assert.equal(frame(300), 300);
     assert.equal(frame(5000), 5000, 'two sizes in turn keep the larger');
+});
+
+test('a frame\'s clears are recorded in those of the frame before, which hold none of its targets',
+    ()=>{
+        const records = new DrawRecords();
+        const cleared = records.takeClear();
+        cleared.target = gpu('target');
+        records.give([cleared, records.take()]);
+        assert.deepEqual(heldIn(cleared), []);
+        assert.equal(records.takeClear(), cleared);
+        assert.ok(records.takeClear() instanceof ClearRecord, 'past them a new one');
+        assert.notEqual(records.takeClear(), cleared);
+    });
+
+test('a pass is asked for as the last one was not: nothing of it stays in the next', ()=>{
+    const pass = new PassRequest();
+    const { targets, clearValues } = pass;
+    pass.begin(2, true);
+    pass.put(0, gpu('first'), [0.25, 0.5, 0.75, 1]);
+    pass.put(1, null, null);
+    pass.depth({ view: gpu('depth') }, true, false, false,
+        { flags: D3D10_CLEAR.DEPTH | D3D10_CLEAR.STENCIL, depth: 0.25, stencil: 7 });
+    assert.deepEqual(clearValues, [{ r: 0.25, g: 0.5, b: 0.75, a: 1 }, null]);
+    assert.deepEqual({ ...pass.depthStencilAttachment }, { view: gpu('depth'),
+        depthReadOnly: undefined, depthLoadOp: 'clear', depthStoreOp: 'store',
+        depthClearValue: 0.25, stencilReadOnly: undefined, stencilLoadOp: 'clear',
+        stencilStoreOp: 'store', stencilClearValue: 7 });
+
+    pass.begin(1, false);
+    pass.put(0, gpu('second'), null);
+    pass.depth({ view: gpu('depth') }, true, true, false, null);
+    assert.equal(pass.targets, targets, 'the same list');
+    assert.deepEqual([...targets, ...clearValues], [gpu('second'), null]);
+    assert.deepEqual({ ...pass.depthStencilAttachment }, { view: gpu('depth'),
+        depthReadOnly: true, depthLoadOp: undefined, depthStoreOp: undefined,
+        depthClearValue: 1, stencilReadOnly: undefined, stencilLoadOp: 'load',
+        stencilStoreOp: 'store', stencilClearValue: 0 });
+    assert.equal(pass.occlusion, false);
+
+    pass.begin(1, false);
+    pass.put(0, gpu('third'), null);
+    assert.equal(pass.depthStencilAttachment, undefined, 'a pass without a depth buffer');
+    pass.clear();
+    assert.deepEqual(heldIn(pass), []);
+});
+
+test('clears wait by their target, the last on it in place of the one before, in order', ()=>{
+    const waiting = new WaitingClears();
+    const clear = (/** @type {string} */ key, /** @type {number} */ depth)=>({ target: { key },
+        depth });
+    const all = ()=>Array.from({ length: waiting.count }, (_, index)=>waiting.at(index).depth);
+    [clear('a', 1), clear('b', 2), clear('c', 3), clear('a', 4)].forEach(one=>waiting.set(one));
+    assert.deepEqual(all(), [4, 2, 3]);
+    assert.equal(waiting.get('b').depth, 2);
+    waiting.delete('a');
+    waiting.delete('no such');
+    assert.deepEqual(all(), [2, 3]);
+    assert.equal(waiting.get('a'), undefined);
+    assert.equal(waiting.at(2), undefined);
+    waiting.set(clear('a', 5));
+    assert.deepEqual(all(), [2, 3, 5]);
 });

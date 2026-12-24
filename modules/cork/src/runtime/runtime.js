@@ -566,14 +566,13 @@ export function createCorkRuntime(env){
             if (seen >= settings.missThreshold && seen >= arrivalsAt(address))
             {
                 misses.delete(key);
-                const holders = closedIn.get(address);
-                if (holders !== undefined)
+                if (closedIn.has(address))
                 {
                     // A block closed in the loop of a region translated code
                     // keeps leaving for (a jump back to it that is no loop's,
                     // another region's exit): that region, formed again with
                     // copies, takes it rather than a region formed here.
-                    for (const record of holders)
+                    for (const record of closedIn.of(address))
                     {
                         copiesWanted.add(record);
                     }

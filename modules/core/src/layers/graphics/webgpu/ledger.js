@@ -190,6 +190,8 @@ function openLedger(device){
     const dropped = new Map();
     const holders = /** @type {Record<Holder, Weight & { peakBytes: number }>} */ (
         Object.fromEntries(GPU_HOLDERS.map(name=>[name, { count: 0, bytes: 0, peakBytes: 0 }])));
+    /** The bytes of the buffers and of the textures held, each a sum kept as it changes. */
+    const heldBytes = new Float64Array(2);
     let liveBytes = 0;
     let peakBytes = 0;
     const made = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0 };
@@ -221,6 +223,7 @@ function openLedger(device){
         weigh(held.labels, held.label, held.bytes, -1);
         holders[held.holder].count--;
         holders[held.holder].bytes -= held.bytes;
+        heldBytes[held.labels === buffers ? 0 : 1] -= held.bytes;
         liveBytes -= held.bytes;
     };
     const collected = new FinalizationRegistry((/** @type {Held} */ held)=>{
@@ -243,6 +246,7 @@ function openLedger(device){
         holder.count++;
         holder.bytes += bytes;
         holder.peakBytes = Math.max(holder.peakBytes, holder.bytes);
+        heldBytes[labels === buffers ? 0 : 1] += bytes;
         liveBytes += bytes;
         peakBytes = Math.max(peakBytes, liveBytes);
         collected.register(resource, held, held);
@@ -303,6 +307,8 @@ function openLedger(device){
 
     return {
         device,
+        /** The bytes of the buffers alive now, then of the textures: read, never summed. */
+        held: heldBytes,
         /**
          * The last shaders and pipelines the device was asked to make, then its
          * last large allocations, oldest first in each.

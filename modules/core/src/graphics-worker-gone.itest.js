@@ -63,22 +63,22 @@ async function until(lost, what){
     }
 }
 
+/** @param {() => any} look  until it answers yes, or its time is up */
+async function reached(look){
+    const deadline = performance.now() + 20_000;
+    while (!look())
+    {
+        assert.ok(performance.now() < deadline, 'the program is not at work');
+        await new Promise(resolve=>setTimeout(resolve, 5));
+    }
+}
+/** @param {any[]} tables @param {string} name */
+const metricsOf = (tables, name)=>tables.find(layer=>layer.name === name)?.metrics;
 /** @param {any} app  whose program sleeps */
-const sleeps = async app=>{
-    while (!(app.diagnostics().find((/** @type {any} */ layer)=>
-        layer.name === 'bridge')?.metrics.calls))
-    {
-        await new Promise(resolve=>setTimeout(resolve, 5));
-    }
-};
+const sleeps = app=>reached(()=>metricsOf(app.diagnostics(), 'bridge')?.calls);
 /** @param {any} app  whose program draws */
-const draws = async app=>{
-    while (!(app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'graphics')
-        ?.metrics.seam?.device?.frames > 2))
-    {
-        await new Promise(resolve=>setTimeout(resolve, 5));
-    }
-};
+const draws = app=>reached(()=>metricsOf(app.debug.tables(), 'graphics')
+    ?.seam?.device?.frames > 2);
 
 for (const { what, program, working, says } of [
     { what: 'that has no device', program: asleep, working: sleeps, says: [GONE] },

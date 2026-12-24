@@ -217,8 +217,13 @@ export function placeLending(run){
  *     a block let go of: `give` once the played side has read what was lent of it, now where
  *     nothing is out. A lend made ahead is read where its range lies, which a block given back
  *     to the heap no longer says: it read as zeros
- * @property {() => void} giveRead  those the played side has read by now given back, looked for
- *     at every batch and present as well
+ * @property {() => number} leaving  how many blocks wait so
+ * @property {() => boolean} leavingMost  whether they hold more than the stash would: their pages
+ *     are pinned, and a program whose next blocks find none left faults at its first store there
+ * @property {() => void} giveRead  those the played side has read by now given back. Never from
+ *     inside a batch's sending or a wait: the heap's own free may be what sends (a held page
+ *     claimed, the stash full), and a free inside it tore the heap's lists
+ * @property {() => void} giveHeard  the same, where a batch went or a present came since
  * @property {() => void} recordEnded  the last open record ended: what was owed is claimed
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
@@ -285,6 +290,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
     const figures = ()=>({ ...lender.figures(), ...refusals,
+        // Blocks let go of that wait for their reads: the program's heap counts them full.
+        blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
     /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
     const kinds = new Array(LEND_SLOTS).fill('other');
@@ -468,8 +475,17 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         return readsLend < 0;
     };
     /** Blocks let go of, each back to the heap once the lends made of it are read (`whenRead`).
-     * @type {{ lends: number[], give: () => void }[]} */
+     * @type {{ address: number, length: number, lends: number[], give: () => void }[]} */
     let leaving = [];
+    let leavingBytes = 0;
+    /** Whether the played side was heard of since the last look at them. */
+    let heard = false;
+    /** Lends done let go of their pages as they are looked at: a frame still pinned is not the
+     * memory's again when its block is freed. @param {number} place @param {number} length */
+    const unpinRun = (place, length)=>{
+        lender.outOver(place, length, found);
+        return true;
+    };
     /** Whether the played side is done with a lend, or this side is. @param {number} lend */
     const isRead = lend=>closed || lender.settled(lend);
     const giveRead = ()=>{
@@ -483,6 +499,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         {
             if (one.lends.every(isRead))
             {
+                if (!closed)
+                {
+                    eachRun(one.address, one.length, unpinRun);
+                }
+                leavingBytes -= one.length;
                 one.give();
             }
             else
@@ -586,11 +607,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         sent(){
             unsent.clear();
             reader.look?.();
-            giveRead();
+            heard = true;
         },
         played(){
             reader.look?.();
-            giveRead();
+            heard = true;
         },
         whenRead(address, length, give){
             // Not only those that read it in place: one stashed is found by its address as well.
@@ -605,10 +626,23 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                     lends.push(lastLent[slot]);
                 }
             }
-            leaving.push({ lends, give });
-            giveRead();
+            leaving.push({ address, length, lends, give });
+            leavingBytes += length;
+            if (lends.length === 0)
+            {
+                giveRead();
+            }
         },
         giveRead,
+        giveHeard(){
+            if (heard)
+            {
+                heard = false;
+                giveRead();
+            }
+        },
+        leaving: ()=>leaving.length,
+        leavingMost: ()=>leavingBytes > STASH_BYTES,
         claim,
         claimAtEnd,
         recordEnded(){

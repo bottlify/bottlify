@@ -1,0 +1,290 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  Whether draws by index go missing, silently, as their index buffer is written in the frame that
+  draws from it. WebGPU lets a frame be encoded, its buffers be written, and the frame then be
+  submitted: the draws read what was written before the submit. The engine works in that order.
+  Every frame is read back and its missing draws are counted, on the page and in a worker; the
+  answer is in window.answer too. One file: open it, or add ?frames=N (600 by default).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Index order probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Index order probe</h1>
+<pre id="out">Measuring…</pre>
+<script type="module">
+/** All of it in one function: its text is the worker's too. */
+async function measure(frames, say){
+    const SIDE = 20;
+    const DRAWS = SIDE * SIDE;
+    const CELL = 8;
+    const QUADS = 10;
+    const PER_DRAW = QUADS * 6;
+    const RANGES = 3;
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        throw new Error('no WebGPU adapter here');
+    }
+    const device = await adapter.requestDevice();
+    const { queue } = device;
+    const refused = [];
+    device.addEventListener('uncapturederror', ({ error })=>refused.push(error.message));
+    const module = device.createShaderModule({ code: `
+        @vertex fn vs(@location(0) at: vec2f) -> @builtin(position) vec4f {
+            return vec4f(at, 0.0, 1.0); }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }` });
+    const pipeline = await device.createRenderPipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [] }),
+        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 8,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } });
+    const size = SIDE * CELL;
+    const target = device.createTexture({ size: [size, size], format: 'rgba8unorm',
+        usage: 0x10 | 0x01 });
+    const row = Math.ceil(size * 4 / 256) * 256;
+    const corners = new Float32Array(DRAWS * 8);
+    for (let k = 0; k < DRAWS; k++)
+    {
+        const left = (k % SIDE) / SIDE * 2 - 1;
+        const top = 1 - Math.floor(k / SIDE) / SIDE * 2;
+        const step = 2 / SIDE;
+        corners.set([left, top, left + step, top, left, top - step, left + step, top - step], k * 8);
+    }
+    const vertices = device.createBuffer({ size: corners.byteLength, usage: 0x20 | 0x08 });
+    queue.writeBuffer(vertices, 0, corners);
+    /** A draw's quad, over and over. `far`: the first index is past the vertices. */
+    const indicesOf = (first, count, far = false)=>{
+        const all = new Uint32Array(count * PER_DRAW);
+        for (let k = 0; k < all.length; k++)
+        {
+            all[k] = (first + Math.floor(k / PER_DRAW)) * 4 + [0, 1, 2, 2, 1, 3][k % 6];
+        }
+        if (far)
+        {
+            all[0] = 0x00ffffff;
+        }
+        return all;
+    };
+    const whole = indicesOf(0, DRAWS);
+    const RANGE = whole.byteLength;
+    /** Room for the frames' ranges by turns, one for the draw past the end, and a tail none reads. */
+    const PAST = RANGE * RANGES;
+    const TAIL = PAST + RANGE;
+    const indexBuffer = ()=>device.createBuffer({ size: TAIL + RANGE, usage: 0x10 | 0x08 });
+    const read = device.createBuffer({ size: row * size, usage: 0x01 | 0x08 });
+
+    /** One frame's draws from `buffer` at `at`, as a command buffer not submitted yet. */
+    const encoded = (buffer, at, how = {})=>{
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+            loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
+        pass.setPipeline(pipeline);
+        pass.setVertexBuffer(0, vertices);
+        pass.setIndexBuffer(buffer, 'uint32');
+        if (how.past)
+        {
+            pass.drawIndexed(PER_DRAW, 1, PAST / 4);
+        }
+        for (let k = 0; k < (how.half ? DRAWS / 2 : DRAWS); k++)
+        {
+            pass.drawIndexed(PER_DRAW, 1, at / 4 + k * PER_DRAW);
+        }
+        pass.end();
+        encoder.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: row },
+            [size, size]);
+        return how.open ? encoder : encoder.finish();
+    };
+    const missing = async()=>{
+        await read.mapAsync(1);
+        const pixels = new Uint8Array(read.getMappedRange());
+        let none = 0;
+        let first = -1;
+        for (let k = 0; k < DRAWS; k++)
+        {
+            const x = (k % SIDE) * CELL + CELL / 2;
+            const y = Math.floor(k / SIDE) * CELL + CELL / 2;
+            if (pixels[y * row + x * 4] < 128)
+            {
+                none++;
+                first = first < 0 ? k : first;
+            }
+        }
+        read.unmap();
+        return { none, first };
+    };
+
+    const unrelated = new Uint32Array(PER_DRAW);
+    const large = [0, 1].map(()=>device.createTexture({ size: [2048, 2048], format: 'rgba8unorm',
+        usage: 0x01 | 0x02 }));
+    /** Work the GPU is still at as the frame after it is encoded, written and submitted. */
+    const busy = ()=>{
+        const encoder = device.createCommandEncoder();
+        for (let k = 0; k < 16; k++)
+        {
+            encoder.copyTextureToTexture({ texture: large[k & 1] }, { texture: large[1 - (k & 1)] },
+                [2048, 2048]);
+        }
+        queue.submit([encoder.finish()]);
+    };
+    const arms = [
+        { name: 'CHECK half the draws left out (every frame must be bad)', bad: true,
+            frame: buffer=>queue.submit([encoded(buffer, 0, { half: true })]) },
+        { name: 'CHECK no index written (none may be bad)',
+            frame: buffer=>queue.submit([encoded(buffer, 0)]) },
+        { name: 'a) encode, write an unrelated range of the same buffer, submit',
+            frame: buffer=>{
+                const commands = encoded(buffer, 0);
+                queue.writeBuffer(buffer, TAIL, unrelated);
+                queue.submit([commands]);
+            } },
+        { name: 'a2) the same, written before the encoder is finished',
+            frame: buffer=>{
+                const encoder = encoded(buffer, 0, { open: true });
+                queue.writeBuffer(buffer, TAIL, unrelated);
+                queue.submit([encoder.finish()]);
+            } },
+        { name: 'a3) encode, write the frame\'s own indices, submit, ranges by turns (the engine\'s)',
+            frame: (buffer, k)=>{
+                const at = k % RANGES * RANGE;
+                const encoder = encoded(buffer, at, { open: true });
+                queue.writeBuffer(buffer, at, whole);
+                queue.submit([encoder.finish()]);
+            } },
+        { name: 'a4) as a3, the GPU still busy with the work before it',
+            frame: (buffer, k)=>{
+                const at = k % RANGES * RANGE;
+                busy();
+                const encoder = encoded(buffer, at, { open: true });
+                queue.writeBuffer(buffer, at, whole);
+                queue.submit([encoder.finish()]);
+            } },
+        { name: 'b) write, then encode and submit',
+            frame: buffer=>{
+                queue.writeBuffer(buffer, TAIL, unrelated);
+                queue.submit([encoded(buffer, 0)]);
+            } },
+        { name: 'b2) write the frame\'s own indices, then encode and submit, ranges by turns',
+            frame: (buffer, k)=>{
+                const at = k % RANGES * RANGE;
+                queue.writeBuffer(buffer, at, whole);
+                queue.submit([encoded(buffer, at)]);
+            } },
+        { name: 'c) an index buffer of each frame\'s own, written after the encoding', own: true,
+            frame: buffer=>{
+                const encoder = encoded(buffer, 0, { open: true });
+                queue.writeBuffer(buffer, 0, whole);
+                queue.submit([encoder.finish()]);
+            } },
+        { name: 'd) a draw with an index past the vertices, then good draws of the same buffer',
+            frame: buffer=>queue.submit([encoded(buffer, 0, { past: true })]) },
+    ];
+    const rows = [];
+    for (const arm of arms)
+    {
+        let buffer = indexBuffer();
+        const fill = ()=>{
+            for (let k = 0; k < RANGES; k++)
+            {
+                queue.writeBuffer(buffer, k * RANGE, whole);
+            }
+            queue.writeBuffer(buffer, PAST, indicesOf(0, 1, true));
+        };
+        fill();
+        await queue.onSubmittedWorkDone();
+        let bad = 0;
+        let lost = 0;
+        const firsts = [];
+        const times = [];
+        for (let k = 0; k < frames; k++)
+        {
+            const from = performance.now();
+            const mine = arm.own ? indexBuffer() : buffer;
+            arm.frame(mine, k);
+            const { none, first } = await missing();
+            times.push(performance.now() - from);
+            if (arm.own)
+            {
+                mine.destroy();
+            }
+            if (none > 0)
+            {
+                bad++;
+                lost += none;
+                firsts.push(first);
+            }
+        }
+        buffer.destroy();
+        times.sort((a, b)=>a - b);
+        const right = arm.bad ? bad === frames : bad === 0;
+        const ms = { median: times[times.length >> 1], p99: times[Math.floor(times.length * 0.99)],
+            worst: times[times.length - 1] };
+        rows.push({ arm: arm.name, frames, draws: DRAWS, bad, lost, firsts, right, ms });
+        say(`  ${right ? 'right' : 'WRONG'}  ${arm.name}: ${bad} of ${frames} frames bad`
+            + (bad > 0 ? `, ${lost} draws of ${DRAWS} a frame missing in all` : '')
+            + `; ms a frame ${ms.median.toFixed(1)}, 1% over ${ms.p99.toFixed(1)}, worst ${
+                ms.worst.toFixed(1)}`
+            + (bad > 0 && !arm.bad ? `; first missing: ${firsts.slice(0, 40).join(' ')}` : ''));
+    }
+    say(refused.length > 0 ? `  the device refused: ${[...new Set(refused)].join('; ')}`
+        : '  the device refused nothing');
+    device.destroy();
+    return { rows, refused };
+}
+
+const out = document.getElementById('out');
+const lines = [navigator.userAgent];
+const say = line=>{
+    lines.push(line);
+    out.textContent = lines.join('\n');
+};
+const frames = Number(new URLSearchParams(location.search).get('frames') ?? 600);
+const answer = { agent: navigator.userAgent, page: null, worker: null };
+try
+{
+    say('on the page:');
+    answer.page = await measure(frames, say);
+    say('in a worker:');
+    const text = `${measure}
+        measure(${frames}, line=>postMessage({ line })).then(rows=>postMessage({ rows }),
+            e=>postMessage({ failed: String(e?.message ?? e) }));`;
+    const worker = new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+    answer.worker = await new Promise((resolve, reject)=>{
+        worker.onerror = e=>reject(new Error(e.message || 'the worker did not start'));
+        worker.onmessage = ({ data })=>{
+            if (data.line !== undefined)
+            {
+                say(data.line);
+            }
+            else if (data.failed !== undefined)
+            {
+                reject(new Error(data.failed));
+            }
+            else
+            {
+                resolve(data.rows);
+            }
+        };
+    });
+    say('done');
+}
+catch (e){
+    answer.failed = String(e?.message ?? e);
+    say(`not measured: ${answer.failed}`);
+}
+window.answer = answer;
+</script>
+</body>
+</html>

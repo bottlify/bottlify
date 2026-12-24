@@ -74,8 +74,9 @@ export function graphicsThread(open, look, card){
  * twenty seconds at most.
  *
  * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
+ * @param {object} [options]  the app's, beside them
  */
-export async function runInGraphicsThread(executable, look, draws = 0){
+export async function runInGraphicsThread(executable, look, draws = 0, options = {}){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
@@ -83,8 +84,8 @@ export async function runInGraphicsThread(executable, look, draws = 0){
     const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look);
     try
     {
-        const app = await createApp({ executable, device: { device: gpu.device, queue: gpu.queue,
-            screen: gpu.screen, canvas: gpu.canvas, openWorker,
+        const app = await createApp({ ...options, executable, device: { device: gpu.device,
+            queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas, openWorker,
             adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
         /** @type {string[]} */
         const divergences = [];

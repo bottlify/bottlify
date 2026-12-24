@@ -2942,7 +2942,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         diagnostics(){
             return renderer
-                ? Object.assign(renderer.diagnostics(), { held: storage.held() }) : null;
+                ? Object.assign(renderer.diagnostics(), { held: storage.held(), shadersMade })
+                : null;
         },
 
         /**
@@ -5435,6 +5436,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             + ' either convert it itself or go without');
     };
 
+    const shadersMade = { vertex: 0, pixel: 0 };
     /**
      * @param {string} kind
      * @param {{ major: number, minor: number }} supported
@@ -5477,8 +5479,37 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                         : `a ${kind} shader was refused: its bytecode could not be read`);
             return hr;
         }
+        shadersMade[kind === SHADER_KIND.PIXEL ? 'pixel' : 'vertex']++;
         out.shader = createShader({ kind, tokens, count: explicitCount() });
         return D3D_OK;
+    };
+
+    /**
+     * Constants set while a state block records. Apart, as its closures would have every set make
+     * the scope they read.
+     *
+     * @param {Map<number, any>} map @param {'floats' | 'ints' | 'bools'} which
+     * @param {number} start @param {ArrayLike<number>} values @param {number} n
+     */
+    const recordConstants = (map, which, start, values, n)=>{
+        const width = which === 'bools' ? 1 : 4;
+        for (let register = 0; register < n; register++)
+        {
+            const at = register * width;
+            if (which === 'floats')
+            {
+                map.set(start + register, Float32Array.from(
+                    { length: 4 }, (_, i)=>values[at + i]));
+            }
+            else if (which === 'ints')
+            {
+                map.set(start + register, Int32Array.from({ length: 4 }, (_, i)=>values[at + i]));
+            }
+            else
+            {
+                map.set(start + register, values[at] ? 1 : 0);
+            }
+        }
     };
 
     /**
@@ -5509,25 +5540,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 ? file.setF(start, values, n)
                 : which === 'ints' ? file.setI(start, values, n) : file.setB(start, values, n);
         }
-        /** @type {Map<number, any>} */
-        const map = recording[recorded];
-        for (let register = 0; register < n; register++)
-        {
-            const at = register * width;
-            if (which === 'floats')
-            {
-                map.set(start + register, Float32Array.from(
-                    { length: 4 }, (_, i)=>values[at + i]));
-            }
-            else if (which === 'ints')
-            {
-                map.set(start + register, Int32Array.from({ length: 4 }, (_, i)=>values[at + i]));
-            }
-            else
-            {
-                map.set(start + register, values[at] ? 1 : 0);
-            }
-        }
+        recordConstants(recording[recorded], which, start, values, n);
         return D3D_OK;
     };
 

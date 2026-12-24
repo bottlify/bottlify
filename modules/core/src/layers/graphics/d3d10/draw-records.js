@@ -5,9 +5,12 @@
  */
 
 /**
- * The draws a Direct3D 10 or 11 frame records, used again once the frame is over: a draw is some
- * thirty facts, its streams and its bindings, which made anew were three kilobytes each.
+ * The draws and clears a Direct3D 10 or 11 frame records, used again once the frame is over: a
+ * draw is some thirty facts, its streams and its bindings, which made anew were three kilobytes
+ * each. And the pass they open, one at a time.
  */
+
+import { D3D10_CLEAR } from './constants.js';
 
 /** What one stage of a draw binds, an entry for each binding of its layout in turn. */
 export class BindingRun {
@@ -253,24 +256,75 @@ export class DrawRecord {
     }
 }
 
-export class DrawRecords {
-    /** @type {DrawRecord[]} */
+/** A clear of a colour target. */
+export class ClearRecord {
+    kind = 'clear';
+    /** @type {any} */
+    target = null;
+    color = [0, 0, 0, 0];
+
+    clear(){
+        this.target = null;
+    }
+}
+
+/**
+ * The records of one kind nobody holds. No more are kept than the larger of the last two frames
+ * had: a load's five thousand draws are not held for the scene after it.
+ *
+ * @template {{ clear: () => void }} T
+ */
+class Spares {
+    /** @type {T[]} */
     #free = [];
-    /** The draws of the frame given back before. */
+    /** How many the frame given back before had, and the one being given back. */
     #before = 0;
+    #now = 0;
 
     take(){
-        return this.#free.pop() ?? new DrawRecord();
+        return this.#free.pop();
+    }
+
+    /** @param {T} record */
+    give(record){
+        record.clear();
+        this.#free.push(record);
+        this.#now++;
+    }
+
+    /** The frame's are all given. */
+    settle(){
+        const most = Math.max(this.#now, this.#before);
+        if (this.#free.length > most)
+        {
+            // The oldest go: the frame's own lie at the end.
+            this.#free.splice(0, this.#free.length - most);
+        }
+        this.#before = this.#now;
+        this.#now = 0;
+    }
+}
+
+export class DrawRecords {
+    /** @type {Spares<DrawRecord>} */
+    #draws = new Spares();
+    /** @type {Spares<ClearRecord>} */
+    #clears = new Spares();
+
+    take(){
+        return this.#draws.take() ?? new DrawRecord();
+    }
+
+    takeClear(){
+        return this.#clears.take() ?? new ClearRecord();
     }
 
     /**
-     * A frame nobody reads any more: its draws go to the next. No more are kept than the larger
-     * of the last two had: a frame of a load's five thousand is not held for the scene after it.
+     * A frame nobody reads any more: its draws and clears go to the next.
      *
      * @param {readonly any[]} commands
      */
     give(commands){
-        let draws = 0;
         // The first draw last, so that it is taken first: a frame like the one before finds each
         // record's lists as long as it needs them.
         for (let index = commands.length - 1; index >= 0; index--)
@@ -278,17 +332,157 @@ export class DrawRecords {
             const command = commands[index];
             if (command instanceof DrawRecord)
             {
-                command.clear();
-                this.#free.push(command);
-                draws++;
+                this.#draws.give(command);
+            }
+            else if (command instanceof ClearRecord)
+            {
+                this.#clears.give(command);
             }
         }
-        const most = Math.max(draws, this.#before);
-        if (this.#free.length > most)
+        this.#draws.settle();
+        this.#clears.settle();
+    }
+}
+
+/** What a pass is opened with, filled again for each: the backend reads it and keeps none of it. */
+export class PassRequest {
+    /** The surfaces by slot, null for a slot with none. @type {any[]} */
+    targets = [];
+    /** What each is cleared to, null where it is loaded. @type {any[]} */
+    clearValues = [];
+    /** @type {any} */
+    depthTarget = undefined;
+    /** @type {any} */
+    depthStencilAttachment = undefined;
+    occlusion = false;
+    /** @type {{ r: number, g: number, b: number, a: number }[]} */
+    #colors = [];
+    #attachment = {
+        /** @type {any} */
+        view: null,
+        /** @type {boolean | undefined} */
+        depthReadOnly: undefined,
+        /** @type {string | undefined} */
+        depthLoadOp: undefined,
+        /** @type {string | undefined} */
+        depthStoreOp: undefined,
+        // A fraction from the start, so that the field holds the number and not an object of it.
+        depthClearValue: 0.5,
+        /** @type {boolean | undefined} */
+        stencilReadOnly: undefined,
+        /** @type {string | undefined} */
+        stencilLoadOp: undefined,
+        /** @type {string | undefined} */
+        stencilStoreOp: undefined,
+        /** @type {number | undefined} */
+        stencilClearValue: undefined,
+    };
+
+    /** @param {number} count  its slots @param {boolean} occlusion */
+    begin(count, occlusion){
+        if (this.targets.length !== count)
         {
-            // The oldest go: the frame's own lie at the end.
-            this.#free.splice(0, this.#free.length - most);
+            this.targets.length = this.clearValues.length = count;
         }
-        this.#before = draws;
+        this.occlusion = occlusion;
+        this.depthTarget = this.depthStencilAttachment = undefined;
+    }
+
+    /** @param {number} slot @param {any} surface @param {number[] | null} color */
+    put(slot, surface, color){
+        this.targets[slot] = surface;
+        this.clearValues[slot] = null;
+        if (color)
+        {
+            const value = this.#colors[slot] ??= { r: 0, g: 0, b: 0, a: 0 };
+            value.r = color[0];
+            value.g = color[1];
+            value.b = color[2];
+            value.a = color[3];
+            this.clearValues[slot] = value;
+        }
+    }
+
+    /**
+     * Its depth buffer. An aspect that is read-only is attached as one, which WebGPU gives no load
+     * or store; one no clear waits for is loaded.
+     *
+     * @param {any} surface @param {boolean} stencil  whether its format has one
+     * @param {boolean} readDepth @param {boolean} readStencil  which are read-only
+     * @param {{ flags: number, depth: number, stencil: number } | null} clear  the one that waits
+     */
+    depth(surface, stencil, readDepth, readStencil, clear){
+        const attachment = this.#attachment;
+        const clearsDepth = clear !== null && (clear.flags & D3D10_CLEAR.DEPTH) !== 0;
+        const clearsStencil = clear !== null && (clear.flags & D3D10_CLEAR.STENCIL) !== 0;
+        attachment.view = surface.view;
+        attachment.depthReadOnly = readDepth ? true : undefined;
+        attachment.depthLoadOp = readDepth ? undefined : clearsDepth ? 'clear' : 'load';
+        attachment.depthStoreOp = readDepth ? undefined : 'store';
+        attachment.depthClearValue = clearsDepth ? clear.depth : 1;
+        const written = stencil && !readStencil;
+        attachment.stencilReadOnly = stencil && readStencil ? true : undefined;
+        attachment.stencilLoadOp = !written ? undefined : clearsStencil ? 'clear' : 'load';
+        attachment.stencilStoreOp = written ? 'store' : undefined;
+        attachment.stencilClearValue = !written ? undefined : clearsStencil ? clear.stencil : 0;
+        this.depthTarget = surface;
+        this.depthStencilAttachment = attachment;
+    }
+
+    /** Holds nothing of the pass opened. */
+    clear(){
+        this.targets.fill(null);
+        this.clearValues.fill(null);
+        this.#attachment.view = null;
+        this.depthTarget = this.depthStencilAttachment = undefined;
+    }
+}
+
+/**
+ * The clears that wait for a pass on their target, by its key: a handful, looked through one by
+ * one. A Map emptied and filled at every pass made its table anew each time.
+ */
+export class WaitingClears {
+    /** @type {any[]} */
+    #clears = [];
+    count = 0;
+
+    /** @param {string} key */
+    #find(key){
+        for (let index = 0; index < this.count; index++)
+        {
+            if (this.#clears[index].target.key === key)
+            {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {number} index @returns {any} undefined past the last */
+    at(index){
+        return index < this.count ? this.#clears[index] : undefined;
+    }
+
+    /** @param {string} key @returns {any} */
+    get(key){
+        const index = this.#find(key);
+        return index < 0 ? undefined : this.#clears[index];
+    }
+
+    /** Waits, in place of one on the same target. @param {any} clear */
+    set(clear){
+        const index = this.#find(clear.target.key);
+        this.#clears[index < 0 ? this.count++ : index] = clear;
+    }
+
+    /** @param {string} key */
+    delete(key){
+        const index = this.#find(key);
+        if (index >= 0)
+        {
+            this.#clears.copyWithin(index, index + 1, this.count);
+            this.#clears[--this.count] = null;
+        }
     }
 }

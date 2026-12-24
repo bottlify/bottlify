@@ -27,6 +27,12 @@ flowchart TB
   SC -->|"OffscreenCanvas"| CV
 ```
 
+- **What a process loads.** Of the drawing APIs' code nothing at its start. It is in four parts
+  ([`api-code.js`](../../modules/core/src/layers/graphics/api-code.js): DirectDraw and Direct3D
+  to 9, Direct3D 10 and 11, OpenGL with GLU, Vulkan), what records its devices for the graphics
+  thread included, and bringing a drawing library brings its part, as any library's code is
+  brought (`docs/architecture/win32.md`). gdi32's pixel-format calls and SwapBuffers wait for
+  OpenGL's, which a program may ask for before it loads OPENGL32.
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
@@ -74,7 +80,10 @@ flowchart TB
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
   made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. A call's lend takes a slot and no room of the stash; a claim of one not begun
+  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
+  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
+  and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
@@ -148,7 +157,9 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted.
+  once the frames that read them are submitted. The bytes of the worker's
+  buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
+  zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
   cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
   asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU

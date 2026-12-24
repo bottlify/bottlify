@@ -100,11 +100,17 @@ test('a block let go of is given back once every lend made of it is read, a stas
         for (const lend of lends)
         {
             lender.sent();
+            lender.giveHeard();
             assert.equal(given.length, 1, 'something of it is unread');
             read(lend, 0);
         }
+        lender.giveHeard();
+        assert.equal(given.length, 1, 'nothing heard of since: not looked at');
         lender.played();
-        assert.deepEqual(given.slice(1), ['block']);
+        assert.equal(given.length, 1, 'nor given back from inside the hearing');
+        assert.equal(lender.leaving(), 1);
+        lender.giveHeard();
+        assert.deepEqual([given.slice(1), lender.leaving()], [['block'], 0]);
         assert.equal(lender.settled(beside), false, 'what lies beside it held nothing up');
 
         lender.lend(0x3000, 4);

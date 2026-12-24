@@ -191,3 +191,22 @@ test('the ledger keeps the last things the device was asked to make, shaders amo
     assert.equal(ledger.recent().filter(made=>made.startsWith('ShaderModule')).length, 12,
         'the last twelve of each kind');
 });
+
+test('the bytes held are kept as things come and go, the sums of the labels', ()=>{
+    const device = bare();
+    const ledger = trackDevice(device);
+    const buffer = device.createBuffer({ size: 100, usage: 0x20, label: 'a' });
+    device.createBuffer({ size: 28, usage: 0x20 });
+    const texture = device.createTexture({ size: [8, 8], format: 'rgba8unorm', usage: 4 });
+    const same = ()=>{
+        const { buffers, textures } = ledger.diagnostics();
+        assert.deepEqual([...ledger.held], [buffers.bytes, textures.bytes]);
+    };
+    assert.deepEqual([...ledger.held], [128, 256]);
+    same();
+    buffer.destroy();
+    buffer.destroy();
+    texture.destroy();
+    assert.deepEqual([...ledger.held], [28, 0], 'once, though destroyed twice');
+    same();
+});

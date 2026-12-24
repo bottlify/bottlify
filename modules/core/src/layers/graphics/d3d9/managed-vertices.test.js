@@ -740,6 +740,41 @@ test('a buffer moved between its storages draws what each holds, with none of it
         }
     });
 
+for (const lagging of [true, false])
+{
+    test(`a buffer going round its storages at random draws what each holds, the device ${
+        lagging ? 'played behind' : 'drawing itself'}`, async()=>{
+        for (let seed = 1; seed <= 12; seed++)
+        {
+            const next = random(seed);
+            const { buffers: [buffer], ok, store, draw, take, finish } =
+                await program(next, D3DPOOL.DEFAULT, lagging, 9, { usage: DYNAMIC });
+            const vertices = SIZES[0];
+            const storages = [buffer.base, buffer.AddStorage(), buffer.AddStorage()];
+            storages.slice(1).forEach(storage=>store(storage, vertices * STRIDE));
+            for (let step = 0; step < 40; step++)
+            {
+                const storage = storages[next.below(3)];
+                const from = next.below(vertices);
+                if (next.below(3) > 0)
+                {
+                    // As the guest's DISCARD: written first, and the buffer put on it after.
+                    store(storage + from * STRIDE, (1 + next.below(vertices - from)) * STRIDE);
+                }
+                ok(buffer.Rename(storage));
+                for (let draws = next.below(3); draws >= 0; draws--)
+                {
+                    const first = next.below(vertices - 3);
+                    draw(buffer, 0, first, 1 + next.below(Math.floor((vertices - first) / 3)));
+                }
+                next.below(4) === 0 && take();
+            }
+            const { drawn, wanted } = await finish();
+            assert.deepEqual(drawn, wanted, `seed ${seed}`);
+        }
+    });
+}
+
 test('bytes brought to a draw that is not drawn are there for the next that reads them', async()=>{
     const { device, buffers: [buffer], ok, store, draw, take, finish } =
         await program(random(9), D3DPOOL.DEFAULT, true, 9, { usage: DYNAMIC });
