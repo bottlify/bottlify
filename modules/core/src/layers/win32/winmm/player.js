@@ -183,6 +183,15 @@ export function createPlayer({ guest, now, output, gain }){
         }
     };
 
+    /** @param {Clip} clip */
+    const moveOn = clip=>{
+        keepFed(clip);
+        if (!clip.loop && position(clip) >= clip.piece.length)
+        {
+            stop(clip, true);
+        }
+    };
+
     return {
         feed,
         position,
@@ -221,14 +230,7 @@ export function createPlayer({ guest, now, output, gain }){
 
         /** Feeds every clip, and ends those heard to their end. */
         tick(){
-            for (const clip of clips)
-            {
-                keepFed(clip);
-                if (!clip.loop && position(clip) >= clip.piece.length)
-                {
-                    stop(clip, true);
-                }
-            }
+            clips.forEach(moveOn);
         },
 
         /** The volume changed: every clip plays at it. */

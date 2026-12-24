@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWinmmFunctions } from './functions.js';
 import { createWaveNotifier } from './notify.js';
@@ -529,6 +530,27 @@ test('a tick on a device with nothing queued costs nothing', ()=>{
     m.pulse();
     assert.equal(m.get32(at + 16) & WHDR_DONE, 0,
         'five seconds of ticking through silence bought the buffer nothing');
+});
+
+test('a turn with no device open, or one with nothing queued, makes nothing', async()=>{
+    // Thousands of turns a second pass through it, most with nothing to move.
+    const TURNS = 10_000;
+    for (const devices of [0, 1])
+    {
+        const m = machine();
+        if (devices > 0)
+        {
+            opened(m);
+            m.pulse();
+        }
+        const made = await bytesMadeIn('winmm/functions.js', ()=>{
+            for (let turn = 0; turn < TURNS; turn++)
+            {
+                m.pulse();
+            }
+        });
+        assert.ok(made / TURNS < 2, `${made / TURNS} bytes a turn, ${devices} open`);
+    }
 });
 
 test('the open and close of a device are notices of their own', ()=>{
