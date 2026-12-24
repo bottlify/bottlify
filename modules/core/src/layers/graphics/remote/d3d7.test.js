@@ -731,7 +731,9 @@ test('a draw that reads surfaces described before compares them and makes nothin
     const { device } = d3d.createDevice(DEVICE_IDS.TNLHAL, target, {});
     assert.equal(device.SetTexture(0, texture), D3D_OK);
     const strip = corners([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true);
-    const draws = 200;
+    // Enough of them that one object the sampler meets, told as its whole step of some 4 KB,
+    // is a byte or two a draw: over 200 it was past the limit.
+    const draws = 2000;
     const frame = async()=>{
         device.BeginScene();
         for (let draw = 0; draw < draws; draw++)
@@ -741,7 +743,7 @@ test('a draw that reads surfaces described before compares them and makes nothin
         device.EndScene();
         await device.idle?.();
     };
-    for (let warm = 0; warm < 20; warm++)
+    for (let warm = 0; warm < 3; warm++)
     {
         await frame();
     }
