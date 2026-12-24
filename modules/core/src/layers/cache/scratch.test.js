@@ -12,7 +12,7 @@ import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { cacheSpace, createCacheModule } from './module.js';
 import { grainsOf } from '@bottlify/cellar';
 
-import { NoRoom, createScratches } from './scratch.js';
+import { NoRoom, createScratches, heldLine } from './scratch.js';
 import { testCache } from './testing.fixture.js';
 import { fullOfFrames } from '../../process/full-of-frames.fixture.js';
 
@@ -52,7 +52,7 @@ test('a scratch reused call after call is held once in the run\'s cache, counted
         'what was written stays while it did not grow');
     assert.deepEqual(scratches.figures(), { scratches: 1, holds: 0, held: 1,
         heldBytes: grainsOf(SCREEN), grows: 1, refused: 0,
-        byName: { blit: { held: 1, bytes: grainsOf(SCREEN) } },
+        byName: { blit: { held: 1, bytes: grainsOf(SCREEN), most: grainsOf(SCREEN) } },
         spare: { rooms: 0, bytes: 0, asked: {}, taken: { blit: 1 } } });
     const under = cache.keeper.under('scratch/');
     assert.equal(under.bodies, 1);
@@ -105,9 +105,10 @@ test('the rooms held are counted by the name they were asked under, until let go
         scratches.hold('gl/buffer', 64);
         scratches.scratch('blit').bytes(10);
         assert.deepEqual(scratches.figures().byName, {
-            'gl/level': { held: 2, bytes: grainsOf(100) + grainsOf(5000) },
-            'gl/buffer': { held: 1, bytes: grainsOf(64) },
-            blit: { held: 1, bytes: grainsOf(10) },
+            'gl/level': { held: 2, bytes: grainsOf(100) + grainsOf(5000),
+                most: grainsOf(100) + grainsOf(5000) },
+            'gl/buffer': { held: 1, bytes: grainsOf(64), most: grainsOf(64) },
+            blit: { held: 1, bytes: grainsOf(10), most: grainsOf(10) },
         });
         levels.forEach(held=>held.release());
         scratches.releaseAll();
@@ -138,8 +139,9 @@ test('the cache layer hands out scratches and reports them; without a reader it 
         const figures = /** @type {any} */ (module.diagnostics().metrics.scratch);
         assert.equal(figures.held, 1);
         assert.equal(figures.heldBytes, grainsOf(SCREEN));
+        const mib = (grainsOf(SCREEN) / (1 << 20)).toFixed(2);
         assert.equal(module.diagnostics().metrics.heldByName,
-            `blit 1: ${(grainsOf(SCREEN) / (1 << 20)).toFixed(2)} MiB`);
+            `blit 1: ${mib} MiB (most ${mib})`);
         assert.equal(cache.keeper.under('scratch/').hotBytes, grainsOf(SCREEN));
         // A process that goes lets go of what its layers still held.
         await module.dispose();
@@ -176,7 +178,8 @@ test('a hold is memory of its own length for an object\'s life: held in a block 
     assert.equal(held.bytes[69_999], 5);
     assert.deepEqual(scratches.figures(), { scratches: 0, holds: 3, held: 2,
         heldBytes: 2 * grainsOf(70_000), grows: 0, refused: 0,
-        byName: { resource: { held: 2, bytes: 2 * grainsOf(70_000) } },
+        byName: { resource: { held: 2, bytes: 2 * grainsOf(70_000),
+            most: 2 * grainsOf(70_000) } },
         spare: { rooms: 0, bytes: 0, asked: { resource: 3 }, taken: { resource: 2 } } });
     assert.equal(cache.keeper.under('scratch/').bodies, 2);
     held.release();
@@ -216,7 +219,7 @@ test('a hold made anew at about its length is its own room again, zero, asking t
         smaller.fill(9);
         assert.equal(asked, 1);
         assert.deepEqual(scratches.figures().byName, { 'gl/buffer': { held: 1,
-            bytes: grainsOf(65_640) } });
+            bytes: grainsOf(65_640), most: grainsOf(65_640) } });
         held.release();
         assert.equal(again(35_008), null, 'let go of: nothing to keep');
         assert.ok(scratches.hold('gl/buffer', 65_640, true).bytes.some(byte=>byte === 9),
@@ -408,4 +411,18 @@ test('a hold takes another room under it and makes nothing, and one let go of re
     assert.ok(next.again?.(8192, 0, true)?.subarray(0, 8192).every(byte=>byte === 9));
     scratches.releaseAll();
     assert.equal(cache.keeper.under('scratch/').bodies, 0);
+});
+
+test('several holders\' rooms are said by name together, with the most of each', async()=>{
+    const cache = await testCache();
+    const [one, other] = [1, 2].map(()=>createScratches(cache.space('scratch').hold));
+    const large = one.scratch('uniforms');
+    large.bytes(3 << 20);
+    large.release();
+    large.bytes(1 << 20);
+    other.scratch('uniforms').bytes(1 << 20);
+    other.scratch('rows').bytes(1 << 19);
+    const line = heldLine([one, other].map(rooms=>rooms.figures().byName));
+    assert.equal(line, 'uniforms 2: 2.00 MiB (most 4.00); rows 1: 0.50 MiB (most 0.50)');
+    assert.equal(heldLine([]), 'nothing');
 });

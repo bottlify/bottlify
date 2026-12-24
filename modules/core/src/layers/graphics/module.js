@@ -2094,6 +2094,11 @@ export function createGraphicsModule(){
                         d3d9Held: seam?.device?.held ?? null,
                         // And what the backend keeps beside it, which nobody is owed.
                         d3d9Shadows: seam?.device?.shadows ?? null,
+                        // The texels a device keeps past the call that gave them.
+                        texelsHeld: seam?.device?.texelsHeld ?? null,
+                        // And the rooms of the graphics worker by who asked for them, its roots'
+                        // and its backend's; the program's thread's are the cache's `heldByName`.
+                        workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

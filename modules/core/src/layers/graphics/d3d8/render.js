@@ -12466,6 +12466,7 @@ export function createRenderer(options){
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
                 keptTexels: texelStore.figures(),
+                texelsHeld: texelStore.line(),
                 // The copies kept beside the program's own memory, by the buffers' kind.
                 shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,

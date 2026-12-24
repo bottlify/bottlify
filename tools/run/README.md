@@ -395,6 +395,10 @@ Reading it:
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
+- Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
+  who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
+  program's thread's; each with the most it came to. `texelsHeld` is the texels a device keeps past
+  the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
   program's thread, which with a graphics worker records and holds a copy of its own.
