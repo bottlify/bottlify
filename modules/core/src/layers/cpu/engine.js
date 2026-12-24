@@ -153,8 +153,10 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
- * @property {() => void} [onRegionsDropped]  Told where a change of how code is made took the
- *     regions made before it: the host counts what runs anew, or none is asked for again.
+ * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
+ *     region that has entries from now on, each before its label. The host counts them anew:
+ *     they are met interpreted again only at another x87 top or once the region is gone, and a
+ *     count that stood at its most told of neither.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -225,6 +227,9 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [tablesZeroed]    The host made the tables zero itself: a memory just
  *     made, or one it zeroed where they lie. The entry hash is then not cleared at the start,
  *     which wrote every page of it. The cpu layer sets it. Default false.
+ * @property {((detail: string) => void) | null} [onLoss]  Told once of hot code left to the
+ *     interpreter because the copy the host hands of its bytes is not the code there. The cpu layer
+ *     sets it.
  * @property {boolean} [atomic]          Locked instructions (`lock`-prefixed read-modify-writes,
  *     `xchg` with memory) as wasm atomics, each indivisible on the shared memory: for a process
  *     whose threads run on more than one executor. Default false.
@@ -911,7 +916,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
  *     back: it takes no batch from then on, and goes once the one it holds is answered.
  * @property {() => number} [translatedHere]  The milliseconds emitted on the
- *     machine's own thread, ever: what a pool reads as a process wanting a worker
+ *     machine's own thread, ever, and the times work waited for a worker instead: a pool
+ *     reads a rise as a process that wants one
  * @property {(page: number) => void} invalidatePage  A host or guest write into code.
  * @property {(address: number, size: number, own?: boolean) => void} stored  A write over
  *     `[address, address + size)`: the regions made of a byte it changed go; `own` when it is
