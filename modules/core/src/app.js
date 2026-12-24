@@ -63,6 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
+import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -3758,9 +3759,17 @@ const RUN_THREADS = 256;
  * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
  * the disk has room for, or RAM alone when there is no disk.
  *
+ * With `whole` it is grown to the bottle's length before a view of it is made. JavaScriptCore
+ * counts as alive the buffer of every length a view is still held of, and puts its collections
+ * off by that: Doom 3 on a bottle of 512 MB counted 67 GB of them, 1.6 so (Bun 1.5.0). A page
+ * not written takes nothing. An engine that refuses the length has it grow as it is used.
+ *
  * @param {import('./app-options.js').AppOptions} options
+ * @param {{ whole?: boolean }} [engine]
  */
-export async function runMemoryOf(options){
+export async function runMemoryOf(options,
+    { whole = options.cork?.config?.wholeBottle ?? runsJavaScriptCore() } = {})
+{
     const hot = options.memorySize ?? DEFAULT_MEMORY_SIZE;
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
@@ -3769,6 +3778,16 @@ export async function runMemoryOf(options){
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0 });
+    if (whole)
+    {
+        try
+        {
+            run.memory.grow((run.hot - run.memory.buffer.byteLength) / 65536);
+        }
+        catch (e){
+            console.warn(`the bottle grows as it is used: ${e instanceof Error ? e.message : e}`);
+        }
+    }
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }

@@ -37,7 +37,8 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
-import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
+import { askedBeside, collectOften, madeCode, releasedCode, runsJavaScriptCore }
+    from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
@@ -3213,7 +3214,11 @@ export function createCorkHost(config){
             // Code it lets go brings this thread's full collection forward.
             letGo: releasedCode,
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
-            charge: translationCharge,
+            charge: { ...translationCharge,
+                take: (/** @type {number} */ bytes)=>{
+                    madeCode(bytes);
+                    return translationCharge.take(bytes);
+                } },
             sharedCharge,
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
@@ -3257,6 +3262,9 @@ export function createCorkHost(config){
             onStackChecks: imageRuntime.checkStackStores,
             // The block profile lies past the first runtime's tables alone.
             config: { ...engineEnv.config, blockProfile: false } }));
+    // This thread's collections, with its translators', until the host goes.
+    collectOften(corkConfig?.collectMs);
+    const unasked = askedBeside(()=>runtime.collectTranslators?.());
     /** A forming that failed: said, the code it would have formed left interpreted. */
     const formingFailed = (/** @type {unknown} */ e)=>{
         lose(`translating hot code failed, it runs interpreted: ${
@@ -4665,6 +4673,7 @@ export function createCorkHost(config){
          * process or the executor goes (its modules go with it, unlet).
          */
         release(){
+            unasked();
             runtime.releaseModules?.();
             const bytes = translationCharge.held();
             if (bytes > 0)

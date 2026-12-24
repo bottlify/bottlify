@@ -16,6 +16,7 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * @property {boolean} [software]
  * @property {import('../layers/graphics/remote/worker.js').CaptureAsked | null} [capture]
  * @property {boolean | number} [watchBuffers]
+ * @property {number} [collectMs]  cork's, of the run (`collectOften`)
  * @property {(url: URL | string) => any} [make]
  */
 
@@ -45,6 +46,7 @@ export async function openGraphicsWorker(run, options = {}){
         const opening = link.link.call('graphics', 'open', [{
             frames: options.frames ?? 'bitmap', software: options.software,
             capture: options.capture, watchBuffers: options.watchBuffers,
+            collectMs: options.collectMs,
         }]);
         const adapter = deadline === Infinity ? await opening : await Promise.race([
             opening,

@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runsJavaScriptCore } from './gc-nudge.js';
+import { askedBeside, collectOften, collectionsAsked, frameShown, madeCode, releasedCode,
+    runsJavaScriptCore } from './gc-nudge.js';
 
 const SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15'
     + ' (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
@@ -24,4 +25,90 @@ test('JavaScriptCore is told by the agent: Safari and every iOS browser, not Bli
     assert.equal(runsJavaScriptCore(EDGE), false);
     assert.equal(runsJavaScriptCore(FIREFOX), false);
     assert.equal(runsJavaScriptCore('Node.js/22'), false);
+});
+
+test('JavaScriptCore is told by its errors\' mark, whatever the agent says', ()=>{
+    const marked = Object.assign(new Error(), { sourceURL: 'here.js' });
+    assert.equal(runsJavaScriptCore('Bun/1.5.0', marked), true);
+    assert.equal(runsJavaScriptCore('Bun/1.5.0', new Error()), false);
+});
+
+test('a thread asks for collections on JavaScriptCore alone: by its period, by a load, after a'
+    + ' frame where it draws', ()=>{
+    const { ArrayBuffer: Real } = globalThis;
+    const { now } = performance;
+    let clock = 0;
+    let refuses = false;
+    /** @type {ArrayBuffer[]} */
+    const made = [];
+    /** @type {{ work: () => void, ms: number }[]} */
+    const timers = [];
+    const every = (/** @type {() => void} */ work, /** @type {number} */ ms)=>
+        timers.push({ work, ms });
+    const look = (/** @type {number} */ ms)=>{
+        clock += ms;
+        timers[0].work();
+        return made.length;
+    };
+    performance.now = ()=>clock;
+    // Of a length a test may make: what is asked for is seen by its being let go.
+    globalThis.ArrayBuffer = /** @type {any} */ (class extends Real {
+        constructor(){
+            if (refuses)
+            {
+                throw new RangeError('no room');
+            }
+            super(64);
+            made.push(this);
+        }
+    });
+    try
+    {
+        collectOften(10_000, { needed: false, every });
+        assert.equal(timers.length, 0, 'nothing on any other engine');
+        collectOften(0, { needed: true, every });
+        assert.equal(timers.length, 0, 'nothing with a period of 0');
+        collectOften(10_000, { needed: true, every });
+        collectOften(10_000, { needed: true, every });
+        assert.deepEqual(timers.map(({ ms })=>ms), [2000]);
+        let besides = 0;
+        const unasked = askedBeside(()=>{
+            besides++;
+        });
+        assert.equal(look(2000), 0);
+        assert.equal(look(8000), 1);
+        assert.equal(besides, 1);
+        assert.equal(made[0].byteLength, 0, 'let go at once');
+        // A little code is no load, a megabyte is, and so is a run's worth of it let go.
+        madeCode(1000);
+        assert.equal(look(2000), 1);
+        madeCode(1 << 20);
+        assert.equal(look(2000), 2);
+        assert.equal(look(2000), 2);
+        releasedCode(33 << 20);
+        assert.equal(made.length, 2, 'no nudge of its own beside the asks');
+        assert.equal(look(2000), 3);
+        unasked();
+        // One that draws: after the next frame, or at once where none was shown meanwhile.
+        collectOften(10_000, { framed: true, needed: true, every });
+        frameShown();
+        assert.equal(look(10_000), 3);
+        frameShown();
+        assert.equal(made.length, 4);
+        look(2000);
+        assert.equal(look(10_000), 5);
+        refuses = true;
+        look(10_000);
+        assert.equal(besides, 3);
+        const { asked, refused } = collectionsAsked();
+        assert.deepEqual({ asked, refused }, { asked: 5, refused: 1 });
+        collectOften(0, { needed: true, every });
+        refuses = false;
+        assert.equal(look(60_000), 5, 'the period set to 0 ends it');
+    }
+    finally
+    {
+        globalThis.ArrayBuffer = Real;
+        performance.now = now;
+    }
 });

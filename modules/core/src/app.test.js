@@ -2643,6 +2643,26 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
         }
     });
 
+test('a bottle made whole has one buffer for good, whatever is taken of it', async()=>{
+    const options = { executable: new Uint8Array(0), memorySize: 96 << 20,
+        pageFile: /** @type {false} */ (false) };
+    for (const whole of [true, false])
+    {
+        const bottle = await runMemoryOf(options, { whole });
+        try
+        {
+            const { buffer } = bottle.memory;
+            assert.equal(buffer.byteLength === bottle.hot, whole);
+            bottle.place(32 << 20);
+            assert.equal(bottle.memory.buffer === buffer, whole);
+        }
+        finally
+        {
+            bottle.close();
+        }
+    }
+});
+
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
 for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512, null],

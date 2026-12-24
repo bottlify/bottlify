@@ -168,7 +168,7 @@ function connection(send, loan = null){
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     scan?: number, from?: StoredWanted, storeVersion?: number, frames?: boolean,
      *     first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
-     *     room?: Uint8Array[] | null,
+     *     room?: Uint8Array[] | null, collect?: boolean,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
@@ -196,6 +196,18 @@ function connection(send, loan = null){
         if (data.scan !== undefined)
         {
             scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
+            return;
+        }
+        if (data.collect === true)
+        {
+            // Untouched, and let go at once: JavaScriptCore collects for it (core's `gc-nudge.js`).
+            try
+            {
+                /** @type {any} */ (new ArrayBuffer(2 ** 31 - 65536)).transfer(0);
+            }
+            catch {
+                // Refused near the tab's limit: the next ask comes.
+            }
             return;
         }
         const { id, storeVersion, frames } = data;
