@@ -451,6 +451,9 @@ export function createHeapFunctions(host){
             handler: ()=>0xfffffffe,
         },
 
+        /** Free pages given back to the system: the heap is the host's, and has none to give. */
+        _heapmin: { sig: 'int _heapmin(void)', convention: 'cdecl', handler: ()=>0 },
+
         _msize: {
             sig: 'size_t _msize(void *block)',
             convention: 'cdecl',

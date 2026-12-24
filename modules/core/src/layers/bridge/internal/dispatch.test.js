@@ -10,10 +10,11 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
 import { createDispatcher } from './dispatch.js';
-import { longMachine as machine64 } from './long-machine.fixture.js';
+import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
-import { createTableMemory, openTable } from '@bottlify/cellar';
+import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
+import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
 
 /**
  * A CPU and an address space stood in for, so these tests are about marshalling
@@ -272,6 +273,46 @@ test('the last error is read after a call that can set it, and not after one tha
     const [plain, com] = dispatcher.detailed(2);
     assert.equal(plain.error, 87);
     assert.equal(com.error, 0, 'nothing to report, rather than a stale reading');
+});
+
+test('a call there is no memory for answers as Windows does, said once and counted', ()=>{
+    const TEB = 0x8000;
+    const m = machine();
+    Object.assign(m.current, { tebAddress: TEB });
+    /** @type {string[][]} */
+    const said = [];
+    const dispatcher = createDispatcher({ cpu: m.cpu, memory: m.memory, parking: m.parking,
+        suspend: ()=>{}, lastErrorOffset: 0x34,
+        divergence: (api, detail, kind)=>said.push([api, kind ?? 'divergence']) });
+    const refused = ()=>{
+        throw new RoomRefused('no page', 'none');
+    };
+    /** @type {[string, any, number, number][]} */
+    const calls = [
+        ['CreateEventA', { sig: 'BOOL CreateEventA(void)' }, 0, 8],
+        ['OpenThing', { sig: 'HRESULT OpenThing(void)' }, 0x8007000e, 0],
+        ['NtThing', { sig: 'NTSTATUS NtThing(void)' }, 0xc0000017, 0],
+        ['CreateFileA', { sig: 'HANDLE CreateFileA(void)' }, 0xffffffff, 8],
+        ['RegThing', { sig: 'LONG RegThing(void)', noRoom: 8 }, 8, 0],
+        ['Untold', { sig: 'DWORD Untold(void)' }, 0, 0],
+    ];
+    calls.forEach(([name, how], id)=>dispatcher.register(id, { name, ...STDCALL, argBytes: 0,
+        handler: refused, ...how }));
+    for (let round = 0; round < 2; round++)
+    {
+        calls.forEach(([name, , answer, error], id)=>{
+            m.memory.writeU32(TEB + 0x34, 0);
+            dispatcher.dispatch(id);
+            assert.equal(m.registers.eax >>> 0, answer, name);
+            assert.equal(m.memory.readU32(TEB + 0x34), error, `${name}'s last error`);
+        });
+    }
+    assert.deepEqual(said, calls.map(([name])=>[name, name === 'Untold' ? 'loss' : 'divergence']));
+    assert.equal(/** @type {any} */ (dispatcher.diagnostics()).refusedRoom.CreateFileA, 2);
+    dispatcher.register(9, { name: 'Broken', ...STDCALL, argBytes: 0, handler: ()=>{
+        throw new RangeError('ours');
+    } });
+    assert.throws(()=>dispatcher.dispatch(9), /ours/, 'any other error is ours still');
 });
 
 test('a negative result reaches the guest as the guest reads it', ()=>{
@@ -1475,6 +1516,29 @@ test('a variadic call near the top of the stack reads what is there and zero pas
     assert.deepEqual(seen, [0x11, 0x22, 0x33, 0, 0, 0]);
 });
 
+test('at 64 bits too, a variadic call near the top of the stack reads zero past it', ()=>{
+    // Four registers, a fifth argument on the stack, and there it ends.
+    const slot = LONG_RSP + 0x28;
+    /** @type {number[]} */
+    let seen = [];
+    /** @param {number} top */
+    const call = top=>{
+        const m = machine64({ registers: { rcx: 1n, r11: 2n, r8: 3n, r9: 4n },
+            words: new Map([[LONG_RSP, 0x401234], [slot, 5]]), top });
+        m.dispatcher.register(1, { name: 'msvcrt.dll!printf', convention: Convention.CDECL,
+            argBytes: 8 * 4,
+            /** @param {number[]} args */
+            handler: args=>{
+                seen = args.slice();
+                return 0;
+            } });
+        m.dispatcher.dispatch(1);
+    };
+    call(slot + 8);
+    assert.deepEqual(seen, [1, 2, 3, 4, 5, 0, 0, 0]);
+    assert.throws(()=>call(LONG_RSP), /Unmapped read/, 'a stack that is not there still fails');
+});
+
 test('a read that fails inside no region at all still fails', ()=>{
     const m = machine({ esp: 0x3000, args: [1], memoryExtras: { find: ()=>null } });
     m.dispatcher.register(1, {
@@ -2342,6 +2406,62 @@ test('a function is checked when it is registered and its record made at its fir
         /** @type {any} */ (dispatcher).functions.at(1));
     assert.equal(made?.calls, 1, 'made, and counting');
     assert.equal(dispatcher.diagnostics().implemented, 1);
+});
+
+test('an export placed is called, looked up and named as one registered', ()=>{
+    const { dispatcher } = longMachine({ rcx: 3n, r11: 4n });
+    /** @type {number[][]} */
+    const seen = [];
+    const spec = { sig: 'int Add(int a, int b)',
+        /** @param {number[]} args */
+        handler: args=>(seen.push(args.slice()), 0) };
+    dispatcher.place(1, 0x30010, 'X', 'Add', spec);
+    const { name, argBytes, convention, lastError } = /** @type {any} */ (dispatcher.lookup(1));
+    assert.deepEqual([name, argBytes, convention, lastError], ['X!Add', 8, 'stdcall', true]);
+    assert.equal(dispatcher.symbolize(0x30010), 'X!Add');
+    assert.equal(dispatcher.symbolize(0x30020), null);
+    assert.deepEqual(dispatcher.skipInRing(['Add']), ['X!Add'], 'before its first call');
+    dispatcher.place(5, 0x30050, '', '<job>', { ...spec, sig: undefined, argBytes: 0 });
+    assert.equal(dispatcher.lookup(5)?.name, '<job>', 'a name that is whole of itself');
+    assert.equal(dispatcher.symbolize(0x30050), '<job>');
+    assert.throws(()=>dispatcher.place(1, 0x30010, 'X', 'Again', spec), /already implemented by X!Add/);
+    assert.throws(()=>dispatcher.place(2, 0x30020, 'X', 'Bad', { ...spec, quadwords: [1] }),
+        /quadwords/, 'what is named by hand is refused at once');
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[3, 4]]);
+    assert.equal(dispatcher.symbolize(0x30010), 'X!Add', 'and after it');
+    assert.deepEqual(dispatcher.skipInRing(['Add']), ['X!Add']);
+    assert.equal(dispatcher.diagnostics().implemented, 2);
+});
+
+test('an export whose layout is named by hand is kept as any other placed', ()=>{
+    const { dispatcher } = longMachine({ rcx: 0x1_0000_0002n });
+    /** @type {number[][]} */
+    const seen = [];
+    const spec = { argBytes: 8, quadwords: [0], lastError: false,
+        /** @param {number[]} args */
+        handler: args=>(seen.push(args.slice()), 0) };
+    dispatcher.place(1, 0x30010, 'X', 'Wide', spec);
+    const { name, lastError, spec: held } = /** @type {any} */ (dispatcher.lookup(1));
+    assert.deepEqual([name, lastError], ['X!Wide', false]);
+    assert.equal(held, spec, 'its own spec, not a record made of one');
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[2, 1]]);
+});
+
+test('an export placed and not called keeps a few words beside its spec and its name', ()=>{
+    const { dispatcher } = longMachine({});
+    const COUNT = 20_000;
+    const spec = { sig: 'int Add(int a, int b)', handler: ()=>0 };
+    const names = Array.from({ length: COUNT + 1 }, (_, id)=>`Add${id}`);
+    const kept = heapGrownBy(()=>{
+        for (let id = 1; id <= COUNT; id++)
+        {
+            dispatcher.place(id, 0x30000 + id * 16, 'X', names[id], spec);
+        }
+    }) / COUNT;
+    assert.ok(kept < 40, `${kept.toFixed(1)} bytes each`);
+    assert.equal(dispatcher.symbolize(0x30000 + COUNT * 16), `X!${names[COUNT]}`);
 });
 
 test('an address in a span named by asking is named when a report asks, and only then', ()=>{

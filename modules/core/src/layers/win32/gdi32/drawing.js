@@ -4998,7 +4998,18 @@ export function createDrawingFunctions(
         return true;
     };
 
-    return { functions, bound, setDIBits, restoreClip, restoreBrushOrigin, setVisible,
+    /**
+     * Lets go of the pixels an ended context drew into: its handle comes back to another
+     * context late or never, so nothing else would.
+     *
+     * @param {any} dc
+     */
+    const unbind = dc=>{
+        dc.boundSurface = null;
+        drawing?.release(dc.hdc);
+    };
+
+    return { functions, bound, unbind, setDIBits, restoreClip, restoreBrushOrigin, setVisible,
         drawnArea, setRegionArea };
 }
 

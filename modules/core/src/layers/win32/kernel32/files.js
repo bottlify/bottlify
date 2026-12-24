@@ -57,7 +57,7 @@ import {
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { roomDenied } from '../../../system/byte-range.js';
+import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
 
@@ -731,6 +731,7 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {() => string[]} [drives]  the drive letters, for the mount manager
  * @property {(letter: string) => any} [volume]  a drive's volume, its `kind` read
  * @property {{ open: (type: string, object: any, access?: number | null) => number,
+ *              room: () => void,
  *              resolve: (handle: number, type?: string) => any,
  *              access?: (handle: number) => number | null,
  *              setFlags: (handle: number, mask: number, flags: number) => boolean,
@@ -1262,8 +1263,9 @@ export function createFileFunctions(host){
      * @returns {number | Promise<number> | typeof DISK_FULL}
      */
     const storeOn = to=>{
-        /** Whether room was made for the piece at `done` already: once each. */
-        let asked = false;
+        /** How often room was made for the piece at `done`: a refusal is an answer only where none
+         * can be, or others had it each time. */
+        let asked = 0;
         while (to.done < to.count)
         {
             const from = to.address + to.done;
@@ -1274,15 +1276,14 @@ export function createFileFunctions(host){
             {
                 // Room is made with the program's bytes let go of: made while they are
                 // borrowed, their own frame can be given away under the write.
-                asked = !asked && files.makeRoom?.(to.node) === true;
-                if (!asked)
+                if (++asked > ROOM_TRIES || files.makeRoom?.(to.node) !== true)
                 {
                     files.sayFull?.(to.node);
                     return DISK_FULL;
                 }
                 continue;
             }
-            asked = false;
+            asked = 0;
             if (typeof stored !== 'number')
             {
                 return storeParked(to, /** @type {Promise<number>} */ (stored));
@@ -1994,7 +1995,7 @@ export function createFileFunctions(host){
      * @param {number} [failed]  what the function returns when it fails
      */
     const oneName = (sig, body, failed = 0)=>({
-        ansi: { sig, handler: (/** @type {number[]} */ args)=>{
+        ansi: { sig, noRoom: failed, handler: (/** @type {number[]} */ args)=>{
             try
             {
                 return body(args, ANSI_ONE_NAME);
@@ -2007,7 +2008,8 @@ export function createFileFunctions(host){
                 return fail(ERROR_FILENAME_EXCED_RANGE, failed);
             }
         } },
-        wide: { sig, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+        wide: { sig, noRoom: failed,
+            handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
     const deleteFile = oneName('BOOL DeleteFile(LPCSTR)', ([name], text)=>{
@@ -3332,6 +3334,7 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_FILE_EXISTS };
             }
+            host.handles.room();
             const hold = holdFolder(path, rights | (deleteOnClose ? DELETE : 0), share);
             if (!hold)
             {
@@ -3389,6 +3392,8 @@ export function createFileFunctions(host){
         let node;
         try
         {
+            // Before the file is made or emptied: with no handle to give, it is as it was.
+            host.handles.room();
             node = files.open(path, { read: terms.read, write, ...mode,
                 shareRead: terms.shareRead, shareWrite: terms.shareWrite,
                 delete: terms.delete, shareDelete: terms.shareDelete });
@@ -6465,6 +6470,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6579,6 +6585,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');

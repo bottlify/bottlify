@@ -1350,8 +1350,9 @@ export function createOverlay({
             return node.reparse ?? { tag: IO_REPARSE_TAG_MOUNT_POINT, data: null };
         },
 
-        /** Room for a write refused as a full disk, where the writable layer can make any. */
-        makeRoom: ()=>writable.makeRoom?.() === true,
+        /** Room for a write refused as a full disk, where the writable layer can make any.
+         * @param {boolean} [urgent]  asked of the programs' frames too */
+        makeRoom: urgent=>writable.makeRoom?.(urgent) === true,
         /** Such a write refused for good. */
         sayFull: ()=>writable.sayFull?.(),
 

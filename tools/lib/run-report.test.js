@@ -11,7 +11,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeRunCache, describeRunPlaces,
+    describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
@@ -88,6 +89,22 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(line.includes('pages given to the run\'s memory not measured'), 'never a zero');
     assert.ok(weighed(2 * MIB).endsWith('at the most placed (2.0 MiB), rounding 1.0 MiB'));
     assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
+});
+
+test('the run cache line tells the bodies its disk should have had from those let go', ()=>{
+    const figures = { budget: 160 * MIB, segments: 1, segmentBytes: 0, segmentBytesPeak: 0,
+        placedBytes: 0, placedBytesPeak: 0, hot: 0, hotBytes: 0, cold: 0, coldBytes: 0,
+        written: 0, writtenBytes: 0, gone: 815 };
+    const line = describeRunCache({ ...figures, diskBytes: 838 * MIB, diskMostBytes: 11078 * MIB,
+        packNotOpen: 3, diskFull: 0, diskFailures: 1, gaveWayBytes: 2 * MIB,
+        goneWhy: { asked: 799, refused: 12, notOpen: 3, lost: 1 } });
+    assert.ok(line.includes('its disk 838.0 MiB of 11078.0 MiB (full 0 times, no pack open 3,'
+        + ' failures 1), given way 2.0 MiB; gone though the disk should have had them:'
+        + ' refused 12, notOpen 3, lost 1; gone else: asked 799'), line);
+    const older = describeRunCache({ ...figures, diskBytes: 0, diskMostBytes: null });
+    assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
+    assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
+        'a Cellar that gives no reasons');
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
@@ -403,4 +420,12 @@ test('the mappings line says what mapping files held the thread for, and its wai
         + ' to their first access; the thread waited for pages 2 times, 1100 ms in all, the'
         + ' longest 1000 ms, 0 refused');
     assert.equal(describeMappings(null), 'files mapped: not measured');
+});
+
+test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
+    assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
+    assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
+        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+    'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
+        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });

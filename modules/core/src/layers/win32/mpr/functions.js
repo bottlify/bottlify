@@ -84,6 +84,7 @@ export function createNetworkFunctions(host){
     const getConnection = {
         sig: 'DWORD WNetGetConnection(LPCTSTR lpLocalName, LPTSTR lpRemoteName, '
             + 'LPDWORD lpnLength)',
+        noRoom: 8,
         handler: ()=>answer(ERROR_NOT_CONNECTED),
     };
 
@@ -98,6 +99,7 @@ export function createNetworkFunctions(host){
     const openEnum = {
         sig: 'DWORD WNetOpenEnum(DWORD dwScope, DWORD dwType, DWORD dwUsage, '
             + 'LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: ([scope, type, , , out])=>{
             if (!out)
@@ -134,6 +136,7 @@ export function createNetworkFunctions(host){
     const enumResource = {
         sig: 'DWORD WNetEnumResource(HANDLE hEnum, LPDWORD lpcCount, LPVOID lpBuffer, '
             + 'LPDWORD lpBufferSize)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: ([handle, count, , size])=>{
             if (!enumerations.has(handle))
@@ -156,6 +159,7 @@ export function createNetworkFunctions(host){
     const getUniversalName = {
         sig: 'DWORD WNetGetUniversalName(LPCTSTR lpLocalPath, DWORD dwInfoLevel, '
             + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: ([path, level, , size])=>{
             if ((level >>> 0) !== UNIVERSAL_NAME_INFO_LEVEL
@@ -178,6 +182,7 @@ export function createNetworkFunctions(host){
         /** A network user is the provider's to name, and there is none. */
         WNetGetUserA: {
             sig: 'DWORD WNetGetUserA(LPCSTR lpName, LPSTR lpUserName, LPDWORD lpnLength)',
+            noRoom: 8,
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
 
@@ -189,6 +194,7 @@ export function createNetworkFunctions(host){
         /** Closed once; a second close is a handle that is no longer one. */
         WNetCloseEnum: {
             sig: 'DWORD WNetCloseEnum(HANDLE hEnum)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([handle])=>(enumerations.delete(handle) ? NO_ERROR
                 : answer(ERROR_INVALID_HANDLE)),
@@ -203,6 +209,7 @@ export function createNetworkFunctions(host){
          */
         WNetCancelConnectionA: {
             sig: 'DWORD WNetCancelConnectionA(LPCSTR lpName, BOOL fForce)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([name])=>answer(!name ? ERROR_INVALID_ADDRESS
                 : ERROR_NOT_CONNECTED),
@@ -213,6 +220,7 @@ export function createNetworkFunctions(host){
             sig: 'DWORD WNetUseConnectionA(HWND, LPNETRESOURCEA lpNetResource, '
                 + 'LPCSTR lpPassword, LPCSTR lpUserId, DWORD dwFlags, LPSTR lpAccessName, '
                 + 'LPDWORD lpBufferSize, LPDWORD lpResult)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([, resource])=>answer(!resource ? ERROR_INVALID_ADDRESS
                 : ERROR_NO_NETWORK),
@@ -236,6 +244,7 @@ export function createNetworkFunctions(host){
          */
         WNetRestoreConnectionW: {
             sig: 'DWORD WNetRestoreConnectionW(HWND hwndParent, LPCWSTR lpDevice)',
+            noRoom: 8,
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
     };

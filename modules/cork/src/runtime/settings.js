@@ -69,6 +69,11 @@ export const SETTINGS = {
         value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
         doc: 'Where the process\'s record of code shared between its executors lies, and which'
             + ' executor this runtime is, when other executors share its page flags.' },
+    codeByBytes: { kind: 'host', value: false,
+        doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
+            + ' the process, as V8 does: a stored module another executor runs is then taken whole'
+            + ' and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody'
+            + ' ran it.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'
@@ -317,6 +322,9 @@ export const SETTINGS = {
     heldDigests: { kind: 'debug', value: false,
         doc: '`heldDigests` in the diagnostics: every held module and region by a digest, with its'
             + ' wasm bytes, by which a run\'s report says what several executors hold.' },
+    regionRows: { kind: 'debug', value: false,
+        doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
+            + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -352,6 +360,14 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
+        doc: 'The largest stored module taken whole for a few of its regions because another'
+            + ' executor of the process runs it so: the code is then one for both, where regions'
+            + ' cut out of it are a copy. Its bytes are walked again on the thread that takes it,'
+            + ' some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all.' },
+    sharedModulePart: { kind: 'test', value: 3,
+        doc: 'An executor running a stored module whole that another pays for is charged this'
+            + ' part of it (a third): its instance and the records of its regions.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },

@@ -277,6 +277,7 @@ export function createFiberLocalStorage(host){
     const table = {
         FlsAlloc: {
             sig: 'DWORD FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([callback])=>{
                 for (let index = 1; index < FLS_SLOTS; index++)

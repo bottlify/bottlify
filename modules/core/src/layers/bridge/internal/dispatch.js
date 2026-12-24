@@ -10,7 +10,12 @@ import {
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
-import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import {
+    argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
+} from '../../../system/signature.js';
+
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 
 /**
  * A trap becomes a host call.
@@ -35,6 +40,10 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  * @property {number} [saved]  Bytes of registers the stub pushed below the
  *     caller's frame before trapping, to be restored and dropped afterwards:
  *     a forwarding stub keeps the registers the real function will read.
+ * @property {string} [sig]  The signature, whose result's type says what the function answers
+ *     when there is no memory for it (`refuse`).
+ * @property {number} [noRoom]  That answer where the type does not tell it: 0 and -1 with the
+ *     last error set, any other a code of its own.
  * @property {boolean} [lastError]  Whether the function can leave a thread
  *     error behind, so the trace reads it afterwards. Default true; a COM
  *     method answers with an HRESULT and never touches it.
@@ -180,6 +189,7 @@ import { isDeclared, placesByHand, shapeOf } from '../../../system/signature.js'
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
+ * @property {Entry | null} entry   The function called.
  */
 
 /**
@@ -469,6 +479,27 @@ export function createDispatcher(deps){
     return new Dispatcher(deps);
 }
 
+/** `library!export`, or a name that is whole without one.
+ * @param {string} library @param {string} exported */
+export const qualified = (library, exported)=>library === '' ? exported
+    : `${library}!${exported}`;
+
+/**
+ * The bytes an export's arguments fill, by its spec, or by its name where that is a
+ * declaration (`library!export`, a C++ one's decorated).
+ *
+ * @param {string} name @param {any} spec
+ */
+export const placedBytes = (name, spec)=>argBytesOf(spec, {
+    thiscall: spec.convention === Convention.THISCALL,
+    name: spec.sig === undefined ? name.slice(name.indexOf('!') + 1) : undefined });
+
+/** An export placed as the function `register` takes. @param {string} name @param {any} spec */
+const functionOf = (name, spec)=>{
+    const { convention = Convention.STDCALL, handler, lastError = true } = spec;
+    return { name, convention, argBytes: placedBytes(name, spec), handler, lastError, spec };
+};
+
 /**
  * What a function's spec says of its arguments, read onto it (`shapeOf`), once.
  *
@@ -484,6 +515,8 @@ function declare(fn){
     const form = { thiscall: fn.convention === Convention.THISCALL,
         name: name.slice(name.indexOf('!') + 1) };
     Object.assign(fn, shapeOf(spec, form));
+    fn.sig = spec.sig;
+    fn.noRoom = spec.noRoom;
     // The engine's own traps, which no program's name reaches, aside.
     fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
     fn.spec = undefined;
@@ -544,6 +577,8 @@ class Dispatcher {
         this.journal = deps.journal ?? null;
         /** Where a 64-bit call to a function that does not declare its arguments is said. */
         this.divergence = deps.divergence ?? null;
+        /** The calls refused for want of memory, by function (`refuse`). @type {Map<string, number>} */
+        this.refused = new Map();
 
         /** The clock the call rates are measured by (`chatty`). */
         this.now = deps.now ?? (()=>performance.now());
@@ -664,11 +699,19 @@ class Dispatcher {
         this.spans = [];
         /**
          * Functions registered and not yet called, by id: their records are
-         * made at their first call (`entry`).
+         * made at their first call (`entry`). An export placed (`place`) lies here
+         * as its own spec, which says all but its name.
          *
          * @type {any[]}
          */
         this.pending = [];
+        /** By id, of an export placed: its library ('' where its name is whole), its name
+         * there, where its stub is. @type {string[]} */
+        this.placedIn = [];
+        /** @type {string[]} */
+        this.placedNames = [];
+        /** @type {number[]} */
+        this.placedAt = [];
         this.implemented = 0;
         /**
          * Frames by depth of nesting, reused: a guest callback can trap into
@@ -858,6 +901,24 @@ class Dispatcher {
             const address = from + word * 4;
             into[at + word] = address + 4 <= end ? this.memory.readU32(address) | 0 : 0;
         }
+    }
+
+    /**
+     * The same for a 64-bit call: memory whose words between the end of the
+     * stack `rsp` is in and the call's last slot read as zero.
+     *
+     * @param {number} rsp @param {number} slots @param {unknown} failure
+     */
+    withinStack(rsp, slots, failure){
+        const region = this.memory.find(rsp);
+        if (!region)
+        {
+            throw failure;
+        }
+        const end = region.base + region.size;
+        const last = rsp + 8 + slots * 8;
+        return { readU32: (/** @type {number} */ address)=>(address >= end && address < last
+            ? 0 : this.memory.readU32(address)) };
     }
 
     /**
@@ -1125,7 +1186,14 @@ class Dispatcher {
         }
         const args = entry.args;
         const high = args.high ??= argumentArray(entry.plan.count);
-        readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        try
+        {
+            readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        }
+        catch (e){
+            const within = this.withinStack(rsp, entry.plan.kinds.length, e);
+            readLongArguments(entry.plan, this.cpu, within, rsp, args, high);
+        }
         return this.longReturn(rsp);
     }
 
@@ -1301,6 +1369,34 @@ class Dispatcher {
     }
 
     /**
+     * The answer of a call there was no memory for, as Windows gives it, and never the end
+     * of the run: by the function's type or its `noRoom`, the last error saying why where
+     * the answer does not. Said once a function and counted (`diagnostics`); a function
+     * that tells neither way what it answers is a loss, and answers 0.
+     *
+     * @param {Entry} entry @param {any} thread  whose call it is @param {Error} error
+     * @returns {number}
+     */
+    refuse(entry, thread, error){
+        const { fn, name } = entry;
+        const said = this.refused.get(name) ?? 0;
+        this.refused.set(name, said + 1);
+        const told = noRoomFor(fn);
+        if (said === 0)
+        {
+            this.divergence?.(name, `no memory for the call: ${error.message}`,
+                told === null ? 'loss' : undefined);
+        }
+        const block = this.errorOffset < 0 || fn.lastError === false ? 0
+            : thread?.tebAddress ?? 0;
+        if (block !== 0 && (told === 0 || told === -1))
+        {
+            this.memory.writeU32(block + this.errorOffset, ERROR_NOT_ENOUGH_MEMORY);
+        }
+        return (told ?? 0) | 0;
+    }
+
+    /**
      * What raises a guest fault met after a function's handler waited, as one met at once:
      * made once a function, and not in `cross`, where a variable a closure holds costs a
      * context at every call, whether the closure is made or not.
@@ -1391,9 +1487,10 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, at: 0,
+            zeroExtends: false, thread: null, entry: null, at: 0,
         };
         frame.name = entry.name;
+        frame.entry = entry;
         frame.freeStack = pushed;
         frame.callerStack = esp;
         // Past the return address: a quadword in long mode, where the caller
@@ -1604,13 +1701,22 @@ class Dispatcher {
             // does an exception the handler raises as Windows' function
             // does. Nothing else is turned: any other error here is ours,
             // and stops the run.
-            if (this.guestFault === null || entry.hook || !isGuestRaise(e))
+            if (roomDenied(e) && !entry.hook && !entry.forwards)
+            {
+                result = this.refuse(entry, frame.thread, /** @type {Error} */ (e));
+                kinds[at] = ANSWERED;
+                this.answers[at] = result;
+            }
+            else if (this.guestFault === null || entry.hook || !isGuestRaise(e))
             {
                 throw e;
             }
-            result = this.guestFault(Object.assign(e, { call: entry.name }));
-            kinds[at] = WAITING;
-            late = true;
+            else
+            {
+                result = this.guestFault(Object.assign(e, { call: entry.name }));
+                kinds[at] = WAITING;
+                late = true;
+            }
         }
         finally
         {
@@ -1725,22 +1831,9 @@ class Dispatcher {
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
-        // Checked now, made when first called (`entry`), what its signature says of its
-        // arguments read then too (`spec`): a process registers every export of the system
-        // libraries it loads, and calls a few hundred.
-        if (fn.spec !== undefined && placesByHand(fn.spec))
-        {
-            // What is named by hand is refused where it is written.
-            declare(fn);
-        }
-        const plain = fn.spec !== undefined && fn.hook !== true && fn.site !== true;
-        if (plain)
-        {
-            // Nothing is said yet of where its arguments lie, and thousands are placed at a start.
-            calleeCleanup(/** @type {string} */ (fn.convention),
-                /** @type {number} */ (fn.argBytes));
-        }
-        const hook = !plain && this.shape(fn).hook;
+        // Checked now, made when first called (`entry`).
+        declare(fn);
+        const { hook } = this.shape(fn);
         this.pending[id] = fn;
         this.implemented++;
         if (hook)
@@ -1763,8 +1856,8 @@ class Dispatcher {
         {
             return ready;
         }
-        const fn = this.pending[id];
-        if (fn === undefined)
+        const fn = this.waiting(id);
+        if (fn === null)
         {
             return undefined;
         }
@@ -1911,7 +2004,47 @@ class Dispatcher {
 
     /** @param {number} id */
     lookup(id){
-        return this.functions[id]?.fn ?? this.pending[id] ?? null;
+        return this.functions[id]?.fn ?? this.waiting(id);
+    }
+
+    /** A function registered and not called yet, null for none. @param {number} id */
+    waiting(id){
+        const held = this.pending[id];
+        const name = this.placedName(id);
+        return held === undefined ? null : name === null ? held : functionOf(name, held);
+    }
+
+    /** The whole name of an export placed, null for any other. @param {number} id */
+    placedName(id){
+        const library = this.placedIn[id];
+        return library === undefined ? null : qualified(library, this.placedNames[id]);
+    }
+
+    /**
+     * An export placed: what `register` takes, and its stub's address, of which nothing is
+     * made before its first call. A start places thousands, each kept for the run.
+     *
+     * @param {number} id @param {number} address
+     * @param {string} library @param {string} exported @param {any} spec
+     */
+    place(id, address, library, exported, spec){
+        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        {
+            throw new Error('bridge: trap '
+                + `${id} is already implemented by ${this.lookup(id)?.name}`);
+        }
+        if (placesByHand(spec))
+        {
+            // What is named by hand is refused where it is written.
+            const fn = functionOf(qualified(library, exported), spec);
+            declare(fn);
+            this.shape(fn);
+        }
+        this.pending[id] = spec;
+        this.implemented++;
+        this.placedIn[id] = library;
+        this.placedNames[id] = exported;
+        this.placedAt[id] = address;
     }
 
     /**
@@ -1926,6 +2059,11 @@ class Dispatcher {
         if (named !== undefined)
         {
             return named;
+        }
+        const stub = this.placedAt.indexOf(at);
+        if (stub >= 0)
+        {
+            return this.placedName(stub);
         }
         for (const span of this.spans)
         {
@@ -2137,6 +2275,8 @@ class Dispatcher {
         return {
             implemented: this.implemented,
             calls: this.callCount,
+            // Calls there was no memory for, answered as Windows answers them.
+            refusedRoom: Object.fromEntries(this.refused),
             lastCall: this.ringCount === 0 ? null
                 : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
             // The functions going to the host too often or for too long a
@@ -2197,7 +2337,8 @@ class Dispatcher {
         const length = Math.max(this.functions.length, this.pending.length);
         for (let id = 0; id < length; id++)
         {
-            const name = this.functions[id]?.name ?? this.pending[id]?.name;
+            const name = this.functions[id]?.name ?? this.placedName(id)
+                ?? this.pending[id]?.name;
             const bare = name?.slice(name.indexOf('!') + 1) ?? '';
             if (name && (wanted.has(bare) || wanted.has(bare.replace(/[AW]$/, ''))))
             {

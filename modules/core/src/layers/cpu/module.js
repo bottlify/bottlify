@@ -202,8 +202,8 @@ const NOT_MEASURED = 'not measured';
 
 /**
  * The bytes a translator's runtime holds of its modules, as its diagnostics
- * say them (`heldBytes`, kept under `EngineConfig.cacheBytes`). A runtime that
- * does not say is not measured, not zero.
+ * say them (`heldBytes`: one that several executors run is counted by one of them).
+ * A runtime that does not say is not measured, not zero.
  *
  * @param {any} figures  the runtime's diagnostics, or null
  * @returns {number | string}
@@ -917,6 +917,7 @@ export function createCpuModule(){
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
                         state.unopened.add(index);
+                        state.host?.executorGone?.(index);
                         state.closedRows.set(index, closedRow(state, remote,
                             `its worker went (${reason})`));
                         state.executorsLost.push(`executor ${index}: ${reason}`);
@@ -975,6 +976,7 @@ export function createCpuModule(){
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
+                    state.host?.executorGone?.(index);
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
                 }, (/** @type {any} */ error)=>{
@@ -1225,7 +1227,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
-                        bringBody });
+                        bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
                         // What a bare host is made as to play it (`playStretch`).

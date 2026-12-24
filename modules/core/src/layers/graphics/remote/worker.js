@@ -967,6 +967,9 @@ export function serveGraphics(scope, deps){
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 writeBack: wrote,
                 borrower,
+                divergence: (/** @type {string} */ name, /** @type {string} */ detail,
+                    /** @type {'loss' | undefined} */ severity)=>
+                    post({ type: 'divergence', api: name, detail, severity }),
                 frameQueued,
             });
         }
@@ -1045,6 +1048,7 @@ export function serveGraphics(scope, deps){
                 cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 screen: screenOn.figures() } : null),
+            holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.

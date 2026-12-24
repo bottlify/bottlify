@@ -133,3 +133,12 @@ test('a transaction\'s event is cleared as the handle it is, eight bytes in a 64
             [0, past, 0xffffffff, 0, past, 0xffffffff]);
     }
 });
+
+test('no function answers an installation done where there was no memory for it', ()=>{
+    const { fns } = setup();
+    assert.equal(fns.MsiInstallProductW.noRoom, 14, 'ERROR_OUTOFMEMORY');
+    assert.equal(fns.MsiQueryProductStateA.noRoom, -1, 'INSTALLSTATE_UNKNOWN');
+    assert.equal(fns.MsiEvaluateConditionW.noRoom, 3, 'MSICONDITION_ERROR');
+    assert.equal(fns.MsiCreateRecord.noRoom, 0, 'no handle');
+    assert.equal(fns.MsiGetLanguage.noRoom, undefined);
+});

@@ -1367,6 +1367,9 @@ export function scalars(layers){
     });
 }
 
+/** How long before a run's time is up its executors are asked for their regions. */
+const ASK_BEFORE_MS = 4000;
+
 /**
  * Asks the processes for their diagnostics until every executor has answered since this began:
  * they answer between slices, which on a busy game took longer than a moment, and one that had
@@ -1788,7 +1791,7 @@ export function createHarness(canvas, how = {}){
      *           fakeFeatures?: string[],
      *           watch?: { libraries: Record<string, number[] | null>,
      *               strings: number[] }, record?: number, memorySize?: number,
-     *           machineMemory?: number }} request
+     *           machineMemory?: number, watchLeft?: boolean }} request
      * @returns {Promise<any>}
      */
     async function run(request){
@@ -2030,6 +2033,7 @@ export function createHarness(canvas, how = {}){
             record: request.record || 0,
             ...(request.memorySize ? { memorySize: request.memorySize } : {}),
             ...(request.machineMemory ? { machineMemory: request.machineMemory } : {}),
+            ...(request.watchLeft ? { watchLeft: true } : {}),
             // Journal categories on from the first instruction -- a call area
             // a run wants to read back afterwards through `journalRecent`.
             // `logCapacity`/`logBytes` raise the ring above its default when
@@ -2235,6 +2239,16 @@ export function createHarness(canvas, how = {}){
         /** @type {any} */ (globalThis).__bottlifyPointer__ = request.pointer ?? null;
 
         const started = performance.now();
+        // The process a report is of may be another than the facade's: each is asked.
+        const askAll = async()=>[app.debug.tables(),
+            ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
+                one.diagnostics)];
+        // An executor cut off in a slice by the run's time answers nothing after it. Its regions
+        // are asked for shortly before the end, and in no other run: the look takes a frame's time.
+        const nearEnd = request.cork?.config?.regionRows === true && request.maxMs > ASK_BEFORE_MS
+            ? setTimeout(()=>{
+                executorsAnswered(askAll, { forMs: ASK_BEFORE_MS }).catch(()=>{});
+            }, request.maxMs - ASK_BEFORE_MS) : null;
         const stretched = request.stretch
             ? recordStretch(app, request.stretch, ()=>endRun?.()) : null;
         try
@@ -2260,6 +2274,7 @@ export function createHarness(canvas, how = {}){
             // trace: its stack says where it was thrown.
             result.trace = failure.traceText ?? failure.stack;
         }
+        clearTimeout(nearEnd ?? undefined);
         result.elapsedMs = Math.round(performance.now() - started);
         result.stretch = stretched?.() ?? null;
         if (request.exportTranslations)
@@ -2326,14 +2341,11 @@ export function createHarness(canvas, how = {}){
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then
         // until every executor has answered.
-        // The process the report is of may be another than the facade's: each is asked.
         app.debug.tables();
         await app.standing().catch(()=>[]);
         await new Promise(resolve=>setTimeout(resolve, 500));
         // A failed look at the processes is said below, where it is read.
-        await executorsAnswered(async()=>[app.debug.tables(),
-            ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
-                one.diagnostics)]);
+        await executorsAnswered(askAll);
         const facadeLayers = app.debug.tables();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
@@ -2357,6 +2369,9 @@ export function createHarness(canvas, how = {}){
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
+        // What the run's memory holds beside the cache and the frames, its longest ranges.
+        const places = app.runPlaces?.() ?? null;
+        result.runPlaces = places && { ...places, ranges: places.ranges.slice(0, 16) };
         result.storeModules = app.storeModules?.()
             ?? 'not measured: this engine reports no modules kept for its processes';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
@@ -2405,7 +2420,7 @@ export function createHarness(canvas, how = {}){
                     said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
                     // Why its last report was not answered, where it was not.
                     answer: one.answer ?? null, unanswered: one.unanswered ?? null,
-                    answeredMsAgo: one.answeredMsAgo ?? null,
+                    answeredMsAgo: one.answeredMsAgo ?? null, closed: one.closed === true,
                     // Its own translator's account, less the lists a profile run fills.
                     cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
                         : null })),

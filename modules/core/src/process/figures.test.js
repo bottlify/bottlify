@@ -58,6 +58,27 @@ test('a worker\'s and an executor\'s answer is to this question, not to the last
     assert.deepEqual(processes[0].figures, { 'cpu.executors.0.retired': 3 });
 });
 
+test('an executor is waited for by time, not by looks, and one that does not answer is told of',
+    async()=>{
+        const asking = performance.now();
+        const lasts = (/** @type {number} */ answersAfter)=>({ debug: {
+            processes: ()=>[{ id: 1, image: 'a.exe' }],
+            diagnosticsOf: ()=>{
+                const since = performance.now() - began;
+                return [{ name: 'cpu', metrics: { executors: [since < answersAfter
+                    ? { retired: 0, answeredMsAgo: since + 3000, waiting: true }
+                    : { retired: 7, answeredMsAgo: 0 }] } }];
+            } } });
+        let began = asking;
+        const slow = await figuresOf('retired', lasts(1500));
+        assert.deepEqual(slow.processes[0], { id: 1, image: 'a.exe', from: 'process',
+            figures: { 'cpu.executors.0.retired': 7 } }, 'later than ten looks');
+        began = performance.now();
+        const never = await figuresOf('retired', lasts(Infinity), 500);
+        assert.deepEqual(never.processes[0], { id: 1, image: 'a.exe', from: 'process',
+            oldExecutors: 1, figures: { 'cpu.executors.0.retired': 0 } });
+    });
+
 test('a process that never answers holds nobody up: its counters are read where they lie',
     async()=>{
         const { processes, missing } = await figuresOf('retired,sharedTime', { debug: {
@@ -77,10 +98,21 @@ test('a process that never answers holds nobody up: its counters are read where 
         assert.deepEqual(missing, []);
     });
 
+test('a look at all the run holds is made only where asked by its name', async()=>{
+    let looks = 0;
+    const holding = { ...app, runPlaces: ()=>({ touched: ++looks }) };
+    await figuresOf('runCache', holding);
+    await figuresOf('', holding);
+    assert.equal(looks, 0);
+    const { run } = await figuresOf('runPlaces.touched', holding);
+    assert.deepEqual(run, { 'runPlaces.touched': 1 });
+});
+
 test('without a name the answer is the names there are', async()=>{
     const { run, processes, missing } = await figuresOf('', app);
-    assert.deepEqual(run, { runCache: ['budget', 'spaces'], storeModules: 'string',
-        translationPool: 'string' });
+    assert.deepEqual(run, { runCache: ['budget', 'spaces'],
+        storeModules: 'string', translationPool: 'string',
+        runCacheHeldFor: 'asked by name alone', runPlaces: 'asked by name alone' });
     assert.deepEqual(processes[0].figures, { kernel: ['sharedTime', 'plain'],
         cpu: ['cork', 'executors'] });
     assert.deepEqual(missing, []);

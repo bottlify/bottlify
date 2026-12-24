@@ -12,7 +12,7 @@
  */
 
 import { bufferNow } from '../../../system/buffer-now.js';
-import { FRAME_CHECK, createMemory, frameBits, openMemory } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_SEAM, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
@@ -2429,6 +2429,44 @@ test('an executor reads frames another one was given past the end its stale buff
     assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
 });
 
+test('a frame 4 GiB above the null frame, its low half the same, is backed, its place changing'
+    + ' too', async()=>{
+    const run = await createMemory({ memory: { hot: 4.5 * 2 ** 30 } });
+    const h = spaceHost({ run });
+    assert.equal(h.back(0x20000, 0x30000), true);
+    const nullPage = engine.nullFrameOf(h.stateLayout()) / 0x10000;
+    // Every page taken but the one there.
+    const { pages } = /** @type {any} */ (run);
+    for (let length = 2 ** 15; length >= 1; length /= 2)
+    {
+        while ((length === 1 ? pages.take() : pages.takeRun(length)) !== null)
+        {
+            // None left of that length.
+        }
+    }
+    pages.give(nullPage + 0x10000);
+    const at = 0x400000;
+    assert.equal(h.back(at, at + 0x10000), true);
+    assert.equal(h.placed(at), (nullPage + 0x10000) * 0x10000);
+    // A page of it closed: the entry has CHECK, and why.
+    h.pageAccess(at + 0x8000, 4096, false);
+    const held = ()=>h.holdPages(at, 4096, true) && h.holdPages(at, 4096, false);
+    assert.equal(held(), true);
+    // As it stands between the two writes of a change: CHECK, and no reason beside it.
+    const words = new Int32Array(run.memory.buffer, h.framesAt() + at / 0x10000 * 8, 1);
+    const entry = words[0];
+    words[0] = entry & ~0xffff | FRAME_CHECK | FRAME_SEAM;
+    assert.equal(held(), true);
+    words[0] = entry;
+    // mov dword [at], 0x5a; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 0, 0, 0x40, 0, 0x5a, 0, 0, 0, 0xf4));
+    h.writeReg32('eip', 0x20000);
+    h.runSlice(100);
+    assert.equal(h.fault(), null);
+    assert.equal(h.readPhysical(at, 1)[0], 0x5a);
+    run.close();
+});
+
 // Translated code keeps a frame's delta in a local while its region runs (Cellar's quiet): a
 // frame taken from the table is not given again while another executor is inside the
 // slice it was in when the frame was taken, so its stores land in a frame nobody holds.
@@ -4563,4 +4601,23 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.equal(cpu.readU32(0x20004), 1234);
     assert.equal(cpu.readU32(0x20008), 0x04030201);
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
+});
+
+test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+    const told = (/** @type {string} */ agent)=>{
+        t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
+        /** @type {any} */
+        let config;
+        host({ engine: { ...engine, createEngine(/** @type {any} */ env){
+            config = env.config;
+            return engine.createEngine(env);
+        } } });
+        t.mock.restoreAll();
+        return config.codeByBytes;
+    };
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), true);
+    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
 });
