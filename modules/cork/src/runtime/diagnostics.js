@@ -275,6 +275,7 @@ export function createDiagnostics(state){
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         relinkTook: { modules: 0, regions: 0, bytes: 0, idleRegions: 0, idleModules: 0,
             idleBytes: 0 },
+        relinkCollects: { asked: 0, late: 0, ms: 0, longestMs: 0 },
         relinkAlive: { from: 0, most: 0, held: 0, after: 0 },
         relinkWave: { from: 0, most: 0, after: 0, regions: 0, modules: 0, mixed: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
@@ -665,6 +666,9 @@ export function createDiagnostics(state){
             // held then, at the most with old and new side by side, and once it was over; and
             // the old modules its regions left, those with hot and cold both among them.
             relinkWave: counts.relinks > 0 ? { ...counts.relinkWave } : null,
+            // The collections relinks asked for and waited for (`relinkDead`), those that did
+            // not come in time, and how long they were waited for.
+            relinkCollects: { ...counts.relinkCollects },
             // The relink over which the compiled modules not collected yet grew the most: their
             // wasm as it began, at the most and once it was over, and of the most what some
             // region still ran in: the rest is dead and waits for the engine's collection.
