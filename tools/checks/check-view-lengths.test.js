@@ -54,5 +54,6 @@ test('byteLength, a number of its own, a table, a record and an array are not', 
         'const table = new Int32Array(memory.buffer, 0, held / 65536);',
         'const key = new Uint8Array(memory.buffer, 16, held % 16);',
         'const made = new Uint8Array(held);',
-        'return [ram.byteLength, held, table.length, key.length, made.length, [1].length]; }']), []);
+        'return [ram.byteLength, held, table.length, key.length,',
+        'made.length, [1].length]; }']), []);
 });

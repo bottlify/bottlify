@@ -28,7 +28,7 @@ import ts from 'typescript';
 import { isMain } from '../lib/common.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const TYPED = /^(?:Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|Float32|Float64|BigInt64|BigUint64)Array$/;
+const TYPED = /^(?:U?[Ii]nt(?:8|16|32)|Uint8Clamped|Float(?:32|64)|Big(?:I|Ui)nt64)Array$/;
 const LEFT_OUT = /\.(?:test|itest|fixture)\.m?js$|\/testing\/|\.x86\.js$/;
 
 /**
@@ -229,7 +229,7 @@ if (isMain(import.meta.url))
         const source = join(ROOT, 'modules', name, 'src').replaceAll('\\', '/');
         for (const { file, line, code } of viewLengths(programOf(
             join(ROOT, 'modules', name, 'jsconfig.json')),
-        file=>file.startsWith(source) && !LEFT_OUT.test(file)))
+        path=>path.startsWith(source) && !LEFT_OUT.test(path)))
         {
             bad++;
             console.error(`${relative(ROOT, file)}:${line}: ${code}`);
