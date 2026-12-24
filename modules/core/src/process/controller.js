@@ -146,7 +146,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false };
+            const idle = { ...pending, others: false, ready: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
@@ -344,6 +344,10 @@ export function processController(deps){
                     idle.suspended = onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
+                    // What came by now - an answer in the yield, a message a caller found -
+                    // rang before the wait: its thread is ready, and nothing would end the
+                    // wait but the look. Not twice running for one that then ran nothing.
+                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
                     const wait = idleWait(idle);
                     if (wait)
                     {

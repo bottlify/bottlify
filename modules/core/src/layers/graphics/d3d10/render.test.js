@@ -47,6 +47,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
@@ -478,6 +479,29 @@ test('a second frame with the same state reuses the pipeline and draws again', a
     assert.equal(h.gpu.count('draw'), 2);
     assert.equal(h.gpu.count('submit'), 2);
     assert.equal(h.device.diagnostics().pipelines, 1);
+});
+
+test('a draw whose pipeline is made asks the shader translator for nothing: what its stages'
+    + ' bind was read once a shader', async()=>{
+    // A stride of whole words is fetched by the GPU; one of 18 bytes the vertex stage reads itself.
+    for (const stride of [16, 18])
+    {
+        const h = harness();
+        const { vertices } = bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+        h.device.IASetVertexBuffers(0, [vertices], [stride], [0]);
+        const frame = async()=>{
+            for (let draw = 0; draw < 20; draw++)
+            {
+                h.device.Draw(3, 0);
+            }
+            await h.present();
+        };
+        await frame();
+        assert.equal(await bytesMadeIn('/d3d10/wgsl.js', frame, { idle: ['/d3d10/wgsl.js'] }), 0,
+            `a stride of ${stride}`);
+        assert.equal(h.gpu.count('createRenderPipeline'), 1);
+        assert.deepEqual(h.divergences, []);
+    }
 });
 
 test('a draw with no viewport, target or vertex shader draws nothing and is counted', async()=>{

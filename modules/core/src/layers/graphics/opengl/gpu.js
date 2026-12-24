@@ -824,6 +824,9 @@ export function createGpuRenderer(services){
         keepTexels(recording, key, bytes.byteLength);
         return key;
     };
+    /** The bytes a recording holds. @param {Recording} recording */
+    const heldBy = recording=>recording.commands.length * COMMAND_BYTES
+        + recording.uniforms.bytes + recording.bytes;
     /** @param {Recording} recording */
     const releaseKept = recording=>{
         if (recording === pending)
@@ -846,6 +849,11 @@ export function createGpuRenderer(services){
         }
         recording.previous = null;
         unflushed--;
+        if (recording.held >= 0)
+        {
+            waiting.recordings--;
+            waiting.bytes -= recording.held;
+        }
         for (let k = 0; k < recording.texels.length; k++)
         {
             texelStore.drop(recording.texels[k]);
@@ -1015,6 +1023,7 @@ export function createGpuRenderer(services){
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
      * @property {number} bytes  what the store keeps for it
+     * @property {number} held  the bytes it held when it was sent, -1 until then (`waiting`)
      * @property {number} cut  the number of its cut, had since it was opened
      * @property {number} aside  the backend's count of what was let go of, as it was opened
      */
@@ -1038,6 +1047,12 @@ export function createGpuRenderer(services){
     /** @type {Recording | null} */
     let pending = null;
     let unflushed = 0;
+    /**
+     * The recordings sent and not replayed yet, a pipeline of theirs or of one before them
+     * being compiled, and the bytes they hold; and the most of each at once. The frames among
+     * them are bounded by the frame latency (`webgpu/internal/latency.js`).
+     */
+    const waiting = { recordings: 0, bytes: 0, most: 0, mostBytes: 0 };
     /** @param {number} frame */
     const isUnflushed = frame=>{
         for (let at = pending; at; at = at.previous)
@@ -3351,6 +3366,7 @@ export function createGpuRenderer(services){
                 texels: NO_ITEMS,
                 uniforms: backend.recordUniforms(),
                 bytes: 0,
+                held: -1,
                 cut: backend.openRecording(),
                 aside: backend.frames.aside,
             };
@@ -7307,7 +7323,11 @@ export function createGpuRenderer(services){
     };
 
     /** @param {Recording} recording @param {Promise<unknown>} work */
-    const waitForFrame = (recording, work)=>queued(work.catch(error=>failed(recording, error)));
+    const waitForFrame = (recording, work)=>{
+        waiting.most = Math.max(waiting.most, waiting.recordings);
+        waiting.mostBytes = Math.max(waiting.mostBytes, waiting.bytes);
+        return queued(work.catch(error=>failed(recording, error)));
+    };
 
     /** @param {Recording} recording @param {any} colour @param {any} shown */
     const presentAfter = (recording, colour, shown)=>
@@ -8061,6 +8081,9 @@ export function createGpuRenderer(services){
             recordings[k - 1] = recordings[k];
         }
         recordings.pop();
+        recording.held = heldBy(recording);
+        waiting.recordings++;
+        waiting.bytes += recording.held;
         openSince = recording.cut - OPEN_CUTS;
         sendLongOpen();
         backend.markPresent(undefined, recording.cut);
@@ -8081,8 +8104,8 @@ export function createGpuRenderer(services){
     const recordingInto = context=>{
         const surfaces = drawables.get(context) ?? null;
         const open = openOf(context);
-        if (surfaces && open && open.commands.length * COMMAND_BYTES + open.uniforms.bytes
-            + open.bytes + backend.frames.aside - open.aside > RECORDING_BYTES)
+        if (surfaces && open && heldBy(open) + backend.frames.aside - open.aside
+            > RECORDING_BYTES)
         {
             stats.filled++;
             filled = flush(context, surfaces, null);
@@ -8758,6 +8781,7 @@ export function createGpuRenderer(services){
             resident: pipelines.size,
             samplers: samplers.size,
             unflushed,
+            waiting: { ...waiting },
             failures: [...failures],
             // Draws through the tessellator, the room its buffers have, and
             // the frames that drew fewer patches than they were given.

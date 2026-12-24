@@ -1842,6 +1842,17 @@ export function createScheduler(options){
         }
         return into;
     };
+    /** Whether `runnable` has any thread: one question of the run loop's, with no list. */
+    const threadReady = ()=>{
+        for (let at = 0; at < threads.length; at++)
+        {
+            if (isReady(threads[at]) && !placedElsewhere(threads[at]))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Whether a thread runs on another executor and may run here too. */
     const placedMayRunHere = ()=>{
         for (let at = 0; at < placed.length; at++)
@@ -3223,6 +3234,7 @@ export function createScheduler(options){
 
         /** How many ready threads a Sleep(0) could give its turn to. */
         readyCount: readyNumber,
+        threadReady,
         /** The same for a Sleep(0) that crossed, the guest's word made right on the way. */
         readyNow(){
             publishReady();

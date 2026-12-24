@@ -576,8 +576,7 @@
    "guest read use": 2
   },
   "src/layers/media/internal/decoder.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 2
+   "block copied (.slice)": 1
   },
   "src/layers/media/internal/encoded-image.js": {
    "block into block (.set)": 1
