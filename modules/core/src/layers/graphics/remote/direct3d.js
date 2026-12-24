@@ -117,9 +117,19 @@ export function recordedDirect3D(factory, services, transport){
             recording?.allocated(address, bytes);
             return address;
         },
-        free: (/** @type {number} */ address)=>
-            /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
-                ()=>services.free?.(address)),
+        free: (/** @type {number} */ address)=>{
+            recording?.freed(address);
+            // A read-back the played side has not answered yet is written
+            // where the program's surface was: given back now, the heap could
+            // hand the span to someone else before those pixels land on it.
+            const settled = recording?.settled();
+            if (settled)
+            {
+                settled.then(()=>services.free?.(address));
+                return;
+            }
+            services.free?.(address);
+        },
         // A draw from a dynamic buffer sends what the program wrote there
         // after the unlock: the played side's copy of guest memory has only
         // what was sent.
@@ -267,7 +277,6 @@ export function playedAtOnce(played, { lent, calls }){
         answer = undefined;
         out.publish(KIND.BATCH, 0);
         into.drain();
-        lender.giveRead();
         return answer;
     };
     return {

@@ -564,8 +564,9 @@ const ORIGIN = performance.timeOrigin;
  *     stores. Everything a call hands the played side is then lent where it lies and held
  *     until the played side has read it
  * @returns {{ root: any, allocated: (address: number, bytes?: number) => void,
- *     freed: (address: number, give: () => void) => void,
+ *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
+ *     settled: () => Promise<void> | null,
  *     wrote: (address: number, length: number) => void,
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
@@ -578,9 +579,9 @@ const ORIGIN = performance.timeOrigin;
  *     `writing` sees every write about to be made into guest memory and
  *     `wrote` every one made, by address and length (the
  *     recording reads the bytes itself, so an access through a port it
- *     observes makes nothing); `freed` gives a block back to the heap (`give`)
- *     once the played side has read what was lent of it and written what it was
- *     asked for; and `read` -- by a device that reads the program's memory at the call
+ *     observes makes nothing); `settled` is when every answer
+ *     asked for so far has come, null when none is outstanding;
+ *     and `read` -- by a device that reads the program's memory at the call
  *     rather than through its locks -- every read, whose bytes the played
  *     device is sent ahead of the call; `playedFirst` has the call being made
  *     return only once it is played; `drawsFrom` the bytes of a dynamic
@@ -774,7 +775,7 @@ export function createRecording(options){
         }
         return reply;
     };
-    /** Holds what is freed meanwhile until `coming` has settled (`freed`). @param {Promise<any>} coming */
+    /** Holds what is freed meanwhile until `coming` has settled (`settled`). @param {Promise<any>} coming */
     const outstanding = coming=>{
         unanswered.add(coming);
         const done = ()=>unanswered.delete(coming);
@@ -2979,26 +2980,15 @@ export function createRecording(options){
             blocks.starts.splice(at, 0, address);
             blocks.ends.splice(at, 0, address + Math.max(bytes, 1));
         },
-        freed(address, give){
+        freed(address){
             const found = blockAt(address);
-            if (found < 0 || blocks.starts[found] !== address)
+            if (found >= 0 && blocks.starts[found] === address)
             {
-                give();
-                return;
+                claim(address, null);
+                forgetPending(address);
+                blocks.starts.splice(found, 1);
+                blocks.ends.splice(found, 1);
             }
-            const length = extentOf(address, null, found);
-            forgetPending(address);
-            blocks.starts.splice(found, 1);
-            blocks.ends.splice(found, 1);
-            const read = lender ? ()=>lender.whenRead(address, length, give) : give;
-            // A read-back not answered yet is written where the surface was: the heap could hand
-            // the span to someone else before those pixels land on it.
-            if (unanswered.size === 0)
-            {
-                read();
-                return;
-            }
-            Promise.allSettled([...unanswered]).then(read);
         },
         claim: (address, length)=>claim(address, length),
         writing(address, length){
@@ -3007,6 +2997,10 @@ export function createRecording(options){
                 runNow = ++runs;
             }
             claim(address, length);
+        },
+        settled(){
+            return unanswered.size === 0 ? null
+                : Promise.allSettled([...unanswered]).then(()=>{});
         },
         wrote(address, length){
             if (depth > 0)
@@ -3750,8 +3744,6 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
     const memory = borrower.reading?.(inPlace) ?? inPlace;
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
-    /** The blocks of the played side's objects, their bytes by address. @type {Map<number, number>} */
-    const sizes = new Map();
     const root = make({
         guest: createPort(memory, pointerSize),
         watch: memory.watch,
@@ -3760,14 +3752,9 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         allocate: bytes=>{
             const address = /** @type {ReturnType<typeof createPlayer>} */ (player).allocate();
             memory.renewed(address, bytes);
-            sizes.set(address, bytes);
             return address;
         },
-        // What was lent of it and not read nobody reads now: its block waits for that.
-        free: address=>{
-            memory.renewed(address, sizes.get(address) ?? 0);
-            sizes.delete(address);
-        },
+        free: ()=>{},
     });
     const live = createPlayer({ root, lend: memory, counting, lose });
     player = live;

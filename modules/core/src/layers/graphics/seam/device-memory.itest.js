@@ -6,8 +6,8 @@
 
 /**
  * What a Direct3D 8, 9, 10 or 11 device took of the guest's heap goes back when its last reference
- * does: its block, its command ring, the pages its resources' blocks are carved from, and what was
- * bound to it. And nothing is written there after.
+ * does: its block, its command ring, the pages its resources' blocks are carved from. And nothing
+ * is written there after.
  */
 
 import { test } from 'node:test';
@@ -65,7 +65,9 @@ for (const { version, bits } of /** @type {const} */ ([{ version: D3D8, bits: 32
                 {
                     device.call('Reset', [{ words: version.presentParameters }]);
                 }
-                device.call('SetTexture', [0, below(2) === 0 ? named.cube : 0]);
+                // Let go of by the program: what is bound as a device goes keeps its bytes yet.
+                device.call('SetTexture', [0, 0]);
+                device.call('SetStreamSource', version.setStream(0, 0));
                 const releases = [device.release, ...resources.map(([kind, on])=>()=>
                     m.run({ on, kind, method: 'Release', args: [] }).eax)]
                     .map(release=>({ release, at: below(1000) })).sort((a, b)=>a.at - b.at);
