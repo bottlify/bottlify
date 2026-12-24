@@ -31,7 +31,7 @@ export function createCodeWrites(state){
     const { codeBase, codePages, codeShared, guestBytes, layout, nowMs, pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { WATCH_KEYS, barren, bringsIn, byPage, counts, pageKeys, readsFaulted,
-        stackCodeSeen, stackPages, unpublish, unqueue, unwatch, watchable, watched } = rt;
+        stackCodeSeen, stackPages, unpublish, unqueue, untestedFrom, unwatch, watched } = rt;
     /** Where stores into code fell and the code was (`code-granules.js`). */
     const granules = import.meta.BOTTLIFY_DIAGNOSTICS !== false && codeShared !== null
         ? createCodeGranules() : null;
@@ -519,6 +519,7 @@ export function createCodeWrites(state){
         tellOthers(address, size);
     };
     const pageLimit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
+    const lastPage = pageOf(pageLimit * GUEST_PAGE - 1);
     /**
      * The pages of `[address, address + length)` written since they were
      * armed, or never armed, each armed from now: a store finds an armed
@@ -535,21 +536,39 @@ export function createCodeWrites(state){
      *
      * @param {number} address @param {number} length
      * @param {number[]} written  filled from its start; past the count it is stale
-     * @param {(page: number) => boolean} [tested]  all runtimes sharing the flags
+     * @param {(page: number, last: number) => number} [untested]  the first page of a range
+     *     whose stores go untested in any runtime sharing the flags (`untestedFrom`)
      * @returns {number}  how many pages
      */
-    const takeWrites = (address, length, written, tested)=>{
-        const checks = tested ?? watchable;
-        let count = 0;
+    const takeWrites = (address, length, written, untested)=>{
+        const stacks = untested ?? untestedFrom;
         const start = address < 0 ? address >>> 0 : address;
+        const first = pageOf(start);
         const last = pageOf(start + Math.max(length, 1) - 1);
-        for (let page = pageOf(start); page <= last; page++)
+        // An unaddressable tail cannot be armed. Always report it as changed.
+        const end = Math.min(last, lastPage);
+        let count = 0;
+        for (let from = first; from <= end;)
         {
-            // An unaddressable tail cannot be armed. Always report it as changed.
-            if (page >= pageLimit || !checks(page) || pages.takeWritten(page))
+            const stack = stacks(from, end);
+            // Most pages are clean, and passed over without a call each.
+            for (let page = pages.writtenFrom(from, stack - 1); page < stack;
+                page = pages.writtenFrom(page + 1, stack - 1))
             {
-                written[count++] = page;
+                if (pages.takeWritten(page))
+                {
+                    written[count++] = page;
+                }
             }
+            if (stack <= end)
+            {
+                written[count++] = stack;
+            }
+            from = stack + 1;
+        }
+        for (let page = Math.max(first, end + 1); page <= last; page++)
+        {
+            written[count++] = page;
         }
         return count;
     };
@@ -582,7 +601,7 @@ export function createCodeWrites(state){
         }
         if ((raised & SharedSwitch.FRAMES_MAPPED) !== 0)
         {
-            rt.framesMapped(undefined, (raised & SharedSwitch.STRAYED) !== 0);
+            rt.framesMapped();
         }
         else if ((raised & SharedSwitch.CLOSED_UNDER_FLAT) !== 0)
         {

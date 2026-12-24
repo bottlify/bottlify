@@ -21,6 +21,7 @@ import { engineContractProblem } from '../layers/cpu/engine.js';
 import { CORK_TSC_MHZ, processorsFor } from '../layers/cpu/machine.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
 import { windowCells } from '../layers/win32/user32/manager.js';
+import { placeWindows } from '../system/placed-windows.js';
 import { tellOpen } from '../system/link-tell.js';
 import { furnishVolume, openSession } from './session.js';
 import { mountBundle } from './bundle-mount.js';
@@ -314,7 +315,10 @@ export async function buildSystemHost(deps){
         ...Object.fromEntries(LAYER_NAMES.map(name=>[name, false])),
         log: { categories: { ...CALLS_OFF, ...options.log?.categories },
             capacity: options.log?.capacity, bytes: options.log?.bytes, now, run: options.run },
-        filesystem: { volume: system.volume },
+        // What a file read as it is saved misses of the bundle under it, mounted below.
+        filesystem: { volume: system.volume,
+            fetchBlocks: (/** @type {any[]} */ needed)=>system.bundle?.fetch(needed)
+                ?? Promise.resolve() },
     });
     const filesystem = core.api('filesystem');
     const journal = core.api('log');
@@ -332,7 +336,9 @@ export async function buildSystemHost(deps){
         // processors as its cpu layer will say it has.
         processors: processorsFor({ executors: options.cpu?.cores }),
     });
-    system.windows = createWindowDirectory({ cells: windowCells(options.run) });
+    system.windows = createWindowDirectory({ cells: windowCells(options.run),
+        placed: options.run ? placeWindows(options.run) : null,
+        onLoss: detail=>events.emit('loss', { api: 'user32', detail }) });
     const { seeded, stopSaving } = await openSession({ options, events,
         filesystem, registry: system.registry, inherited: false, system });
     // Cork's own decoder reads the bundle's blocks: no processor is asked.

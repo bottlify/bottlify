@@ -557,6 +557,17 @@ const iconBits = (object, picture = object.picture)=>object.bits
     ?? (picture?.bgra ? bitsFromPicture(picture)
         : blankBits(object.width ?? 32, object.height ?? 32));
 
+/** IDI_APPLICATION and IDC_ARROW, the first of winuser.h's; IDC_PERSON, the last. */
+const [FIRST_STANDARD, LAST_STANDARD] = [32512, 32672];
+
+/**
+ * What a copy of a standard icon or cursor begins as: it is its own number, in no table.
+ *
+ * @param {number} raw
+ */
+const standardImage = raw=>(raw >= FIRST_STANDARD && raw <= LAST_STANDARD
+    ? { standard: raw, width: 32, height: 32, hotSpot: { x: 16, y: 16 } } : null);
+
 class IconPlanes extends ByteRange {
     references = 0;
 }
@@ -1273,7 +1284,7 @@ export function createObjectFunctions(options){
      * @param {{ items: any[] }} menu
      */
     const layoutInputs = menu=>menu.items.map((/** @type {any} */ item)=>
-        [item.id, item.type ?? null, item.bitmap ?? 0, item.text ?? null]);
+        [item, item.id, item.type ?? null, item.bitmap ?? 0, item.text ?? null]);
 
     /**
      * Whether a menu's items still are what its layout was made from.
@@ -1282,8 +1293,8 @@ export function createObjectFunctions(options){
      */
     const sameInputs = (menu, inputs)=>menu.items.length === inputs.length
         && menu.items.every((/** @type {any} */ item, /** @type {number} */ at)=>{
-            const [id, type, bitmap, text] = inputs[at];
-            return item.id === id && (item.type ?? null) === type
+            const [same, id, type, bitmap, text] = inputs[at];
+            return item === same && item.id === id && (item.type ?? null) === type
                 && (item.bitmap ?? 0) === bitmap && (item.text ?? null) === text;
         });
 
@@ -1352,6 +1363,14 @@ export function createObjectFunctions(options){
      * @param {any} menu @param {any} layout
      */
     const standing = (menu, layout)=>(layout && sameInputs(menu, layout.inputs) ? layout : null);
+    /**
+     * The bar's layout for a call that asks where its items are, made anew; null where the
+     * menu is not the window's bar.
+     *
+     * @param {any} record @param {any} menu
+     */
+    const askedLayout = (record, menu)=>(record && menu && record.menu === menu.handle
+        ? layOutBar(record, menu) : null);
     /** A bar's. @param {any} menu */
     const currentLayout = menu=>standing(menu, menu.barLayout);
 
@@ -2347,8 +2366,7 @@ export function createObjectFunctions(options){
                 }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
-                const bar = record && (record.menu >>> 0) === (handle >>> 0)
-                    ? layOutBar(record, menu) : null;
+                const bar = askedLayout(record, menu);
                 const rect = (bar ?? standing(menu, menu.popupLayout))?.rects[item >>> 0]
                     ?? { left: 0, top: 0, right: 0, bottom: 0 };
                 const top = origin.y - (bar?.height ?? 0);
@@ -2438,7 +2456,7 @@ export function createObjectFunctions(options){
                 const menu = menuOf(handle);
                 const shown = menu ? openPopup?.(menu) : null;
                 const record = live(hwnd);
-                const layout = shown?.layout ?? (menu ? currentLayout(menu) : null);
+                const layout = shown?.layout ?? askedLayout(record, menu);
                 const origin = shown ?? (record ? menuBar?.(record) : null);
                 if (!layout || !origin)
                 {
@@ -2618,7 +2636,7 @@ export function createObjectFunctions(options){
                 const item = found.menu.items[found.at];
                 item.state = (flags & MF_HILITE) !== 0
                     ? item.state | MF_HILITE : item.state & ~MF_HILITE;
-                return record && record.menu === menu.handle ? barChanged?.(record) ?? 1 : 1;
+                return askedLayout(record, menu) ? barChanged?.(record) ?? 1 : 1;
             },
         },
 
@@ -3128,11 +3146,10 @@ export function createObjectFunctions(options){
                         return host.handles.open('icon', { ...object });
                     }
                 }
-                // A standard icon is its own number and in no table.
-                if (kind === null && raw !== 0 && raw < MAX_INTEGER_RESOURCE)
+                const standard = kind === null ? standardImage(raw) : null;
+                if (standard)
                 {
-                    return host.handles.open('icon', { standard: raw, width: 32, height: 32,
-                        hotSpot: { x: 16, y: 16 } });
+                    return host.handles.open('icon', standard);
                 }
                 host.setLastError?.(ERROR_INVALID_CURSOR_HANDLE);
                 return 0;
@@ -3182,7 +3199,8 @@ export function createObjectFunctions(options){
                     }
                 };
                 // LoadIcon and LoadCursor make the same picture; either kind is taken.
-                const object = held(kind) ?? held(kind === 'icon' ? 'cursor' : 'icon');
+                const object = held(kind) ?? held(kind === 'icon' ? 'cursor' : 'icon')
+                    ?? standardImage(wholeAddress(handle));
                 if (!object)
                 {
                     return 0;

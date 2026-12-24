@@ -547,3 +547,25 @@ export function liveWriteWatch(live){
     }
     return describeWriteWatch(watch);
 }
+
+/**
+ * What gives a run more room, where a loss or an error says that its disk is full
+ * (`DISK_FULL`): what a program writes is held in the run's cache where no disk takes it, and
+ * the cache lies in the machine's memory, itself in its RAM. Null for any other.
+ *
+ * @param {{ code?: string } | null | undefined} said
+ * @param {{ memory: number, machine: number }} given  `--memory` and `--machine`, in MB; 0 where
+ *     not given
+ */
+export function describeNoRoom(said, { memory, machine }){
+    if (said?.code !== 'DISK_FULL')
+    {
+        return null;
+    }
+    // The run holds no more than the smaller of the two: more of the other changes nothing.
+    const ram = memory || 1024;
+    return `NO ROOM for what the program writes: give the run more with ${
+        machine > 0 && machine < ram
+            ? `--machine MB, all its processes and its cache together (now ${machine})`
+            : `--memory MB, the RAM they all lie in (now ${ram})`}`;
+}

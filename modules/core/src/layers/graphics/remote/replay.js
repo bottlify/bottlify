@@ -435,6 +435,8 @@ function visit(value, bind){
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held. `arrived`
  *     has the answer as it is read, before what the played side did after it
+ * @property {() => boolean} [ended]  whether the root has gone and nothing is recorded
+ * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => void} recorded  a record that is not a call was written
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
@@ -1875,6 +1877,15 @@ export function createRecording(options){
     };
 
     /**
+     * A call on an object whose root has gone, a report's as a rule: made here, played nowhere.
+     *
+     * @param {object} target @param {string} name @param {Function} method @param {any[]} args
+     */
+    const afterEnd = (target, name, method, args)=>(name === 'diagnostics'
+        ? transport.reported?.() ?? null
+        : answerOf(method.apply(target, args.map(arg=>unwrap(arg)))));
+
+    /**
      * A method of one of the device's objects as the caller calls it: made on
      * the object, recorded and sent.
      *
@@ -1945,6 +1956,10 @@ export function createRecording(options){
                 // The record may expose a local state-block visitor. Only
                 // objects it names have identities on the played side.
                 return depth > 0 ? result : answerOf(result, name === 'ringState');
+            }
+            if (transport.ended?.())
+            {
+                return afterEnd(target, name, method, args);
             }
             // A poll of an occlusion count already asked is answered here and
             // recorded nowhere: the played side has nothing to do with it, and
@@ -2513,12 +2528,15 @@ export function createRecording(options){
         {
             readbacks.set(one, filled);
         }
+        // For who answers a lock without a call that comes here (`createLevelLocks`).
+        into.filling = filled;
         filled.then(()=>{
             for (const one of filledNow)
             {
                 if (readbacks.get(one) === filled)
                 {
                     readbacks.delete(one);
+                    into.filling = null;
                 }
             }
         });

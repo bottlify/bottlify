@@ -10,8 +10,8 @@
  * game's worker does that waits for work, and what a recorded run cannot end at a call. A
  * `still` one stores the counter alone, its registers the same at every turn, and one that
  * `copies` has them the same too and a `rep movsd` of the counter and what lies after it.
- * One that `adds` counts in an SSE register, `drawsAdds` does both, and `fills` writes what it
- * counts into the next of a ring's words and leaves it under esp. A
+ * One that `adds` counts in an SSE register, `drawsAdds` does both, and `fills` writes the
+ * next of a ring's words, leaves the counter under esp and its registers as they were. A
  * `moved` one waits on a stack of its own and counts in a word under its esp.
  *
  *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]
@@ -65,9 +65,11 @@ export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
                     0xf3, 0xa5, 0x5f, //               rep movsd; pop edi
                 ],
                 ...turn !== 'fills' ? [] : [
-                    0x40, 0x50, 0x5a, //               inc eax; push eax; pop edx
+                    0xff, 0x35, ...u32(at('counter')), 0x5a, // push dword [counter]; pop edx
                     0x81, 0xe2, ...u32(0xff), //       and edx, 0xff
-                    0x89, 0x04, 0x95, ...u32(at('table')), // mov [table+edx*4], eax
+                    0x89, 0x14, 0x95, ...u32(at('table')), // mov [table+edx*4], edx
+                    0xff, 0x04, 0x95, ...u32(at('table')), // inc dword [table+edx*4]
+                    0x31, 0xd2, //                     xor edx, edx
                 ],
                 ...turn !== 'adds' && turn !== 'drawsAdds' ? [] : [
                     0x66, 0x0f, 0x6e, 0xc7, //         movd xmm0, edi

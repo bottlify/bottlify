@@ -7,6 +7,7 @@
 import { bufferReaching, createRingMemory, createSeqlockMemory, createTableMemory, openByteRing,
     openSeqlock, openTable, ringBytes, ringMemoryAt, seqlockBytes,
     tableBytes } from '@bottlify/cellar';
+import { copyOf } from '../../../system/seqlock-copy.js';
 
 /**
  * The track table's layout and the arithmetic that reads it: resampling and
@@ -226,38 +227,6 @@ const ROW = 6;
 const createSeam = ()=>({ carried: false, generation: -1, held: 0 });
 
 /**
- * The words of a seqlock as one side keeps them: a whole copy it reads its
- * values from, made again only when the block changed. A look never blocks
- * and makes nothing; where a write was under way at each of its tries, the
- * last whole copy stands.
- *
- * @param {ReturnType<typeof openSeqlock>} seqlock
- */
-export function wordsOf(seqlock){
-    // Two copies taking turns: a read goes into the one not handed out, and
-    // becomes the one handed out only where it is whole.
-    let words = new Int32Array(seqlock.words);
-    let spare = new Int32Array(seqlock.words);
-    let seen = -1;
-    const look = ()=>{
-        if (seqlock.generation() !== seen)
-        {
-            const read = seqlock.tryRead(spare);
-            if (read >= 0)
-            {
-                seen = read;
-                const whole = spare;
-                spare = words;
-                words = whole;
-            }
-        }
-        return words;
-    };
-    look();
-    return { look };
-}
-
-/**
  * The words of a seqlock as its one writer keeps them: its copy is the block,
  * read without a look, and each change is one write. `begin`, `put` and `end`
  * make several changes one write.
@@ -308,8 +277,8 @@ export function tableWords(table){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
     return {
-        rate: wordsOf(openSeqlock({ buffer, at: byteOffset })),
-        counts: wordsOf(openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES })),
+        rate: copyOf(openSeqlock({ buffer, at: byteOffset })),
+        counts: copyOf(openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES })),
     };
 }
 
@@ -384,7 +353,7 @@ export function tableViews(table, memory = null){
         slots.push(slotParts(table, slot));
     }
     const rate = openSeqlock({ buffer, at: byteOffset });
-    const words = wordsOf(rate).look();
+    const words = copyOf(rate).look();
     const arenaStart = words[ARENA_START] * ARENA_UNIT;
     return {
         rate,
@@ -419,14 +388,14 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  * decodes, is one room for every slot; `led`: a queue plays with its lead behind it; `waited`:
  * the output frames what came to an empty one has waited.
  *
- * @typedef {{ engine: ReturnType<typeof wordsOf>, device: ReturnType<typeof writerOf>,
+ * @typedef {{ engine: ReturnType<typeof copyOf>, device: ReturnType<typeof writerOf>,
  *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam, row: Float64Array,
  *     frames: Float64Array, source: Source, led: boolean, waited: number }} PlayedSlot
  */
 
 /**
  * @typedef {Object} PlayedTable
- * @property {ReturnType<typeof wordsOf>} rate
+ * @property {ReturnType<typeof copyOf>} rate
  * @property {ReturnType<typeof writerOf>} counts
  * @property {ReturnType<typeof openTable>} claims
  * @property {PlayedSlot[]} slots
@@ -434,7 +403,7 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  */
 
 /**
- * @param {ReturnType<typeof wordsOf>} engine @param {ReturnType<typeof writerOf>} device
+ * @param {ReturnType<typeof copyOf>} engine @param {ReturnType<typeof writerOf>} device
  * @param {ReturnType<typeof openByteRing>} ring @param {Uint8Array} pcm
  * @param {Float64Array} frames
  * @returns {PlayedSlot}
@@ -454,10 +423,10 @@ export function playedTable(table, memory = null){
     const views = tableViews(table, memory);
     const frames = new Float64Array(ROOM * 2);
     return {
-        rate: wordsOf(views.rate),
+        rate: copyOf(views.rate),
         counts: writerOf(views.counts),
         claims: views.claims,
-        slots: views.slots.map(({ engine, device, ring, pcm })=>createSlot(wordsOf(engine),
+        slots: views.slots.map(({ engine, device, ring, pcm })=>createSlot(copyOf(engine),
             writerOf(device), ring, pcm, frames)),
         arena: views.arena,
     };

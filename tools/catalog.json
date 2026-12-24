@@ -88,6 +88,7 @@
    "question": "Where does an installer, or an installed program, stop in Node, and what is each process waiting on?",
    "command": "node tools/run/install-watch.mjs <setup.exe | disc.iso | archive.zip> | --bundle ID [--which PATH] [--args ARGS]",
    "tests": [
+    "tools/run/install-watch.test.js",
     "tools/run/wizard-buttons.test.js"
    ],
    "parts": [
@@ -95,7 +96,7 @@
    ],
    "sample": "0.8 OUT stateblock.c:416: Running initial read state tests\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLightEnable(0x0, 0x81ff948) answered D3DERR_INVALIDCALL\"}\n0.8 divergence {\"api\":\"Direct3D 8\",\"detail\":\"GetLight(0x0, 0x81ff8e0) answered D3DERR_INVALIDCALL\"}\n1.0 OUT stateblock.c:1155: Test failed: Chain stage 0, render state 0x9b: expected 0, got 0x3f800000.\n1.6 OUT 16b0:stateblock: 9283 tests executed (0 marked as todo, 0 as flaky, 1 failure), 0 skipped.\n1.6 exit {\"code\":1}\nrun -> 1",
    "source": "node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1",
-   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
+   "read": "Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).",
    "kind": "instrument"
   },
   {
@@ -668,6 +669,18 @@
    "read": "One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts."
   },
   {
+   "path": "tools/bench/write-looks.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does it cost to ask which pages of a buffer were written since the last look?",
+   "command": "node tools/bench/write-looks.mjs [--tree <dir>] [--bytes 2097152] [--rounds 60]",
+   "tests": [],
+   "sample": "/checkouts/write-looks, a buffer of 512 pages, 60 rounds, node 24.22.3\n1 clean pages: 0.080 us a look (0.049 to 0.207), 0 pages answered\n5 clean pages: 0.058 us a look (0.054 to 0.098), 0 pages answered\n50 clean pages: 0.152 us a look (0.143 to 0.189), 0 pages answered\n200 clean pages: 0.480 us a look (0.464 to 0.555), 0 pages answered\n512 clean pages: 1.152 us a look (1.109 to 1.210), 0 pages answered\n512 pages, 128 of them written since: 12.448 us a look (12.186 to 13.893), 128 pages answered",
+   "source": "node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite",
+   "read": "Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not."
+  },
+  {
    "path": "tools/bench/d3d9-ring-draws.mjs",
    "category": "bench",
    "browser": false,
@@ -931,6 +944,15 @@
     "tools/gates/arb-frames.html",
     "tools/gates/arb-frames-page.mjs"
    ]
+  },
+  {
+   "path": "tools/gates/player-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI)",
+   "command": "npm run cdp:player",
+   "tests": []
   },
   {
    "path": "tools/gates/high-address-gate.mjs",
@@ -2200,6 +2222,24 @@
    ]
   },
   {
+   "path": "tools/fixtures/width-code.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/width-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2214,6 +2254,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/still-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, a GDI window over a device's picture, one that ends",
    "command": "",
    "tests": []
   },

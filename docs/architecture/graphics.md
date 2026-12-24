@@ -3,8 +3,8 @@
 | Where | What it does |
 | --- | --- |
 | Page | Hands the `<canvas>` to the engine once (`transferControlToOffscreen`) and fits it into the window, keeping its proportions (`ui/src/components/PlayScreen.jsx`) |
-| Engine thread | Every graphics API the program uses. The Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts keep the state and answer the program, but draw nothing themselves. Vulkan still draws right here through the WebGPU backend. DirectDraw and GDI draw into software surfaces in the program's memory, which the presenter uploads. The presenter also puts the finished frame into the `OffscreenCanvas` |
-| Graphics thread | The twins of the Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts play the same calls on the thread's own WebGPU device and return the frame as an `ImageBitmap` |
+| Engine thread | Every graphics API the program uses. The Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts keep the state and answer the program, but draw nothing themselves. Vulkan still draws right here through the WebGPU backend. DirectDraw and GDI draw into software surfaces in the program's memory, whose pictures the presenter converts and hands on |
+| Graphics thread | The twins of the Direct3D 7, 8, 9, 10 and 11 devices and the OpenGL contexts play the same calls on the thread's own WebGPU device. The run's screen is here too: it puts the finished frame into the `OffscreenCanvas` |
 | OPFS | Not used. Pipeline and shader caches live in memory only |
 
 ```mermaid
@@ -17,12 +17,14 @@ flowchart TB
   end
   TW["<b>Graphics thread</b><br/>the devices' twins:<br/>WebGPU backend, its own device"]
   PR["<b>Engine thread</b><br/>presenter"]
+  SC["<b>Graphics thread</b><br/>the run's screen"]
   CV["the page's canvas"]
   D89 -->|"batch of calls"| TW
-  TW -->|"ImageBitmap"| PR
+  TW -->|"the frame, on the same device"| SC
   D7 --> PR
   SW -->|"surface upload"| PR
-  PR -->|"OffscreenCanvas"| CV
+  PR -->|"pictures in the run's memory,<br/>Vulkan's as ImageBitmap"| SC
+  SC -->|"OffscreenCanvas"| CV
 ```
 
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
@@ -480,6 +482,10 @@ flowchart TB
   nothing, as under the desktop window manager, so a device made on a hidden helper window
   shows its frames through a chain into the program's visible window. A full-screen device
   owns the screen.
+- **What GDI draws on lies where the program reads it.** A surface is a view of the bitmap's own
+  memory where that lies in one piece (`contiguous`). Frames of a 64-bit space may lie apart, and
+  what `window` gives of those is a copy: there the surface keeps no view, and each operation reads
+  and writes the row it touches ([`rows.js`](../../modules/core/src/layers/graphics/gdi/rows.js)).
 - **Several processes, one screen.** Each process's user32 tells the run's window manager
   (`win32/user32/manager.js`, on the engine thread beside the window directory) what every window
   of its is (class, title, style, rectangle, visibility), and the manager holds the z-order of
@@ -487,14 +493,30 @@ flowchart TB
   window up and takes it from every other, whichever process each is) and the window that
   captured the mouse, for every process alike. Every frame says which process drew it; the presenter keeps each process's
   newest picture and, while windows of more than one process show, composes the screen from them
-  by the manager's order, bottom to top (`webgpu/internal/compose.js`). The page's input goes
+  by the manager's order, bottom to top (`webgpu/internal/compose.js`). It reads the windows
+  showing from a table in the run's memory that the manager's thread writes as they change
+  (`system/placed-windows.js`, room for 128), so it can do so on any thread. The page's input goes
   where the manager says: a pointer to the process of the window holding the mouse or under it,
   the keyboard to the process of the window with the focus (`inputTarget`); with no such window,
   to no program. One process or four, on one thread or
   in workers, it is the same manager.
+- **Where the frame is shown.** The presenter is two halves: `webgpu/internal/presenter.js` beside
+  the processes reads their surfaces, and the run's screen, `webgpu/internal/run-screen.js`, keeps
+  each process's newest picture, lays windows over it, applies the gamma ramp and draws on the
+  canvas. The screen is on the graphics thread, which is given the canvas once it has answered with
+  a device (`remote/screen-there.js` on the engine's thread, `remote/screen-here.js` there), and on
+  the engine's thread where there is no graphics thread, on SwiftShader and with `'pixels'`. A
+  played frame is copied to the canvas as the worker's task ends, the newest of each process. A
+  process's frames come by its ring and its own surfaces by the link, so each picture says when
+  its program presented it, on that program's thread, and one older than the newest is not shown;
+  of two presents of one device that wait for their pipelines at once, a later one done first
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. A lost WebGPU device is not recovered
-  ([`core/limits.md`](../core/limits/graphics.md)). An OpenGL entry point that is declared and
+  engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
+  program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another
+  device on the same canvas, so what its windows draw themselves is still seen. The canvas goes
+  black, the frames nobody can show are counted (`lost` in the presenter's figures), and the first
+  of them is said as a `loss`. An OpenGL entry point that is declared and
   not implemented answers 0, and each call is a loss in the report (`opengl/exports.js`).
 
 Where to look in the code: [`core/src/layers/graphics/`](../../modules/core/src/layers/graphics/) (`d3d7`, `d3d8`, `d3d9`, `d3d10`, `ddraw`,

@@ -26,7 +26,7 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
-import { TIER_SLOT, enterRegion } from '../emit/region.js';
+import { MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -124,9 +124,8 @@ export function createCorkRuntime(env){
         } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
-        frameMissed, watchable
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped,
-        env.onRegionsDropped));
+        frameMissed, watchable, untestedFrom
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
@@ -134,7 +133,7 @@ export function createCorkRuntime(env){
         closeTranslators
     } = join(rt, createTranslators(rt));
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
-    join(rt, createPublish(rt));
+    join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
     for (let n = 0; n < settings.translators; n++)
     {
@@ -164,6 +163,10 @@ export function createCorkRuntime(env){
     let tierEntered = null;
     // Where the last run left held, -1 for none, and the stores into code told of by then.
     let heldAt = -1;
+    /** The mark of the flat region the last run left by at an access (`regionMark`), or 0. */
+    let missedBy = 0;
+    /** The same of the run that left held at `heldAt`. */
+    let heldBy = 0;
     let heldStores = 0;
     let missesInserted = 0;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
@@ -192,6 +195,13 @@ export function createCorkRuntime(env){
          * @param {number} entry */
         recordOf: entry=>rt.recordOf.get(entry),
         entryOf(eip, top = 0){
+            if (wide && rt.loose && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
+            {
+                // A stack past 4 GiB in a space: moved there by the host or the
+                // interpreter, or by translated code, which left at once. Before the entry is
+                // found: the regions that test no stack go, the one at `eip` among them.
+                stackCodeSeen('stackFar', 'a stack past 4 GiB');
+            }
             const entry = entries.entryOf(eip, top);
             if (entry < 0 && (entries.isSpecialised(eip) || entries.isBlocked(eip)))
             {
@@ -240,14 +250,11 @@ export function createCorkRuntime(env){
             // no code: the window it left for was one it did not reach (`heldMissed`),
             // unless this run ends in the fault it was left for.
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
+            const leftBy = heldBy;
             heldAt = -1;
-            if (wide && rt.loose && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
-            {
-                // A stack past 4 GiB in a space: moved there by the host or the
-                // interpreter, or by translated code, which left at once.
-                stackCodeSeen('stackFar', 'a stack past 4 GiB');
-            }
-            const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            missedBy = answer >>> MARK_SHIFT;
+            const code = answer & (1 << MARK_SHIFT) - 1;
             const retired = (counterWord() - before) >>> 0;
             translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);
@@ -282,7 +289,10 @@ export function createCorkRuntime(env){
             else if (leftHeld >= 0 && kind !== 'fault' && kind !== 'stale'
                 && pages.staleSize() === 0)
             {
-                heldMissed(leftHeld);
+                for (const record of heldMissed(leftHeld, leftBy))
+                {
+                    this.noteHot(record.entry, record.entryTop, 256);
+                }
             }
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && kind === 'untranslated')
             {
@@ -328,6 +338,7 @@ export function createCorkRuntime(env){
                 if (code >>> 8 === HELD)
                 {
                     heldAt = view().getUint32(layout.eip, true);
+                    heldBy = missedBy;
                     heldStores = counts.codeStores;
                 }
                 // A rare case is no candidate either: the block it left has its entry.
@@ -483,8 +494,29 @@ export function createCorkRuntime(env){
         runWhole: ()=>rt.runWhole(),
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
+        /** Whether accesses through esp go untested, as they do until a stack is told of that
+         * they must not (`stackOffRun`). */
+        stacksLoose: ()=>rt.loose,
+        /** A stack lies where the space's run does not reach: accesses through esp are tested
+         * from now on, and a region that works on that stack misses as any other does. */
+        stackOffRun: ()=>stackCodeSeen('stackFar', 'a stack its run does not reach'),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
-        runLeft: strayed=>rt.framesMapped(undefined, strayed),
+        runLeft: ()=>rt.framesMapped(),
+        /** The host's interpreter made the access a region left before at `at`, which its run
+         * does not have: a region that keeps missing reads the frame table (`runMissed`). */
+        runMissed(at){
+            if (missedBy === 0)
+            {
+                return;
+            }
+            // A miss the host told of: no window that was a false alarm.
+            heldAt = -1;
+            for (const record of rt.runMissed(at, missedBy))
+            {
+                this.noteHot(record.entry, record.entryTop, 256);
+            }
+            missedBy = 0;
+        },
         runTop,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
@@ -539,8 +571,7 @@ export function createCorkRuntime(env){
         },
         seedRecords,
         attachTranslator,
-        /** The milliseconds emitted on this thread, ever: work no worker took. */
-        translatedHere: ()=>rt.emittedHereMs,
+        translatedHere: rt.translatorDemand,
         detachTranslator,
         /** The runtime's end: nothing of it runs after, and what it shared is given back. */
         releaseModules(){
@@ -607,6 +638,7 @@ export function createCorkRuntime(env){
          * @param {number} page
          */
         storesTested: watchable,
+        untestedFrom,
         checkStackStores: stackCodeSeen,
         noteStack,
         interpretedAt,

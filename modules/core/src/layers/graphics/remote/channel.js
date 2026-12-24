@@ -452,7 +452,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     const byMethod = new Map();
     const flush = ()=>{
         pending = false;
-        if (writer.empty())
+        if (ended || writer.empty())
         {
             return;
         }
@@ -689,9 +689,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         }
     }, run);
+    /** Settled once this side waits on the replies no more. @type {Promise<void> | null} */
+    let serving = null;
     if (serve)
     {
-        back.serve().then(()=>{
+        serving = back.serve().then(()=>{
             if (!ended && !failure)
             {
                 stop('the graphics worker closed its reply ring');
@@ -946,9 +948,20 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
             }
             this.close();
+            await serving;
         },
 
-        /** Ends both rings: the played side ends the root, and nothing more comes back. */
+        /** Whether it was closed here: nothing recorded from then on is played. */
+        ended: ()=>ended,
+        /** What the played side's diagnostics said last. */
+        reported: ()=>diagnostics,
+
+        /**
+         * Ends both rings: the played side ends the root, and nothing more comes back. The
+         * ring of calls once this side's wait on the other is over: the played side gives
+         * their places back as it finds that one closed, and a wait counted off in the next
+         * root's bell there left it asleep at an answer.
+         */
         close(){
             if (ended)
             {
@@ -964,11 +977,17 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             hear();
             lender?.close();
             back.close();
+            leaving?.();
+            if (serving)
+            {
+                serving.then(()=>out.close());
+                return;
+            }
             out.close();
         },
 
-        /** Whether both rings are closed, by either side. */
-        closed: ()=>out.closed() && back.closed(),
+        /** Whether it was closed here, or both rings by the other side. */
+        closed: ()=>ended || (out.closed() && back.closed()),
 
         /** How many presents the played side still owes. */
         behind: ()=>presents - presented,
@@ -1219,6 +1238,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** Presents finish in their order, whatever order their answers settle in.
      * @type {Promise<void> | null} */
     let presents = null;
+    /** When those not finished were sent, the oldest first. @type {number[]} */
+    const presentsSent = [];
     let outstanding = 0;
     let immediate = 0;
 
@@ -1286,6 +1307,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
     };
     const complete = ()=>{
+        presentsSent.shift();
         if (--outstanding === 0)
         {
             presents = null;
@@ -1300,6 +1322,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return;
         }
         outstanding++;
+        presentsSent.push(batch.sentAt);
         const done = presents ? presents.then(()=>held) : held;
         presents = done.then(complete, fail);
     };
@@ -1309,7 +1332,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
      * views its bytes. `queued` and `began`, for what an answer says of its time; `taking`
      * until `playBatch` returns, and `given` once nothing played from it views its bytes.
      */
-    const batch = { queued: 0, taking: false, given: false };
+    const batch = { queued: 0, sentAt: 0, taking: false, given: false };
     /** @param {any} call  the reader's, filled again by the next record */
     const playCall = call=>{
         if (call.op === OP.FENCE)
@@ -1364,7 +1387,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return true;
         }
         const arrived = shared();
-        batch.queued = typeof sentAt === 'number' ? arrived - sentAt : 0;
+        batch.sentAt = sentAt ?? arrived;
+        batch.queued = arrived - batch.sentAt;
         batch.given = false;
         batch.taking = true;
         try
@@ -1481,6 +1505,12 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                 await pending;
             }
         },
+
+        /**
+         * When the program presented the frame that ends now, on its thread's clock: a Present
+         * sends its batch at once, and one that waits for a pipeline ends in its turn.
+         */
+        presentedAt: ()=>(batch.taking || !presentsSent.length ? batch.sentAt : presentsSent[0]),
 
         /** Settles once the root's ring of calls is closed and read to its end. */
         served: ()=>serving,

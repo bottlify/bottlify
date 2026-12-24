@@ -208,3 +208,27 @@ export const EXECUTE_SEQUENCE = [
     ['PublishComponents', null, 6200], ['PublishFeatures', 'NOT REMOVE~="ALL"', 6300],
     ['PublishProduct', 'NOT REMOVE~="ALL"', 6400], ['InstallFinalize', null, 6600],
 ];
+
+/**
+ * Counts a volume's files from here on: the paths open and not closed.
+ *
+ * @param {any} files @returns {() => string[]}
+ */
+export function openPaths(files){
+    /** @type {Map<any, string>} */
+    const standing = new Map();
+    const { open, close } = files;
+    files.open = (/** @type {string} */ path, /** @type {any} */ options)=>{
+        const node = open.call(files, path, options);
+        if (node)
+        {
+            standing.set(node, path);
+        }
+        return node;
+    };
+    files.close = (/** @type {any} */ node)=>{
+        standing.delete(node);
+        return close.call(files, node);
+    };
+    return ()=>[...standing.values()];
+}

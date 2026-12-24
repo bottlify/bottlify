@@ -394,6 +394,45 @@ const writePresent = (replies, count, flags = 0, fields = [])=>{
     replies.publish(KIND.PRESENT, 0);
 };
 
+test('a frame is known by when its Present was sent, though its pipeline came later', async()=>{
+    const rings = ownRings({ calls: 4096, replies: 4096 });
+    /** @type {(() => void)[]} */
+    const settles = [];
+    /** @type {number[]} */
+    const seen = [];
+    const played = {
+        spent: (/** @type {any} */ _buffer, /** @type {() => void} */ give)=>give(),
+        /** @param {ArrayBuffer} _buffer @param {(call: any) => void} each */
+        read: (_buffer, each)=>void each({ m: 'Present', wait: WAIT.PACED }),
+        play: ()=>{
+            if (settles.length === 2)
+            {
+                seen.push(receiver.presentedAt());
+                return undefined;
+            }
+            return new Promise(resolve=>settles.push(()=>{
+                seen.push(receiver.presentedAt());
+                resolve(undefined);
+            }));
+        },
+    };
+    const receiver = createReceiver({ rings, played: /** @type {any} */ (played), serve: false });
+    const calls = openRingOut(rings.calls);
+    for (const sentAt of [10, 20, 30])
+    {
+        calls.writer.u32(1);
+        calls.publish(KIND.BATCH, sentAt);
+        receiver.take();
+    }
+    assert.deepEqual(seen, [30], 'one played at once is its batch\'s');
+    for (const settle of settles)
+    {
+        settle();
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.deepEqual(seen, [30, 10, 20]);
+});
+
 test('a present carries a count alone, phases, or phases and clocks before device totals', ()=>{
     const { back, made } = sender(0);
     const row = made.sample;
@@ -761,6 +800,47 @@ test('a process that ends waits until its last batch is played, and no longer th
             assert.deepEqual(lost, plays ? [] : [['graphics', 'loss']]);
         }
     });
+
+test('a root\'s rings are closed for the played side once this one waits on them no more: another'
+    + ' root\'s, placed where they were at once, is woken by every answer', async t=>{
+    const { run } = await lendingOver();
+    const identity = run.identities.join();
+    const rings = placeRings(run);
+    openRingOut(rings.replies, { identity });
+    const first = createSender({ rings, run });
+    const turn = (ms = 0)=>new Promise(resolve=>setTimeout(resolve, ms));
+    // Its wait for what the played side says is asleep.
+    await turn(20);
+    const calls = openRingIn(rings.calls, ()=>{});
+    first.close();
+    // As the graphics worker does, on its own thread and at any moment: the rings found
+    // closed, their places are given back and the next root's are made there.
+    for (let tries = 0; tries < 100 && !calls.closed(); tries++)
+    {
+        await turn();
+    }
+    assert.ok(calls.closed());
+    rings.places.forEach(at=>run.give(at));
+    const again = placeRings(run);
+    assert.deepEqual(again.places, rings.places, 'the same places');
+    const back = openRingOut(again.replies, { strings: SAID_STRINGS, identity });
+    const second = createSender({ rings: again, run });
+    t.after(async()=>{
+        second.close();
+        await turn(20);
+        run.close();
+    });
+    for (let serial = 1; serial <= 4; serial++)
+    {
+        second.writer.u8(1);
+        const answer = second.called(WAIT.ANSWER, 'GetData');
+        await turn(20);
+        back.writer.value({ type: 'answer', serial, answer: 7 }, NONE);
+        back.publish(KIND.VALUE, 0);
+        const woken = await Promise.race([answer.then(()=>true), turn(1000)]);
+        assert.ok(woken, `answer ${serial} woke this thread`);
+    }
+});
 
 test('losing the graphics worker rejects a pending call and releases paced frames', {
     timeout: 3000,
