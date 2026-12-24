@@ -198,7 +198,7 @@ export function createTimerService(deps){
      * @param {number[]} args
      */
     const fetch = ([at])=>{
-        record = at >>> 0;
+        record = at;
         const me = deps.currentThread();
         if (calling !== null)
         {

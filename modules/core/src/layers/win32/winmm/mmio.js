@@ -1114,23 +1114,22 @@ export function createMmioFunctions(host){
     const install = wide=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [fcc, proc, flags])=>{
-            const code = fcc >>> 0;
-            const installed = procedures.get(code)?.entry ?? 0;
-            if (((flags >>> 0) & MMIO_INSTALLPROC) !== 0)
+            const installed = procedures.get(fcc)?.entry ?? 0;
+            if ((flags & MMIO_INSTALLPROC) !== 0)
             {
                 if (!proc)
                 {
                     return 0;
                 }
-                procedures.set(code, { entry: proc, wide });
+                procedures.set(fcc, { entry: proc, wide });
                 return proc;
             }
-            if (((flags >>> 0) & MMIO_REMOVEPROC) !== 0)
+            if ((flags & MMIO_REMOVEPROC) !== 0)
             {
-                procedures.delete(code);
+                procedures.delete(fcc);
                 return installed;
             }
-            return ((flags >>> 0) & MMIO_FINDPROC) !== 0 ? installed : 0;
+            return (flags & MMIO_FINDPROC) !== 0 ? installed : 0;
         },
     });
 
@@ -1298,7 +1297,7 @@ export function createMmioFunctions(host){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                open.delete(handle >>> 0);
+                open.delete(handle);
                 return drive((function* (){
                     const written = yield flush(file, true);
                     let answer = MMSYSERR_NOERROR;
@@ -1308,7 +1307,7 @@ export function createMmioFunctions(host){
                         file.store?.release();
                         host.free?.(file.record);
                     }
-                    else if (file.hfile !== 0 && ((flags >>> 0) & MMIO_FHOPEN) !== 0)
+                    else if (file.hfile !== 0 && (flags & MMIO_FHOPEN) !== 0)
                     {
                         const shared = host.handles?.file(file.hfile);
                         if (shared)
@@ -1346,11 +1345,11 @@ export function createMmioFunctions(host){
                 {
                     return -1;
                 }
-                if ((count | 0) <= 0)
+                if (count <= 0)
                 {
                     return 0;
                 }
-                return take(file, buffer, count | 0);
+                return take(file, buffer, count);
             },
         },
 
@@ -1367,12 +1366,12 @@ export function createMmioFunctions(host){
                 {
                     return -1;
                 }
-                if ((count | 0) <= 0)
+                if (count <= 0)
                 {
                     return 0;
                 }
                 // Nothing taken is a write that failed, as _hwrite answers one.
-                return then(put(file, guestBytes(buffer, count | 0)), taken=>taken || -1);
+                return then(put(file, guestBytes(buffer, count)), taken=>taken || -1);
             },
         },
 
@@ -1394,17 +1393,17 @@ export function createMmioFunctions(host){
                     let target = -1;
                     if (origin === SEEK_SET)
                     {
-                        target = offset | 0;
+                        target = offset;
                     }
                     else if (origin === SEEK_CUR)
                     {
-                        target = position(file) + (offset | 0);
+                        target = position(file) + offset;
                     }
                     else if (origin === SEEK_END)
                     {
                         /** @type {number} */
                         const size = yield sizeOf(file);
-                        target = size < 0 ? -1 : size - (offset | 0);
+                        target = size < 0 ? -1 : size - offset;
                     }
                     if (target < 0)
                     {
@@ -1481,7 +1480,7 @@ export function createMmioFunctions(host){
                     }
                     return result;
                 };
-                const writing = ((flags >>> 0) & MMIO_WRITE) !== 0;
+                const writing = (flags & MMIO_WRITE) !== 0;
                 if (file.memory)
                 {
                     return answer(!writing || file.next < file.size
@@ -1549,7 +1548,7 @@ export function createMmioFunctions(host){
                     {
                         return MMIOERR_CANNOTWRITE;
                     }
-                    if (((flags >>> 0) & MMIO_EMPTYBUF) !== 0 && !file.memory)
+                    if ((flags & MMIO_EMPTYBUF) !== 0 && !file.memory)
                     {
                         file.origin = position(file);
                         file.next = 0;
@@ -1578,7 +1577,7 @@ export function createMmioFunctions(host){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                const find = (flags >>> 0) & (MMIO_FINDCHUNK | MMIO_FINDRIFF | MMIO_FINDLIST);
+                const find = flags & (MMIO_FINDCHUNK | MMIO_FINDRIFF | MMIO_FINDLIST);
                 const wanted = find === 0 ? 0 : guest.u32(info
                     + (find === MMIO_FINDCHUNK ? MMCKINFO_CKID : MMCKINFO_FCCTYPE));
                 // Nothing lies past the parent's data: a search that ran on
@@ -1690,7 +1689,7 @@ export function createMmioFunctions(host){
                     return MMSYSERR_INVALHANDLE;
                 }
                 const record = info;
-                const kind = (flags >>> 0) & (MMIO_CREATERIFF | MMIO_CREATELIST);
+                const kind = flags & (MMIO_CREATERIFF | MMIO_CREATELIST);
                 const id = kind === MMIO_CREATERIFF ? FOURCC_RIFF
                     : kind === MMIO_CREATELIST ? FOURCC_LIST : guest.u32(record + MMCKINFO_CKID);
                 const start = position(file);
@@ -1728,9 +1727,9 @@ export function createMmioFunctions(host){
                 }
                 if (file.procedure)
                 {
-                    return send(file, message >>> 0, first, second);
+                    return send(file, message, first, second);
                 }
-                if ((message >>> 0) < MMIOM_USER)
+                if (message < MMIOM_USER)
                 {
                     host.divergence?.('mmioSendMessage', 'one of mmio\'s own messages, sent to '
                         + 'a built-in procedure, is not acted on');
@@ -1768,7 +1767,7 @@ export function createMmioFunctions(host){
             sig: 'FOURCC mmioStringToFOURCCA(LPCSTR sz, UINT uFlags)',
             /** @param {number[]} args */
             handler: ([text, flags])=>fourccOf(!text ? ''
-                : guest.cstr(text, 4), ((flags >>> 0) & MMIO_TOUPPER) !== 0),
+                : guest.cstr(text, 4), (flags & MMIO_TOUPPER) !== 0),
         },
 
         /**
@@ -1780,7 +1779,7 @@ export function createMmioFunctions(host){
             /** @param {number[]} args */
             handler: ([text,
                 flags])=>fourccOf(!text ? '' : guest.wstr(text, 4 * 2),
-                ((flags >>> 0) & MMIO_TOUPPER) !== 0),
+                (flags & MMIO_TOUPPER) !== 0),
         },
 
         /**

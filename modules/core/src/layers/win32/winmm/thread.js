@@ -89,12 +89,12 @@ export function createNoticeThread(deps){
      * @param {number[]} args
      */
     const fetch = ([at, last, answer])=>{
-        record = at >>> 0;
+        record = at;
         if (last === RAN)
         {
             const finished = running;
             running = null;
-            finished?.done?.(answer >>> 0);
+            finished?.done?.(answer);
         }
         if (queue.length > 0)
         {
