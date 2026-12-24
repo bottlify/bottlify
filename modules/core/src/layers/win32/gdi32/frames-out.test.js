@@ -272,3 +272,25 @@ test('a draw from the host\'s own event loop holds its pixels where they lie til
     their.close();
     theirs.close();
 });
+
+test('a view lent for writing stays where it lies as frames are asked for', async()=>{
+    const { run, h, machine, file } = await short();
+    const { fns, dc, at } = machine;
+    fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
+    const theirs = openMemory(run.memory);
+    const their = openFrames({ pages: theirs.pages, space: 0, pageFile: file });
+    assert.equal(h.viewStands(h.readPhysical(at, 16), at), true);
+    const loan = h.writablePhysical(at, 16);
+    assert.ok(loan);
+    assert.equal(their.evictNow(at, FRAME), 1);
+    // Its own frame, there already: the asking alone is what may leave the section.
+    h.takeFrames(at + FRAME, FRAME, run.pages);
+    their.settle();
+    assert.equal(their.figures().evicting, 1, 'not gone from under the writer');
+    loan.close();
+    await new Promise(resolve=>setImmediate(resolve));
+    their.settle();
+    assert.equal(their.figures().evicting, 0);
+    their.close();
+    theirs.close();
+});

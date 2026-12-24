@@ -1343,8 +1343,8 @@ export function createCorkHost(config){
      * @param {() => T} ask
      * @returns {T}
      */
-    const askOutside = ask=>((trapDepth === 1 && section?.single())
-        || section?.turnHeld() ? /** @type {Section} */ (section).outside(ask) : ask());
+    const askOutside = ask=>(section?.single() && (trapDepth === 1 || section.turnHeld())
+        ? section.outside(ask) : ask());
     /**
      * Whether the guest access that faulted last found its frame not back yet and waits
      * for it outside its slice (`faultIn`), not here.
