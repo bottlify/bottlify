@@ -2282,8 +2282,12 @@ export function createDirect3D9Seam(
             publisher.objectAt(source), publisher.objectAt(destination)),
 
         /** @param {any} device @param {number[]} args */
-        GetRenderTargetData: (device, [target, destination])=>device.GetRenderTargetData(
-            publisher.objectAt(target), publisher.objectAt(destination)),
+        GetRenderTargetData: (device, [target, destination])=>{
+            const into = publisher.objectAt(destination);
+            const hr = device.GetRenderTargetData(publisher.objectAt(target), into);
+            levelLocks.filling(device, into);
+            return hr;
+        },
 
         /** @param {any} device */
         /** @param {any} device @param {number[]} args */
