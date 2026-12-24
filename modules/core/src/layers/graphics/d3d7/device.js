@@ -67,8 +67,8 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
-    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDSCAPS_3DDEVICE,
-    DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
+    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_OUTOFMEMORY,
+    DDSCAPS_3DDEVICE, DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
 } from '../ddraw/constants.js';
 
 /**
@@ -616,7 +616,8 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return { hr: DDERR_INVALIDPARAMS, buffer: null };
             }
-            return { hr: D3D_OK, buffer: createVertexBuffer(desc, layout) };
+            const buffer = createVertexBuffer(desc, layout);
+            return { hr: buffer ? D3D_OK : DDERR_OUTOFMEMORY, buffer };
         },
     };
 
@@ -627,6 +628,10 @@ export function createDirect3D7(ddraw, services = {}){
     function createVertexBuffer(desc, layout){
         const length = layout.stride * desc.numVertices;
         const base = allocate(length);
+        if (base === 0)
+        {
+            return null;
+        }
         let locked = false;
         // Whether the lock held is one the renderer was not told of.
         let inPlace = false;

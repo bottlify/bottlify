@@ -492,7 +492,7 @@ test('a texture gives its storage back when the last reference goes', ()=>{
     const texture = createTexture({
         width: 8, height: 8, levels: 2, format: D3DFMT.A8R8G8B8,
         pool: D3DPOOL.MANAGED, usage: 0,
-        count: createReferenceCount(),
+        count: ()=>createReferenceCount(),
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -541,7 +541,7 @@ test('a texture\'s storage goes back when its last reference goes through a leve
     };
     const texture = createTexture({
         width: 8, height: 8, levels: 1, format: D3DFMT.A8R8G8B8,
-        pool: D3DPOOL.DEFAULT, usage: 0, count: createReferenceCount(), ...arena,
+        pool: D3DPOOL.DEFAULT, usage: 0, count: ()=>createReferenceCount(), ...arena,
     });
     /** @type {{ surface?: any }} */
     const level = {};
@@ -553,7 +553,7 @@ test('a texture\'s storage goes back when its last reference goes through a leve
 
     const volumes = createVolumeTexture({
         width: 4, height: 4, depth: 2, levels: 1, format: D3DFMT.A8R8G8B8,
-        pool: D3DPOOL.MANAGED, usage: 0, count: createReferenceCount(), ...arena,
+        pool: D3DPOOL.MANAGED, usage: 0, count: ()=>createReferenceCount(), ...arena,
     });
     /** @type {{ volume?: any }} */
     const box = {};

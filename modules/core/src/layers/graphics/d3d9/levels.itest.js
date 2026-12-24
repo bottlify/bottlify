@@ -36,7 +36,7 @@ const textureOf = how=>{
     let next = 0x10000;
     /** @type {number[]} */
     const freed = [];
-    const texture = /** @type {any} */ (createTexture({ ...how, count: createReferenceCount(),
+    const texture = /** @type {any} */ (createTexture({ ...how, count: ()=>createReferenceCount(),
         allocate: (/** @type {number} */ bytes)=>{
             const at = next;
             next += bytes + 15 & ~15;
