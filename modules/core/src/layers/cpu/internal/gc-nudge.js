@@ -67,7 +67,8 @@ const ASK = Object.freeze({ bytes: 2 ** 31 - 65536, loadMs: 2000, loadBytes: 1 <
 /** This thread's asking: its period (0: never asks), what it waits on and what it cost. */
 const often = { everyMs: 0, at: 0, gathered: 0, framed: false, frames: 0, due: false,
     /** @type {unknown} */ timer: null, asked: 0, refused: 0, ms: 0, longestMs: 0 };
-/** What else is asked with this thread: its translators. @type {Set<() => void>} */
+/** The runtimes of this thread, whose translators are asked with it: held weakly, as one that
+ * ended is nobody's to tell of. @type {Set<WeakRef<{ collectTranslators?: () => void }>>} */
 const beside = new Set();
 
 /** What this thread let go since its last nudge, and the nudges made for it. */
@@ -123,9 +124,17 @@ function askNow(){
     const took = performance.now() - from;
     often.ms += took;
     often.longestMs = Math.max(often.longestMs, took);
-    for (const ask of beside)
+    for (const one of beside)
     {
-        ask();
+        const runtime = one.deref();
+        if (runtime === undefined)
+        {
+            beside.delete(one);
+        }
+        else
+        {
+            runtime.collectTranslators?.();
+        }
     }
 }
 
@@ -191,14 +200,11 @@ export function madeCode(bytes){
 }
 
 /**
- * Has `ask` called with each of this thread's asks, until what it answers is called.
- * @param {() => void} ask
+ * Has `runtime`'s translators asked with each of this thread's asks.
+ * @param {{ collectTranslators?: () => void }} runtime
  */
-export function askedBeside(ask){
-    beside.add(ask);
-    return ()=>{
-        beside.delete(ask);
-    };
+export function askedBeside(runtime){
+    beside.add(new WeakRef(runtime));
 }
 
 /** How often this thread asked, and how long it stood for it. */

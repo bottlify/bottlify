@@ -3209,9 +3209,9 @@ export function createCorkHost(config){
             onStackChecks: imageRuntime.checkStackStores,
             // The block profile lies past the first runtime's tables alone.
             config: { ...engineEnv.config, blockProfile: false } }));
-    // This thread's collections, with its translators', until the host goes.
+    // This thread's collections, with its translators'.
     collectOften(corkConfig?.collectMs);
-    const unasked = askedBeside(()=>runtime.collectTranslators?.());
+    askedBeside(runtime);
     /** A forming that failed: said, the code it would have formed left interpreted. */
     const formingFailed = (/** @type {unknown} */ e)=>{
         lose(`translating hot code failed, it runs interpreted: ${
@@ -4620,7 +4620,6 @@ export function createCorkHost(config){
          * process or the executor goes (its modules go with it, unlet).
          */
         release(){
-            unasked();
             runtime.releaseModules?.();
             const bytes = translationCharge.held();
             if (bytes > 0)

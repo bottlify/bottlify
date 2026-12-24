@@ -84,9 +84,10 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
         assert.deepEqual(timers.map(({ ms })=>ms), [2000]);
         assert.equal(held, 0, 'and it holds no process');
         let besides = 0;
-        const unasked = askedBeside(()=>{
+        const runtime = { collectTranslators: ()=>{
             besides++;
-        });
+        } };
+        askedBeside(runtime);
         assert.equal(look(2000), 0);
         assert.equal(look(8000), 1);
         assert.equal(besides, 1);
@@ -100,7 +101,6 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
         releasedCode(33 << 20);
         assert.equal(made.length, 2, 'no nudge of its own beside the asks');
         assert.equal(look(2000), 3);
-        unasked();
         // One that draws: after the next frame, or at once where none was shown meanwhile.
         collectOften(10_000, { framed: true, needed: true, every });
         frameShown();
@@ -111,7 +111,7 @@ test('a thread asks for collections on JavaScriptCore alone: by its period, by a
         assert.equal(look(10_000), 5);
         refuses = true;
         look(10_000);
-        assert.equal(besides, 3);
+        assert.equal(besides, 6);
         const { asked, refused } = collectionsAsked();
         assert.deepEqual({ asked, refused }, { asked: 5, refused: 1 });
         collectOften(0, { needed: true, every });
