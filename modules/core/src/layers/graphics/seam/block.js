@@ -349,18 +349,8 @@ export const GL_POINTERS = Object.freeze({
     KIND: Object.freeze({ VERTEX: 1, NORMAL: 2, COLOR: 3, TEXTURE: 4, GENERIC: 5 }),
 });
 
-/**
- * A byte a name of each kind, set where a routine binds it, which may make the object: the
- * host hands out no such name (`glGen*`). A name past them is found by the object alone.
- */
-export const GL_NAMES = Object.freeze({
-    TEXTURES: { at: PAGE, most: 16384 },
-    BUFFERS: { at: PAGE + 16384, most: 4096 },
-    PROGRAMS: { at: PAGE + 20480, most: 4096 },
-});
-
 /** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */
-export const GL_PROOFS = PAGE + 24576;
+export const GL_PROOFS = PAGE;
 
 /**
  * Each array's bit in `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`: a generic

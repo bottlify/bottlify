@@ -383,9 +383,9 @@ flowchart TB
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
   the host's that may change what an error hangs on, empties the table. Beside that the block
   keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
-  matrix mode and its stacks' depths) and marks each name a routine binds, which may make an
-  object (`GL_NAMES`), so that `glGen*` hands out none of them. It keeps each array's last
-  pointer call too (`GL_POINTERS`). With a graphics worker the engine's own context plays a run
+  matrix mode and its stacks' depths) and each array's last pointer call (`GL_POINTERS`). A name
+  bound for the first time is a doubt, so its object is made before any `glGen*` looks for a
+  free one, which plays the group's rings first. With a graphics worker the engine's own context plays a run
   its routines had no doubt of without the calls whose effect it has otherwise (the command
   table's `knownFrom`; `opengl/left-out.itest.js` holds all its state against every call made):
   draws and clears, binds, pointers and array enables, which it takes from the block once the

@@ -571,7 +571,7 @@ test('a list being compiled takes every call, and leaves what is bound', async()
     assert.deepEqual(outcome.wrong, []);
 });
 
-for (const [what, name] of /** @type {const} */ ([['', 5], [' past the block\'s marks', 20000]]))
+for (const [what, name] of /** @type {const} */ ([['', 5], [' far past the first', 20000]]))
 {
     test(`a name a run bound${what} is there for the contexts that share it, whoever is current`,
         async()=>{

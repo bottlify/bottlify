@@ -72,7 +72,7 @@ import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS } from '../seam/block.js';
-import { markedNames, verifyWords } from './block-words.js';
+import { verifyWords } from './block-words.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { READS_STORES } from './context-arrays.js';
@@ -978,17 +978,6 @@ export function createOpengl(services){
             ring.wrong = context.errorFlag !== GL.NO_ERROR;
         }
     };
-    /** The blocks of the contexts of a sharing group current on a thread. @param {any} group */
-    const blocksOf = function* (group){
-        for (const context of tebsOf.keys())
-        {
-            const ring = context.shareGroup === group ? rings.get(context) : undefined;
-            if (ring)
-            {
-                yield ring.block;
-            }
-        }
-    };
     /**
      * Tells the calling thread's routines which block to write: the one of
      * the context now current on it, or none.
@@ -1013,8 +1002,6 @@ export function createOpengl(services){
         if (context && ring)
         {
             tebsOf.set(context, teb);
-            const group = context.shareGroup;
-            markedNames(guest, group, ()=>blocksOf(group));
             ring.wrong = true;
         }
     };
@@ -1898,7 +1885,6 @@ export function createOpengl(services){
             {
                 return 0;
             }
-            markedNames(guest, to.shareGroup, ()=>blocksOf(to.shareGroup));
             return 1;
         },
 
