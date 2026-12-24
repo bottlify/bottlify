@@ -379,8 +379,7 @@ function framePresenter(device, presentTo, refused){
  */
 export function processDisplay(run, device, presentTo){
     const at = run.place(SHOWN_BYTES);
-    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        run.memory.buffer)), at, true);
+    const shown = openShown(run.memory, at, true);
     const presentation = framePresenter(device, presentTo, ()=>{});
     return {
         at,
@@ -495,8 +494,7 @@ const showing = connections=>{
  */
 const shownFor = (run, link)=>{
     const at = run.place(SHOWN_BYTES);
-    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    const shown = openShown(buffer, at, true);
+    const shown = openShown(run.memory, at, true);
     link.link.tell('graphics', 'showing', [at]);
     return shown;
 };
@@ -509,7 +507,7 @@ const shownFor = (run, link)=>{
  *
  * @param {RunMemory} run @param {(data: any) => void} frame
  */
-const toldFrames = (run, frame)=>{
+export const toldFrames = (run, frame)=>{
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
     /** @type {{ frameIndex: number, source: number | undefined }} */
     const counted = { frameIndex: 0, source: undefined };
@@ -541,12 +539,13 @@ const toldFrames = (run, frame)=>{
                 frame(counted);
                 return;
             }
-            const buffer = run.memory.buffer;
             const length = bytesPerRow * height;
             const { pixels } = readBack;
-            if (pixels.buffer !== buffer || pixels.byteOffset !== at || pixels.length !== length)
+            // A view is right for good: a growth leaves the bytes it shows where they are.
+            if (pixels.byteOffset !== at || pixels.length !== length)
             {
-                readBack.pixels = new Uint8Array(buffer, at, length);
+                readBack.pixels = new Uint8Array(bufferReaching(run.memory, at + length), at,
+                    length);
             }
             readBack.bytesPerRow = bytesPerRow;
             readBack.width = width;

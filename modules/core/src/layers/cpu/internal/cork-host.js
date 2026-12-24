@@ -776,8 +776,8 @@ export function createCorkHost(config){
             // Frames another held once: the tables are zero as a runtime starts on them.
             if (run.given.length > 0)
             {
-                new Uint8Array(/** @type {WebAssembly.Memory} */ (spaceMemory).buffer)
-                    .fill(0, stateAt, stateAt + slotBytes);
+                new Uint8Array(reaching(/** @type {WebAssembly.Memory} */ (spaceMemory),
+                    stateAt + slotBytes), stateAt, slotBytes).fill(0);
             }
         }
         else if (slotAt === undefined)
@@ -1169,11 +1169,12 @@ export function createCorkHost(config){
         viewRam();
     }
     /** The word saying how the run may be read (`runNow`), null where there is none. */
-    const runWord = spaceRun === null ? null : new Int32Array(memory.buffer,
-        /** @type {NonNullable<typeof frames>} */ (frames).windowStateAt, 1);
+    const runWordAt = frames?.windowStateAt ?? 0;
+    const runWord = spaceRun === null ? null
+        : new Int32Array(reaching(memory, runWordAt + 4), runWordAt, 1);
     /** The word saying how many frames of the run its memory reaches, null where it is whole. */
     const topWord = spaceRun === null || frames?.windowTopAt === undefined ? null
-        : new Int32Array(memory.buffer, frames.windowTopAt, 1);
+        : new Int32Array(reaching(memory, frames.windowTopAt + 4), frames.windowTopAt, 1);
     // The process's own opening is among this thread's spaces until its space ends.
     if (frames !== null && executor === 0)
     {
@@ -4462,7 +4463,8 @@ export function createCorkHost(config){
             // table that went away with the worker.
             if (readied.has(index))
             {
-                new Uint8Array(memory.buffer, range.from, range.to - range.from).fill(0);
+                new Uint8Array(reaching(memory, range.to), range.from, range.to - range.from)
+                    .fill(0);
                 return;
             }
             if (!byLength && !tab.take(range.to - range.from, 'engine'))

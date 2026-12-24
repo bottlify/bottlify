@@ -30,15 +30,22 @@ export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
 /** The event must travel whole by structured clone to keep a native handle live. */
 const native = Symbol('native handle');
 
+/** @typedef {import('@bottlify/cellar').LinkEnd['memory']} RunMemory */
+
+/** Whether a view lies in the run's memory, by the buffer this thread has of it now.
+ * @param {Uint8Array} view @param {RunMemory} memory */
+const liesIn = (view, memory)=>(memory instanceof WebAssembly.Memory
+    ? view.buffer === memory.buffer : view.buffer === memory);
+
 /**
  * Keep plain subtrees by reference. Only a container with a changed field needs
  * a replacement, and its earlier fields have already been checked. Events supply
- * the run's buffer so the same walk can recognise live ranges and native handles.
+ * the run's memory so the same walk can recognise live ranges and native handles.
  *
- * @param {unknown} value @param {ArrayBufferLike | undefined} buffer
+ * @param {unknown} value @param {RunMemory | undefined} memory
  * @param {number} depth @returns {unknown}
  */
-function prepare(value, buffer, depth){
+function prepare(value, memory, depth){
     if (value === null || typeof value !== 'object')
     {
         if (typeof value === 'bigint')
@@ -53,9 +60,9 @@ function prepare(value, buffer, depth){
     }
     if (ArrayBuffer.isView(value))
     {
-        if (buffer && typeof SharedArrayBuffer === 'function'
+        if (memory && typeof SharedArrayBuffer === 'function'
             && value.buffer instanceof SharedArrayBuffer
-            && (!(value instanceof Uint8Array) || value.buffer !== buffer))
+            && !(value instanceof Uint8Array && liesIn(value, memory)))
         {
             return native;
         }
@@ -68,28 +75,28 @@ function prepare(value, buffer, depth){
             return Array.from(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ (value)));
         }
     }
-    if (buffer && (value instanceof WebAssembly.Memory
+    if (memory && (value instanceof WebAssembly.Memory
         || (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)))
     {
         return native;
     }
     if (value instanceof Map)
     {
-        return prepareMap(value, buffer, depth);
+        return prepareMap(value, memory, depth);
     }
     if (value instanceof Set)
     {
-        return prepareSet(value, buffer, depth);
+        return prepareSet(value, memory, depth);
     }
     const record = /** @type {Record<string, unknown>} */ (value);
     const toJSON = record.toJSON;
     if (typeof toJSON === 'function')
     {
-        return prepare(toJSON.call(value), buffer, depth + 1);
+        return prepare(toJSON.call(value), memory, depth + 1);
     }
     if (Array.isArray(value))
     {
-        return prepareArray(value, buffer, depth);
+        return prepareArray(value, memory, depth);
     }
     /** @type {Record<string, unknown> | null} */
     let made = Object.getPrototypeOf(value) === Object.prototype ? null
@@ -101,7 +108,7 @@ function prepare(value, buffer, depth){
             continue;
         }
         const field = record[key];
-        const next = prepare(field, buffer, depth + 1);
+        const next = prepare(field, memory, depth + 1);
         if (next === native)
         {
             return native;
@@ -130,20 +137,20 @@ function prepare(value, buffer, depth){
 }
 
 /**
- * @param {Map<unknown, unknown>} value @param {ArrayBufferLike | undefined} buffer
+ * @param {Map<unknown, unknown>} value @param {RunMemory | undefined} memory
  * @param {number} depth @returns {unknown}
  */
-function prepareMap(value, buffer, depth){
+function prepareMap(value, memory, depth){
     /** @type {Map<unknown, unknown> | null} */
     let made = null;
     for (const [key, field] of value)
     {
-        const k = prepare(key, buffer, depth + 1) ?? null;
+        const k = prepare(key, memory, depth + 1) ?? null;
         if (k === native)
         {
             return native;
         }
-        const v = prepare(field, buffer, depth + 1) ?? null;
+        const v = prepare(field, memory, depth + 1) ?? null;
         if (v === native)
         {
             return native;
@@ -166,15 +173,15 @@ function prepareMap(value, buffer, depth){
 }
 
 /**
- * @param {Set<unknown>} value @param {ArrayBufferLike | undefined} buffer
+ * @param {Set<unknown>} value @param {RunMemory | undefined} memory
  * @param {number} depth @returns {unknown}
  */
-function prepareSet(value, buffer, depth){
+function prepareSet(value, memory, depth){
     /** @type {Set<unknown> | null} */
     let made = null;
     for (const item of value)
     {
-        const next = prepare(item, buffer, depth + 1) ?? null;
+        const next = prepare(item, memory, depth + 1) ?? null;
         if (next === native)
         {
             return native;
@@ -197,16 +204,16 @@ function prepareSet(value, buffer, depth){
 }
 
 /**
- * @param {unknown[]} value @param {ArrayBufferLike | undefined} buffer
+ * @param {unknown[]} value @param {RunMemory | undefined} memory
  * @param {number} depth @returns {unknown}
  */
-function prepareArray(value, buffer, depth){
+function prepareArray(value, memory, depth){
     /** @type {unknown[] | null} */
     let made = null;
     for (let i = 0; i < value.length; i++)
     {
         const field = value[i];
-        const next = prepare(field, buffer, depth + 1);
+        const next = prepare(field, memory, depth + 1);
         if (next === native)
         {
             return native;
@@ -283,9 +290,7 @@ export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
         event(name, payload){
             try
             {
-                const memory = end.memory;
-                const made = prepare(payload, memory instanceof WebAssembly.Memory
-                    ? memory.buffer : memory, 0);
+                const made = prepare(payload, end.memory, 0);
                 if (made === native)
                 {
                     return false;

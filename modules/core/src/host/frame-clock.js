@@ -67,11 +67,11 @@ export function createFrameClock(run){
  * after the `since`-th frame. A time the presenter wrote over while it was read is
  * left out.
  *
- * @param {Uint8Array} memory  the clock's range (`frameClock()`)
+ * @param {Uint8Array} range  the clock's (`frameClock()`)
  */
-export function openFrameClock(memory){
-    const journal = openJournal({ buffer: memory.buffer, at: memory.byteOffset,
-        bytes: memory.byteLength });
+export function openFrameClock(range){
+    const journal = openJournal({ buffer: range.buffer, at: range.byteOffset,
+        bytes: range.byteLength });
     return {
         /**
          * @param {number} since  a count read before, or 0

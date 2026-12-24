@@ -24,6 +24,7 @@
  */
 
 // Its machine's layers with it: this worker builds one at once.
+import { bufferNow } from '../system/buffer-now.js';
 import { haveMachine } from '../layers/index.js';
 import * as machine from '../layers/machine.js';
 import { fileBytes } from '../layers/loader/internal/pe.js';
@@ -44,7 +45,7 @@ import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 import { joinGraphicsClient } from '../layers/graphics/remote/client-link.js';
-import { SHOWN_BYTES, openShown } from '../layers/graphics/remote/shown.js';
+import { openShown } from '../layers/graphics/remote/shown.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
@@ -111,8 +112,7 @@ export const sendFrames = (link, memory, at, hold, lost)=>{
     let writing = null;
     let frameIndex = 0;
     let refused = 0;
-    const shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        bufferReaching(memory, at + SHOWN_BYTES))), at);
+    const shownBy = openShown(memory, at);
     const letGoShown = ()=>{
         const taken = shownBy.serial();
         while (shown.length && ((taken - shown[0].serial) | 0) >= 0)
@@ -291,7 +291,7 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     /** What the translator raises with each batch it posts. */
     const postedAt = here.place(4);
     const posted = { index: postedAt / 4,
-        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (here.memory.buffer)) };
+        buffer: bufferNow(here.memory) };
     // The page's input, while this process stands, measured on the canvas
     // the run shows it on when the run says how large that is.
     const viewport = { width: 0, height: 0 };
