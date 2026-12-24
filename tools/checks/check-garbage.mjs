@@ -19,8 +19,9 @@
  *   not by what was inlined; they fail past a quarter over the listed and 100 bytes, in each
  *   of four runs. JavaScriptCore boxes none.
  *
- * How often the engine's loop waits in a step is the machine's, so what a wait makes, and the
- * numbers of its turns, are allowed more by as many waits as a step has more than the listed.
+ * How often the engine's loop waits in a step is the machine's, and which part of a wait makes
+ * its garbage is how it was woken: its sites are held as one sum, to twice the listed, and that
+ * and the numbers of a thread's turns by as many waits as a step has more than the listed.
  *
  * The engine's thread also makes garbage on purpose: a run that does not find it under its
  * maker's name says it could not measure.
@@ -47,8 +48,8 @@ const BASELINE = new URL('./garbage-baseline.json', import.meta.url);
 const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
 
 /**
- * How far past its listed bytes a site or a thread may read before it has grown: a wait's
- * site reads two to three times over as a frame waits longer. A new site is held strictly.
+ * How far past its listed bytes a site may read before it has grown: some read two to three
+ * times over from run to run. A new site is held strictly.
  */
 const GROWN = 4;
 /** And the share of its thread's listed bytes a site's growth has to be. */
@@ -72,6 +73,8 @@ const NUMBERS_AGREED = 4;
 const WAITED = new RegExp('^(.* cellar/src/(bell|wake|link)\\.js'
     + '|.* modules/core/src/system/run-link\\.js'
     + '|answered modules/core/src/layers/bridge/internal/callback\\.js)$');
+/** How far past the listed its waits may read, taken together and for as many of them. */
+const WAITS_GROWN = 2;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -174,11 +177,20 @@ export function judge(measured, listed){
             continue;
         }
         const whole = Object.values(list.sites).reduce((sum, bytes)=>sum + bytes, 0);
-        const idler = more(waits, list.waits);
+        // A wait's own are one figure: which of them makes its garbage is how it was woken.
+        const slept = Object.entries(list.sites).reduce((sum, [site, bytes])=>
+            sum + (WAITED.test(site) ? bytes : 0), 0) * more(waits, list.waits);
+        let sleeping = 0;
+        const sleeps = [...sites.keys()].some(site=>WAITED.test(site));
         for (const [site, { bytes, line, steady }] of sites)
         {
-            const allowed = list.sites[site] * (WAITED.test(site) ? idler : 1);
-            if (steady && list.sites[site] === undefined)
+            if (WAITED.test(site))
+            {
+                sleeping += steady ? bytes : 0;
+                continue;
+            }
+            const allowed = list.sites[site];
+            if (steady && allowed === undefined)
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step`
                     + ' and is not listed');
@@ -186,12 +198,17 @@ export function judge(measured, listed){
             else if (steady && bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole)
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step, `
-                    + `${list.sites[site]} listed`);
+                    + `${allowed} listed`);
             }
+        }
+        if (sleeping > WAITS_GROWN * slept && sleeping - slept > WEIGHS * whole)
+        {
+            found.push(`${thread}: its waits allocate ${shown(sleeping)} bytes a step, `
+                + `${shown(slept)} listed for as many`);
         }
         for (const [site, bytes] of Object.entries(list.sites))
         {
-            if (gone(site, bytes, sites, grain))
+            if (!(sleeps && WAITED.test(site)) && gone(site, bytes, sites, grain))
             {
                 found.push(`${thread}: ${site} is listed with ${bytes} bytes a step and makes`
                     + ' none: take it off (--write)');

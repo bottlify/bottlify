@@ -158,13 +158,18 @@ test('what a wait makes, and a thread\'s numbers, are held by the waits a step h
     const run = (/** @type {Record<string, number>} */ sites, /** @type {number} */ numbers,
         /** @type {number} */ waits)=>({ engine: { ...thread(sites, numbers), waits,
         numbersWaits: waits } });
-    assert.deepEqual(judge(run({ [WAIT]: 370, [RUN]: 80 }, 1900, 4), listed), []);
+    assert.deepEqual(judge(run({ [WAIT]: 300, [RUN]: 80 }, 1900, 4), listed), []);
     assert.equal(judge(run({ [WAIT]: 370, [RUN]: 80 }, 1900, 2), listed).length, 2,
         'as many waits as listed: the garbage of each has grown');
     assert.equal(judge(run({ [WAIT]: 80, [RUN]: 370 }, 1000, 4), listed).length, 1,
         'no other site is allowed more');
     assert.equal(judge(run({ [WAIT]: 370, [RUN]: 80 }, 1000, 1), listed).length, 1,
         'fewer waits take nothing off what is allowed, nor add to it');
+    const OTHER = 'serveLoop cellar/src/link.js';
+    assert.deepEqual(judge(run({ [OTHER]: 150, [RUN]: 80 }, 1000, 2), listed), [],
+        'which of a wait\'s sites makes it is how it was woken');
+    assert.equal(judge(run({ [WAIT]: 80, [OTHER]: 150, [RUN]: 80 }, 1000, 2), listed).length, 1,
+        'and together they are held');
     const both = agreed(run({ [WAIT]: 400 }, 0, 5), run({ [WAIT]: 90 }, 0, 2));
     assert.equal(both.engine.waits, 2);
     assert.equal(anew([run({ [WAIT]: 80 }, 0, 3)]).engine.waits, 3);
