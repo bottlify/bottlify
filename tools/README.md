@@ -110,7 +110,7 @@ From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --ev
 
 ### What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?
 
-[`run/thread-heaps.mjs`](run/thread-heaps.mjs): `node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--json]`
+[`run/thread-heaps.mjs`](run/thread-heaps.mjs): `node tools/run/thread-heaps.mjs <program.exe | bundle-id> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas | --fake-gpu] [--args '...'] [--memory MB] [--snapshots DIR] [--js-flags '...'] [--json]`
 
 ```
 dist  engine  heap MiB 5.72 [5.72-5.72] of 1
@@ -121,7 +121,7 @@ dist  graphics  heap MiB 4.12 [4.12-4.12] of 1
 dist  renderer  RSS MiB 277.95 [277.95-277.95] of 1
 ```
 
-From `node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-program.mjs), headless Chromium 1243 on SwiftShader, a 4-core VM, 2026-12-22; six of its lines`. The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure.
+From `node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-program.mjs), headless Chromium 1243 on SwiftShader, a 4-core VM, 2026-12-22; six of its lines`. The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure. A bundle (BOTTLIFY_BUNDLES names where they lie) is a game in its level once --settle is long enough: the frames shown say it ran. --fake-gpu keeps a software card out of the way. --snapshots DIR writes each thread's heap for heap-code.mjs and heap-held.mjs. --js-flags is for a ceiling: with --stress-flush-code V8 lets every idle function's code go at the collection.
 
 ### What do a Direct3D 9 program's frames cost the program's thread and the graphics worker's in Node, through this checkout's transport or another's?
 
@@ -307,6 +307,30 @@ process 3600: the engine's own nudges in the window for code let go 0 (on its pr
 ```
 
 From `live.mjs phases, profile and memory gc attached read-only to the shared launcher: Doom 3 (OpenGL) in its demo map on two executors, Chrome on the Parallels VM, 2026-12-03`. Attached commands need the shared browser; profile --file and diff read files. phases: frames are the presents the screen showed (by the device that owns the surface or by the presenter); e0 is the process's own executor, e1.. the others over their own clocks. Here main runs on e2, which spends a third of its slices waiting for answers, while e0 spends half the window waiting for e2: the thread crosses back about 7000 times a second, nearly all glDrawElements. profile: a line a worker, shares of its sampled time that overlap (a host call that waits is both); executors are executor-eN with their threads where the build names its workers, executor#n in attach order where it does not. memory gc: each thread by its worker; the engine's low memory notification collections are the ones the command asked for. In a view, self time is the function itself, inclusive with what it called; a stretch is time outside translated code.
+
+### What of a thread's heap is its code: machine code, bytecode, feedback and the rest, by kind, by module and by function?
+
+[`read/heap-code.mjs`](read/heap-code.mjs): `node tools/read/heap-code.mjs <file.heapsnapshot> [--dist DIR] [--top 25] (run/thread-heaps.mjs --snapshots writes it; the build with its names: npm run build -- --readable)`
+
+```
+program.engine.heapsnapshot: 28.58 MiB of code data, 34351 functions, 453 scripts
+   6.93  machine code, baseline (0.09 of no function)
+   4.27  machine code, optimised
+   3.76  TrustedByteArray (0.00 of no function)
+   2.88  BytecodeArray
+by module: all, optimised, baseline, bytecode, functions with bytecode of all
+   1.65    0.00    0.01    0.54  155/155  (before any module)
+   0.86    0.29    0.19    0.04  167/291  home/user/cellar/src/keeper.js
+   0.72    0.16    0.24    0.05  215/348  src/layers/cpu/internal/cork-host.js
+   0.57    0.02    0.28    0.07  220/276  cork/src/emit/region.js
+by function: all, optimised, baseline, bytecode, letters of source
+   0.47    0.00    0.00    0.14  2181940  (no name)  (before any module)
+   0.38    0.00    0.00    0.16  6528651  (no name)  (before any module)
+   0.20    0.00    0.12    0.03  31266  emitForm  cork/src/emit/x87.js
+   0.17    0.00    0.00    0.00  1046  parseFrameHeader  src/layers/audio/asi/mp3.js
+```
+
+From `thread-heaps.mjs doom3 --concurrency 1 --fake-gpu --memory 512 --settle 150000 --snapshots DIR on a readable build of 68160993f with Doom 3's demo in game/demo_mc_underground, 667 frames shown, one run, headless Chrome 159 on a 4-core cloud VM, 2026-12-24`. MiB. A function's machine code, bytecode and what they need are counted to it, an inlined one's code to the function it was compiled into. "(before any module)" is the chunks' own top level, which runs once. The line ends are the instrument's: V8 counts them for a debugger, and the heap figure of thread-heaps.mjs is taken before.
 
 ### What does a worker's heap hold at a moment, what owns it (what would be freed with each owner), what grew between two moments, and what keeps a kind alive - not what was allocated?
 
@@ -1340,6 +1364,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/relay-option.mjs`](lib/relay-option.mjs) - --network and --roots for the runners
 - [`lib/disk-directory.mjs`](lib/disk-directory.mjs) - A folder of this disk shaped as OPFS, for the translation store in Node
 - [`lib/chromium-v8.mjs`](lib/chromium-v8.mjs) - Node's V8 set as Chromium's, for a tool that measures cork
+- [`lib/fake-gpu.mjs`](lib/fake-gpu.mjs) - A GPU for the shipped build that takes every call and draws nothing: a module its workers import first (`import { fakeGpuModule } from '../lib/fake-gpu.mjs'`)
 - [`lib/canvas-texture.mjs`](lib/canvas-texture.mjs) - A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place (`import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'`)
 - [`lib/cdp.mjs`](lib/cdp.mjs) - A Chrome DevTools Protocol client
 - [`lib/browser.mjs`](lib/browser.mjs) - Find and launch a Chromium with a GPU and a CDP endpoint

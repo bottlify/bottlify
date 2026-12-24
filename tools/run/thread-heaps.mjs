@@ -10,8 +10,21 @@
  * renderer process's resident memory (Linux). The page is `dist/core.js` as a site serves it,
  * each run a browser of its own.
  *
- *     node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5]
- *         [--concurrency 2] [--settle 4000] [--real-canvas] [--json]
+ *     node tools/run/thread-heaps.mjs <program.exe | bundle-id> [--dist DIR]... [--runs 5]
+ *         [--concurrency 2] [--settle 4000] [--real-canvas | --fake-gpu] [--json]
+ *         [--snapshots DIR] [--args '...'] [--memory MB]
+ *         [--js-flags '...']
+ *
+ * `--js-flags` gives V8 switches of its own, for a ceiling: `--stress-flush-code` lets every idle
+ * function's bytecode go at the collection, `--flush-baseline-code` its baseline code too. Other
+ * collections more do not: V8 ages nothing in a collection it was told to make.
+ *
+ * A bundle (`make-btl.mjs`) is played as a site plays it: a game in its level, `--settle` long
+ * enough for the level to stand. `--fake-gpu` draws nothing (`lib/fake-gpu.mjs`), where a
+ * software card would take the machine.
+ *
+ * `--snapshots` writes each thread's heap to DIR as well, for `read/heap-held.mjs`, once
+ * its figures are taken.
  *
  * With several `--dist` their runs alternate, so two builds are measured under one load. The
  * program must still be running `--settle` ms after it started. Unless `--real-canvas`, the
@@ -19,72 +32,89 @@
  * real one loses the device, and the program measured stands still.
  */
 
-import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs';
-import { REPO_ROOT, isMain } from '../lib/common.mjs';
+import { REPO_ROOT, bundleDir, isMain } from '../lib/common.mjs';
+import { fakeGpuModule } from '../lib/fake-gpu.mjs';
+import { heapSnapshot } from '../lib/profile.mjs';
+import { serveStatic } from '../lib/server.mjs';
+import { ensureEntry } from './play.mjs';
 
 const MIB = 2 ** 20;
-const TYPES = /** @type {Record<string, string>} */ ({ js: 'text/javascript',
-    wasm: 'application/wasm', json: 'application/json' });
 const wait = (/** @type {number} */ ms)=>new Promise(done=>setTimeout(done, ms));
 
 /** @typedef {{ heap: number, buffers: number, source: number }} Held  in MiB, the source in MB */
 
-/** Runs in the page. @param {number} concurrency */
-async function start(concurrency){
+/**
+ * Runs in the page.
+ *
+ * @param {{ entry: string, bundle: string | null, args: string, memory: number | null,
+ *     concurrency: number, fakeGpu: boolean }} how
+ */
+async function start({ entry, bundle, args, memory, concurrency, fakeGpu }){
     const page = /** @type {any} */ (globalThis);
-    const executable = new Uint8Array(await (await fetch('/program')).arrayBuffer());
-    const { createApp } = await import(/** @type {any} */ ('/core.js'));
+    const executable = new Uint8Array(await (await fetch(`/program/${entry}`)).arrayBuffer());
+    const { createApp } = await import(/** @type {any} */ ('/dist/core.js'));
+    const imagePath = `C:\\App\\${bundle ?? 'program.exe'}`;
     const app = await createApp({ executable, canvas: page.document.getElementById('c'),
-        exitNotice: false, concurrency, gpuAdapter: 'software',
-        device: { graphicsWorker: 'pixels' } });
+        imagePath, commandLine: `"${imagePath}" ${args}`, exitNotice: false, concurrency,
+        ...bundle ? { bundle: { url: '/program/bundle.btl', id: 'program' } } : {},
+        ...memory ? { memorySize: memory * 2 ** 20 } : {},
+        ...fakeGpu ? {} : { gpuAdapter: 'software' }, device: { graphicsWorker: 'pixels' } });
     page.ended = null;
     app.run({ timeoutMs: 600_000 }).then((/** @type {number} */ code)=>{
         page.ended = `exit ${code}`;
     }, (/** @type {any} */ error)=>{
         page.ended = `failed: ${error?.message ?? error}`;
     });
+    // From the clock every frame's time is written into: `app.frames()` hears of sizes alone.
+    page.frames = async()=>{
+        const range = await app.frameClock();
+        const { openFrameClock } = await import(/** @type {any} */ ('/src/host/frame-clock.js'));
+        return range ? openFrameClock(range).read(0, []) : 0;
+    };
     page.lost = async()=>(await app.log.recent({ limit: 400 }))
         .filter((/** @type {any} */ record)=>/gpu|loss/.test(record.category))
         .map((/** @type {any} */ record)=>record.text);
 }
 
 /**
- * @param {string} dist @param {string} program
- * @param {{ concurrency: number, settle: number, realCanvas: boolean }} how
- * @returns {Promise<{ threads: [string, Held][], rss: number | null }>}
+ * @param {string} dist
+ * @param {{ entry: string, bundle: string | null }} program  A file, and its place in the
+ *     bundle beside it where it is a bundle's.
+ * @param {{ concurrency: number, settle: number, realCanvas: boolean, fakeGpu: boolean,
+ *     args: string, memory: number | null, jsFlags: string,
+ *     snapshot?: (thread: string) => string }} how  Where a thread's snapshot goes, if any.
+ * @returns {Promise<{ threads: [string, Held][], rss: number | null,
+ *     frames: number }>}
  */
-async function measure(dist, program, { concurrency, settle, realCanvas }){
-    const server = createServer((request, response)=>{
-        const path = new URL(request.url ?? '/', 'http://localhost').pathname;
-        const headers = { 'cross-origin-opener-policy': 'same-origin',
-            'cross-origin-embedder-policy': 'require-corp' };
-        try
-        {
-            const body = path === '/' ? Buffer.from('<!doctype html><canvas id="c"></canvas>')
-                : readFileSync(path === '/program' ? program : join(dist, path));
-            response.writeHead(200, { ...headers, 'content-type': path === '/' ? 'text/html'
-                : TYPES[path.split('.').pop() ?? ''] ?? 'application/octet-stream' });
-            response.end(!realCanvas && path.endsWith('worker.js')
-                ? Buffer.concat([body, Buffer.from(CANVAS_ON_TEXTURE)]) : body);
-        }
-        catch {
-            response.writeHead(404, headers).end();
-        }
-    });
-    await new Promise(listening=>server.listen(0, '127.0.0.1', ()=>listening(null)));
+async function measure(dist, program,
+    { concurrency, settle, realCanvas, fakeGpu, args, memory, jsFlags, snapshot })
+{
+    const scratch = mkdtempSync(join(tmpdir(), 'thread-heaps-'));
+    writeFileSync(join(scratch, 'index.html'), '<!doctype html><canvas id="c"></canvas>');
+    writeFileSync(join(scratch, 'fake-gpu.js'), fakeGpu ? await fakeGpuModule() : '');
+    const server = await serveStatic({ sandboxDir: scratch, srcDir: join(REPO_ROOT, 'modules/core/src'),
+        coi: true,
+        extra: [{ prefix: '/program/', root: dirname(resolve(program.entry)) },
+            { prefix: '/dist/', root: dist }],
+        // A worker's module comes before its code; what stands in for the canvas alone, after.
+        script: (path, code)=>(!path.endsWith('worker.js') || !path.startsWith('/dist/') ? code
+            : fakeGpu ? `import '/sandbox/fake-gpu.js';\n${code}`
+                : realCanvas ? code : code + CANVAS_ON_TEXTURE) });
     const browser = await launchWithGpu({
-        extraFlags: ['--use-webgpu-adapter=swiftshader'] });
+        extraFlags: ['--use-webgpu-adapter=swiftshader',
+            ...jsFlags ? [`--js-flags=${jsFlags}`] : []] });
     const cdp = new CdpEndpoint(browser.browserWs);
     try
     {
         await cdp.open();
-        const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
-        const { sessionId } = await openPage(cdp, `http://127.0.0.1:${port}/`);
+        const { sessionId } = await openPage(cdp,
+            `http://127.0.0.1:${server.port}/sandbox/index.html`);
         /** @param {string} expression */
         const inPage = async expression=>{
             const { result, exceptionDetails } = await cdp.send('Runtime.evaluate',
@@ -96,7 +126,8 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
             return result.value;
         };
         // Reached only now, so that no session slows the start it would then measure.
-        await inPage(`(${start})(${concurrency})`);
+        await inPage(`(${start})(${JSON.stringify({ entry: basename(program.entry),
+            bundle: program.bundle, args, memory, concurrency, fakeGpu })})`);
         await wait(settle);
         /** @type {[string, string][]} */
         const threads = [['page', sessionId]];
@@ -109,7 +140,8 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
         /** @type {Map<string, number>} */
         const source = new Map();
         cdp.on('Debugger.scriptParsed', (/** @type {any} */ script, /** @type {string} */ own)=>
-            source.set(own, (source.get(own) ?? 0) + script.length));
+            script.scriptLanguage !== 'WebAssembly'
+                && source.set(own, (source.get(own) ?? 0) + script.length));
         /** @type {[string, Held][]} */
         const held = [];
         // Each thread's own workers are told of by it, and come to the list's end.
@@ -137,13 +169,23 @@ async function measure(dist, program, { concurrency, settle, realCanvas }){
             .filter((/** @type {any} */ one)=>one.type === 'renderer')
             .map((/** @type {any} */ one)=>Number(/VmRSS:\s+(\d+)/.exec(
                 readFileSync(`/proc/${one.id}/status`, 'utf8'))?.[1]) / 1024);
-        return { threads: held, rss: renderers.length === 0 ? null : Math.max(...renderers) };
+        for (const [at, [name, own]] of snapshot ? threads.entries() : [])
+        {
+            if (!await heapSnapshot(cdp, own, /** @type {any} */ (snapshot)(`${at}-${name}`),
+                true))
+            {
+                throw new Error(`no snapshot of the ${name} thread: it went away`);
+            }
+        }
+        return { threads: held, frames: await inPage('globalThis.frames()'),
+            rss: renderers.length === 0 ? null : Math.max(...renderers) };
     }
     finally
     {
         cdp.close();
         await shutdown(browser);
-        server.close();
+        await server.close();
+        rmSync(scratch, { recursive: true });
     }
 }
 
@@ -154,31 +196,42 @@ if (isMain(import.meta.url))
     const all = name=>args.flatMap((one, at)=>(one === name ? [args[at + 1]] : []));
     const number = (/** @type {string} */ name, /** @type {number} */ fallback)=>
         Number(all(name)[0] ?? fallback);
-    const program = args[0];
-    if (!program || program.startsWith('--'))
+    const named = args[0];
+    if (!named || named.startsWith('--'))
     {
-        console.error('usage: node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]...');
+        console.error('usage: node tools/run/thread-heaps.mjs <program.exe | bundle-id>'
+            + ' [--dist DIR]...');
         process.exit(1);
     }
+    const isFile = named.toLowerCase().endsWith('.exe');
+    const program = { entry: isFile ? named : await ensureEntry(bundleDir(named)),
+        bundle: isFile ? null : JSON.parse(readFileSync(join(bundleDir(named),
+            'manifest.json'), 'utf8')).entry.replaceAll('/', '\\') };
     const dists = all('--dist').length > 0 ? all('--dist')
         : [join(REPO_ROOT, 'modules/core/dist')];
     /** Every run's figure, by build, thread and what is measured. @type {Map<string, number[]>} */
     const figures = new Map();
     /** @param {string} key @param {number} value */
     const note = (key, value)=>figures.set(key, [...figures.get(key) ?? [], value]);
+    const [snapshots] = all('--snapshots');
     for (let run = 0; run < number('--runs', 5); run++)
     {
         for (const dist of dists)
         {
-            const { threads, rss } = await measure(resolve(dist), program, {
+            const { threads, rss, frames } = await measure(resolve(dist), program, {
                 concurrency: number('--concurrency', 2), settle: number('--settle', 4000),
-                realCanvas: args.includes('--real-canvas') });
+                realCanvas: args.includes('--real-canvas'), fakeGpu: args.includes('--fake-gpu'),
+                args: all('--args')[0] ?? '', memory: number('--memory', 0) || null,
+                jsFlags: all('--js-flags')[0] ?? '',
+                snapshot: snapshots === undefined ? undefined : thread=>join(snapshots,
+                    `${dists.indexOf(dist)}-${run}-${thread}.heapsnapshot`) });
             for (const [name, held] of threads)
             {
                 note(`${dist}\t${name}\theap MiB`, held.heap);
                 note(`${dist}\t${name}\tbuffers MiB`, held.buffers);
                 note(`${dist}\t${name}\tsource MB`, held.source);
             }
+            note(`${dist}\tpage\tframes shown`, frames);
             if (rss !== null)
             {
                 note(`${dist}\trenderer\tRSS MiB`, rss);
