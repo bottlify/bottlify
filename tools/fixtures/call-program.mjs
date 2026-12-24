@@ -13,6 +13,9 @@
 
 import assert from 'node:assert/strict';
 import { buildExe } from './make-pe.mjs';
+import { le, widthCode } from './width-code.mjs';
+
+export { le };
 
 /** Added to a parameter in a 64-bit program: the exit code counts these apart, from bit 24. */
 const HIGH = 2 ** 32;
@@ -20,12 +23,8 @@ const HIGH = 2 ** 32;
 const ROUTINES_AT = 0x900;
 const ROUTINE_BYTES = 0x100;
 
-/** @param {number} value @param {number} bytes */
-export const le = (value, bytes)=>Array.from({ length: bytes },
-    (_, i)=>Math.floor(value / 256 ** i) % 256);
-
 /**
- * @typedef {number | { of: string }} Arg  a number, or the variable whose value it is
+ * @typedef {import('./width-code.mjs').Arg} Arg
  *
  * @typedef {Object} Routine
  * @property {number} count   its arguments, which a 32-bit one takes off the stack
@@ -69,7 +68,6 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
 {
     const long = bits === 64;
     const width = bits / 8;
-    const rex = long ? [0x48] : [];
     const names = Object.keys(routines);
     /** @param {number} count */
     const pointers = count=>new Array(count * width).fill(0);
@@ -86,52 +84,24 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
             ...data,
         },
         code: ({ iat, at, code })=>{
-            /** @type {number[]} */
-            const bytes = [];
+            const written = widthCode({ long, at, iat });
+            const { rex, load, pass, call } = written;
+            // No label among them: each part is a byte.
+            const bytes = /** @type {number[]} */ (written.parts);
             /** @param {string} name */
             const routine = name=>code(ROUTINES_AT + names.indexOf(name) * ROUTINE_BYTES);
             /** @param {number} low */
             const parameter = low=>low + (long ? HIGH : 0);
-            /** @param {number} reg @param {Arg} value */
-            const load = (reg, value)=>{
-                const constant = typeof value === 'number' ? value : at(value.of);
-                bytes.push(...long ? [0x48 | reg >> 3] : [], 0xb8 | reg & 7,
-                    ...le(constant, width));
-                if (typeof value !== 'number')
-                {
-                    // mov reg, [reg]
-                    bytes.push(...long ? [0x48 | (reg >> 3) * 5] : [], 0x8b, (reg & 7) * 9);
-                }
-            };
-            /** @param {Arg[]} args */
-            const pass = args=>[...args.entries()].reverse().forEach(([i, value])=>{
-                if (long && i < 4)
-                {
-                    load([1, 2, 8, 9][i], value);
-                    return;
-                }
-                load(0, value);
-                bytes.push(...long ? [0x48, 0x89, 0x44, 0x24, 8 * i] : [0x50]);
-            });
             /** @type {Writer} */
             const p = {
-                long, bytes, load, parameter, at, routine,
-                call: (name, ...args)=>{
-                    pass(args);
-                    load(0, iat(name));
-                    bytes.push(0xff, 0x10); // call [eax]
-                },
+                long, bytes, load, parameter, at, routine, call,
                 method: (object, slot, ...args)=>{
                     pass([{ of: object }, ...args]);
                     load(0, { of: object });
                     // call [[eax]+slot]
                     bytes.push(...rex, 0x8b, 0x00, 0xff, 0x90, ...le(slot * width, 4));
                 },
-                keep: name=>{
-                    bytes.push(...rex, 0x89, 0xc1); // mov ecx, eax
-                    load(0, at(name));
-                    bytes.push(...rex, 0x89, 0x08); // mov [eax], ecx
-                },
+                keep: name=>written.keep(at(name)),
                 store: (address, value, size = width)=>{
                     load(1, value);
                     load(0, address);

@@ -40,3 +40,25 @@ export const testAccountCalls = Object.freeze({
         throw new Error(`cpu: the test lost ${detail}`);
     },
 });
+
+/**
+ * A page file for a test: each frame put out as a copy by name, the run cache's keeper's
+ * stand-in.
+ */
+export function testPageFile(){
+    /** @type {Map<string, Uint8Array>} */
+    const out = new Map();
+    return {
+        out,
+        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            out.set(name, view.slice());
+            return true;
+        },
+        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            const kept = out.get(name);
+            kept && view.set(kept);
+            return kept !== undefined;
+        },
+        drop: (/** @type {string} */ name)=>out.delete(name),
+    };
+}

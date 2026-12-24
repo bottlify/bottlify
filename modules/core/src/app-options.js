@@ -171,7 +171,7 @@
  *     late to see any of it. `sequenceBase` is set by `createApp` on a rebuilt
  *     machine, `journal` and `now` on every process of the run; none is
  *     something a caller supplies.
- * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean,
+ * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean, soundRows?: boolean,
  *     memory?: { table: Uint8Array },
  *     beside?: boolean,
  *     opened?: (memory: { table: Uint8Array }) => void }} [audio]
@@ -182,6 +182,8 @@
  *     set by `createApp` on a rebuilt machine so the storage outlives the
  *     process that made it, and `opened`, told the output a machine made at its
  *     program's first sound device; neither is something a caller supplies.
+ *     `soundRows: false` leaves GetCurrentPosition, Lock and Unlock of a DirectSound buffer
+ *     to the host, the second path of their gates.
  * @property {'win2000' | 'winxp' | 'win7' | 'win10' | 'auto'} [windows]
  *     The Windows the machine is, a bottle's setting: 2000 SP4, XP SP3, 7 SP1
  *     or 10 (build 19045). Every place a program reads the version from agrees
@@ -224,7 +226,7 @@
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
- *     handleWords?: boolean,
+ *     handleWords?: boolean, userWords?: boolean | string[],
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
@@ -236,7 +238,9 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates.
+ *     of their gates. `userWords: true` has user32's GetCursorPos, ShowCursor,
+ *     GetForegroundWindow and PeekMessage answered in the guest from words of
+ *     their own, a list of those names the ones in it; off by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's

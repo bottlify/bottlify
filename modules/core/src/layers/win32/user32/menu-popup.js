@@ -30,6 +30,9 @@ export const POPUP_EDGE = 3;
 const CHECK = 18;
 const ARROW = 16;
 const GAP = 14;
+/** Between two columns. */
+const COLUMN_GAP = 4;
+const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const SEPARATOR = 8;
 
 /** @typedef {import('./frame.js').Rect} Rect */
@@ -71,17 +74,26 @@ export function layOutPopup(items, measure, sizeOf, most){
     /** @type {Rect[]} */
     const rects = new Array(items.length);
     let [x, bottom] = [POPUP_EDGE, POPUP_EDGE];
-    for (const column of columns)
+    for (const [at, column] of columns.entries())
     {
-        let [text, shortcut] = [0, 0];
+        let [own, text, shortcut] = [0, -1, 0];
         for (const { index } of column)
         {
+            if (isOwnerDrawn(items[index]))
+            {
+                // As wide as the program says, and two characters of the font's average width.
+                own = Math.max(own, (sizeOf(items[index])?.width ?? 0)
+                    + 2 * Math.round(measure(ALPHABET) / ALPHABET.length));
+                continue;
+            }
             const [name, keys] = partsOf(items[index]);
             text = Math.max(text, sizeOf(items[index])?.width ?? 0,
                 measure(name.replace(/&(.)/g, '$1')));
             shortcut = Math.max(shortcut, keys ? measure(keys) + GAP : 0);
         }
-        const right = x + CHECK + text + shortcut + ARROW;
+        // A break asked for by the first item of all makes its room too.
+        x += at > 0 || ((items[column[0]?.index]?.type ?? 0) & MFT_BREAKS) !== 0 ? COLUMN_GAP : 0;
+        const right = x + Math.max(own, text < 0 ? 0 : CHECK + text + shortcut + ARROW);
         let top = POPUP_EDGE;
         for (const { index, height } of column)
         {

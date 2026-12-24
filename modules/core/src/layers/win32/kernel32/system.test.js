@@ -7,11 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { MULDIV_CODE, createSystemFunctions, imageBits, mulDiv } from './system.js';
+import { MULDIV_CODE, MULDIV_LONG_CODE, createSystemFunctions, imageBits, mulDiv }
+    from './system.js';
 import { createActivationContexts } from './actctx.js';
 import { testProcessors } from '../kernel.fixture.js';
 import { childThread } from './cross-process.js';
 import { KEPT, random, runCode } from '../../../../scripts/guest-code/equivalence.mjs';
+import { KEPT_64, argumentOf, runLongCode } from '../../../../scripts/guest-code/long.mjs';
 import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
@@ -370,6 +372,12 @@ test('MulDiv\'s code: rounded half away from zero, -1 for no divisor and past 2^
         assert.equal(run.popped, 12, `${what} pops its arguments`);
         assert.deepEqual([run.ebx, run.esi, run.edi, run.ebp], Object.values(KEPT), what);
         assert.equal(run.eax, mulDiv(a, b, c), what);
+        const long = runLongCode(MULDIV_LONG_CODE, { args: [a, b, c].map(argumentOf) });
+        assert.ok(long.halted, `${what} at 64 bits`);
+        assert.equal(long.regs.rax, BigInt.asUintN(64, BigInt(mulDiv(a, b, c) | 0)),
+            `${what} at 64 bits`);
+        assert.equal(long.regs.rsp, long.entry.rsp + 8n);
+        KEPT_64.forEach(name=>assert.equal(long.regs[name], long.entry[name], name));
     }
     // The answers themselves, as Windows rounds: a half away from zero.
     assert.equal(mulDiv(1, 1, 2), 1);

@@ -19,6 +19,10 @@
 import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { paired } from '../common/text.js';
+import { APPBARDATA } from './structs.js';
+
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
 const E_FAIL = 0x80004005 | 0;
 
@@ -84,8 +88,6 @@ export function aboutBox(app, other, version){
     return { caption, text: lines.join('\r\n') };
 }
 
-/** APPBARDATA: cbSize, hWnd, uCallbackMessage, uEdge, rc, lParam. */
-const APPBARDATA = Object.freeze({ hWnd: 4, uCallbackMessage: 8, uEdge: 12, rc: 16 });
 const ABM_NEW = 0;
 const ABM_REMOVE = 1;
 const ABM_QUERYPOS = 2;
@@ -118,50 +120,46 @@ export function createDesktopFunctions(host){
      * TRUE once it is closed. Its icon is the box's own, not `hIcon`, which
      * is said.
      *
-     * @param {(address: number) => string} read  a string of the call's width
+     * @type {PairedHandler}
      */
-    const about = read=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: ([owner, app, other, icon])=>{
-            const user32 = host.library?.('USER32.dll');
-            const kernel32 = host.library?.('KERNEL32.dll');
-            if (!user32?.MessageBoxW || !host.allocate || !host.free)
-            {
-                host.divergence?.('ShellAbout', 'no box can be shown here: answered as closed');
-                return 1;
-            }
-            if ((icon >>> 0) !== 0)
-            {
-                host.divergence?.('ShellAbout', 'the icon given is not shown');
-            }
-            const packed = (kernel32?.GetVersion?.handler([]) ?? 0) >>> 0;
-            const { caption, text } = aboutBox(
-                (app >>> 0) === 0 ? '' : read(wholeAddress(app)),
-                (other >>> 0) === 0 ? '' : read(wholeAddress(other)),
-                { major: packed & 0xff, minor: packed >>> 8 & 0xff, build: packed >>> 16 });
-            const allocate = /** @type {(bytes: number) => number} */ (host.allocate);
-            const free = /** @type {(address: number) => void} */ (host.free);
-            /** @param {string} value */
-            const wideCopy = value=>{
-                const at = allocate(value.length * 2 + 2);
-                guest.writeWide(at, value);
-                return at;
-            };
-            const textAt = wideCopy(text);
-            const captionAt = wideCopy(caption);
-            const release = ()=>{
-                free(textAt);
-                free(captionAt);
-                return 1;
-            };
-            const shown = user32.MessageBoxW.handler([owner, textAt, captionAt, MB_OK]);
-            return shown instanceof Promise ? shown.then(release, error=>{
-                release();
-                throw error;
-            }) : release();
-        },
-    });
+    const about = ([owner, app, other, icon], text)=>{
+        const user32 = host.library?.('USER32.dll');
+        const kernel32 = host.library?.('KERNEL32.dll');
+        if (!user32?.MessageBoxW || !host.allocate || !host.free)
+        {
+            host.divergence?.('ShellAbout', 'no box can be shown here: answered as closed');
+            return 1;
+        }
+        if ((icon >>> 0) !== 0)
+        {
+            host.divergence?.('ShellAbout', 'the icon given is not shown');
+        }
+        const packed = (kernel32?.GetVersion?.handler([]) ?? 0) >>> 0;
+        const box = aboutBox(
+            text.optional(wholeAddress(app), ABOUT_TEXT_LIMIT) ?? '',
+            text.optional(wholeAddress(other), ABOUT_TEXT_LIMIT) ?? '',
+            { major: packed & 0xff, minor: packed >>> 8 & 0xff, build: packed >>> 16 });
+        const allocate = /** @type {(bytes: number) => number} */ (host.allocate);
+        const free = /** @type {(address: number) => void} */ (host.free);
+        /** @param {string} value */
+        const wideCopy = value=>{
+            const at = allocate(value.length * 2 + 2);
+            guest.writeWide(at, value);
+            return at;
+        };
+        const textAt = wideCopy(box.text);
+        const captionAt = wideCopy(box.caption);
+        const release = ()=>{
+            free(textAt);
+            free(captionAt);
+            return 1;
+        };
+        const shown = user32.MessageBoxW.handler([owner, textAt, captionAt, MB_OK]);
+        return shown instanceof Promise ? shown.then(release, error=>{
+            release();
+            throw error;
+        }) : release();
+    };
 
     /** @type {AppBar[]} The bars, in the order they were registered. */
     const bars = [];
@@ -224,15 +222,16 @@ export function createDesktopFunctions(host){
         {
             return 0;
         }
-        const window = guest.i32(data + APPBARDATA.hWnd) >>> 0;
+        const record = APPBARDATA.at(guest.pointerSize);
+        const window = guest.u32(data + record.hWnd);
         const index = bars.findIndex(bar=>bar.window === window);
         const bar = bars[index];
         /** @returns {[number, number, number, number]} */
         const rect = ()=>/** @type {[number, number, number, number]} */ (
-            [0, 4, 8, 12].map(at=>guest.i32(data + APPBARDATA.rc + at)));
+            [0, 4, 8, 12].map(at=>guest.i32(data + record.rc + at)));
         /** @param {[number, number, number, number]} values */
         const writeRect = values=>values.forEach((value, at)=>
-            guest.set32(data + APPBARDATA.rc + at * 4, value));
+            guest.set32(data + record.rc + at * 4, value));
         switch (message)
         {
             case ABM_NEW:
@@ -240,7 +239,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                bars.push({ window, message: guest.i32(data + APPBARDATA.uCallbackMessage) >>> 0,
+                bars.push({ window, message: guest.u32(data + record.uCallbackMessage),
                     edge: ABE_BOTTOM, space: null });
                 return 1;
             case ABM_REMOVE:
@@ -258,7 +257,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                const edge = guest.i32(data + APPBARDATA.uEdge) >>> 0;
+                const edge = guest.u32(data + record.uEdge);
                 const space = clipped(bar, rect());
                 writeRect(space);
                 if (message === ABM_SETPOS)
@@ -277,7 +276,7 @@ export function createDesktopFunctions(host){
         }
     };
 
-    return {
+    return paired(guest, {
         SHAppBarMessage: {
             sig: 'UINT_PTR SHAppBarMessage(DWORD dwMessage, PAPPBARDATA pData)',
             returns: 'pointer',
@@ -311,13 +310,11 @@ export function createDesktopFunctions(host){
         },
 
         /** A modal box that returns TRUE once it is closed (`aboutBox`). */
-        ShellAboutA: signed(
-            'int ShellAboutA(HWND hWnd, LPCSTR szApp, LPCSTR szOtherStuff, '
-                + 'HICON hIcon)',
-            about(address=>guest.cstr(address, ABOUT_TEXT_LIMIT) ?? '')),
-        ShellAboutW: signed(
-            'int ShellAboutW(HWND, LPCWSTR, LPCWSTR, HICON)',
-            about(address=>guest.wstr(address, ABOUT_TEXT_LIMIT * 2) ?? '')),
+        ShellAbout: {
+            text: true,
+            sig: 'int ShellAbout(HWND hWnd, LPCTSTR szApp, LPCTSTR szOtherStuff, HICON hIcon)',
+            handler: about,
+        },
 
         /**
          * Makes an object inside Explorer's process, to live as long as the
@@ -338,5 +335,5 @@ export function createDesktopFunctions(host){
             'void SHAddToRecentDocs(UINT uFlags, LPCVOID pv)',
             refuse('SHAddToRecentDocs', { argBytes: 8, answer: 0,
                 why: 'no recent-documents list: nothing is kept' })),
-    };
+    });
 }

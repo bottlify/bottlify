@@ -54,4 +54,9 @@
   cannot be opened.
 - An installation's log (`MsiEnableLog`, `msiexec /l`) has its messages, its actions and, when
   asked, its properties; the verbose trace of the engine's own decisions (`/lv`) is not written.
-- Nothing is rolled back: an installation that fails leaves what it had done.
+- An installation that fails or is cancelled before `InstallFinalize` ends is rolled back: its
+  files, folders, registry and the installations it ran within it, with the package's rollback
+  actions, unless `DISABLEROLLBACK=1` or `DisableRollback` says not to. What a custom action's own
+  code or a program it started changed is the package's to undo, as on Windows. A file whose
+  blocks a bundle has not yet brought to the device is replaced with no copy kept, said as a
+  divergence.

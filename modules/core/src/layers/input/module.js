@@ -367,6 +367,8 @@ export function createInputModule(){
                 /** @param {Uint8Array} bytes */
                 setKeyboardState: bytes=>router.setKeyboardState(bytes),
                 cursor: ()=>router.cursor(),
+                /** @param {(x: number, y: number) => void} listener */
+                whenCursorMoves: listener=>router.whenCursorMoves(listener),
                 pad: ()=>router.pad(),
 
                 /** @param {string} guid */

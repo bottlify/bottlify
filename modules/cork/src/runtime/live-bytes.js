@@ -24,6 +24,9 @@ const KEPT = 64;
  */
 export function createLiveBytes(ram, given, chunks = []){
     const memory = new Uint8Array(ram.buffer);
+    // Held, and by `byteLength`: V8 13.6 can take a `length` of 2 GiB for a negative one
+    // (`tools/checks/check-view-lengths.mjs`), and code would be read as zeros.
+    const end = memory.byteLength;
     // The page read last, kept: forming reads a region's bytes in runs.
     let lastPage = -1;
     // Where it starts in the memory; -1 when it reads zeros.
@@ -38,7 +41,7 @@ export function createLiveBytes(ram, given, chunks = []){
             const physical = given === null || given.has(page)
                 ? readableFrameOffset(memory, ram, ram.codeBase + page * 4096, 4096) : null;
             const at = physical === null ? -1 : ram.ramBase + physical;
-            lastAt = at + 4096 <= memory.length ? at : -1;
+            lastAt = at + 4096 <= end ? at : -1;
         }
         return lastAt < 0 ? 0 : memory[lastAt + (address & 0xfff)];
     };

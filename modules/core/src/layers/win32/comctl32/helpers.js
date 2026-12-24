@@ -167,11 +167,9 @@ export function createHelperFunctions(host){
                 // Windows answers so for a file and a name alike (misc.c).
                 return HRESULT_NOT_FOUND;
             }
-            // The system's own icon is shared: it is handed as it is, never copied.
-            const shared = !module && !text;
-            const icon = shared ? loaded
-                : api('user32', 'CopyImage', [loaded, IMAGE_ICON, cx, cy, 0]) >>> 0;
-            if (!shared)
+            const icon = api('user32', 'CopyImage', [loaded, IMAGE_ICON, cx, cy, 0]) >>> 0;
+            // The system's own icon is shared, the copy the program's.
+            if (module || text)
             {
                 api('user32', 'DestroyIcon', [loaded]);
             }
