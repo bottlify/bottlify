@@ -35,21 +35,13 @@ export const stateBlockSize = layout=>(layout.bits === 64 ? STATE_BLOCK_SIZE_64 
 export const PAGE = 65536;
 
 /**
- * What lies at `layout.tables`, as offsets from it: the page-flag table
- * (one byte per 4 KiB page of the 4 GiB space), the bytes the stores into
- * code pages since the runtime last looked span (the lowest address,
- * complemented so that zero is none, and one past the highest), the undo
- * ring a differential build fills
- * (a count, then entries of address, size and sixteen old bytes), and the
- * entry hash: open addressing over the guest address, slots of the
- * address, the region's index in the function table, the block's label
- * and the x87 top it was compiled for (8 for any); an empty slot holds
- * address 0, a removed one all ones. Last, two bytes per page: the first
- * and one past the last 32-byte granule of the page that holds translated
- * code, so a store into the page's data beside its code is not a store
- * into code.
+ * What lies at `layout.tables`, as offsets from it: first what is one for the process,
+ * then from `OWN` what each executor has of its own. The process's begin with the
+ * page-flag table, one byte per 4 KiB page of the 4 GiB space; then two bytes per page:
+ * the first and one past the last 32-byte granule of the page that holds translated code,
+ * so a store into the page's data beside its code is not a store into code.
  */
-const CODE_RANGES = (1 << 20) + 16 + 4096 * 24;
+const CODE_RANGES = 1 << 20;
 /**
  * Past the code granules, a byte per bucket of entries (`usedSlot`) that a
  * region's function marks as it is entered (`usedAt`, `ENTERED_NOW`), the
@@ -72,18 +64,31 @@ const MMU = USED + (1 << 18);
  * aligned in these 128 KiB from the RAM's start.
  */
 const NULL_FRAME = MMU + (1 << 18);
-/** The entry hash, last of the tables: its size is the layout's (`hashSlots`). */
-const HASH = NULL_FRAME + (1 << 17);
+/**
+ * Where the tables an executor has of its own begin (`executorLayout`), with the bytes the
+ * stores into code pages since the runtime last looked span (the lowest address,
+ * complemented so that zero is none, and one past the highest) and the undo ring a
+ * differential build fills (a count, then entries of address, size and sixteen old bytes).
+ */
+const OWN = NULL_FRAME + (1 << 17);
+/**
+ * The entry hash, last of the tables: its size is the layout's (`hashSlots`). Open
+ * addressing over the guest address, slots of the address, the region's index in the
+ * function table, the block's label and the x87 top it was compiled for (8 for any); an
+ * empty slot holds address 0, a removed one all ones.
+ */
+const HASH = OWN + 16 + 4096 * 24;
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
     PAGE_FLAGS_SIZE: 1 << 20,
-    STALE_LOW: 1 << 20,
-    STALE_END: (1 << 20) + 4,
+    OWN,
+    STALE_LOW: OWN,
+    STALE_END: OWN + 4,
     // Transfers between regions through the hash, counted when a run asks.
-    TRANSFERS: (1 << 20) + 12,
-    UNDO_HEAD: (1 << 20) + 8,
-    UNDO_RING: (1 << 20) + 16,
+    TRANSFERS: OWN + 12,
+    UNDO_HEAD: OWN + 8,
+    UNDO_RING: OWN + 16,
     UNDO_ENTRIES: 4096,
     UNDO_ENTRY: 24,
     CODE_RANGES,
@@ -293,6 +298,11 @@ export const NULL_RANGE = 0x10000;
  * @param {number} top
  */
 export const runReach = top=>top - NULL_RANGE - WIDEST + 1;
+
+/** Whether a plain access at `address` lies in such a run. @param {number} address
+ * @param {number} top */
+export const runReaches = (address, top)=>address >= NULL_RANGE
+    && address - NULL_RANGE < runReach(top);
 
 /**
  * What a growing memory holds past the RAM the wrap reaches: a read wrapped to
@@ -800,7 +810,7 @@ export function closeFramesPastRam(memory, layout){
 }
 
 /**
- * `layout` of a 32-bit space whose frames below `bytes` lie in one run of the memory, each
+ * `layout` of a space whose frames below `bytes` lie in one run of the memory, each
  * `at` past its address, wherever they lie in it: code finds them with no table read
  * (`flatLayout`). A frame it does not find there has its pages closed to it (`shutTo`).
  *
@@ -809,11 +819,11 @@ export function closeFramesPastRam(memory, layout){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function inRun(layout, { at, bytes }){
-    if (layout.place === undefined || layout.bits !== 32 || layout.address === 'i64'
+    if (layout.place === undefined || layout.address === 'i64'
         || !(at > 0 && at % PAGE === 0 && bytes > PAGE && bytes % PAGE === 0
             && at + bytes <= LOW_SPACE))
     {
-        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a 32-bit`
+        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a`
             + ' space\'s memory');
     }
     /** @type {Record<string, any>} */
@@ -857,7 +867,7 @@ function shutWhole(flags, frame){
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity){
-    if (layout.space !== undefined || layout.address === 'i64')
+    if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
     {
         return { flat: false, closed: false };
     }
@@ -869,7 +879,9 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     {
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
         const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
-        for (let frame = Math.max(0, from); frame < last; frame++)
+        // Past 4 GiB flat code leaves by the address, whatever lies there.
+        const flagged = Math.min(last, LOW_SPACE / 0x10000);
+        for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
             const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
             if (!found && !shutWhole(flags, frame))
@@ -1012,13 +1024,14 @@ export const usedSlot = eip=>Math.imul(eip | 0, 0x9e3779b1) >>> 14;
 /**
  * Bytes an executor past the first keeps of a memory for its own, past the
  * first executor's: a state page -- the state block, `nanFirst`, the wasm
- * interpreter's statics -- then tables of its own, as large as the layout's.
+ * interpreter's statics -- then the tables that are its own (`Tables.OWN`).
  * Its translations, its entry hash and its call stack are its own; guest RAM
- * is the process's.
+ * and the other tables are the process's.
  *
  * @param {{ hashShift?: number }} layout
  */
-export const executorBytes = layout=>PAGE + Math.ceil(tablesSize(layout) / PAGE) * PAGE;
+export const executorBytes = layout=>PAGE
+    + Math.ceil((tablesSize(layout) - Tables.OWN) / PAGE) * PAGE;
 
 /**
  * Where the first executor's state page lies, which `executorLayout` and
@@ -1053,8 +1066,9 @@ export function blockFields(layout){
 /**
  * Cork's own layout moved to another executor's state page at `base`, a
  * multiple of `PAGE`: the state fields from `base` as the first executor's are
- * from its own page's start, the tables past the page. Translated code addresses all of them by
- * constants, so a translation is the executor's own and the layout's id tells.
+ * from its own page's start, its own tables (`Tables.OWN`) past the page.
+ * Translated code addresses all of them by constants, so a translation is the
+ * executor's own and the layout's id tells.
  * The page flags and the code granules stay the first executor's: whether a
  * page may be read, and whether a store into it reaches code some executor
  * runs, is the process's, and a store on any executor has to find it. The
@@ -1082,7 +1096,9 @@ export function executorLayout(layout, base, index = 1){
             fields[name] += base - statePageOf(layout);
         }
     }
-    fields.tables = base + PAGE;
+    // Only its own tables lie past its page: every offset is from where the process's
+    // would begin before them, which are the first executor's, named below.
+    fields.tables = base + PAGE - Tables.OWN;
     if (layout.processors !== undefined)
     {
         if (!(index >= 1 && index < layout.processors))

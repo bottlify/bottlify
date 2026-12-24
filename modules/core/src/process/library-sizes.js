@@ -13,7 +13,7 @@
  * @type {Readonly<Record<string, readonly [readonly number[], readonly number[]]>>}
  */
 export const LIBRARY_SIZES = Object.freeze({
-    'KERNEL32.dll': [[1, 52, 896], [1, 52, 921]],
+    'KERNEL32.dll': [[1, 52, 896], [1, 52, 922]],
     'msvcrt.dll': [[3, 0, 717], [4, 0, 797]],
     'WSOCK32.dll': [[1, 0, 83], [1, 0, 83]],
     'IPHLPAPI.dll': [[1, 0, 78], [1, 0, 78]],
@@ -31,7 +31,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'ADVPACK.dll': [[1, 0, 4], [1, 0, 4]],
     'PSAPI.DLL': [[1, 0, 14], [1, 0, 14]],
     'DBGHELP.dll': [[1, 0, 37], [1, 0, 37]],
-    'CRYPT32.dll': [[1, 0, 55], [1, 0, 55]],
+    'CRYPT32.dll': [[1, 0, 57], [1, 0, 57]],
     'POWRPROF.dll': [[1, 0, 18], [1, 0, 18]],
     'pdh.dll': [[1, 0, 10], [1, 0, 10]],
     'bcrypt.dll': [[1, 0, 24], [1, 0, 24]],
@@ -54,6 +54,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'OLEACC.dll': [[1, 0, 3], [1, 0, 3]],
     'CFGMGR32.dll': [[1, 0, 12], [1, 0, 12]],
     'MSVFW32.dll': [[1, 0, 29], [1, 0, 29]],
+    'authz.dll': [[1, 0, 6], [1, 0, 6]],
     'AVIFIL32.dll': [[1, 0, 22], [1, 0, 22]],
     'msdmo.dll': [[1, 0, 11], [1, 0, 11]],
     'DPLAYX.dll': [[1, 0, 6], [1, 0, 6]],
@@ -148,7 +149,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'MSVCP71.dll': [[1, 0, 14], [1, 0, 17]],
     'MSVCP60.dll': [[2, 0, 953], [1, 0, 0]],
     'ntdll.dll': [[2, 3, 714], [1, 1, 726]],
-    'KERNELBASE.dll': [[1, 2, 876], [1, 0, 917]],
+    'KERNELBASE.dll': [[1, 2, 876], [1, 0, 918]],
     'OPENGL32.dll': [[2, 0, 1373], [1, 0, 1373]],
     'GLU32.dll': [[1, 0, 52], [1, 0, 58]],
     'D3D8.dll': [[1, 0, 4], [0, 0, 0]],

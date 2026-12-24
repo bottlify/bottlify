@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as engine from '@bottlify/cork';
 import { createMemory } from '@bottlify/cellar';
+import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { spinProgram } from '../../../../../../tools/fixtures/spin-program.mjs';
 import { createApp } from '../../../app.js';
 import { createRunAccount } from '../../cache/account.js';
@@ -17,6 +18,8 @@ import { openStretch, packStretch, playStretch, stretchRecorder, trimStretch }
     from './stretch.js';
 
 const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
+/** Where the state's first x87 register lies, past the registers, both EIPs and the flags. */
+const X87_REGISTER = 44;
 /** Where the stretch begins in the run and how long it is, in instructions. */
 const FROM = 2e6;
 const LENGTH = 2e6;
@@ -105,11 +108,14 @@ test('a stretch without the pages its program never meets plays as the whole one
     await assert.rejects(played(other, {}), /stretch: /);
 });
 
-for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
+for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
+    'drawsAdds', 'fills', 'moved']))
 {
     test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
         + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
-            copies: ', a rep in every one' }[turn]}`,
+            copies: ', a rep in every one', adds: ', counting in an SSE register',
+            drawsAdds: ', an SSE register with a part in it that others have too',
+            fills: ', a ring written round', moved: ', on a stack of its own' }[turn]}`,
     async()=>{
         await engine.loadInterpreter();
         const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
@@ -120,6 +126,7 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         const { record } = await asked;
         await app.dispose();
         const { cuts, cutAt } = record.header;
+        const tellsInRegisters = !['still', 'copies', 'moved'].includes(turn);
         assert.ok(cuts >= 2, `${cuts} cuts`);
         assert.equal(cutAt.length, cuts);
         const bytes = Buffer.concat(packStretch(record));
@@ -127,12 +134,40 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         {
             await played(openStretch(new Uint8Array(bytes)), cork);
         }
+        // The memory is summed where the registers agree, not at every arrival: a ring's ranges
+        // are as many as its words.
+        const record0 = openStretch(new Uint8Array(bytes));
+        const host = await bareHost(record0, {});
+        const { readPhysical } = host;
+        let reads = 0;
+        host.readPhysical = (/** @type {any[]} */ ...args)=>{
+            reads++;
+            return readPhysical(...args);
+        };
+        playStretch(host, record0, { proof: false });
+        const ranges = cutAt.reduce((/** @type {number} */ all, /** @type {any} */ cut)=>
+            all + cut.stores.length / 2, 0);
+        turn === 'fills' && assert.ok(ranges > 200, `${ranges} ranges`);
+        // What lies under esp is no part of the loop's memory: a known routine leaves it other.
+        for (const { state: held, stores } of cutAt)
+        {
+            const esp = new DataView(Uint8Array.from(held).buffer).getUint32(4 * 4, true);
+            const under = stores.some((/** @type {number} */ at, /** @type {number} */ k)=>
+                k % 2 === 0 && at < esp && at + stores[k + 1] > esp - 16);
+            assert.ok(turn === 'moved' ? stores.length > 0 : !under, 'a store under esp');
+        }
+        tellsInRegisters && assert.ok(reads <= 4 * ranges + 100,
+            `${reads} reads for ${ranges} ranges`);
+        // The value of an x87 register that is empty may be a stale one, and is told.
+        const empty = openStretch(new Uint8Array(bytes));
+        empty.header.cutAt[0].state[X87_REGISTER] ^= 0xff;
+        assert.ok((await played(empty, {})).excused.includes('an empty x87 register'));
         // Without the words the loop stores, its registers alone tell one turn of it from
         // another, or do not.
         const bare = openStretch(new Uint8Array(bytes));
         bare.header.cutAt.forEach((/** @type {any} */ cut)=>Object.assign(cut,
             { stores: [], sum: 0 }));
-        if (turn !== 'draws')
+        if (!tellsInRegisters)
         {
             await assert.rejects(played(bare, {}), /stretch: the memory at/);
         }
@@ -140,12 +175,73 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         {
             await played(bare, {});
         }
+        // A byte of an SSE register that has no part in the loop may be a stale one, and is told;
+        // a general register is never excused, told by the loop or not.
+        const stale = openStretch(new Uint8Array(bytes));
+        const [{ state, tells }] = stale.header.cutAt;
+        // The SSE registers lie 179 bytes into the state.
+        const [EDI, XMM1, XMM7] = [7 * 4, 179 + 16, 179 + 7 * 16];
+        assert.ok(!tells.includes(EDI) && !tells.includes(XMM7), 'no part of the loop');
+        state[XMM7] ^= 1;
+        const { excused } = await played(stale, {});
+        assert.ok(excused.includes('xmm'), `${excused}`);
+        for (const byte of [EDI, ...tells.slice(0, 1)])
+        {
+            state[byte] ^= 1;
+            await assert.rejects(played(stale, {}), /stretch: not measured/);
+            state[byte] ^= 1;
+        }
+        // What the loop adds up in xmm1 is asked for where it alone tells a turn, and not
+        // where eax does as well: a known routine leaves such a register otherwise.
+        assert.equal(tells.includes(XMM1), turn === 'adds');
+        if (turn === 'adds' || turn === 'drawsAdds')
+        {
+            state[XMM7] ^= 1;
+            state[XMM1] ^= 1;
+            await (turn === 'adds' ? assert.rejects(played(stale, {}), /stretch: not measured/)
+                : played(stale, {}));
+        }
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));
         elsewhere.header.cutAt[0].sum ^= 1;
-        await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+        await assert.rejects(played(elsewhere, {}), /arrivals at the place, [1-9]\d* in its state, .* the loop's memory other/);
+        const other = openStretch(new Uint8Array(bytes));
+        other.header.cutAt[0].state[EDI] ^= 0x40;
+        await assert.rejects(played(other, {}), /, 0 in its state, .* from the count, regs\+28 4 for 44(, |$)/);
     });
 }
+
+test('an MMX register read after emms has its value in a play as in the run', async()=>{
+    await engine.loadInterpreter();
+    // edi = 400; L: movq mm0, [x]; emms; GetACP(); movq [y], mm0; emms; mov eax, [y];
+    // add [sum], eax; inc dword [x]; dec edi; jnz L; ExitProcess([sum])
+    const executable = buildExe({ imports: { 'KERNEL32.dll': ['GetACP', 'ExitProcess'] },
+        codeSize: 0x1000, data: { x: [7, 0, 0, 0, 1, 2, 3, 4], y: new Array(8).fill(0),
+            sum: [0, 0, 0, 0] },
+        code: ({ iat, at })=>{
+            const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
+                Uint32Array.of(value).buffer)];
+            const turn = [0x0f, 0x6f, 0x05, ...u32(at('x')), 0x0f, 0x77,
+                0xff, 0x15, ...u32(iat('GetACP')), 0x0f, 0x7f, 0x05, ...u32(at('y')), 0x0f, 0x77,
+                0xa1, ...u32(at('y')), 0x01, 0x05, ...u32(at('sum')), 0xff, 0x05, ...u32(at('x')),
+                0x4f];
+            return [0xbf, ...u32(400), ...turn, 0x0f, 0x85, ...u32(-(turn.length + 6)),
+                0xff, 0x35, ...u32(at('sum')), 0xff, 0x15, ...u32(iat('ExitProcess'))];
+        } });
+    const app = await createApp({ executable, exitNotice: false, cpu: { cores: 1, stretch: true },
+        cork: { config: { clock: 'virtual' } } });
+    const asked = app.debug.stretch({ from: 0, instructions: 4000, proof: 1 });
+    const code = await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+    const { record } = await asked;
+    await app.dispose();
+    assert.equal(code, 400 * 7 + 400 * 399 / 2, 'what the loop adds up');
+    const bytes = Buffer.concat(packStretch(record));
+    for (const cork of [{}, { translate: false }])
+    {
+        const { crossings } = await played(openStretch(new Uint8Array(bytes)), cork);
+        assert.ok(crossings > 100, `${crossings} crossings`);
+    }
+});
 
 test('a record of another form is refused by name, one from before cuts had theirs is read',
     async()=>{
@@ -155,6 +251,8 @@ test('a record of another form is refused by name, one from before cuts had thei
             packStretch({ header: { ...header, ...how }, ...pieces }))));
         assert.throws(()=>as({ version: 2, cutAt: [[1, 2, 3]] }),
             /not measured, a record of version 2 with its cuts in another form/);
+        assert.throws(()=>as({ version: 3, cutAt: [{ state: [1] }] }), /in another form/);
+        await played(as({ version: 3, cutAt: [] }), {});
         assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
         await played(as({ version: 2, cutAt: undefined }), {});
     });

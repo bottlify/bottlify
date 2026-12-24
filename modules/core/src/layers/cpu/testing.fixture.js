@@ -11,7 +11,6 @@
  * makes thousands and a run's memory would keep every one placed.
  */
 
-import assert from 'node:assert/strict';
 import { createAccountMemory, createMemory } from '@bottlify/cellar';
 import { runAccountShapes } from '../cache/account.js';
 
@@ -43,23 +42,23 @@ export const testAccountCalls = Object.freeze({
 });
 
 /**
- * Keep the old page pinned until the second frame has to use another one.
- * @param {ReturnType<typeof import('./internal/cork-host.js').createCorkHost>} cpu
- * @param {number} second
+ * A page file for a test: each frame put out as a copy by name, the run cache's keeper's
+ * stand-in.
  */
-export function backDisjoint(cpu, second){
-    const size = 0x10000;
-    assert.ok(cpu.back(second - size, second + size));
-    const next = cpu.placed(second - size) + size;
-    if (cpu.placed(second) === next)
-    {
-        const frames = cpu.frames();
-        assert.equal(frames.pin(second, size), 'ok');
-        const epoch = frames.epoch();
-        assert.equal(frames.detach(second, size, second + 0x1000000), 'ok');
-        assert.equal(frames.pin(second, size), 'ok');
-        assert.ok(frames.release(second, size));
-        assert.ok(frames.release(second, size, epoch));
-    }
-    assert.notEqual(cpu.placed(second), next, 'apart');
+export function testPageFile(){
+    /** @type {Map<string, Uint8Array>} */
+    const out = new Map();
+    return {
+        out,
+        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            out.set(name, view.slice());
+            return true;
+        },
+        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            const kept = out.get(name);
+            kept && view.set(kept);
+            return kept !== undefined;
+        },
+        drop: (/** @type {string} */ name)=>out.delete(name),
+    };
 }

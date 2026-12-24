@@ -13,7 +13,7 @@ import {
     OWNER_BESIDE, ENGINE_WORDS, PLACER, SLOTS,
     ARENA_BYTES, TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
-    FLOAT_SAMPLES, pcmSample, sampleBytes, tableViews, createTable, wordsOf, writerOf,
+    FLOAT_SAMPLES, sampleBytes, tableViews, createTable, wordsOf, writerOf,
     WHOLE,
 } from './mix.js';
 
@@ -64,7 +64,7 @@ export const outputFormat = (sampleRate = OUTPUT_RATE_DEFAULT)=>({ sampleRate,
  *
  * @param {PcmFormat} format
  */
-const sampleCodeOf = format=>format.bitsPerSample | (format.float ? FLOAT_SAMPLES : 0);
+export const sampleCodeOf = format=>format.bitsPerSample | (format.float ? FLOAT_SAMPLES : 0);
 
 /**
  * The run's memory as one thread holds it (Cellar's `createMemory`, `joined`):
@@ -164,137 +164,6 @@ export function outputMemory(run){
  */
 export function createMixer(options){
     return createSharedMixer(options);
-}
-
-/**
- * The state a track's resampler carries between the buffers a program streams.
- *
- * A stream is one continuous signal delivered in pieces, and the pieces do not
- * fall on output-sample boundaries: the read position lands part way between
- * two input frames at the end of one buffer and must resume there in the next,
- * reading across the seam. Restarting the read at zero for every buffer instead
- * -- which is what a stateless resample does -- both drops the fractional frame
- * at each seam and interpolates the first output of a buffer from that buffer's
- * own start rather than from where the last one left off. For a program that
- * streams thousands of small buffers a second that is a discontinuity per
- * buffer, heard as a continuous buzz over the sound rather than as one click.
- *
- * @typedef {Object} ResampleState
- * @property {number} pos    The next read position, in input frames, measured
- *                           from the start of the buffer being written now.
- *                           Negative reaches back into `tail`. Zero to begin.
- * @property {Float32Array | null} tail  The last input frame of the previous
- *                           buffer, per channel, so the seam interpolates.
- */
-
-/**
- * One buffer of a stream's PCM as interleaved stereo float at the output's
- * rate, resampled continuously with the piece before it.
- *
- * Resampling is linear. It is not the last word on quality and is not meant to
- * be: what it has to be is cheap and free of discontinuities at a block
- * boundary, because a click is audible where a slightly soft high end is not --
- * and free of them across a boundary too, which is what `state` carries.
- *
- * Exported for `mix.test.js`: the shared backend's `resampleInto` resamples
- * the same signal off a byte ring instead of a flat buffer, and is checked
- * against this, sample for sample, rather than against a second hand-written
- * expectation.
- *
- * @param {Uint8Array} pcm @param {PcmFormat} format @param {number} rate
- * @param {ResampleState} state  Read and advanced; the seam lives here.
- * @returns {Float32Array}
- */
-export function convert(pcm, format, rate, state){
-    const code = sampleCodeOf(format);
-    const bytesPerSample = sampleBytes(code);
-    const stride = bytesPerSample * format.channels;
-    const inputFrames = Math.floor(pcm.length / stride);
-    if (inputFrames === 0)
-    {
-        return new Float32Array(0);
-    }
-
-    const ratio = rate / format.sampleRate;
-
-    /**
-     * A channel of an input frame. Frame -1 is the previous buffer's last
-     * frame, carried in `tail`; a first-ever buffer has none, so -1 reads the
-     * buffer's own first frame, which is a flat start and not a click.
-     *
-     * @param {number} frame @param {number} channel
-     * @returns {number}
-     */
-    const sample = (frame, channel)=>{
-        if (frame < 0)
-        {
-            return state.tail ? state.tail[channel] : sample(0, channel);
-        }
-        // Eight-bit wave audio is unsigned with silence at 128; the wider kinds
-        // are signed with silence at zero, or floats. Reading one as another
-        // is no subtle difference -- it is a loud constant offset, or noise.
-        return pcmSample(pcm, Math.min(frame, inputFrames - 1) * stride
-            + channel * bytesPerSample, code, -1);
-    };
-
-    // At the output's own rate there is nothing to resample: one input frame is
-    // one output frame, consecutive buffers already concatenate exactly, and so
-    // there is no seam to carry. A mono source is still spread across both
-    // channels. Kept a separate path because the resampler below holds a
-    // fractional frame back for the next buffer, which is right for a stream at
-    // another rate and wrong for an exact copy -- it would delay every sample
-    // by one and leave a program's one-buffer probe a frame short for ever.
-    if (rate === format.sampleRate)
-    {
-        const out = new Float32Array(inputFrames * OUTPUT_CHANNELS);
-        for (let frame = 0; frame < inputFrames; frame++)
-        {
-            for (let channel = 0; channel < OUTPUT_CHANNELS; channel++)
-            {
-                out[frame * OUTPUT_CHANNELS + channel] =
-                    sample(frame, Math.min(channel, format.channels - 1));
-            }
-        }
-        return out;
-    }
-
-    // Emit while the right interpolation neighbour is still inside this buffer;
-    // the last fractional step is carried in `pos`, to resume across the seam.
-    let pos = state.pos;
-    const step = 1 / ratio;
-    // A generous upper bound on the output frames, so the loop always ends on
-    // the read position and never on the buffer running out under a rounding
-    // error, which would drop a frame at the seam -- the very thing this fixes.
-    const capacity = Math.max(0, Math.ceil((inputFrames - 1 - pos) / step)) + 2;
-    const out = new Float32Array(capacity * OUTPUT_CHANNELS);
-    let frame = 0;
-    while (pos < inputFrames - 1 && frame < capacity)
-    {
-        const left = Math.floor(pos);
-        const blend = pos - left;
-        for (let channel = 0; channel < OUTPUT_CHANNELS; channel++)
-        {
-            // A mono source is heard from both sides rather than from one.
-            const which = Math.min(channel, format.channels - 1);
-            out[frame * OUTPUT_CHANNELS + channel] = sample(left, which) * (1 - blend)
-                + sample(left + 1, which) * blend;
-        }
-        pos += step;
-        frame++;
-    }
-
-    // Carry the seam into the next buffer, whose frame 0 is this buffer's frame
-    // count: the read position and the last frame both shift back by that many.
-    state.pos = pos - inputFrames;
-    if (!state.tail || state.tail.length !== OUTPUT_CHANNELS)
-    {
-        state.tail = new Float32Array(OUTPUT_CHANNELS);
-    }
-    for (let channel = 0; channel < OUTPUT_CHANNELS; channel++)
-    {
-        state.tail[channel] = sample(inputFrames - 1, Math.min(channel, format.channels - 1));
-    }
-    return out.subarray(0, frame * OUTPUT_CHANNELS);
 }
 
 /**
@@ -603,10 +472,21 @@ function createSharedMixer(options){
             };
             const voice = {
                 slot,
-                /** Bytes of the program's buffer into the mirror, at `offset`. @param {number} offset @param {Uint8Array} data */
-                write(offset, data){
-                    const room = Math.max(0, format.bytes - offset);
-                    arena.set(data.length > room ? data.subarray(0, room) : data, mirror + offset);
+                /**
+                 * Bytes of the program's buffer into the mirror at `offset`, made there by
+                 * `produce`, as a track's `writeMade` is.
+                 *
+                 * @param {number} offset @param {number} length
+                 * @param {(from: number, bytes: number, into: Uint8Array, at: number)
+                 *     => void} produce
+                 * @param {number} [source]
+                 */
+                writeMade(offset, length, produce, source = 0){
+                    const count = Math.min(length, format.bytes - offset);
+                    if (count > 0)
+                    {
+                        produce(source, count, arena, mirror + offset);
+                    }
                 },
                 /**
                  * The program wrote `length` bytes at `offset` while it plays:

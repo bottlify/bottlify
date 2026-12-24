@@ -190,7 +190,33 @@ export function versionToken(kind, major, minor){
  * @property {ShaderVersion} version
  * @property {Instruction[]} instructions
  * @property {string | null} error   Why parsing stopped, or null.
+ * @property {ShaderFacts['samplers']} samplers
  */
+
+/**
+ * What a draw asks of a shader beside its translation. `samplers` are those it reads, each
+ * with the dimension it declares: a 1.x pixel shader's are its stages, of whatever dimension
+ * is bound there, every other shader's are its `dcl`s.
+ *
+ * @typedef {{ version: ShaderVersion,
+ *     samplers: { index: number, dimension: string | null }[] }} ShaderFacts
+ */
+
+/** The stages a 1.x pixel shader samples: four below 1.4, six in it. */
+export const LEGACY_STAGES = 6;
+
+/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
+const DECLARED_DIMENSION = /** @type {Readonly<Record<number, string>>} */ (
+    Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' }));
+
+/** @param {ShaderVersion} version @param {Instruction[]} instructions @returns {ShaderFacts['samplers']} */
+const samplersOf = (version, instructions)=>(version.kind === SHADER_KIND.PIXEL && version.major < 2
+    ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
+    : instructions.filter(({ opcode, dest })=>opcode === OPCODE.DCL
+        && dest?.type === REGISTER.SAMPLER).map(({ dest, declaration })=>({
+        index: /** @type {Operand} */ (dest).index,
+        dimension: DECLARED_DIMENSION[/** @type {any} */ (declaration).samplerType] ?? '2d',
+    })));
 
 const RELATIVE_BIT = 1 << 13;
 
@@ -226,6 +252,15 @@ const SWIZZLE_XXXX = 0x00;
  * @returns {ParsedShader}
  */
 export function parseShader(tokens){
+    const { version, instructions, error } = readShader(tokens);
+    return { version, instructions, error, samplers: samplersOf(version, instructions) };
+}
+
+/**
+ * @param {Uint32Array | ArrayLike<number>} tokens
+ * @returns {Pick<ParsedShader, 'version' | 'instructions' | 'error'>}
+ */
+function readShader(tokens){
     /** @type {Instruction[]} */
     const instructions = [];
     const version = tokens.length > 0 ? versionOf(tokens[0]) : null;

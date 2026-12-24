@@ -49,6 +49,7 @@ import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
 import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
+import { STOPPED_CODE } from '../process/process-layout.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
@@ -476,6 +477,12 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             code = await app.run(run ?? {});
         }
         catch (e){
+            if (/** @type {any} */ (e)?.reason === 'stopped')
+            {
+                // The run stopped it, and says so itself.
+                return { code: STOPPED_CODE, diagnostics: plainTables(true), systemLibraries: [],
+                    journal: journalOf(app, options) };
+            }
             // A run that failed is read as one that ended: what it did up to
             // the failure is what is asked of it next.
             throw Object.assign(e instanceof Error ? e : new Error(String(e)),
@@ -561,7 +568,7 @@ const bind = (listen, send)=>{
         const serving = channel.serve();
         return Promise.race([running, serving.then(()=>running)]).then(
             report=>publishResult(channel, report),
-            (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e),
+            (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e), reason: e?.reason,
                 memoryRefused: starting && memoryRefused(e),
                 diagnostics: e?.diagnostics ?? null })).finally(async()=>{
             channel.close();

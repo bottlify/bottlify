@@ -41,7 +41,6 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { guestPut, writeAt } from '../kernel32/vfs.js';
 import { bufferPort, verifyGuestRange, writeRange } from '../../../system/port.js';
-import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -60,6 +59,11 @@ const MMIO_DELETE = 0x0200;
 const MMIO_EXIST = 0x4000;
 const MMIO_ALLOCBUF = 0x10000;
 const MMIO_GETTEMP = 0x20000;
+/** What an open lets others do, OpenFile's OF_SHARE_*. */
+const MMIO_SHAREMODE = 0x0070;
+const MMIO_EXCLUSIVE = 0x0010;
+const MMIO_DENYWRITE = 0x0020;
+const MMIO_DENYREAD = 0x0030;
 const MMIO_DIRTY = 0x10000000;
 
 /** The open flags that ask for something once rather than describe the file. */
@@ -100,12 +104,12 @@ const MMSYSERR_NOERROR = 0;
 const MMSYSERR_INVALHANDLE = 5;
 const MMIOERR_FILENOTFOUND = 257;
 const MMIOERR_OUTOFMEMORY = 258;
-const MMIOERR_CANNOTOPEN = 260;
+const MMIOERR_CANNOTOPEN = 259;
 const MMIOERR_CANNOTWRITE = 262;
 const MMIOERR_CANNOTEXPAND = 264;
+const MMIOERR_CHUNKNOTFOUND = 265;
 const MMIOERR_UNBUFFERED = 266;
 const MMIOERR_ACCESSDENIED = 268;
-const MMIOERR_CHUNKNOTFOUND = 275;
 
 /** MMIOINFO, eighteen dwords. */
 const MMIOINFO = Object.freeze({
@@ -139,6 +143,8 @@ const FOURCC_RIFF = 0x46464952;
 const FOURCC_LIST = 0x5453494c;
 
 const MAX_PATH = 260;
+/** The characters MMIO_PARSE takes the caller's name buffer to hold. */
+const PARSED_NAME = 128;
 
 /**
  * @typedef {Object} MmioHost
@@ -159,6 +165,10 @@ const MAX_PATH = 260;
  *           Absent, a file through such a procedure is refused.
  * @property {() => unknown} [callerThread]  Whose call is being handled.
  * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(name: string, search: boolean) => string} [locate]
+ *           A file's whole path, as the file calls resolve its name; with `search`,
+ *           a bare one is first looked for where OpenFile looks. Absent, a name is
+ *           the path.
  */
 
 /**
@@ -254,20 +264,6 @@ const fourccOf = (name, upper)=>{
 };
 
 /**
- * A name as a terminated string of either width. Narrowed, it is in the ANSI
- * page, a character the page lacks as the default character.
- *
- * @param {string} text @param {boolean} wide
- */
-const encode = (text, wide)=>{
-    if (!wide)
-    {
-        return encodeAnsi(`${text}\0`);
-    }
-    return utf16z(text);
-};
-
-/**
  * Runs `next` on a value that may still be on its way, without turning a
  * value that is here into a promise: a chunk walk over a file the volume
  * already holds answers in the same call.
@@ -322,6 +318,7 @@ export function createMmioFunctions(host){
     const { guest } = host;
     /** @type {Map<number, MmioFile>} */
     const open = new Map();
+    const locate = host.locate ?? ((/** @type {string} */ name)=>name);
     // Handles start well above zero, which is what a caller tests for.
     let nextHandle = 0x4000;
 
@@ -931,16 +928,24 @@ export function createMmioFunctions(host){
         }
         else if (procedure === null && !memory)
         {
-            if ((flags & MMIO_EXIST) !== 0)
+            // Only a file to be opened is searched for; one to be made, deleted
+            // or asked after is where its name says.
+            path = locate(path ?? '', (flags & (MMIO_CREATE | MMIO_DELETE | MMIO_EXIST)) === 0);
+            if ((flags & (MMIO_DELETE | MMIO_EXIST)) !== 0)
             {
-                return host.files.stat(path) ? 1 : refuse(MMIOERR_FILENOTFOUND);
+                const done = (flags & MMIO_DELETE) !== 0 ? host.files.remove(path)
+                    : host.files.stat(path);
+                return done ? 1 : refuse(MMIOERR_FILENOTFOUND);
             }
             const mode = flags & MMIO_RWMODE;
+            const share = flags & MMIO_SHAREMODE;
             node = host.files.open(path, {
                 read: mode === MMIO_READ || mode === MMIO_READWRITE,
                 write: mode === MMIO_WRITE || mode === MMIO_READWRITE,
                 create: (flags & MMIO_CREATE) !== 0,
                 truncate: (flags & MMIO_CREATE) !== 0,
+                shareRead: share !== MMIO_EXCLUSIVE && share !== MMIO_DENYREAD,
+                shareWrite: share !== MMIO_EXCLUSIVE && share !== MMIO_DENYWRITE,
             });
             if (!node)
             {
@@ -955,7 +960,8 @@ export function createMmioFunctions(host){
         if (procedure !== null)
         {
             own = (host.allocate?.(MMIOINFO.size) ?? 0) >>> 0;
-            const text = path === null ? null : encode(path, procedure.wide);
+            const text = path === null ? null
+                : (procedure.wide ? guest.W : guest.A).encode(path, true);
             name = own === 0 || text === null ? 0 : (host.allocate?.(text.length) ?? 0) >>> 0;
             if (own === 0 || (text !== null && name === 0))
             {
@@ -986,17 +992,19 @@ export function createMmioFunctions(host){
             }
         };
 
-        // The buffer: the caller's when it gave one with a size, one mmio
-        // makes when it gave a size and no buffer or asked for one, none
-        // otherwise -- the pointer it passed is still reported.
+        // The buffer: the caller's when it gave one with a size, or asked for one
+        // while giving one (of the default size); one mmio makes when it gave
+        // none and a size or asked; none otherwise, the pointer still reported.
         let buffer = record === 0 ? 0 : guest.u32(record + MMIOINFO.pchBuffer);
         let size = record === 0 ? 0 : guest.u32(record + MMIOINFO.cchBuffer);
         let owned = false;
-        const allocating = (size > 0 && buffer === 0)
-            || (size === 0 && (flags & MMIO_ALLOCBUF) !== 0);
+        if (size === 0 && (flags & MMIO_ALLOCBUF) !== 0)
+        {
+            size = MMIO_DEFAULTBUFFER;
+        }
+        const allocating = size > 0 && buffer === 0;
         if (allocating && host.allocate)
         {
-            size ||= MMIO_DEFAULTBUFFER;
             buffer = host.allocate(size);
             if (buffer === 0)
             {
@@ -1148,11 +1156,12 @@ export function createMmioFunctions(host){
             {
                 return MMIOERR_CANNOTOPEN;
             }
-            if (from === '' || !host.files.stat(from))
+            if (from === '' || !host.files.stat(locate(from, false)))
             {
                 return MMIOERR_FILENOTFOUND;
             }
-            return host.files.rename(from, to) ? MMSYSERR_NOERROR : MMIOERR_ACCESSDENIED;
+            return host.files.rename(locate(from, false), locate(to, false))
+                ? MMSYSERR_NOERROR : MMIOERR_ACCESSDENIED;
         }
         const call = host.call;
         if (!call)
@@ -1161,7 +1170,8 @@ export function createMmioFunctions(host){
                 + 'which this build cannot call');
             return MMIOERR_CANNOTOPEN;
         }
-        const blocks = [MMIOINFO.size, ...[from, to].map(name=>encode(name, procedure.wide))]
+        const blocks = [MMIOINFO.size, ...[from, to].map(name=>
+            (procedure.wide ? guest.W : guest.A).encode(name, true))]
             .map(what=>{
                 const bytes = typeof what === 'number' ? new Uint8Array(what) : what;
                 const block = (host.allocate?.(bytes.length) ?? 0) >>> 0;
@@ -1229,26 +1239,49 @@ export function createMmioFunctions(host){
         return MMSYSERR_NOERROR;
     };
 
-    return {
-        /**
-         * Null when the file cannot be opened, with the reason in the
-         * caller's MMIOINFO when it passed one.
-         */
-        mmioOpenA: {
-            sig: 'HMMIO mmioOpenA(LPSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags)',
-            /** @param {number[]} args */
-            handler: ([name, info, flags])=>openFile(
-                !name ? null : guest.cstr(name, WHOLE_NAME),
-                info, flags >>> 0, false),
-        },
+    /**
+     * MMIO_PARSE: the name made whole over the caller's. One too long for the
+     * buffer is refused, cut to fit by the wide call and left alone by the ANSI one.
+     *
+     * @param {number} address @param {string} name @param {number} info
+     * @param {import('../common/text.js').Text} text  The call's.
+     */
+    const parseName = (address, name, info, text)=>{
+        const whole = locate(name, false);
+        const fits = text.length(whole) < PARSED_NAME;
+        if (fits || text.wide)
+        {
+            text.write(address, whole, PARSED_NAME);
+        }
+        if (!fits && info !== 0)
+        {
+            guest.set32(info + MMIOINFO.wErrorRet, MMIOERR_OUTOFMEMORY);
+        }
+        return fits ? 1 : 0;
+    };
 
-        mmioOpenW: {
-            sig: 'HMMIO mmioOpenW(LPWSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags)',
-            /** @param {number[]} args */
-            handler: ([name, info, flags])=>openFile(
-                !name ? null : guest.wstr(name, MAX_PATH * 2), info, flags >>> 0,
-                true),
+    /**
+     * mmioOpen in either width: null when the file cannot be opened, with the
+     * reason in the caller's MMIOINFO when it passed one.
+     *
+     * @param {string} sig @param {boolean} wide
+     */
+    const opener = (sig, wide)=>({
+        sig,
+        /** @param {number[]} args */
+        handler: ([name, info, flags])=>{
+            const text = !name ? null : guest.text(name, wide, wide ? MAX_PATH * 2 : WHOLE_NAME);
+            return text !== null && (flags & MMIO_PARSE) !== 0
+                ? parseName(name, text, info, wide ? guest.W : guest.A)
+                : openFile(text, info, flags >>> 0, wide);
         },
+    });
+
+    return {
+        mmioOpenA: opener('HMMIO mmioOpenA(LPSTR szFilename, LPMMIOINFO lpmmioinfo, '
+            + 'DWORD dwOpenFlags)', false),
+        mmioOpenW: opener('HMMIO mmioOpenW(LPWSTR szFilename, LPMMIOINFO lpmmioinfo, '
+            + 'DWORD dwOpenFlags)', true),
 
         /**
          * A file opened by the program's own handle closes that handle too,

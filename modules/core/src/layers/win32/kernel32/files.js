@@ -32,7 +32,9 @@ import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
-import { FILE_IMPLIED, SYNCHRONIZE, allows, mappedAccess } from './access.js';
+import {
+    FILE_IMPLIED, SYNCHRONIZE, allows, fileRights, mappedAccess, openedRights,
+} from './access.js';
 import { fileAttributes, msToFileTime } from './filetime.js';
 import { decodeOem, encodeAnsi, encodeOem } from './locale.js';
 import { createCommFunctions } from './comm.js';
@@ -343,6 +345,22 @@ const TEMP_PATH = 'C:\\WINDOWS\\TEMP\\';
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
 const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
 const PROGRAM_FILES = 'C:\\Program Files';
+
+/** @param {string} path @returns {string} the directory holding it */
+const parentOf = path=>{
+    const at = path.lastIndexOf('\\');
+    // "C:\FILE" -- the parent is the root, which keeps its separator.
+    return at < 0 ? '' : at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
+};
+
+/**
+ * Where SearchPath and OpenFile look for a bare name, in order.
+ *
+ * @param {string} imagePath  the program's own file
+ * @param {string} currentDirectory
+ */
+export const searchDirectories = (imagePath, currentDirectory)=>[parentOf(imagePath),
+    currentDirectory, SYSTEM_DIRECTORY, WINDOWS_DIRECTORY];
 
 /**
  * WIN32_FIND_DATAA, laid out the way the guest compiled it.
@@ -1430,17 +1448,6 @@ export function createFileFunctions(host){
         return current.endsWith('\\') ? current + path : current + '\\' + path;
     };
 
-    /** @param {string} path @returns {string} the directory holding it */
-    const parentOf = path=>{
-        const at = path.lastIndexOf('\\');
-        if (at < 0)
-        {
-            return '';
-        }
-        // "C:\FILE" -- the parent is the root, which keeps its separator.
-        return at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
-    };
-
     /**
      * Whether the volume refused the last open, directory or rename for a
      * name no volume holds (a component past 255 units): ERROR_INVALID_NAME,
@@ -2413,7 +2420,8 @@ export function createFileFunctions(host){
             return { error: denied(path) };
         }
         host.setLastError(ERROR_SUCCESS);
-        return host.handles.open('file', { path, node, read: !write, write, position: 0 });
+        return host.handles.open('file', { path, node, read: !write, write, position: 0 },
+            openedRights({ read: !write, write }));
     };
 
     /**
@@ -2717,8 +2725,7 @@ export function createFileFunctions(host){
             ? ['']
             : (pathList >>> 0) !== 0
                 ? text.list(pathList).split(';')
-                : [parentOf(host.imagePath?.() ?? ''), files.currentDirectory(),
-                    SYSTEM_DIRECTORY, WINDOWS_DIRECTORY];
+                : searchDirectories(host.imagePath?.() ?? '', files.currentDirectory());
         for (const directory of directories)
         {
             const candidate = fullPath(directory === ''
@@ -3183,7 +3190,8 @@ export function createFileFunctions(host){
         {
             return { error: ERROR_INVALID_PARAMETER };
         }
-        const rights = wholeAddress(access);
+        const rights = fileRights(access,
+            ()=>onReadOnlyMedia(path) || readOnlyFile(files.stat(path)));
         const read = (rights & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) !== 0;
         const write = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) !== 0;
@@ -6863,7 +6871,8 @@ export function createFileFunctions(host){
                     return fail(denied(path), HFILE_ERROR);
                 }
                 host.setLastError(ERROR_SUCCESS);
-                return host.handles.open('file', { path, node, read, write, position: 0 });
+                return host.handles.open('file', { path, node, read, write, position: 0 },
+                    openedRights({ read, write }));
             },
         },
 
@@ -6898,7 +6907,8 @@ export function createFileFunctions(host){
                 giveAttributes(path, (attribute >>> 0) & 0x7);
                 host.setLastError(ERROR_SUCCESS);
                 return host.handles.open('file',
-                    { path, node, read: true, write: true, position: 0 });
+                    { path, node, read: true, write: true, position: 0 },
+                    openedRights({ read: true, write: true }));
             },
         },
 

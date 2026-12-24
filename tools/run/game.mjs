@@ -18,6 +18,7 @@
  *
  *     node tools/run/game.mjs <bundle-id> [--turns N] [--wait SECONDS] [--run-seconds N]
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
+ *                                  [--digest-texels]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
@@ -73,7 +74,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeStoresOnCode, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -495,6 +496,9 @@ function parse(argv){
         // dropped, so two runs differ by that draw and nothing else.
         // Upload indices (as the report's imageDigests count them) whose
         // texels are written beside the report as PNGs.
+        // Every OpenGL upload digested, on both sides: a millisecond a megabyte of the thread
+        // the upload holds, so only where the report is to compare them.
+        digestTexels: argv.includes('--digest-texels'),
         keepImages: argv.includes('--keep-images')
             ? argv[argv.indexOf('--keep-images') + 1].split(',').map(Number) : [],
         skipTexture: argv.includes('--skip-texture')
@@ -1690,14 +1694,22 @@ function describe(result, context, calls, symbols){
             say(`      host level locks: ${counts(shadow.hostLevelLocks)}`);
             say(`        by level: ${counts(shadow.hostLevelKinds)}`);
         }
-        if (graphics.compressedTextures)
+        if (graphics.compressedTextures && !(options.digestTexels || options.keepImages.length > 0))
+        {
+            say('    uploads digested: not asked for (--digest-texels)');
+        }
+        else if (graphics.compressedTextures)
         {
             // count:bytes:hash of every compressed block the program handed
             // over: two runs of a deterministic load that differ here were
             // given different data by the program itself.
             say(`    compressed textures handed over: ${graphics.compressedTextures}`);
         }
-        if (graphics.playedTextures?.notAnswered)
+        if (!options.digestTexels && options.keepImages.length === 0)
+        {
+            // Said above.
+        }
+        else if (graphics.playedTextures?.notAnswered)
         {
             say(`    textures the graphics worker read: ${graphics.playedTextures.notAnswered}`);
         }
@@ -2181,6 +2193,12 @@ function describe(result, context, calls, symbols){
         }
     }
     const dumps = result.memoryDumps ?? [];
+    const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
+    if (spoiled)
+    {
+        say('');
+        say(spoiled);
+    }
     for (const { at, dump } of dumps)
     {
         say('');
@@ -2529,7 +2547,10 @@ export async function game(options){
             fakePipelineMs: options.fakePipelineMs,
             ...options.journalCalls ? { logCapacity: 100000, logCategories: {
                 'call.cpu': 'trace', 'call.gpu': 'trace', 'call.net': 'trace' } } : {},
-            ...options.journal ? { logCapacity: 1000000, logBytes: 256 * 2 ** 20,
+            // The ring lies in the bottle's memory: a share of it, or the run measured is
+            // one short of memory for its own journal.
+            ...options.journal ? { logCapacity: options.memory * 512,
+                logBytes: Math.min(256, options.memory / 32) * 2 ** 20,
                 journalLines: 1000000,
                 logCategories: options.journal } : {},
             log: Boolean(options.log),
@@ -2544,6 +2565,7 @@ export async function game(options){
             maxDraws: options.maxDraws,
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,
+            digestTexels: options.digestTexels,
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
@@ -2615,7 +2637,8 @@ export async function game(options){
         let nativeHeld = null;
         const nativeTimer = options.nativeHeap > 0 && nativeHeapStarted === null ? setTimeout(()=>{
             const raw = join(REPORTS_DIR, `game-${new Date().toISOString().replace(/[:.]/g, '-')}-native-heap.json`);
-            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw)
+            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw,
+                page.workers.keys())
                 .then(profile=>nameNativeHeap(profile, SYMBOLS_DIR))
                 .then(named=>[`raw profile: ${raw}`, ...nativeHeapLines(named)])
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3186,9 +3209,11 @@ the run as it stands: ${path}`;
             frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.
-        const shot = await cdp.send('Page.captureScreenshot',
-            { format: 'png', captureBeyondViewport: true }, sessionId);
-        writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+        // A window that is not drawn (Electron's hidden one) has none; the report stands.
+        await cdp.send('Page.captureScreenshot',
+            { format: 'png', captureBeyondViewport: true }, sessionId)
+            .then(shot=>writeFileSync(shotPath, Buffer.from(shot.data, 'base64')))
+            .catch(e=>console.log(`screenshot: not taken, ${e?.message ?? e}`));
         // The last presented frame as the engine read it back, beside the
         // page's screenshot: the screenshot is what the compositor showed at
         // the moment of the stop, the frame is what the program drew.
@@ -3279,6 +3304,7 @@ the run as it stands: ${path}`;
             entry: manifest.entry,
             executableBytes: executable.length,
             watchWrites: watching,
+            instruments: options,
             mode: `${options.mode}, ${options.executors || 1} executor(s), cork`
                 + ` ${JSON.stringify(options.corkConfig ?? {})}`,
         }, options.calls, symbols);

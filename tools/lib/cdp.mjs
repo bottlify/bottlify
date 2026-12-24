@@ -12,9 +12,10 @@
  * @typedef {Object} CdpMessage
  * @property {number} [id]
  * @property {string} [method]
- * @property {Object} [params]
- * @property {Object} [result]
- * @property {Object} [error]
+ * @property {string | null} [sessionId]
+ * @property {any} [params]
+ * @property {any} [result]
+ * @property {any} [error]
  */
 
 export class CdpEndpoint {
@@ -23,7 +24,7 @@ export class CdpEndpoint {
      */
     constructor(wsUrl){
         this.wsUrl = wsUrl;
-        /** @type {WebSocket} */
+        /** @type {WebSocket | null} */
         this.ws = null;
         /** @type {Map<number, { resolve: Function, reject: Function }>} */
         this.pending = new Map();
@@ -34,8 +35,8 @@ export class CdpEndpoint {
 
     /** @returns {Promise<void>} */
     async open(){
-        this.ws = new WebSocket(this.wsUrl);
-        this.ws.addEventListener('message', event=>{
+        const ws = this.ws = new WebSocket(this.wsUrl);
+        ws.addEventListener('message', event=>{
             let message;
             try {
                 message = JSON.parse(event.data);
@@ -45,12 +46,12 @@ export class CdpEndpoint {
             this.dispatch(message);
         });
         await new Promise((resolve, reject)=>{
-            this.ws.addEventListener('open', resolve, { once: true });
-            this.ws.addEventListener('error',
+            ws.addEventListener('open', resolve, { once: true });
+            ws.addEventListener('error',
                 ()=>reject(new Error('WebSocket error while connecting to CDP')),
                 { once: true });
         });
-        this.ws.addEventListener('close', ()=>{
+        ws.addEventListener('close', ()=>{
             for (const { reject } of this.pending.values())
             {
                 reject(new Error('CDP connection closed'));
@@ -95,7 +96,7 @@ export class CdpEndpoint {
      * Sends a CDP command.
      *
      * @param {string} method
-     * @param {Object} [params]
+     * @param {any} [params]
      * @param {string | null} [sessionId]
      * @param {number} [timeoutMs]  30 s unless the command is known to take longer
      *     (a heap snapshot of a worker holding gigabytes)
@@ -109,15 +110,22 @@ export class CdpEndpoint {
             message.sessionId = sessionId;
         }
         return new Promise((resolve, reject)=>{
-            this.pending.set(message.id, { resolve, reject });
-            this.ws.send(JSON.stringify(message));
-            setTimeout(()=>{
-                if (this.pending.has(message.id))
-                {
-                    this.pending.delete(message.id);
-                    reject(new Error(`CDP command timed out: ${method}`));
-                }
+            const id = /** @type {number} */ (message.id);
+            if (!this.ws)
+            {
+                throw new Error('CDP: not open');
+            }
+            const timer = setTimeout(()=>{
+                this.pending.delete(id);
+                reject(new Error(`CDP command timed out: ${method}`));
             }, timeoutMs);
+            // An answered command's timer would keep the process up till its time.
+            const settled = (/** @type {Function} */ settle)=>(/** @type {any} */ value)=>{
+                clearTimeout(timer);
+                settle(value);
+            };
+            this.pending.set(id, { resolve: settled(resolve), reject: settled(reject) });
+            this.ws.send(JSON.stringify(message));
         });
     }
 
@@ -125,16 +133,13 @@ export class CdpEndpoint {
      * Subscribes to CDP events.
      *
      * @param {string} method
-     * @param {(params: Object, sessionId?: string) => void} listener  with the session it came of
+     * @param {(params: any, sessionId?: string) => void} listener  with the session it came of
      * @returns {() => void} unsubscribe
      */
     on(method, listener){
-        if (!this.listeners.has(method))
-        {
-            this.listeners.set(method, new Set());
-        }
-        this.listeners.get(method).add(listener);
-        return ()=>this.listeners.get(method)?.delete(listener);
+        const listeners = this.listeners.get(method) ?? new Set();
+        this.listeners.set(method, listeners.add(listener));
+        return ()=>void listeners.delete(listener);
     }
 
     /** @returns {void} */

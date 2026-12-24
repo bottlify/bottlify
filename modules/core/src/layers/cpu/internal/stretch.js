@@ -25,9 +25,10 @@ const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
 const Did = Object.freeze({ REGISTERS: 1, WRITE: 2, FILL: 3, BACK: 4, UNBACK: 5, ACCESS: 6,
     PRESENT: 7, LEFT: 8, SUM: 9 });
-/** The records' form: one of another version is not read, but one of the version before that
- * has nothing of its cuts. */
-const VERSION = 3;
+/** The records' form: one of another version is not read, but one of a version before that has
+ * no cut told in its own way, back to the first that could be. */
+const VERSION = 4;
+const OLDEST = 2;
 /** An entry: how it stopped, its value, the instructions (low and high), EIP. */
 const ENTRY_BYTES = 20;
 const PAGE = 4096;
@@ -36,14 +37,15 @@ const TURN = 1e6;
 /**
  * How long past its budget a turn may go without a crossing before it is cut: a wait in the
  * program's own loop, which may store at every turn, so a play stops at that very turn. The
- * turn's last `WATCHED` instructions are interpreted, and the record has where they stored and
- * the thread's state at the cut (`header.cutAt`); the play goes there an instruction at a time.
+ * last `WATCHED` instructions are interpreted, and the record has the thread's state at the cut
+ * and what tells it from the loop's other turns (`header.cutAt`): which of its bytes, and of the
+ * memory's, had other values there. The play goes on an instruction at a time until those meet.
  */
 const PATIENCE = 2e7;
-/** How many instructions before a cut have their stores watched. A play looks for the cut within
+/** How many instructions before a cut are watched, at the least. A play looks for the cut within
  * half of them by its own count, two translators counting some instructions otherwise: whatever
- * its loop still has to store till then is among the words watched. */
-const WATCHED = 6e5;
+ * its loop still has to change till then is among what was seen to. */
+const WATCHED = 3e5;
 /** How far past where a crossing was recorded the program may run without meeting it, the two
  * counts being no more than near each other. */
 const LATE = 1e8;
@@ -61,6 +63,39 @@ const FIELDS = /** @type {const} */ ([['regs', 32], ['eip', 4], ['previousIp', 4
     ['stackSafe', 4], ['stackRoom', 4]]);
 const FIELD_BYTES = FIELDS.reduce((sum, [, bytes])=>sum + bytes, 0) + 3 & ~3;
 
+/** The field each byte of the state is of. @type {string[]} */
+const FIELD_OF = FIELDS.flatMap(([name, bytes])=>new Array(bytes).fill(name));
+/**
+ * The fields that may stand otherwise at a cut where they are the same at every turn of the loop:
+ * an SSE register may hold what lay under esp, which a call done as its operation leaves
+ * otherwise than the program's own (`helpers.js`), and the address before EIP is the tier's.
+ */
+const EXCUSED = new Set(['previousIp', 'xmm']);
+const EMPTY_X87 = 'an empty x87 register';
+
+/**
+ * By what name a byte of a state is excused so, or null: of the two fields, or of an x87
+ * register its tag calls empty, or of the quadword beside one that holds none (`x87Exact`). A
+ * program sees the last through MMX alone, whose registers these are, so they are kept, put
+ * back, and asked for where they tell.
+ *
+ * @param {Uint8Array} state @param {number} k
+ */
+function excuse(state, k){
+    const field = FIELD_OF[k];
+    if (field !== 'x87')
+    {
+        return EXCUSED.has(field) ? field : null;
+    }
+    const at = k - X87_AT;
+    const bit = 1 << (at >> 4);
+    return ((at & 8) !== 0 ? (state[EXACT_AT] & bit) === 0 : (state[EMPTY_AT] & bit) !== 0)
+        ? EMPTY_X87 : null;
+}
+
+/** The state's bytes that are always asked for, as one mark. @param {Uint8Array} state */
+const markOf = state=>String.fromCharCode(...state.filter((_, k)=>excuse(state, k) === null));
+
 /** Where a field begins in the state's bytes. @param {string} name */
 const fieldAt = name=>{
     let at = 0;
@@ -74,6 +109,10 @@ const fieldAt = name=>{
     }
     throw new Error(`stretch: no field ${name}`);
 };
+const ESP_AT = fieldAt('regs') + 4 * 4;
+const X87_AT = fieldAt('x87');
+const EMPTY_AT = fieldAt('x87Empty');
+const EXACT_AT = fieldAt('x87Exact');
 const STACK_LOW_AT = fieldAt('stackLo');
 const STACK_HIGH_AT = fieldAt('stackHi');
 
@@ -230,39 +269,48 @@ function sumOf(host, stacks){
 }
 
 /**
- * A sum of some of the guest's words as they are now.
- * @param {any} host @param {number[]} ranges  where each begins and how many bytes, by turns
+ * A sum of some of the guest's bytes as they are now.
+ * @param {any} host @param {number[]} ranges  where each begins and how many, by turns
  */
 function sumAt(host, ranges){
     let sum = 0;
     for (let i = 0; i < ranges.length; i += 2)
     {
-        const held = new Uint32Array(host.readPhysical(ranges[i], ranges[i + 1], true)
-            .slice().buffer);
+        const held = host.readPhysical(ranges[i], ranges[i + 1], true);
         for (let k = 0; k < held.length; k++)
         {
-            sum = sum + Math.imul(held[k], (ranges[i] / 4 + k) * 2 + 1) >>> 0;
+            sum = sum + Math.imul(held[k] + 1, (ranges[i] + k) * 2 + 1) >>> 0;
         }
     }
     return sum;
 }
 
-/** The words of a set as ranges for `sumAt`. @param {Set<number>} words */
-function rangesOf(words){
+/**
+ * Bytes of the memory as ranges for `sumAt`, but for what lies in the thread's stack under
+ * esp: a routine the translator knows leaves other bytes there (`Stacks`). On a stack of the
+ * program's own, whose end nothing says, none is left out.
+ *
+ * @param {Set<number>} bytes @param {Uint8Array} state  of the thread
+ */
+function rangesOf(bytes, state){
+    const view = new DataView(state.buffer, state.byteOffset, state.byteLength);
+    const [low, high, esp] = [STACK_LOW_AT, STACK_HIGH_AT, ESP_AT]
+        .map(at=>view.getUint32(at, true));
+    const free = esp > low && esp <= high ? esp : low;
     /** @type {number[]} */
     const ranges = [];
     let end = -1;
-    for (const word of [...words].sort((a, b)=>a - b))
+    for (const byte of [...bytes].filter(at=>at < low || at >= free).sort((a, b)=>a - b))
     {
-        if (word === end)
+        if (byte === end)
         {
-            ranges[ranges.length - 1] += 4;
+            ranges[ranges.length - 1]++;
         }
         else
         {
-            ranges.push(word * 4, 4);
+            ranges.push(byte, 1);
         }
-        end = word + 1;
+        end = byte + 1;
     }
     return ranges;
 }
@@ -273,6 +321,7 @@ const STORES = {
     writePhysical: ([at, bytes, from = 0, length = bytes.length - from])=>[at, length],
     writeData: ([at, bytes, from = 0, length = bytes.length - from])=>[at, length],
     writePhysicalInto: ([at, length])=>[at, length],
+    moveData: ([to, , length])=>[to, length],
     writeU32Data: ([at])=>[at, 4],
     wrote: ([at, length])=>[at, length],
     markWritten: ([at, length])=>[at, length],
@@ -308,21 +357,69 @@ export function stretchRecorder(host, engine, config){
     /** Slices entered and not left: more than one, and a crossing runs one of its own. */
     let slices = 0;
     let traps = 0;
-    /** The words stored since the turn's end is watched, and how many instructions it is.
-     * @type {Set<number>} */
-    const stored = new Set();
+    /** While a turn's end is watched: how many instructions it is, the memory's bytes that took
+     * another value, and the state's, by their place in it, from one arrival to another at the
+     * place it began. */
     let watching = false;
     let watched = 0;
-    host.watchStores((/** @type {number} */ address, /** @type {number} */ length)=>{
-        if (!watching)
+    /** @type {Set<number>} */
+    const stored = new Set();
+    /** @type {Set<number>} */
+    const tells = new Set();
+    /** The marks of the arrivals, and whether the last one's was another's before it. A play
+     * meets no turn but one of these. @type {Set<string>} */
+    const marks = new Set();
+    let alike = true;
+    let place = 0;
+    const arrived = new Uint8Array(FIELD_BYTES);
+    const again = new Uint8Array(FIELD_BYTES);
+    /** @param {number} address @param {number} length @param {() => boolean} store */
+    const storeSeen = (address, length, store)=>{
+        if (!watching || !own.backed(Math.floor(address / FRAME))
+            || !own.backed(Math.floor((address + length - 1) / FRAME)))
         {
+            store();
             return;
         }
-        for (let word = address >>> 2; word * 4 < address + length; word++)
+        const was = own.readPhysical(address, length, true).slice();
+        store();
+        const is = own.readPhysical(address, length, true);
+        for (let k = 0; k < length; k++)
         {
-            stored.add(word);
+            if (was[k] !== is[k])
+            {
+                stored.add(address + k);
+            }
         }
-    });
+    };
+    host.watchStores(storeSeen);
+    /** Runs on to the last arrival at the place it begins at past `WATCHED` instructions, an
+     * instruction at a time, or until the guest leaves. */
+    const watchEnd = ()=>{
+        watching = true;
+        place = own.readReg32('eip');
+        marks.add(markOf(readState(host, arrived)));
+        for (let more = 1; more > 0 && watched < 2 * WATCHED;)
+        {
+            more = own.runSlice(1, true);
+            watched += more;
+            if (left)
+            {
+                return;
+            }
+            if (own.readReg32('eip') === place)
+            {
+                readState(host, again).forEach((byte, k)=>byte === arrived[k] || tells.add(k));
+                const mark = markOf(again);
+                alike = marks.has(mark);
+                marks.add(mark);
+                if (watched >= WATCHED)
+                {
+                    return;
+                }
+            }
+        }
+    };
     const stacks = new Stacks();
     const before = new Uint8Array(FIELD_BYTES);
     const after = new Uint8Array(FIELD_BYTES);
@@ -406,9 +503,13 @@ export function stretchRecorder(host, engine, config){
         if (how === Stop.CUT)
         {
             header.cuts++;
-            const stores = rangesOf(stored);
-            header.cutAt.push({ state: [...words[0]], watched, stores,
-                sum: sumAt(own, stores) });
+            const stores = rangesOf(stored, before);
+            // Of a place not met again no byte is known to tell nothing. What may be stale tells
+            // only where some other turn is the same without it.
+            header.cutAt.push({ state: [...before], watched, stores, sum: sumAt(own, stores),
+                tells: own.readReg32('eip') === place && watched > 0
+                    ? [...tells].filter(k=>alike || excuse(before, k) === null)
+                    : [...before.keys()] });
         }
         if (count >= instructions)
         {
@@ -609,16 +710,7 @@ export function stretchRecorder(host, engine, config){
             if (armed && !left && !own.halted())
             {
                 ending = true;
-                watching = true;
-                for (let more = 1; more > 0 && watched < WATCHED;)
-                {
-                    more = own.runSlice(WATCHED - watched, true);
-                    watched += more;
-                    if (left)
-                    {
-                        break;
-                    }
-                }
+                watchEnd();
             }
             return ran + watched;
         }
@@ -627,6 +719,8 @@ export function stretchRecorder(host, engine, config){
             ending = watching = false;
             stop(left || own.halted() ? Stop.END : Stop.CUT);
             stored.clear();
+            tells.clear();
+            marks.clear();
             watched = 0;
             slices--;
         }
@@ -666,10 +760,12 @@ export function openStretch(bytes){
     let at = 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
     const said = utf8.decode(bytes.subarray(4, at));
     const { image, journal, ticks, ...header } = JSON.parse(said);
-    if (header.version !== VERSION && !(header.version === 2 && header.cutAt === undefined))
+    const cutsTold = header.cutAt?.length > 0;
+    if (header.version !== VERSION && (header.version < OLDEST || header.version > VERSION
+        || cutsTold))
     {
         throw new Error(`stretch: not measured, a record of version ${header.version}${
-            header.cutAt ? ' with its cuts in another form' : ''}, not ${VERSION}`);
+            cutsTold ? ' with its cuts in another form' : ''}, not ${VERSION}`);
     }
     const pieces = (/** @type {number[]} */ lengths)=>lengths.map(length=>{
         at += length;
@@ -763,13 +859,13 @@ class Reader {
 
 /**
  * Plays a record on a bare host made as its `header.config` says: a crossing met elsewhere than
- * it was recorded is an error, and no measurement. `sums`: how many of the memory the record has.
- *
+ * recorded is an error, no measurement. `sums`: how many it has; `excused`: fields a cut let by.
  * @param {any} host @param {Stretch} record
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
  *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
  *     not looked at, 'anew', made anew; touched: filled with the image's pages the program meets
- * @returns {{ instructions: number, crossings: number, sums: number, frames: number[] }}
+ * @returns {{ instructions: number, crossings: number, sums: number, frames: number[],
+ *     excused: string[] }}
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true, touched } = {})
@@ -837,20 +933,67 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     };
     let cuts = 0;
     /** The cut that comes next, where the record has where it is.
-     * @type {() => { state: number[], watched: number, stores: number[], sum: number }
+     * @type {() => { state: number[], tells: number[], watched: number, stores: number[],
+     *     sum: number }
      *     | undefined} */
     const cutNow = ()=>header.cutAt?.[cuts];
+    /** The fields that stood otherwise at a cut and told nothing. @type {Set<string>} */
+    const excused = new Set();
+    /** Of a cut not met yet: the arrivals at its place, how many had all of its state that is
+     * asked for, and of the one with the fewest bytes otherwise what those were. The memory is
+     * summed for the first of these alone, and its ranges may be many. */
+    const nearest = { arrivals: 0, alike: 0, bytes: Infinity, what: '' };
+    /** The cut's state, and by byte what it is excused as: null where it is asked for. */
+    const wanted = { cut: /** @type {any} */ (null), state: new Uint8Array(FIELD_BYTES),
+        excused: /** @type {(string | null)[]} */ ([]) };
     /** Whether the guest stands at that cut. */
-    const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>host.readReg32('eip') >>> 0 === next.eip
-        && (readState(host, state), stateWords.every((word, k)=>word === cut.state[k]))
-        && sumAt(host, cut.stores) === cut.sum;
+    const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>{
+        if (host.readReg32('eip') >>> 0 !== next.eip)
+        {
+            return false;
+        }
+        readState(host, state);
+        if (wanted.cut !== cut)
+        {
+            const { tells } = cut;
+            const own = Uint8Array.from(cut.state);
+            Object.assign(wanted, { cut, state: own, excused: FIELD_OF.map((_, k)=>
+                tells.includes(k) ? null : excuse(own, k)) });
+        }
+        let told = 0;
+        for (let k = 0; k < FIELD_OF.length; k++)
+        {
+            told += Number(state[k] !== wanted.state[k] && wanted.excused[k] === null);
+        }
+        nearest.arrivals++;
+        nearest.alike += Number(told === 0);
+        if (told < nearest.bytes)
+        {
+            nearest.bytes = told;
+            nearest.what = `${ahead()} from the count${told === 0 ? ', the loop\'s memory other'
+                : FIELD_OF.map((field, k)=>state[k] === wanted.state[k]
+                    || wanted.excused[k] !== null ? '' : `, ${field}+${
+                        k - FIELD_OF.indexOf(field)} ${state[k].toString(16)} for ${
+                        wanted.state[k].toString(16)}`).join('')}`;
+        }
+        if (told > 0 || sumAt(host, cut.stores) !== cut.sum)
+        {
+            return false;
+        }
+        Object.assign(nearest, { arrivals: 0, alike: 0, bytes: Infinity });
+        wanted.excused.forEach((name, k)=>state[k] === wanted.state[k]
+            || excused.add(/** @type {string} */ (name)));
+        return true;
+    };
     /** How many instructions the entry is still away, by its own count. */
     const ahead = ()=>next.count - recorded - (host.instructionCount() - met);
     const parted = (/** @type {number} */ how, /** @type {number} */ value)=>new Error(
         `stretch: not measured, crossing ${crossings} was recorded as ${next.how} of 0x${
             next.value.toString(16)} at 0x${next.eip.toString(16)} after ${next.count
         } instructions, and met as ${how} of 0x${(value >>> 0).toString(16)} at 0x${
-            host.readReg32('eip').toString(16)}, ${-ahead()} past there`);
+            host.readReg32('eip').toString(16)}, ${-ahead()} past there${nearest.arrivals === 0
+            ? '' : `; ${nearest.arrivals} arrivals at the place, ${nearest.alike
+            } in its state, the nearest ${nearest.what}`}`);
     const stacks = new Stacks();
     const meet = (/** @type {number} */ how, /** @type {number} */ value)=>{
         if (proof)
@@ -1019,5 +1162,5 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         }
         host.runSlice(next.how === Stop.CUT ? Math.min(TURN, ahead() - near) : TURN);
     }
-    return { instructions: header.instructions, crossings, sums, frames };
+    return { instructions: header.instructions, crossings, sums, frames, excused: [...excused] };
 }
