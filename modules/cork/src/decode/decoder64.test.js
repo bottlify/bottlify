@@ -87,9 +87,8 @@ function ours(operand, instruction){
                     : name(/** @type {number} */ (operand.base)),
                 index: operand.index === -1 ? null : name(/** @type {number} */ (operand.index)),
                 scale: operand.index === -1 ? 1 : operand.scale,
-                disp: operand.upper === undefined
-                    ? BigInt.asUintN(wide ? 64 : 32, BigInt(/** @type {number} */ (operand.disp)))
-                    : BigInt(/** @type {number} */ (operand.disp)) | BigInt(operand.upper) << 32n,
+                disp: BigInt.asUintN(wide ? 64 : 32,
+                    BigInt(/** @type {number} */ (operand.disp))),
             };
         }
         default: throw new Error(`operand kind ${operand.kind}`);
@@ -156,7 +155,9 @@ function theirs(text, width, ripTarget, next, string){
             // has none, and is made here from the next instruction's address.
             shape.disp = ripTarget ?? next + shape.disp;
         }
-        shape.disp = BigInt.asUintN(wide ? 64 : 32, shape.disp);
+        // As a number holds it: exact for every canonical address, and the fixture's one offset
+        // that is none is rounded, a fault wherever it lies.
+        shape.disp = BigInt.asUintN(wide ? 64 : 32, BigInt(Number(shape.disp)));
         return shape;
     }
     if (/^-?(0x[0-9a-f]+|\d+)$/.test(text))

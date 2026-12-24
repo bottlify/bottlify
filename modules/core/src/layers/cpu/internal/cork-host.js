@@ -5763,6 +5763,9 @@ function twoBlockRuntime(image, low){
     /** @param {number} page */
     const storesTested = page=>image.storesTested?.(page) !== false
         && low.storesTested?.(page) !== false;
+    /** @param {number} page @param {number} last */
+    const untestedFrom = (page, last)=>Math.min(image.untestedFrom(page, last),
+        low.untestedFrom(page, last));
     /** @type {Record<string, any>} */
     const own = {
         /** @param {number} at @param {number} top */
@@ -5793,11 +5796,12 @@ function twoBlockRuntime(image, low){
             low.stackOffRun();
         },
         storesTested,
+        untestedFrom,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.
         /** @param {number} address @param {number} length @param {number[]} written */
         takeWrites: (address, length, written)=>
-            image.takeWrites?.(address, length, written, storesTested),
+            image.takeWrites?.(address, length, written, untestedFrom),
         forcedStep: byRip('forcedStep'),
         interpretedAt: byRip('interpretedAt'),
         translatePending: ()=>Promise.all([image.translatePending(), low.translatePending()]),

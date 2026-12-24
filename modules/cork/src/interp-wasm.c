@@ -173,8 +173,10 @@ static inline void setGuest64(ga a, u64 v)
 #define setGuest32Past(a, d, v) setGuest32((a) + (d), (v))
 #define setGuest64Past(a, d, v) setGuest64((a) + (d), (v))
 /* `bytes` copied as a memmove copies them, and filled with one byte: a string
- * instruction's run, which stops at a page, so lies in one frame. */
-static inline void guestCopy(ga to, ga from, u32 bytes)
+ * instruction's run, which stops at a page, so lies in one frame. No copy, and 0, where the
+ * destination lies just ahead of the source the way the copy goes: in memory, as one frame
+ * may lie at two addresses. */
+static inline u32 guestCopy(ga to, ga from, u32 bytes, u32 down)
 {
     /* The source brought back may put the destination out. */
     u8 *t = at(to), *f;
@@ -185,7 +187,9 @@ static inline void guestCopy(ga to, ga from, u32 bytes)
         if (again == t) break;
         t = again;
     }
+    if ((up)(down ? f - t : t - f) - 1 < (up)bytes - 1) return 0;
     __builtin_memmove(t, f, bytes);
+    return 1;
 }
 static inline void guestFill(ga to, u32 byte, u32 bytes)
 {
@@ -514,8 +518,7 @@ static u32 repeatBulk(u32 kind, u32 size, u32 down)
     if (kind == 0xa4)
     {
         if ((flagsAt(from) & INACCESSIBLE) != 0
-            || (down ? from - to : to - from) - 1 < bytes - 1) return 0;
-        guestCopy(low, down ? from + size - bytes : from, bytes);
+            || !guestCopy(low, down ? from + size - bytes : from, bytes, down)) return 0;
         regs[6] = down ? from64 - bytes : from64 + bytes;
     }
     else
@@ -588,8 +591,7 @@ static u32 repeatBulk(u32 kind, u32 size, u32 down)
     if (kind == 0xa4)
     {
         if ((flagsAt(from) & INACCESSIBLE) != 0
-            || (down ? from - to : to - from) - 1 < bytes - 1) return 0;
-        guestCopy(low, down ? from + size - bytes : from, bytes);
+            || !guestCopy(low, down ? from + size - bytes : from, bytes, down)) return 0;
         regs[6] = down ? from - bytes : from + bytes;
     }
     else

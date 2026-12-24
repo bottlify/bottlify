@@ -25,7 +25,7 @@ import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
-import { belowFourGiB, inFrame, ramAt, takeFrames } from './memory.js';
+import { belowFourGiB, inFrame, leadOf, ramAt, takeFrames } from './memory.js';
 import { pageFlagsAt } from './bases.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 
@@ -134,9 +134,6 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
         b.localGet(bytes).i32const(size - 1).op(I32.and).op(I32.or);
     }
     b.localGet(Local.flags).i32const(DF).op(I32.and).op(I32.or);
-    // Not 1 to 7 bytes ahead of the source.
-    b.localGet(edi).localGet(esi).op(I32.sub).i32const(1).op(I32.sub).i32const(7).op(I32.ltU)
-        .op(I32.or);
     out();
     // The budget after every turn, which must leave more than a back edge's
     // test leaves on (`spentTest`): the loop would have left before its end.
@@ -153,6 +150,9 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
     takeFrames(e, esi, bytes);
     takeFrames(e, edi, bytes);
     b.op(I32.or);
+    // Not 1 to 7 bytes ahead of the source.
+    leadOf(e, edi, esi);
+    b.i32const(1).op(I32.sub).i32const(7).op(I32.ltU).op(I32.or);
     out();
     copyRun(e, edi, esi, bytes, at, left, size);
     b.localGet(esi).localGet(bytes).op(I32.add).localSet(esi);
@@ -325,11 +325,6 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         out();
         b.localGet(Local.t64).op(I64.wrap).localSet(lowest);
     }
-    // Apart: a byte loop that meets its own writes copies otherwise than a run.
-    b.localGet(to).localGet(from).op(I32.sub).localGet(turns).op(I32.add).i32const(1)
-        .op(I32.sub).localGet(turns).i32const(1).op(I32.shl).i32const(1).op(I32.sub)
-        .op(I32.ltU);
-    out();
     // The budget after every turn, which must leave more than a back edge's
     // test leaves on (`spentTest`): the loop would have left before its end.
     b.localGet(Local.budget).localGet(turns).i32const(block.instructions.length).op(I32.mul)
@@ -347,6 +342,11 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         takeFrames(e, from, turns);
         takeFrames(e, to, turns);
         b.op(I32.or);
+        // Apart: a byte loop that meets its own writes copies otherwise than a run.
+        leadOf(e, to, from);
+        b.localGet(turns).op(I32.add).i32const(1).op(I32.sub)
+            .localGet(turns).i32const(1).op(I32.shl).i32const(1).op(I32.sub).op(I32.ltU)
+            .op(I32.or);
         out();
         copyRun(e, to, from, turns, at, left, 1);
     });
