@@ -18,13 +18,17 @@ import { fileIn } from './code-maps.js';
 
 /** The most a batch that came meanwhile waits, a step of the scan apart. */
 const TURN_MS = 3;
+/** A scan's guard: no turn of it runs, one does, or what it was lent was taken back. */
+export const SCAN_IDLE = 0, SCAN_GONE = 2;
+const AT_IT = 1;
 
 /**
  * What the engine's thread says of a scan, by its number: an image to scan, its file at `place`
- * of the cache `shared`; room lent; blocks brought back (`go`); or that it is to end.
+ * of the cache `shared`; room lent, the first with the scan's `guard`; blocks brought back
+ * (`go`); or that it is to end.
  * @typedef {{ scan: number, place?: import('./code-maps.js').BodiesPlace,
- *     shared?: import('@bottlify/cellar').SharedIndex, lent?: Uint8Array, go?: boolean,
- *     stop?: boolean }} ScanAsk
+ *     shared?: import('@bottlify/cellar').SharedIndex, lent?: Uint8Array, guard?: Int32Array,
+ *     go?: boolean, stop?: boolean }} ScanAsk
  */
 /**
  * What it is answered: room wanted, blocks wanted by their keys, or the end - the map, null for
@@ -34,19 +38,23 @@ const TURN_MS = 3;
  *     end?: { map: Uint8Array | null } | { why: string }, ms?: number }} ScanAnswer
  */
 
+/** @typedef {{ steps: ReturnType<typeof codeMapSteps>, missing: Set<string>, ms: number,
+ *     guard?: Int32Array, room: ReturnType<typeof createScanRoom> }} Job */
+
 /**
  * @param {(answer: ScanAnswer) => void} send
  * @param {() => boolean} live  whether what was lent is still this thread's to write
  * @returns {(ask: ScanAsk) => void}
  */
 export function createScanJobs(send, live){
-    /** @type {Map<number, { steps: ReturnType<typeof codeMapSteps>, missing: Set<string>,
-     *     ms: number, room: ReturnType<typeof createScanRoom> }>} */
+    /** @type {Map<number, Job>} */
     const jobs = new Map();
     /** @param {number} scan @param {NonNullable<ScanAnswer['end']>} end */
     const ended = (scan, end)=>{
-        const ms = jobs.get(scan)?.ms;
+        const { ms, guard } = /** @type {Job} */ (jobs.get(scan));
         jobs.delete(scan);
+        // Before it is said: what was lent, the guard in it, is another's from then on.
+        guard && Atomics.store(guard, 0, SCAN_IDLE);
         send({ scan, end, ms });
     };
     /** @param {number} scan */
@@ -56,11 +64,22 @@ export function createScanJobs(send, live){
         {
             return;
         }
-        if (!live())
+        const { guard } = job;
+        if (!live() || guard !== undefined
+            && Atomics.compareExchange(guard, 0, SCAN_IDLE, AT_IT) !== SCAN_IDLE)
         {
             jobs.delete(scan);
             return;
         }
+        const more = steps(scan, job);
+        if (jobs.has(scan))
+        {
+            job.guard && Atomics.store(job.guard, 0, SCAN_IDLE);
+            more && setTimeout(turn, 0, scan);
+        }
+    };
+    /** Goes on with a scan for a turn: whether another is wanted at once. @param {number} scan @param {Job} job */
+    const steps = (scan, job)=>{
         const began = performance.now();
         const before = job.ms;
         const until = began + TURN_MS;
@@ -73,18 +92,18 @@ export function createScanJobs(send, live){
                 if (done)
                 {
                     ended(scan, { map: value });
-                    return;
+                    return false;
                 }
                 if (value === 'room')
                 {
                     send({ scan, room: job.room.wanted });
-                    return;
+                    return false;
                 }
                 if (value === 'later')
                 {
                     send({ scan, missing: [...job.missing] });
                     job.missing.clear();
-                    return;
+                    return false;
                 }
                 if (performance.now() >= until)
                 {
@@ -94,11 +113,11 @@ export function createScanJobs(send, live){
         }
         catch (e){
             ended(scan, { why: String(e).slice(0, 160) });
-            return;
+            return false;
         }
-        setTimeout(turn, 0, scan);
+        return true;
     };
-    return ({ scan, place, shared, lent, stop })=>{
+    return ({ scan, place, shared, lent, guard, stop })=>{
         if (place !== undefined && shared !== undefined)
         {
             const reader = createReader({ shared, keeper: { ownThread: false,
@@ -114,7 +133,9 @@ export function createScanJobs(send, live){
         }
         if (lent !== undefined)
         {
-            jobs.get(scan)?.room.lend(lent);
+            const job = jobs.get(scan);
+            job?.room.lend(lent);
+            job && guard && (job.guard = guard);
         }
         turn(scan);
     };

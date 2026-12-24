@@ -68,6 +68,8 @@ the reference arm of a differential gate.
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
+| `functionStarts` | `false` | `true` forms a function from its start once code inside it runs hot, where a scan of the program's image knows the function. |
+| `functionStops` | `false` | `true` stops a region at a block of its function that another region holds, on no loop of the function, where a scan of the program's image knows it. |
 | `switchOnce` | `true` | `false` forms the loop round a switch again at each way into it, though little of it fits a region. |
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |

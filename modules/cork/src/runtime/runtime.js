@@ -50,6 +50,7 @@ import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
+import { createByFunction } from './by-function.js';
 import { createForming } from './forming.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
@@ -156,6 +157,7 @@ export function createCorkRuntime(env){
         openTranslator();
     }
     join(rt, createFirstAsked(rt));
+    join(rt, createByFunction(rt));
     const { translateNow } = join(rt, createForming(rt));
 
     /**

@@ -355,6 +355,10 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [leafCalls]  A small leaf callee formed into its caller. Default true.
  * @property {boolean} [translateOnce]  A region formed after others stops where they hold its
  *     code outside its own loops (`translated-once.js`). Default true.
+ * @property {boolean} [functionStarts]  A function formed from its start once code inside it
+ *     runs hot, where a scan of its image knows it. Default false.
+ * @property {boolean} [functionStops]  A region stopped at a block of its function another
+ *     region holds, on no loop of the function, by the same scan. Default false.
  * @property {boolean} [switchOnce]  A region that little of the loop round a switch fits ends
  *     at that switch where another region holds it. Default true.
  * @property {boolean} [formsApart]  A region no store holds is formed by the translator that
@@ -927,13 +931,14 @@ export function engineContractProblem(engineModule, url){
  *     changed: Int32Array, live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
  *     place?: import('../../system/laid-image.js').BodiesPlace,
  *     maps?: { look: (key: string) => 'hot' | 'cold' | null,
- *         put: (key: string, map: Uint8Array) => boolean },
+ *         put: (key: string, map: Uint8Array) => boolean,
+ *         with: <T>(key: string, read: (map: Uint8Array) => T) => T | undefined },
  *     bring?: (key: string) => Promise<boolean> }) => void} [imageMapped]  An image the
  *     process mapped from its file: its addresses, its word all executors share (`words` at
  *     `at`, 0 as it is mapped), a bit by 64 KiB of the space that are no longer the file's
- *     (`changed`) and whether it is mapped still. The executor told the rest too -
- *     where the file lies in the run's cache (`shared`), a space of it to keep what a
- *     translator finds there, and what brings a block of the file back - may have it scanned.
+ *     (`changed`) and whether it is mapped still; where the file lies in the
+ *     run's cache (`shared`), and a space there for what a translator finds in it. The
+ *     executor told what brings a block of the file back too may have it scanned.
  * @property {(adapter: TranslatorPort) => void} [attachTranslator]  A translation worker lent
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
