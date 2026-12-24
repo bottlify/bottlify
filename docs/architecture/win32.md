@@ -237,6 +237,9 @@ sequenceDiagram
   over msvfw32, the ACM Wrapper over msacm32, the Color Space Converter, the renderers) are one base, `quartz/filter.js`: pins, media type
   negotiation, allocators. If `IEnumPins::Skip` asks for more pins than remain, it returns
   `S_FALSE` and leaves the cursor in place for a retry.
+  AVI and WAVE pins share seek limits in media time. Each pin converts at its own
+  rate. A video pin can use frame numbers. A seek past the end keeps the requested
+  positions and delivers no packets. Neither parser provides a preroll interval.
   The AVI Decompressor checks the input subtype against the bitmap header. Its output pin
   proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
   decides which proposals it accepts. An output pin tries the receiver's preferred types
