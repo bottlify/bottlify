@@ -917,13 +917,15 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /**
          * Has its translator take the regions the process runs (`enteredLately`) before a
          * thread is put on it: one put there with none ran interpreted for half a second, and
-         * the frame waited for it. Resolved once it has them, or has had `TAKE_AHEAD_MS`.
+         * the frame waited for it. Resolved once it has them, or has had `TAKE_AHEAD_MS`;
+         * refused at once where it is closed or lost meanwhile.
          *
          * @param {{ keys: number[], more: (ms: number) => boolean }} walk
          */
         async takeAhead(walk){
             opening.again();
-            while (walk.more(LISTED_MS))
+            const over = ()=>closing;
+            while (!over() && walk.more(LISTED_MS))
             {
                 opening.part('the process\'s regions listed');
                 await new Promise(resolve=>setTimeout(resolve, 0));

@@ -54,10 +54,10 @@ import { createForming } from './forming.js';
 // The translation worker's file, which a host opens for a pool of its own.
 export { translatorWorkerUrl } from './translators.js';
 
-/** Exit codes by number, as the region functions answer them. */
 /** The heat of code another executor runs already (`takeAhead`): past every sampled start's. */
 const TAKEN_HEAT = 256;
 
+/** Exit codes by number, as the region functions answer them. */
 const KINDS = /** @type {ExitKind[]} */ (
     ['untranslated', 'budget', 'trap', 'halt', 'fault', 'stale', 'interpreted',
         // `RETURNED` goes to a region's own wasm call, never to the host; were it

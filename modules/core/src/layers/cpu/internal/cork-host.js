@@ -5891,7 +5891,9 @@ export function createCorkHost(config){
  * the runtime, an entry of the second is told apart by `LOW_ENTRY`, and the
  * stores into code one's run met reach the other's code too. A jump from one
  * block into the other leaves translated code, and the host's loop enters
- * the other runtime there. Whatever else is asked of it is the image's.
+ * the other runtime there. Whatever else is asked of it is the image's: of what a second
+ * executor asks (`enteredLately`, `takeAhead`) the pair has nothing, as it is made for a
+ * process of one (`lowWanted`).
  * `interpretedAt` is told the ring of starts' dwords, which name the block below
  * 4 GiB: a diagnostic, kept by the runtime that address names.
  *

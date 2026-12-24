@@ -1599,6 +1599,29 @@ test('an executor closed on purpose leaves its process nothing to repair, one lo
         }
     });
 
+test('an executor closed while it takes the process\'s code takes no more of it',
+    { timeout: 30_000 }, async()=>{
+        const run = await createMemory({ memory: { hot: 64 << 20 } });
+        const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 2,
+            cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+        const host = createCorkHost({ ...config, engine });
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run, host, index: 1,
+            engineUrl: ENGINE_URL, config, account: testAccountCalls });
+        try
+        {
+            // A list that never ends: only the closing ends the taking.
+            const taking = assert.rejects(remote.takeAhead({ keys: [], more: ()=>true }), /closed/);
+            await settle();
+            await remote.close();
+            await taking;
+            assert.equal(run.figures().workers, 0);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
 test('closing two executors while one holds the frames lock', { timeout: 30_000 }, async()=>{
     const run = await createMemory({ memory: { hot: 64 << 20 } });
     const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,
