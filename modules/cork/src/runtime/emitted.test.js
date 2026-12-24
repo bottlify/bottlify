@@ -284,6 +284,8 @@ const EMITTED = {
     246: '4ba3de46c4c4c705',
     // An rdtsc's count is read from the state page, not given back by the host's import.
     247: 'fc6780efa43fa15e',
+    // An executor past the first lays out its own tables alone, so every table lies elsewhere.
+    250: '8ab8b2e0451d8b43',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
