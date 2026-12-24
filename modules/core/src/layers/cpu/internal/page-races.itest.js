@@ -17,7 +17,7 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount } from '../testing.fixture.js';
-import { createCorkHost } from './cork-host.js';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { keptIn } from './kept-frame.fixture.js';
 
 const RAM = 64 << 20;
@@ -111,5 +111,118 @@ for (const { name, change, tier, code, executors } of [
             await Promise.all(workers.map(worker=>worker.terminate()));
             run.close();
         }
+    });
+}
+
+/** What the fixture adds to its count of slices as it ends. */
+const ENDED = 1 << 20;
+/** The frames a reader goes over, and what lies in a home once its frame has gone from it. */
+const FRAMES = 200;
+const GONE = 0xeeeeeeee;
+/** Where every one of them is laid in the end. */
+const SHARED = 0x3000000;
+/** @param {number} value */
+const le = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
+// xor esi, esi; S: mov ebx, DATA; mov ecx, FRAMES; L: mov eax, [ebx+0x100]; cmp eax, GONE; je D;
+// add ebx, 0x10000; dec ecx; jnz L; jmp S; D: mov esi, 1; hlt
+const READS_OVER = [0x31, 0xf6, 0xbb, ...le(DATA), 0xb9, ...le(FRAMES), 0x8b, 0x83, ...le(0x100),
+    0x3d, ...le(GONE), 0x74, 0x0c, 0x81, 0xc3, ...le(0x10000), 0xff, 0xc9, 0x75, 0xe9, 0xeb, 0xdd,
+    0xbe, 1, 0, 0, 0, 0xf4];
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: a frame of the run laid elsewhere while another executor reads it is read`
+        + ' there, not at the home it left', async()=>{
+        /** The homes left that held `GONE` while the other executor ran. */
+        let marked = 0;
+        for (let round = 0; round < 6; round++)
+        {
+            const run = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 },
+                threads: 8 });
+            /** @type {any} */
+            const config = { memorySize: 2 ** 30, trapPort: 0x1234, entryVector: 0x7000,
+                ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
+                initialStack: 0x300000, executors: 2, cork: { hashSlots: 1 << 16,
+                    sliceMs: Infinity, clock: 'virtual', worker: false } };
+            await loadHostEngine({ ...config, engine, run });
+            const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run });
+            const stop = new SharedArrayBuffer(8);
+            const word = new Int32Array(stop);
+            /** The other executor has run ten slices more, or its last. */
+            const ran = async()=>{
+                const until = Date.now() + 60_000;
+                for (let from = Atomics.load(word, 1), now = from; now - from < 10 && now < ENDED;
+                    now = Atomics.load(word, 1))
+                {
+                    assert.ok(Date.now() < until, 'the other executor stands');
+                    await new Promise(resolve=>setTimeout(resolve, 1));
+                }
+            };
+            const worker = new Worker(new URL('./page-races.fixture.js', import.meta.url));
+            const heard = ()=>new Promise((resolve, reject)=>{
+                worker.once('message', resolve);
+                worker.once('error', reject);
+            });
+            try
+            {
+                assert.ok(host.back(CODE, CODE + 0x10000)
+                    && host.back(DATA, DATA + FRAMES * 0x10000)
+                    && host.back(SHARED, SHARED + 0x10000));
+                host.writePhysical(CODE, Uint8Array.from(READS_OVER));
+                const own = host.shareFrames(SHARED, 0x10000);
+                assert.ok(own !== null);
+                const ready = heard();
+                await run.attach(worker, { extra: { stop, kept: new SharedArrayBuffer(0x10000),
+                    tier: 'translated', code: CODE,
+                    engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
+                    config: { ...config, executor: 1, slotAt: host.slotAt() } } });
+                assert.equal(await ready, 'ready');
+                const end = heard();
+                // Its loop made and running, with no page tested.
+                await ran();
+                const { pages } = /** @type {any} */ (run);
+                /** The homes left whose pages others have not been given yet. @type {number[]} */
+                let leaving = [];
+                const over = ()=>{
+                    host.frames().settle();
+                    leaving = leaving.filter(page=>{
+                        const home = pages.takeHome(page);
+                        if (home !== null)
+                        {
+                            new Uint32Array(run.memory.buffer, home.page * 0x10000, 0x4000)
+                                .fill(GONE);
+                            pages.placed(home.page);
+                        }
+                        return home === null;
+                    });
+                    return new Promise(resolve=>setImmediate(resolve));
+                };
+                for (let k = 0; k < FRAMES; k++)
+                {
+                    const at = DATA + k * 0x10000;
+                    assert.ok(host.shareFrames(at, 0x10000, own) !== null, `frame ${k}`);
+                    leaving.push(pages.homesAt + at / 0x10000);
+                    await over();
+                }
+                for (let turn = 0; turn < 200 && leaving.length > 0; turn++)
+                {
+                    await over();
+                }
+                await ran();
+                Atomics.store(word, 0, 1);
+                const said = /** @type {any} */ (await end);
+                assert.equal(said.fault, null);
+                assert.equal(said.differs, false, 'it read a home a frame had left');
+                marked += FRAMES - leaving.length;
+                assert.deepEqual([said.framesMapped, said.readSwitches > 0], [false, true],
+                    `round ${round}: ${JSON.stringify(said)}`);
+            }
+            finally
+            {
+                await worker.terminate();
+                run.close();
+            }
+        }
+        assert.ok(marked >= FRAMES, `${marked} homes`);
     });
 }
