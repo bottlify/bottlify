@@ -29,33 +29,6 @@ export const FF_MODERN = 0x30;
 export const FIXED_PITCH = 1;
 export const VARIABLE_PITCH = 2;
 
-/** lfQuality: "Font is never antialiased." */
-export const NONANTIALIASED_QUALITY = 3;
-
-/** Each font to itself unsmoothed, one object for as long as the font lives. */
-const sharp = new WeakMap();
-
-/**
- * The same font unsmoothed: what Windows draws with on eight bits a pixel and fewer, and what
- * GetGlyphOutline makes a one-bit bitmap of (Wine's dib.c draw_text_2).
- *
- * @template {object} T
- * @param {T & { quality?: number }} font @returns {T & { quality?: number }}
- */
-export function unsmoothed(font){
-    if (font.quality === NONANTIALIASED_QUALITY)
-    {
-        return font;
-    }
-    let made = sharp.get(font);
-    if (!made)
-    {
-        made = { ...font, quality: NONANTIALIASED_QUALITY };
-        sharp.set(font, made);
-    }
-    return made;
-}
-
 /**
  * @typedef {Object} Face
  * @property {string} name

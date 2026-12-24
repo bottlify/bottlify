@@ -28,7 +28,7 @@
  * predication, and multisampling.
  */
 
-import { createHeldBy, heldKind } from './held-bytes.js';
+import { createHeldByHolder, heldKind } from './held-bytes.js';
 import { noteRead, putBytes, putRows } from '../internal/guest-span.js';
 import {
     D3D10_BIND, D3D10_MAP,
@@ -1301,11 +1301,7 @@ export function createRenderer(services){
     const offsetIn = (backing, view)=>view.byteOffset - backing.bytes.byteOffset;
 
     /** The bytes held now by what holds them (`heldKind`), for the report. */
-    const heldBy = createHeldBy();
-
-    /** Whether a program maps such a resource. @param {any} desc */
-    const mapsBytes = desc=>desc.CPUAccessFlags !== 0 || desc.Usage === D3D10_USAGE.DYNAMIC
-        || desc.Usage === D3D10_USAGE.STAGING;
+    const heldBy = createHeldByHolder();
 
     /**
      * @param {any} resource
@@ -1365,8 +1361,8 @@ export function createRenderer(services){
             maker: isShared(desc) ? services.backend : backend,
             holders: 0,
         };
-        if (services.side === 'recorded' && resource.dimension !== D3D10_RESOURCE_DIMENSION.BUFFER
-            && !mapsBytes(desc))
+        if (services.side === 'recorded' && !mappable(resource)
+            && resource.dimension !== D3D10_RESOURCE_DIMENSION.BUFFER)
         {
             backing.unkept = true;
         }
@@ -3268,7 +3264,7 @@ export function createRenderer(services){
             },
         });
         return {
-            gpu, program, groupLayouts, slots: layout.slots,
+            gpu, groupLayouts, slots: layout.slots,
             steps: layout.buffers.map((/** @type {any} */ buffer)=>buffer.stepMode),
             strides: layout.buffers.map((/** @type {any} */ buffer)=>buffer.arrayStride ?? 0),
         };
@@ -4092,7 +4088,7 @@ export function createRenderer(services){
      * What a map of a staging resource waits for till the bytes a command brings it are there.
      *
      * @param {any} to @returns {{ promise: Promise<void>, sequence: number, delivered: boolean,
-     *     arrive: (brought?: boolean) => void }}  not `brought`, its bytes are as they were
+     *     arrive: () => void }}
      */
     const waitingOn = to=>{
         /** @type {(value?: any) => void} */
@@ -4103,8 +4099,9 @@ export function createRenderer(services){
         });
         const waiting = {
             promise, sequence: recordedCount + 1, delivered: false,
-            arrive(brought = true){
-                if (to.guest && brought)
+            arrive(){
+                // Without room for them no bytes came: the guest's stay.
+                if (to.guest && to.looked)
                 {
                     to.hostNewer = true;
                 }
@@ -4140,8 +4137,7 @@ export function createRenderer(services){
                 return;
             }
             waiting.delivered = true;
-            const room = hasBytes(destination, 'a read back');
-            if (image && room)
+            if (image && hasBytes(destination, 'a read back'))
             {
                 const into = subresourceBytes(destination, destinationSubresource);
                 for (let row = 0; row < size.height; row++)
@@ -4156,7 +4152,7 @@ export function createRenderer(services){
                 diverge('a read back that did not arrive leaves the staging resource as it'
                     + ' was');
             }
-            waiting.arrive(room);
+            waiting.arrive();
         };
     };
 
@@ -4399,8 +4395,7 @@ export function createRenderer(services){
                     return;
                 }
                 waiting.delivered = true;
-                const room = hasBytes(destination, 'a read back');
-                if (results && room)
+                if (results && hasBytes(destination, 'a read back'))
                 {
                     to.bytes.set(results[0], offset);
                 }
@@ -4408,7 +4403,7 @@ export function createRenderer(services){
                 {
                     diverge('a read back that did not arrive leaves the staging buffer as it was');
                 }
-                waiting.arrive(room);
+                waiting.arrive();
             },
         });
         return true;
@@ -5592,7 +5587,7 @@ export function createRenderer(services){
             }
             // What a program maps has its bytes from the start, or is not made. The rest may never
             // be looked at: a render target's stay with the GPU.
-            if (mapsBytes(resource.desc))
+            if (mappable(resource))
             {
                 void backing.bytes;
             }

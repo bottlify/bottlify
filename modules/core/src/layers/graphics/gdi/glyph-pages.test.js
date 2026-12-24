@@ -21,8 +21,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NONANTIALIASED_QUALITY } from '../../win32/gdi32/faces.js';
-import { PAGE_CODES, createFontEngine } from './fonts.js';
+import { NONANTIALIASED_QUALITY, PAGE_CODES, createFontEngine } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { OPAQUE, TRANSPARENT } from './brush.js';
 import { createPainter } from './shapes.js';
@@ -53,7 +52,6 @@ function fakeCanvas(){
     let font = '';
     let dx = 0;
     let dy = 0;
-    let fine = 1;
     const em = ()=>Number(/(\d+)px/.exec(font)?.[1] ?? 0);
     const salt = ()=>[...font].reduce((sum, c)=>(sum * 31 + c.charCodeAt(0)) >>> 0, 7);
     /** @param {string} text */
@@ -94,7 +92,6 @@ function fakeCanvas(){
         setTransform(a, b, c, d, e, f){
             dx = e;
             dy = f;
-            fine = d;
         },
         /** @param {number} x @param {number} y @param {number} w @param {number} h */
         clearRect(x, y, w, h){
@@ -120,17 +117,16 @@ function fakeCanvas(){
         fillText(text, x, y){
             const code = text.charCodeAt(0);
             const box = context.measureText(text);
-            const left = Math.round(x + dx - box.actualBoundingBoxLeft * fine);
-            const top = Math.round(y + dy - box.actualBoundingBoxAscent * fine);
+            const left = Math.round(x + dx - box.actualBoundingBoxLeft);
+            const top = Math.round(y + dy - box.actualBoundingBoxAscent);
             const w = Math.ceil(box.actualBoundingBoxLeft + box.actualBoundingBoxRight);
             const h = Math.ceil(box.actualBoundingBoxAscent + box.actualBoundingBoxDescent);
             const mix = salt() ^ Math.imul(code, 2654435761);
-            for (let row = 0; row < h * fine; row++)
+            for (let row = 0; row < h; row++)
             {
-                for (let column = 0; column < w * fine; column++)
+                for (let column = 0; column < w; column++)
                 {
-                    const value = (Math.imul(mix ^ (Math.floor(row / fine) * 131
-                        + Math.floor(column / fine) * 17), 2246822519) >>> 24);
+                    const value = (Math.imul(mix ^ (row * 131 + column * 17), 2246822519) >>> 24);
                     plot(left + column, top + row, value < 64 ? 0 : value);
                 }
             }
@@ -348,30 +344,4 @@ test('a page let go of before its glyph is read is read where it was built', asy
     });
     assert.equal(read[0].length, 7);
     assert.deepEqual(read[0], read[1]);
-});
-
-test('an unsmoothed glyph advances as the smoothed one, its line where the line was', async()=>{
-    const engine = createFontEngine({ space: (await testCache({})).space('glyphs'),
-        scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas() });
-    for (const faceName of FACE_NAMES)
-    {
-        const font = { faceName, height: -11, weight: 0, italic: 0, underline: 1, strikeOut: 0 };
-        for (const code of [0x20, 0x41, 0x69, 0x6c])
-        {
-            const [smooth, sharp] = [0, NONANTIALIASED_QUALITY].map(quality=>engine.glyph(code,
-                { ...font, quality }, glyph=>{
-                    const { advance, left, top, width, height, bytes, offset } = glyph;
-                    const ascent = /** @type {any} */ (engine.metrics(font)).ascent;
-                    // The first row of the line, from the pen to the advance.
-                    const line = (ascent + 1 - top) * width - left + offset;
-                    return { advance, under: [...bytes.subarray(line, line + advance)],
-                        partly: bytes.subarray(offset, offset + width * height)
-                            .some(alpha=>alpha > 0 && alpha < 255) };
-                }, null));
-            assert.equal(sharp?.advance, smooth?.advance);
-            assert.deepEqual(sharp?.under, Array(sharp?.advance).fill(255));
-            assert.deepEqual(sharp?.under, smooth?.under);
-            assert.equal(sharp?.partly, false);
-        }
-    }
 });

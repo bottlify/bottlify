@@ -91,7 +91,8 @@ import {
 import { DDBD_16, DDBD_32, DEVICE_IDS } from '../d3d7/constants.js';
 import { pixelFormatForDepth } from '../ddraw/objects.js';
 import { blitRooms, blt, bltFast } from '../ddraw/blit.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { writeCard } from './adapter.js';
+import { VIDEO_ADAPTER_NAME, videoCard } from '../../win32/devices.js';
 import { createRaster } from './raster.js';
 import { DDRAW_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import { textureFormatOffered } from './texture-formats.js';
@@ -153,12 +154,6 @@ const D3D_NAMES = Object.freeze(/** @type {Record<string, string>} */ ({
 
 /** A pointer argument the call could not use: the generic COM refusal. */
 const E_INVALIDARG = 0x80070057;
-
-/**
- * What the caps report as video memory where the graphics layer names no
- * figure (`videoMemory`): a round number nothing here measures.
- */
-const VIDEO_MEMORY = 256 << 20;
 
 /** The surfaces CreateSurface builds and the places it puts them. */
 const SURFACE_CAPS = (DDSCAPS_BACKBUFFER | DDSCAPS_COMPLEX | DDSCAPS_FLIP | DDSCAPS_FRONTBUFFER
@@ -414,10 +409,7 @@ const S3TC_OF_FOURCC = Object.freeze({
  *     is given.
  * @param {(ms: number, run: () => void) => void} [deps.schedule]
  *        How a wait for the vertical blank is woken.
- * @param {() => import('./adapter.js').AdapterIdentity | null} [deps.identity]
- * @param {() => number | null} [deps.videoMemory]  The card's memory in bytes, as the
- *        graphics layer reports it to every API; null keeps this seam's own figure.
- *        The hardware behind the display, as the assembling caller knows it.
+ * @param {import('./adapter.js').VideoCard} [deps.card]  The machine's; absent, one not known.
  * @param {import('../webgpu/internal/presenter.js').DisplayGamma} [deps.gamma]
  *        Where a primary surface's gamma ramp reaches the picture.
  * @param {() => boolean} [deps.deactivated]
@@ -452,7 +444,8 @@ export function createDirectDrawSeam(
         extraInterfaces = [], extraSurfaceInterfaces = [], now = ()=>performance.now(),
         refresh = ()=>REFRESH_HZ, schedule = (ms, run)=>{
             setTimeout(run, ms);
-        }, identity, videoMemory, gamma, deactivated, deactivations, resolution, divergence,
+        }, card = videoCard(), gamma, deactivated,
+        deactivations, resolution, divergence,
         aroundCall, windowClient, user32, focus, procedure, answering },
 )
 {
@@ -1970,8 +1963,8 @@ export function createDirectDrawSeam(
             dwFXCaps: DDFXCAPS_BLTMIRRORLEFTRIGHT | DDFXCAPS_BLTMIRRORUPDOWN,
             dwPalCaps: DDPCAPS_8BIT | DDPCAPS_PRIMARYSURFACE | DDPCAPS_ALLOW256,
             dwZBufferBitDepths: kind === 'hal' ? DDBD_16 | DDBD_32 : DDBD_16,
-            dwVidMemTotal: videoMemory?.() ?? VIDEO_MEMORY,
-            dwVidMemFree: Math.max(0, (videoMemory?.() ?? VIDEO_MEMORY) - used),
+            dwVidMemTotal: card.memory,
+            dwVidMemFree: Math.max(0, card.memory - used),
             ddsOldCaps: surfaceCaps,
         });
         if (size >= DDCAPS.SIZE)
@@ -2000,7 +1993,6 @@ export function createDirectDrawSeam(
      * @param {number} address @param {boolean} withWhql
      */
     const writeDeviceIdentifier = (address, withWhql)=>{
-        const { vendorId, deviceId, description } = describeAdapter(identity?.() ?? null);
         const block = new Uint8Array(withWhql
             ? DDDEVICEIDENTIFIER2.SIZE
             : DDDEVICEIDENTIFIER2.dwWHQLLevel);
@@ -2012,13 +2004,9 @@ export function createDirectDrawSeam(
             }
         };
         ascii(DISPLAY_DRIVER.file, DDDEVICEIDENTIFIER2.szDriver);
-        ascii(description, DDDEVICEIDENTIFIER2.szDescription);
+        ascii(VIDEO_ADAPTER_NAME, DDDEVICEIDENTIFIER2.szDescription);
         const view = new DataView(block.buffer);
-        // Version 1.0.0.0: the product word is the LARGE_INTEGER's high dword.
-        view.setUint32(DDDEVICEIDENTIFIER2.liDriverVersion + 4, 0x00010000, true);
-        view.setUint32(DDDEVICEIDENTIFIER2.dwVendorId, vendorId, true);
-        view.setUint32(DDDEVICEIDENTIFIER2.dwDeviceId, deviceId, true);
-        block.set(ADAPTER_GUID, DDDEVICEIDENTIFIER2.guidDeviceIdentifier);
+        writeCard(block, DDDEVICEIDENTIFIER2.liDriverVersion, card);
         if (withWhql)
         {
             view.setUint32(DDDEVICEIDENTIFIER2.dwWHQLLevel, 1, true);
@@ -2454,7 +2442,7 @@ export function createDirectDrawSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const whole = videoMemory?.() ?? VIDEO_MEMORY;
+            const whole = card.memory;
             if (total !== 0)
             {
                 fields.writeU32(total, whole);

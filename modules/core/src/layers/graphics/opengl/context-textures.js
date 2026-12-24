@@ -31,7 +31,7 @@ import {
     dropRgba, forgetRgba, isTextureComplete, keepRgba, levelKey, ownRgba,
     markDirty as markLevelDirty, replaceBytes, rgbaCache,
 } from './objects.js';
-import { collectDeleted } from './deleted-objects.js';
+import { collectDeleted, giveBackTexture } from './deleted-objects.js';
 import { transform } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
@@ -559,6 +559,9 @@ export function installTextureCalls(context, kernel){
     /** @type {Map<number, import('./objects.js').TextureObject>} */
     const defaults = new Map(BIND_TARGETS.map(target=>[target,
         createTextureObject(0, target)]));
+    // A context's own, whatever it shares.
+    kernel.side.giveBackDefaults = ()=>defaults.forEach(
+        texture=>giveBackTexture(kernel, texture));
     /** @type {TextureUnit[]} */
     const units = Array.from({ length: TEXTURE_UNITS }, ()=>createUnit(defaults));
     let active = 0;

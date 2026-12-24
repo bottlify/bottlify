@@ -72,7 +72,7 @@ const VIEW_SHAPE = Object.freeze({
  *     Where a resource's bytes live between the program and the GPU.
  * @property {(resource: any, subresource: number) => MappedSubresource | null} map
  *           None where there is no room for its bytes.
- * @property {boolean} [answered]  the program was answered already (`side`)
+ * @property {boolean} [answered]  the program was answered already (`DeviceOptions`)
  * @property {(resource: any, subresource: number, discard: boolean,
  *             noOverwrite: boolean) => void} unmap
  * @property {(resource: any, mapType?: number) => Promise<void> | null} [pending]

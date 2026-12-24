@@ -1668,7 +1668,6 @@ test('dense ranges and shared buffers keep their boundaries when rebuilt on the 
  */
 async function drawingThreads(t, how, deps){
     const run = await createMemory({ memory: { hot: 16 << 20 } });
-    t.after(()=>run.close());
     /** @type {{ thread: NodeWorker, canvases: any[] }[]} */
     const workers = [];
     /** @type {Record<string, any>} */
@@ -1678,6 +1677,8 @@ async function drawingThreads(t, how, deps){
         Object.assign(globals, before);
         await Promise.all(workers.map(({ thread })=>thread.terminate()));
     });
+    // After its threads: one alive still reads its link, and the run is gone from under it.
+    t.after(()=>run.close());
     globals.Worker = class extends NodeWorker {
         constructor(){
             super(new URL('./graphics-stays.worker.fixture.js', import.meta.url),

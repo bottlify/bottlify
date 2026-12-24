@@ -36,6 +36,3 @@ dbg/
 
 # AppleDouble files the host writes on the shared checkout
 ._*
-
-# The pictures `npm run cdp:text` draws.
-/text-look-out/

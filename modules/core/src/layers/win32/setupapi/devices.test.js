@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHive } from '../advapi32/registry.js';
 import { ENUM_KEY, createDeviceStore, interfacePath } from './devices.js';
+import { VIDEO_CARDS, videoCard, videoDeviceId } from '../devices.js';
 
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const GUID = '{6a55b5a4-3f65-11db-b704-0011955c2bdb}';
@@ -75,6 +76,26 @@ test('the machine\'s own hardware laid in the registry is announced as no change
     createDeviceStore(hive).seedMachine();
     await Promise.resolve();
     assert.equal(announced, 0, 'a session would otherwise save a hive the program never wrote');
+});
+
+test('a machine shown as another card has that one alone, and the program\'s own'
+    + ' devices stay', ()=>{
+    const hive = createHive();
+    const devices = createDeviceStore(hive);
+    devices.seedMachine();
+    const mine = 'PCI\\VEN_1234&DEV_0001\\0000';
+    devices.createPhantom(mine, GUID);
+    const display = ()=>devices.allInstances().filter(id=>id.startsWith('PCI\\')).sort();
+    assert.deepEqual(display(), [videoDeviceId(videoCard()), mine].sort());
+    for (const card of [VIDEO_CARDS.sm2, VIDEO_CARDS.sm4, videoCard({ vendor: 'nvidia' })])
+    {
+        createDeviceStore(hive).seedMachine(card);
+        assert.deepEqual(display(), [videoDeviceId(card), mine].sort());
+        const driver = /** @type {any} */ (hive.open(
+            /** @type {any} */ (hive.root(HKEY_LOCAL_MACHINE)), /** @type {string} */ (devices.driverPath(videoDeviceId(card)))));
+        assert.equal(String.fromCharCode(.../** @type {any} */ (hive.getValue(driver,
+            'DriverVersion')).data), `${card.driverVersion}\0`);
+    }
 });
 
 test('instances enumerate sorted, the machine\'s hardware among them, and paths are lower case',
