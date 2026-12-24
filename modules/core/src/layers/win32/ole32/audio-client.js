@@ -361,14 +361,7 @@ export function createAudioClients(host, endpoint){
         return stream.end;
     };
 
-    /** The PCM ring accepts partial frames and consumes each piece before returning.
-     * @param {{ write: (bytes: Uint8Array) => number }} track @param {number} offset
-     * @param {Uint8Array} bytes */
-    const writePcm = (track, offset, bytes)=>{
-        track.write(bytes);
-        return track;
-    };
-    /** @param {any} stream */
+    /** What the program released, into the track as far as it has room. @param {any} stream */
     const feed = stream=>{
         const track = stream.track;
         const room = track.capacityFrames ?? Math.round(stream.format.rate / 5);
@@ -381,7 +374,7 @@ export function createAudioClients(host, endpoint){
                 break;
             }
             const take = Math.min(free, stream.end - stream.head);
-            guest.foldBytes(stream.scratch + stream.head, take, writePcm, track);
+            track.writeMade(take, guest.snapshot, stream.scratch + stream.head);
             stream.head += take;
             stream.queued -= take;
             if (stream.head === stream.end)
@@ -495,12 +488,18 @@ export function createAudioClients(host, endpoint){
         return S_OK;
     };
 
+    // The calls a player makes at every wake take their arguments by index: a function V8 has not
+    // compiled yet makes an iterator to spread them, and one called a hundred times a second stays
+    // so for a long time.
     /** @type {import('./objects.js').ComInterfaceDescriptor} */
     const renderClient = {
         id: IID_IAUDIO_RENDER_CLIENT,
         methods: [
             { sig: 'HRESULT GetBuffer(UINT32 NumFramesRequested, BYTE **ppData)',
-                name: 'GetBuffer', invoke: ({ state: stream }, [frames, out])=>{
+                name: 'GetBuffer', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const frames = args[0];
+                    const out = args[1];
                     if (out === 0)
                     {
                         return E_POINTER;
@@ -510,43 +509,46 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_OUT_OF_ORDER;
                     }
-                    if (frames === 0)
+                    if ((frames >>> 0) === 0)
                     {
                         return S_OK;
                     }
                     stream.counts.gets++;
-                    if (frames > stream.bufferFrames - padding(stream))
+                    if ((frames >>> 0) > stream.bufferFrames - padding(stream))
                     {
                         stream.counts.refused++;
                         return AUDCLNT_E_BUFFER_TOO_LARGE;
                     }
-                    const bytes = frames * stream.format.blockAlign;
+                    const bytes = (frames >>> 0) * stream.format.blockAlign;
                     const at = reserve(stream, bytes);
                     guest.fill(stream.scratch + at, stream.silence, bytes);
-                    stream.held = frames;
+                    stream.held = frames >>> 0;
                     stream.heldAt = at;
                     guest.setPtr(out, stream.scratch + at);
                     return S_OK;
                 } },
             { sig: 'HRESULT ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags)',
-                name: 'ReleaseBuffer', invoke: ({ state: stream }, [frames, flags])=>{
+                name: 'ReleaseBuffer', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const frames = args[0];
+                    const flags = args[1];
                     if (stream.held === null)
                     {
-                        return frames === 0 ? S_OK : AUDCLNT_E_OUT_OF_ORDER;
+                        return (frames >>> 0) === 0 ? S_OK : AUDCLNT_E_OUT_OF_ORDER;
                     }
-                    if (frames > stream.held)
+                    if ((frames >>> 0) > stream.held)
                     {
                         return AUDCLNT_E_INVALID_SIZE;
                     }
-                    if ((flags & ~BUFFERFLAGS_SILENT) !== 0)
+                    if (((flags >>> 0) & ~BUFFERFLAGS_SILENT) !== 0)
                     {
                         return E_INVALIDARG;
                     }
                     stream.held = null;
-                    const bytes = frames * stream.format.blockAlign;
+                    const bytes = (frames >>> 0) * stream.format.blockAlign;
                     if (bytes > 0)
                     {
-                        const silent = (flags & BUFFERFLAGS_SILENT) !== 0;
+                        const silent = ((flags >>> 0) & BUFFERFLAGS_SILENT) !== 0;
                         if (stream.track)
                         {
                             if (silent)
@@ -568,7 +570,7 @@ export function createAudioClients(host, endpoint){
                         {
                             verifyGuestRange(guest, stream.scratch + stream.heldAt, bytes);
                         }
-                        stream.written += frames;
+                        stream.written += frames >>> 0;
                         if (stream.track)
                         {
                             feed(stream);
@@ -594,7 +596,10 @@ export function createAudioClients(host, endpoint){
                     return S_OK;
                 } },
             { sig: 'HRESULT GetPosition(UINT64 *pu64Position, UINT64 *pu64QPCPosition)',
-                name: 'GetPosition', invoke: ({ state: stream }, [out, qpc])=>{
+                name: 'GetPosition', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const out = args[0];
+                    const qpc = args[1];
                     if (out === 0)
                     {
                         return E_POINTER;
@@ -689,11 +694,11 @@ export function createAudioClients(host, endpoint){
                 const stream = object.state;
                 const list = levels(stream);
                 const level = floatOf(bits);
-                if (index >= list.length || !(level >= 0 && level <= 1))
+                if ((index >>> 0) >= list.length || !(level >= 0 && level <= 1))
                 {
                     return E_INVALIDARG;
                 }
-                list[index] = level;
+                list[index >>> 0] = level;
                 stream.session.streams.forEach(applyVolume);
                 return S_OK;
             } },
@@ -704,11 +709,11 @@ export function createAudioClients(host, endpoint){
                     {
                         return nullError;
                     }
-                    if (index >= list.length)
+                    if ((index >>> 0) >= list.length)
                     {
                         return E_INVALIDARG;
                     }
-                    guest.setF32(out, list[index]);
+                    guest.setF32(out, list[index >>> 0]);
                     return S_OK;
                 } },
             { sig: 'HRESULT SetAllVolumes(UINT32 dwCount, const float *pfVolumes'
@@ -720,7 +725,7 @@ export function createAudioClients(host, endpoint){
                 {
                     return nullError;
                 }
-                if (count !== list.length)
+                if ((count >>> 0) !== list.length)
                 {
                     return E_INVALIDARG;
                 }
@@ -742,7 +747,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return nullError;
                     }
-                    if (count !== list.length)
+                    if ((count >>> 0) !== list.length)
                     {
                         return E_INVALIDARG;
                     }
@@ -1033,7 +1038,9 @@ export function createAudioClients(host, endpoint){
                     return S_OK;
                 } },
             { sig: 'HRESULT GetCurrentPadding(UINT32 *pNumPaddingFrames)',
-                name: 'GetCurrentPadding', invoke: ({ state: stream }, [out])=>{
+                name: 'GetCurrentPadding', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const out = args[0];
                     if (!stream.initialized)
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
@@ -1196,7 +1203,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
                     }
-                    if (event === 0)
+                    if ((event >>> 0) === 0)
                     {
                         return E_INVALIDARG;
                     }
@@ -1208,7 +1215,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return E_EVENT_ALREADY_SET;
                     }
-                    stream.event = event;
+                    stream.event = event >>> 0;
                     return S_OK;
                 } },
             { sig: 'HRESULT GetService(REFIID riid, void **ppv)',

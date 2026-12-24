@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { writeRecords } from '../../../system/records.js';
 /**
  * MSVCP60.DLL, Visual C++ 6's standard C++ library, which Windows itself
@@ -649,7 +648,7 @@ export function createMsvcp60Functions(crt, host){
                 return pos;
             }
             const last = length - n;
-            for (let at = pos; at <= last; at++)
+            for (let at = pos >>> 0; at <= last; at++)
             {
                 let i = 0;
                 while (i < n && valueAt(hay, at + i) === valueAt(pattern, i))
@@ -674,13 +673,13 @@ export function createMsvcp60Functions(crt, host){
             const n = pattern.length / unit;
             if (n === 0)
             {
-                return Math.min(pos, length);
+                return Math.min(pos >>> 0, length);
             }
             if (n > length)
             {
                 return npos;
             }
-            for (let at = Math.min(pos, length - n); at >= 0; at--)
+            for (let at = Math.min(pos >>> 0, length - n); at >= 0; at--)
             {
                 let i = 0;
                 while (i < n && valueAt(hay, at + i) === valueAt(pattern, i))
@@ -1209,7 +1208,7 @@ export function createMsvcp60Functions(crt, host){
      */
     function constructError(self, name, message){
         const members = narrowOf();
-        const empty = wholeAddress(crt.malloc.handler([1]));
+        const empty = crt.malloc.handler([1]) >>> 0;
         set8(empty, 0);
         set32(self, host.addressOf(`??_7${name}@std@@6B@`));
         set32(self + 4, empty);

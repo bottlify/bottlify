@@ -82,7 +82,9 @@ export function reparseTarget(tag, data, path){
         && (view.getUint32(HEADER + 8, true) & SYMLINK_FLAG_RELATIVE) !== 0;
     if (relative)
     {
-        const parts = path.split('\\').slice(0, -1);
+        // From the drive's root where it starts with a separator, else from
+        // the link's directory.
+        const parts = path.split('\\').slice(0, /^[\\/]/.test(name) ? 1 : -1);
         for (const part of name.split(/[\\/]/))
         {
             if (part === '..')
@@ -126,24 +128,52 @@ export function namesDirectory(data){
 }
 
 /**
+ * A reparse buffer that names a place: the substitute name, then the printed
+ * one, each with its terminator, after the flags a symbolic link's has.
+ *
+ * @param {number} tag @param {string} substitute @param {string} printed @param {number[]} flags
+ */
+function linkBuffer(tag, substitute, printed, flags){
+    const names = [utf16(substitute), utf16(printed)];
+    const head = HEADER + 8 + flags.length * 4;
+    const data = new Uint8Array(head + names[0].length + 2 + names[1].length + 2);
+    const view = new DataView(data.buffer);
+    view.setUint32(0, tag, true);
+    view.setUint16(4, data.length - HEADER, true);
+    view.setUint16(HEADER + 2, names[0].length, true);
+    view.setUint16(HEADER + 4, names[0].length + 2, true);
+    view.setUint16(HEADER + 6, names[1].length, true);
+    flags.forEach((value, at)=>view.setUint32(HEADER + 8 + at * 4, value, true));
+    data.set(names[0], head);
+    data.set(names[1], head + names[0].length + 2);
+    return data;
+}
+
+/**
  * A mount point's buffer for a junction kept without one (a session's from
- * before buffers were kept): the substitute name, then the printed one.
+ * before buffers were kept).
  *
  * @param {string} target  a DOS path
  */
-export function mountPointBuffer(target){
-    const substitute = utf16(`${NT_PREFIX}${target}`);
-    const printed = utf16(target);
-    const data = new Uint8Array(HEADER + 8 + substitute.length + 2 + printed.length + 2);
-    const view = new DataView(data.buffer);
-    view.setUint32(0, IO_REPARSE_TAG_MOUNT_POINT, true);
-    view.setUint16(4, data.length - HEADER, true);
-    view.setUint16(HEADER + 2, substitute.length, true);
-    view.setUint16(HEADER + 4, substitute.length + 2, true);
-    view.setUint16(HEADER + 6, printed.length, true);
-    data.set(substitute, HEADER + 8);
-    data.set(printed, HEADER + 8 + substitute.length + 2);
-    return data;
+export const mountPointBuffer = target=>
+    linkBuffer(IO_REPARSE_TAG_MOUNT_POINT, `${NT_PREFIX}${target}`, target, []);
+
+/**
+ * The buffer CreateSymbolicLink sets: a target from a drive or a share by its
+ * full path, any other relative and as it was written, which is also how
+ * either is printed.
+ *
+ * @param {string} target  as the caller wrote it
+ * @param {(path: string) => string} fullPath
+ */
+export function symbolicLinkBuffer(target, fullPath){
+    if (/^([A-Za-z]:|[\\/]{2})/.test(target))
+    {
+        const full = fullPath(target);
+        return linkBuffer(IO_REPARSE_TAG_SYMLINK, full.startsWith('\\\\')
+            ? `${NT_PREFIX}UNC${full.slice(1)}` : `${NT_PREFIX}${full}`, target, [0]);
+    }
+    return linkBuffer(IO_REPARSE_TAG_SYMLINK, target, target, [SYMLINK_FLAG_RELATIVE]);
 }
 
 /**
@@ -154,7 +184,9 @@ export function mountPointBuffer(target){
  *
  * @param {ReparseVolume} volume @param {string} path @param {number} code
  * @param {Uint8Array | null} input @param {boolean} hasOutput @param {number} room
- * @param {{ divergence?: (api: string, detail: string) => void }} [say]
+ * @param {{ divergence?: (api: string, detail: string) => void, linkRefused?: boolean }} [say]
+ *     `linkRefused`: the caller lacks SeCreateSymbolicLinkPrivilege, which a
+ *     symbolic link asks for
  * @returns {{ status: number, output?: Uint8Array, information: number }}
  */
 export function reparseRequest(volume, path, code, input, hasOutput, room, say = {}){
@@ -237,8 +269,11 @@ export function reparseRequest(volume, path, code, input, hasOutput, room, say =
         {
             return refused(STATUS.NOT_A_DIRECTORY);
         }
-        // A link is taken without the privilege Windows asks (decisions.md
-        // A275). A file holding data cannot become a link to another.
+        if (tag === IO_REPARSE_TAG_SYMLINK && say.linkRefused)
+        {
+            return refused(STATUS.PRIVILEGE_NOT_HELD);
+        }
+        // A file holding data cannot become a link to another.
         if (tag === IO_REPARSE_TAG_SYMLINK && entry && !entry.isDirectory && entry.size > 0)
         {
             return refused(STATUS.IO_REPARSE_DATA_INVALID);

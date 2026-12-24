@@ -324,11 +324,11 @@ test('direct output sites have no staged write and replacing each writer restore
         ['windowscodecs/objects', 'writePacked(guest, bytes'],
         ['windowscodecs/objects', 'editRecords(guest, address, length'],
         ['windowscodecs/objects', 'guest.set32(address + i, premultiplyBgra'],
-        ['shlwapi/url', 'guest.set32(out + at, word'],
+        ['shlwapi/url', 'guest.set32(target + at, word'],
         ['oleaut32/picture', 'writeRecords(guest, info + 40'],
         ['oleaut32/picture', 'guest.set32(info + 40 + i * 4'],
         ['msvfw32/codecs', 'memory.set32(dest, value'],
-        ['gdi32/drawing', 'stageRecords(guest, bits, length, encode'],
+        ['gdi32/drawing', 'stageRecords(guest, destination, length, encode'],
     ];
     const root = new URL('../../modules/core/src/layers/win32/', import.meta.url);
     const samples = [];

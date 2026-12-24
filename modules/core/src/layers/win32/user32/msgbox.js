@@ -21,10 +21,14 @@
  * default button is the answer.
  */
 
-import { readText } from './unicode.js';
 import { after } from '../common/after.js';
 import { isFatalBox } from './fatal.js';
 import { TEMPLATE_CLASS, dialogTemplate } from '../common/dialog-template.js';
+import { wholeAddress } from '../common/pointers.js';
+import { paired } from '../common/text.js';
+import { MSGBOXPARAMS } from './structs.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 const WM_INITDIALOG = 0x0110;
 const WM_COMMAND = 0x0111;
@@ -328,10 +332,10 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
 
     /**
      * @param {number} owner @param {string} text @param {string} title
-     * @param {number} type @param {boolean} wide
+     * @param {number} type @param {Text} form
      * @returns {number | Promise<number>}
      */
-    const messageBox = (owner, text, title, type, wide)=>{
+    const messageBox = (owner, text, title, type, form)=>{
         const buttons = messageBoxButtons(type);
         host.say?.(title.length > 0 ? `${title}: ${text}` : text);
         if (isFatalBox(type, host.faultReported?.() === true))
@@ -369,38 +373,28 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             host.release?.(at);
             return answer;
         };
-        const result = call(wide ? 'DialogBoxIndirectParamW' : 'DialogBoxIndirectParamA',
+        const result = call(form.wide ? 'DialogBoxIndirectParamW' : 'DialogBoxIndirectParamA',
             [0, at, owner >>> 0, boxProcedure, key]);
         return result instanceof Promise ? result.then(ended) : ended(result);
     };
 
-    /** @param {number} at @param {boolean} wide */
-    const textAt = (at, wide)=>(at === 0 ? ''
-        : readText(host, at, wide, 0x10000));
     /**
      * A null caption is "Error", as documented.
      *
-     * @param {number} at @param {boolean} wide
+     * @param {number} at @param {Text} text
      */
-    const captionAt = (at, wide)=>(at === 0 ? 'Error'
-        : readText(host, at, wide, 0x1000));
+    const captionAt = (at, text)=>text.optional(wholeAddress(at), 0x1000) ?? 'Error';
 
     /**
      * A string a MSGBOXPARAMS names: a pointer to one, or the id of one in
      * the instance's string table when its high word is zero.
      *
-     * @param {number} instance @param {number} at @param {boolean} wide
+     * @param {number} instance @param {number} at @param {Text} text
      * @returns {string | null} null for no string at all
      */
-    const paramText = (instance, at, wide)=>{
-        if ((at >>> 0) === 0)
-        {
-            return null;
-        }
-        return (at >>> 0) <= 0xffff
-            ? host.loadString?.(instance, at & 0xffff) ?? ''
-            : readText(host, at >>> 0, wide, 0x10000);
-    };
+    const paramText = (instance, at, text)=>(at !== 0 && at <= 0xffff
+        ? host.loadString?.(instance, at) ?? ''
+        : text.optional(at, 0x10000));
 
     /**
      * MessageBoxIndirectA or W: the box a MSGBOXPARAMS describes. Its text
@@ -408,58 +402,42 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
      * id and help callback describe what this box does not draw or call --
      * a box with MB_HELP has no Help to press here.
      *
-     * @param {number} params @param {boolean} wide
+     * @param {number} params @param {Text} text
      */
-    const indirect = (params, wide)=>{
-        /** @param {number} at */
-        const field = at=>guest.u32(params + at);
-        const instance = field(8);
-        return messageBox(field(4), paramText(instance, field(12), wide) ?? '',
-            paramText(instance, field(16), wide) ?? 'Error', field(20), wide);
+    const indirect = (params, text)=>{
+        const at = wholeAddress(params);
+        const { hwndOwner, hInstance, lpszText, lpszCaption, dwStyle } =
+            MSGBOXPARAMS.at(guest.pointerSize);
+        const instance = guest.ptr(at + hInstance);
+        return messageBox(guest.u32(at + hwndOwner),
+            paramText(instance, guest.ptr(at + lpszText), text) ?? '',
+            paramText(instance, guest.ptr(at + lpszCaption), text) ?? 'Error',
+            guest.u32(at + dwStyle), text);
     };
 
-    return {
-        MessageBoxIndirectA: {
-            sig: 'int MessageBoxIndirectA(const MSGBOXPARAMSA *lpmbp)',
-            /** @param {number[]} args */
-            handler: ([params])=>indirect(params, false),
-        },
-        MessageBoxIndirectW: {
-            sig: 'int MessageBoxIndirectW(const MSGBOXPARAMSW *lpmbp)',
-            /** @param {number[]} args */
-            handler: ([params])=>indirect(params, true),
+    return paired(guest, {
+        MessageBoxIndirect: {
+            text: true,
+            sig: 'int MessageBoxIndirect(const MSGBOXPARAMSA/W *lpmbp)',
+            handler: ([params], text)=>indirect(params, text),
         },
 
         /** Modal: the identifier of the button pressed, and not before. */
-        MessageBoxA: {
-            sig: 'int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType)',
-            /** @param {number[]} args */
-            handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, false), captionAt(caption, false), type,
-                    false),
-        },
-
-        MessageBoxW: {
-            sig: 'int MessageBoxW(HWND, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)',
-            /** @param {number[]} args */
-            handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, true), captionAt(caption, true), type, true),
+        MessageBox: {
+            text: true,
+            sig: 'int MessageBox(HWND hWnd, LPCTSTR lpText, LPCTSTR lpCaption, UINT uType)',
+            handler: ([owner, words, caption, type], text)=>
+                messageBox(owner, text.optional(wholeAddress(words), 0x10000) ?? '',
+                    captionAt(caption, text), type >>> 0, text),
         },
 
         /** The labels are the system's whatever language is asked for. */
-        MessageBoxExA: {
-            sig: 'int MessageBoxExA(HWND, LPCSTR, LPCSTR, UINT uType, WORD wLanguageId)',
-            /** @param {number[]} args */
-            handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, false), captionAt(caption, false), type,
-                    false),
+        MessageBoxEx: {
+            text: true,
+            sig: 'int MessageBoxEx(HWND, LPCTSTR, LPCTSTR, UINT uType, WORD wLanguageId)',
+            handler: ([owner, words, caption, type], text)=>
+                messageBox(owner, text.optional(wholeAddress(words), 0x10000) ?? '',
+                    captionAt(caption, text), type >>> 0, text),
         },
-
-        MessageBoxExW: {
-            sig: 'int MessageBoxExW(HWND, LPCWSTR, LPCWSTR, UINT uType, WORD wLanguageId)',
-            /** @param {number[]} args */
-            handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, true), captionAt(caption, true), type, true),
-        },
-    };
+    });
 }

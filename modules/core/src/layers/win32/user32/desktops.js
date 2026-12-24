@@ -22,8 +22,11 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { threadIdOf } from './messages.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { readText, writeText } from './unicode.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
@@ -150,12 +153,10 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * (Service-0x0-<n>$). Its desktops are not kept apart from WinSta0's:
      * every window is drawn on the input desktop all the same.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} form
      */
-    const createStation = ([name, , , attributes], wide)=>{
-        const text = name === 0 ? null
-            : wide ? readText(host, name, true, MAX_NAME)
-                : guest.cstr(name, MAX_NAME);
+    const createStation = ([name, , , attributes], form)=>{
+        const text = form.optional(wholeAddress(name), MAX_NAME);
         let made = text === null ? null : stationNamed(text);
         if (!made)
         {
@@ -163,7 +164,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 name: text ?? `Service-0x0-${(0x3e7 + ++unnamed).toString(16)}$`, flags: 0 };
             stations.push(made);
         }
-        const inherit = readSecurityAttributes(guest, attributes)?.inherit === true;
+        const inherit = readSecurityAttributes(guest, wholeAddress(attributes))?.inherit === true;
         return open(made, inherit);
     };
 
@@ -208,14 +209,14 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * station, or the one already there by it.
      *
      * @param {number[]} args  lpszDesktop, lpszDevice, pDevmode, dwFlags, dwDesiredAccess, lpsa.
-     * @param {boolean} unicode
+     * @param {Text} form
      */
-    const createDesktop = ([name, device, mode, flags], unicode)=>{
-        if (name === 0 || device !== 0 || mode !== 0)
+    const createDesktop = ([name, device, mode, flags], form)=>{
+        if (wholeAddress(name) === 0 || (device >>> 0) !== 0 || (mode >>> 0) !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const text = readText(host, name, unicode, MAX_NAME);
+        const text = form.read(wholeAddress(name), MAX_NAME);
         if (text.length === 0 || text.includes('\\'))
         {
             return fail(ERROR_INVALID_PARAMETER);
@@ -223,7 +224,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         let desktop = desktopNamed(text);
         if (!desktop)
         {
-            desktop = { kind: 'desktop', name: text, flags };
+            desktop = { kind: 'desktop', name: text, flags: flags >>> 0 };
             desktops.push(desktop);
         }
         return open(desktop, false);
@@ -233,14 +234,14 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * OpenDesktop in either encoding.
      *
      * @param {number[]} args  lpszDesktop, dwFlags, fInherit, dwDesiredAccess.
-     * @param {boolean} unicode
+     * @param {Text} text
      */
-    const openDesktop = ([name, , inherit], unicode)=>{
-        if (name === 0)
+    const openDesktop = ([name, , inherit], text)=>{
+        if (wholeAddress(name) === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const desktop = desktopNamed(readText(host, name, unicode, MAX_NAME));
+        const desktop = desktopNamed(text.read(wholeAddress(name), MAX_NAME));
         return desktop ? open(desktop, inherit !== 0) : fail(ERROR_FILE_NOT_FOUND);
     };
 
@@ -254,19 +255,19 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if (handle === stationHandle)
+        if ((handle >>> 0) === stationHandle)
         {
             return fail(ERROR_BUSY);
         }
         for (const active of threadDesktops.values())
         {
-            if (active === handle)
+            if (active === (handle >>> 0))
             {
                 return fail(ERROR_BUSY);
             }
         }
-        opened.delete(handle);
-        host.handles.close(handle);
+        opened.delete(handle >>> 0);
+        host.handles.close(handle >>> 0);
         return 1;
     };
 
@@ -274,25 +275,25 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * GetUserObjectInformation in either encoding.
      *
      * @param {number[]} args  hObj, nIndex, pvInfo, nLength, lpnLengthNeeded.
-     * @param {boolean} unicode
+     * @param {Text} form
      */
-    const userObjectInformation = ([handle, index, into, length, needed], unicode)=>{
-        const entry = opened.get(handle);
+    const userObjectInformation = ([handle, index, into, length, needed], form)=>{
+        const entry = opened.get(handle >>> 0);
         if (!entry)
         {
             return fail(ERROR_INVALID_HANDLE);
         }
         let text = '';
         let size;
-        switch (index){
+        switch (index | 0){
             case UOI_FLAGS:
                 size = USEROBJECTFLAGS_SIZE;
                 break;
             case UOI_NAME:
             case UOI_TYPE:
-                text = index === UOI_NAME ? entry.object.name
+                text = (index | 0) === UOI_NAME ? entry.object.name
                     : entry.object.kind === 'desktop' ? 'Desktop' : 'WindowStation';
-                size = (text.length + 1) * (unicode ? 2 : 1);
+                size = (form.length(text) + 1) * form.unit;
                 break;
             case UOI_USER_SID:
                 size = 0;
@@ -303,30 +304,31 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             default:
                 return fail(ERROR_INVALID_PARAMETER);
         }
-        if (needed !== 0)
+        if (wholeAddress(needed) !== 0)
         {
-            guest.set32(needed, size);
+            guest.set32(wholeAddress(needed), size);
         }
-        if (length < size || (into === 0 && size > 0))
+        const target = wholeAddress(into);
+        if ((length >>> 0) < size || (target === 0 && size > 0))
         {
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        if (index === UOI_FLAGS)
+        if ((index | 0) === UOI_FLAGS)
         {
-            writeRecords(guest, into, USEROBJECTFLAGS_SIZE, bytes=>{
+            writeRecords(guest, target, USEROBJECTFLAGS_SIZE, bytes=>{
                 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
                 view.setUint32(0, entry.inherit ? 1 : 0, true);
                 view.setUint32(4, 0, true);
                 view.setUint32(8, entry.object.flags, true);
             }, USEROBJECTFLAGS_SIZE);
         }
-        else if (index === UOI_IO)
+        else if ((index | 0) === UOI_IO)
         {
-            guest.set32(into, entry.object === input ? 1 : 0);
+            guest.set32(target, entry.object === input ? 1 : 0);
         }
         else if (size)
         {
-            writeText(host, into, text, text.length + 1, unicode);
+            form.write(wholeAddress(target), text);
         }
         return 1;
     };
@@ -337,11 +339,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * EnumWindowStations do: an lParam a callback hands back comes back.
      *
      * @param {UserObject[]} objects @param {number} callback @param {number} lParam
-     * @param {boolean} unicode
+     * @param {Text} text
      */
-    const enumNames = (objects, callback, lParam, unicode)=>{
+    const enumNames = (objects, callback, lParam, text)=>{
         const call = host.call;
-        if (!call || callback === 0 || !host.allocate)
+        if (!call || (callback >>> 0) === 0 || !host.allocate)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -354,14 +356,14 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             for (let i = 0; i < count; i++)
             {
                 const { name } = objects[i];
-                const at = host.allocate?.((name.length + 1) * (unicode ? 2 : 1)) ?? 0;
+                const at = host.allocate?.((text.length(name) + 1) * text.unit) ?? 0;
                 if (at === 0)
                 {
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
                 try
                 {
-                    writeText(host, at, name, name.length + 1, unicode);
+                    text.write(wholeAddress(at), name);
                     answer = await call(callback, [at, lParam], thread) >>> 0;
                 }
                 finally
@@ -381,16 +383,16 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * EnumDesktops in either encoding: the station's desktops by name.
      *
      * @param {number[]} args  hwinsta, lpEnumFunc, lParam.
-     * @param {boolean} unicode
+     * @param {Text} text
      */
-    const enumDesktops = (args, unicode)=>{
+    const enumDesktops = (args, text)=>{
         const [handle, callback] = args;
-        const lParam = args[2];
+        const lParam = /** @type {number} */ (forwarded(args, 2, true));
         if ((handle >>> 0) !== 0 && !named(handle, 'station'))
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        return enumNames(desktops, callback, lParam, unicode);
+        return enumNames(desktops, callback, lParam, text);
     };
 
     /**
@@ -400,18 +402,18 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {number[]} args  hObj, nIndex, pvInfo, nLength.
      */
     const setUserObjectInformation = ([handle, index, from, length])=>{
-        const entry = opened.get(handle);
+        const entry = opened.get(handle >>> 0);
         if (!entry)
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if (index !== UOI_FLAGS || length < USEROBJECTFLAGS_SIZE
-            || from === 0)
+        if ((index | 0) !== UOI_FLAGS || (length >>> 0) < USEROBJECTFLAGS_SIZE
+            || (from >>> 0) === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        entry.inherit = guest.u32(from) !== 0;
-        entry.object.flags = guest.u32(from + 8);
+        entry.inherit = guest.u32(wholeAddress(from)) !== 0;
+        entry.object.flags = guest.u32(wholeAddress(from) + 8);
         return 1;
     };
 
@@ -453,7 +455,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
     /** The messages each window was told to let in (ChangeWindowMessageFilterEx). */
     const allowedFor = new Map();
 
-    return {
+    return paired(guest, {
         /**
          * MSGFLT_ADD or MSGFLT_REMOVE for the whole process: accepted, as
          * there is no lower integrity level to filter.
@@ -462,7 +464,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             sig: 'BOOL ChangeWindowMessageFilter(UINT message, DWORD dwFlag)',
             /** @param {number[]} args */
             handler: ([, flag])=>{
-                if (flag !== MSGFLT_ADD && flag !== MSGFLT_REMOVE)
+                if ((flag >>> 0) !== MSGFLT_ADD && (flag >>> 0) !== MSGFLT_REMOVE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -481,39 +483,40 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 + 'PCHANGEFILTERSTRUCT pChangeFilterStruct)',
             /** @param {number[]} args */
             handler: ([hwnd, message, action, info])=>{
-                if (!windowOf?.(hwnd))
+                if (!windowOf?.(hwnd >>> 0))
                 {
                     host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
                     return 0;
                 }
-                if (action > MSGFLT_DISALLOW
-                    || (info !== 0 && guest.u32(info) !== CHANGEFILTERSTRUCT_SIZE))
+                const at = wholeAddress(info);
+                if ((action >>> 0) > MSGFLT_DISALLOW
+                    || (at !== 0 && guest.u32(at) !== CHANGEFILTERSTRUCT_SIZE))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 /** @type {Set<number>} */
-                const allowed = allowedFor.get(hwnd) ?? new Set();
-                allowedFor.set(hwnd, allowed);
-                const was = allowed.has(message);
+                const allowed = allowedFor.get(hwnd >>> 0) ?? new Set();
+                allowedFor.set(hwnd >>> 0, allowed);
+                const was = allowed.has(message >>> 0);
                 let status = MSGFLTINFO_NONE;
-                if (action === MSGFLT_RESET)
+                if ((action >>> 0) === MSGFLT_RESET)
                 {
                     allowed.clear();
                 }
-                else if (action === MSGFLT_ALLOW)
+                else if ((action >>> 0) === MSGFLT_ALLOW)
                 {
                     status = was ? MSGFLTINFO_ALREADYALLOWED_FORWND : MSGFLTINFO_NONE;
-                    allowed.add(message);
+                    allowed.add(message >>> 0);
                 }
                 else
                 {
                     status = was ? MSGFLTINFO_NONE : MSGFLTINFO_ALREADYDISALLOWED_FORWND;
-                    allowed.delete(message);
+                    allowed.delete(message >>> 0);
                 }
-                if (info !== 0)
+                if (at !== 0)
                 {
-                    guest.set32(info + 4, status);
+                    guest.set32(at + 4, status);
                 }
                 return 1;
             },
@@ -526,35 +529,19 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             handler: ([, inherit])=>open(input, inherit !== 0),
         },
 
-        CreateDesktopA: {
-            sig: 'HDESK CreateDesktopA(LPCSTR lpszDesktop, LPCSTR lpszDevice, '
-                + 'DEVMODEA *pDevmode, DWORD dwFlags, ACCESS_MASK dwDesiredAccess, '
+        CreateDesktop: {
+            text: true,
+            sig: 'HDESK CreateDesktop(LPCTSTR lpszDesktop, LPCTSTR lpszDevice, '
+                + 'DEVMODEA/W *pDevmode, DWORD dwFlags, ACCESS_MASK dwDesiredAccess, '
                 + 'LPSECURITY_ATTRIBUTES lpsa)',
-            /** @param {number[]} args */
-            handler: args=>createDesktop(args, false),
+            handler: (args, text)=>createDesktop(args, text),
         },
 
-        /** HDESK CreateDesktopW(...), with wide names. */
-        CreateDesktopW: {
-            sig: 'HDESK CreateDesktopW(LPCWSTR lpszDesktop, LPCWSTR lpszDevice, '
-                + 'DEVMODEW *pDevmode, DWORD dwFlags, ACCESS_MASK dwDesiredAccess, '
-                + 'LPSECURITY_ATTRIBUTES lpsa)',
-            /** @param {number[]} args */
-            handler: args=>createDesktop(args, true),
-        },
-
-        OpenDesktopA: {
-            sig: 'HDESK OpenDesktopA(LPCSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, '
+        OpenDesktop: {
+            text: true,
+            sig: 'HDESK OpenDesktop(LPCTSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, '
                 + 'ACCESS_MASK)',
-            /** @param {number[]} args */
-            handler: args=>openDesktop(args, false),
-        },
-
-        OpenDesktopW: {
-            sig: 'HDESK OpenDesktopW(LPCWSTR lpszDesktop, DWORD dwFlags, BOOL fInherit, '
-                + 'ACCESS_MASK)',
-            /** @param {number[]} args */
-            handler: args=>openDesktop(args, true),
+            handler: (args, text)=>openDesktop(args, text),
         },
 
         /**
@@ -604,7 +591,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             handler: ([hwnd])=>{
                 const WS_EX_TOPMOST = 0x00000008;
                 const desktop = opened.get(threadHandle())?.object;
-                const record = windowOf?.(hwnd) ?? null;
+                const record = windowOf?.(hwnd >>> 0) ?? null;
                 if (!desktop || windowOf?.(desktop.shell ?? 0))
                 {
                     return 0;
@@ -617,8 +604,8 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 {
                     return 0;
                 }
-                desktop.shell = hwnd;
-                toBottom?.(hwnd);
+                desktop.shell = hwnd >>> 0;
+                toBottom?.(hwnd >>> 0);
                 return 1;
             },
         },
@@ -631,16 +618,16 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             sig: 'HDESK GetThreadDesktop(DWORD dwThreadId)',
             /** @param {number[]} args */
             handler: ([thread])=>{
-                if (thread === 0)
+                if ((thread >>> 0) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const own = threadIdOf(host.callerThread?.());
-                if (own === null || own === thread)
+                if (own === null || own === (thread >>> 0))
                 {
                     return threadHandle();
                 }
-                const handle = threadDesktops.get(thread);
+                const handle = threadDesktops.get(thread >>> 0);
                 return handle !== undefined && opened.has(handle) ? handle : threadHandle();
             },
         },
@@ -657,7 +644,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                threadDesktops.set(threadIdOf(host.callerThread?.()), handle);
+                threadDesktops.set(threadIdOf(host.callerThread?.()), handle >>> 0);
                 return 1;
             },
         },
@@ -671,14 +658,14 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, callback] = args;
-                const lParam = args[2];
+                const lParam = /** @type {number} */ (forwarded(args, 2, true));
                 const entry = (handle >>> 0) === 0 ? { object: input } : named(handle, 'desktop');
                 const call = host.call;
                 if (!entry)
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (!call || callback === 0)
+                if (!call || (callback >>> 0) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -697,46 +684,28 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        EnumDesktopsA: {
-            sig: 'BOOL EnumDesktopsA(HWINSTA hwinsta, DESKTOPENUMPROCA lpEnumFunc, LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>enumDesktops(args, false),
-        },
-
-        EnumDesktopsW: {
-            sig: 'BOOL EnumDesktopsW(HWINSTA hwinsta, DESKTOPENUMPROCW lpEnumFunc, LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>enumDesktops(args, true),
+        EnumDesktops: {
+            text: true,
+            sig: 'BOOL EnumDesktops(HWINSTA hwinsta, DESKTOPENUMPROCA/W lpEnumFunc, LPARAM lParam)',
+            handler: (args, text)=>enumDesktops(args, text),
         },
 
         /** The stations by name: WinSta0 and those CreateWindowStation made. */
-        EnumWindowStationsA: {
-            sig: 'BOOL EnumWindowStationsA(WINSTAENUMPROCA lpEnumFunc, LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>enumNames(stations, args[0],
-                /** @type {number} */ (args[1]), false),
-        },
-        EnumWindowStationsW: {
-            sig: 'BOOL EnumWindowStationsW(WINSTAENUMPROCW lpEnumFunc, LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>enumNames(stations, args[0],
-                /** @type {number} */ (args[1]), true),
+        EnumWindowStations: {
+            text: true,
+            sig: 'BOOL EnumWindowStations(WINSTAENUMPROCA/W lpEnumFunc, LPARAM lParam)',
+            handler: (args, text)=>enumNames(stations, args[0],
+                /** @type {number} */ (forwarded(args, 1, true)), text),
         },
 
         /**
          * BOOL SetUserObjectInformationA(HANDLE hObj, int nIndex, PVOID pvInfo,
          *     DWORD nLength), and the W form: the same, no text being set.
          */
-        SetUserObjectInformationA: {
-            sig: 'BOOL SetUserObjectInformationA(HANDLE hObj, int nIndex, PVOID pvInfo, '
-                + 'DWORD nLength)',
-            /** @param {number[]} args */
-            handler: args=>setUserObjectInformation(args),
-        },
-        SetUserObjectInformationW: {
-            sig: 'BOOL SetUserObjectInformationW(HANDLE hObj, int nIndex, PVOID pvInfo, '
-                + 'DWORD nLength)',
-            /** @param {number[]} args */
+        SetUserObjectInformation: {
+            text: true,
+            sig: 'BOOL SetUserObjectInformation(HANDLE hObj, int nIndex, PVOID pvInfo, DWORD '
+                + 'nLength)',
             handler: args=>setUserObjectInformation(args),
         },
 
@@ -749,21 +718,21 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 + 'PSECURITY_DESCRIPTOR pSID, DWORD nLength, LPDWORD lpnLengthNeeded)',
             /** @param {number[]} args */
             handler: ([handle, requested, into, length, needed])=>{
-                if (!opened.has(handle))
+                if (!opened.has(handle >>> 0))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (requested === 0 || needed === 0)
+                if (wholeAddress(requested) === 0 || wholeAddress(needed) === 0)
                 {
                     return fail(ERROR_NOACCESS);
                 }
-                const bytes = userObjectSecurity(guest.u32(requested));
-                guest.set32(needed, bytes.length);
-                if (length < bytes.length || into === 0)
+                const bytes = userObjectSecurity(guest.u32(wholeAddress(requested)));
+                guest.set32(wholeAddress(needed), bytes.length);
+                if ((length >>> 0) < bytes.length || wholeAddress(into) === 0)
                 {
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                guest.setBytes(into, bytes);
+                guest.setBytes(wholeAddress(into), bytes);
                 return 1;
             },
         },
@@ -777,7 +746,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 + 'PSECURITY_DESCRIPTOR pSID)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!opened.has(handle))
+                if (!opened.has(handle >>> 0))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
@@ -803,37 +772,25 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             },
         },
 
-        OpenWindowStationA: {
-            sig: 'HWINSTA OpenWindowStationA(LPCSTR lpszWinSta, BOOL fInherit, ACCESS_MASK)',
-            /** @param {number[]} args */
-            handler: ([name, inherit])=>{
-                const found = name === 0 ? null
-                    : stationNamed(guest.cstr(name, MAX_NAME));
+        OpenWindowStation: {
+            text: true,
+            sig: 'HWINSTA OpenWindowStation(LPCTSTR lpszWinSta, BOOL fInherit, ACCESS_MASK)',
+            handler: ([name, inherit], text)=>{
+                const asked = text.optional(wholeAddress(name), MAX_NAME);
+                const found = asked === null ? null : stationNamed(asked);
                 return found ? open(found, inherit !== 0) : fail(ERROR_FILE_NOT_FOUND);
             },
         },
 
-        OpenWindowStationW: {
-            sig: 'HWINSTA OpenWindowStationW(LPCWSTR lpszWinSta, BOOL fInherit, ACCESS_MASK)',
-            /** @param {number[]} args */
-            handler: ([name, inherit])=>{
-                const found = name === 0 ? null
-                    : stationNamed(readText(host, name, true, MAX_NAME));
-                return found ? open(found, inherit !== 0) : fail(ERROR_FILE_NOT_FOUND);
-            },
-        },
-
-        CreateWindowStationA: {
-            sig: 'HWINSTA CreateWindowStationA(LPCSTR lpwinsta, DWORD dwFlags, '
-                + 'ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)',
-            /** @param {number[]} args */
-            handler: args=>createStation(args, false),
-        },
-        CreateWindowStationW: {
-            sig: 'HWINSTA CreateWindowStationW(LPCSTR lpwinsta, DWORD dwFlags, '
-                + 'ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)',
-            /** @param {number[]} args */
-            handler: args=>createStation(args, true),
+        /**
+         * HWINSTA CreateWindowStationA(LPCSTR lpwinsta, DWORD dwFlags,
+         *     ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa), and the W form
+         */
+        CreateWindowStation: {
+            text: true,
+            sig: 'HWINSTA CreateWindowStation(LPCTSTR lpwinsta, DWORD dwFlags, ACCESS_MASK '
+                + 'dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa)',
+            handler: (args, text)=>createStation(args, text),
         },
 
         CloseWindowStation: {
@@ -861,19 +818,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
          * the input; the size wanted is written whether or not it fits, and
          * one that does not is ERROR_INSUFFICIENT_BUFFER.
          */
-        GetUserObjectInformationA: {
-            sig: 'BOOL GetUserObjectInformationA(HANDLE hObj, int nIndex, PVOID pvInfo, '
-                + 'DWORD nLength, LPDWORD lpnLengthNeeded)',
-            /** @param {number[]} args */
-            handler: args=>userObjectInformation(args, false),
+        GetUserObjectInformation: {
+            text: true,
+            sig: 'BOOL GetUserObjectInformation(HANDLE hObj, int nIndex, PVOID pvInfo, DWORD '
+                + 'nLength, LPDWORD lpnLengthNeeded)',
+            handler: (args, text)=>userObjectInformation(args, text),
         },
-
-        /** BOOL GetUserObjectInformationW(...), with wide names. */
-        GetUserObjectInformationW: {
-            sig: 'BOOL GetUserObjectInformationW(HANDLE hObj, int nIndex, PVOID pvInfo, '
-                + 'DWORD nLength, LPDWORD lpnLengthNeeded)',
-            /** @param {number[]} args */
-            handler: args=>userObjectInformation(args, true),
-        },
-    };
+    });
 }

@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, guestPut, lengthSet } from './vfs.js';
 import { createFileViews } from './file-views.js';
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -44,7 +44,6 @@ const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** What a read that failed after the caller was parked answers. */
-const ERROR_IO_DEVICE = 1117;
 const ERROR_INVALID_ADDRESS = 487;
 /** Where a view asked for at an address may start: on a 64 KB granule. */
 const ALLOCATION_GRANULARITY = 0x10000;
@@ -62,6 +61,7 @@ const PAGE_MASK = 0xff;
 const WRITABLE_PAGES = [0x04, 0x08, 0x40, 0x80];
 /** The protections whose writes reach the file: the copy-on-write ones never do. */
 const FILE_WRITING_PAGES = [0x04, 0x40];
+const EXECUTABLE_PAGES = [0x20, 0x40, 0x80];
 const PAGE_SIZE = 0x1000;
 /** What an image's view is mapped with: executed, its writes its own copies. */
 const PAGE_EXECUTE_WRITECOPY = 0x80;
@@ -99,7 +99,11 @@ const FILE_MAP_ALL_ACCESS = 0xf001f;
 const VIEW_RIGHTS = FILE_MAP_WRITE | FILE_MAP_READ | FILE_MAP_EXECUTE;
 
 /** A file handle's rights an executable section asks of it. */
+const FILE_READ_DATA = 0x0001;
+const FILE_WRITE_DATA = 0x0002;
 const FILE_EXECUTE = 0x0020;
+const GENERIC_READ = 0x80000000;
+const GENERIC_WRITE = 0x40000000;
 const GENERIC_EXECUTE = 0x20000000;
 const GENERIC_ALL = 0x10000000;
 
@@ -200,7 +204,8 @@ function imageSection(parts, size, image, layout, capture, place){
     const laidAt = base=>(base === image.imageBase || !image.relocatable ? layout
         : { ...layout, base, delta: base - image.imageBase });
     return {
-        image, size, headers: parts[0].bytes.subarray(0, image.sizeOfHeaders),
+        // As parsed: SizeOfHeaders is the file's word and may end inside them.
+        image, size, headers: parts[0].bytes,
         dispose: ()=>releaseParts(parts),
         capture,
         /** @param {number} rva @param {number} count */
@@ -460,11 +465,16 @@ const settle = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'fu
 /** A size or an offset in a file, handed in halves. @param {number} low @param {number} high */
 const fileOffset = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
 
+/** The largest file of an NTFS volume of 4 KiB clusters: 16 TiB less 64 KiB. */
+const LARGEST_FILE = 2 ** 44 - 2 ** 16;
+
 /** @param {number} bytes */
 const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
 /**
  * @typedef {Object} MappingHost
+ * @property {() => 'missing' | 'held' | 'enabled'} [globalPrivilege]
+ *           How the calling thread's token has SeCreateGlobalPrivilege.
  * @property {import('../../../system/byte-range.js').ByteRun} [run]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
@@ -538,6 +548,7 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *              placeOf: (node: any) =>
  *                  import('../../filesystem/internal/memory-store.js').FilePlace | null,
  *              size?: (node: any) => number,
+ *              grow?: (node: any, size: number) => void | Promise<void>,
  *              retain: (node: any) => void,
  *              close: (node: any) => void,
  *              section?: (node: any, kind: 'readonly' | 'readwrite' | 'image') => any }} files
@@ -686,7 +697,7 @@ export function createMappingFunctions(host){
     const processNamed = process=>{
         /** @type {import('./process-target.js').ProcessTarget} */
         const target = host.processTarget ? host.processTarget(process, PROCESS_VM_OPERATION)
-            : process === CURRENT_PROCESS ? { here: true } : { error: 6 };
+            : (process >>> 0) === CURRENT_PROCESS ? { here: true } : { error: 6 };
         if ('error' in target)
         {
             return target.error === 5 ? STATUS.ACCESS_DENIED : STATUS.INVALID_HANDLE;
@@ -714,12 +725,31 @@ export function createMappingFunctions(host){
 
     /** @param {number} pointer @param {boolean} wide @returns {string | null} */
     const nameOf = (pointer, wide)=>{
-        if (pointer === 0)
+        if ((pointer >>> 0) === 0)
         {
             return null;
         }
-        return (wide ? guest.wstr(pointer, WHOLE_NAME * 2)
-            : guest.cstr(pointer, WHOLE_NAME)) || null;
+        return (wide ? guest.wstr(wholeAddress(pointer), WHOLE_NAME * 2)
+            : guest.cstr(wholeAddress(pointer), WHOLE_NAME)) || null;
+    };
+
+    /**
+     * Whether a file's handle was opened for what a section of `page` asks of it: reading,
+     * writing for a read-write one, executing for an executable one. A directory is not.
+     *
+     * @param {number} handle @param {any} opened @param {number} page
+     */
+    const opensSection = (handle, opened, page)=>{
+        if (!SECTION_PAGES.includes(page))
+        {
+            // Refused as a protection.
+            return true;
+        }
+        const rights = host.handleAccess?.(handle) ?? GENERIC_ALL;
+        const granted = (/** @type {number} */ those)=>(rights & (those | GENERIC_ALL)) !== 0;
+        return !opened.directory && granted(FILE_READ_DATA | GENERIC_READ)
+            && (!FILE_WRITING_PAGES.includes(page) || granted(FILE_WRITE_DATA | GENERIC_WRITE))
+            && (!EXECUTABLE_PAGES.includes(page) || granted(FILE_EXECUTE | GENERIC_EXECUTE));
     };
 
     /**
@@ -778,15 +808,34 @@ export function createMappingFunctions(host){
         {
             return { status: STATUS.MAPPED_FILE_SIZE_ZERO };
         }
-        if (asked > length && !writable && host.files.size)
+        if (asked > LARGEST_FILE || (asked > length && !writable && host.files.size))
         {
-            // Only a section that may be written grows its file to its size.
+            // Only a section that may be written grows its file to its size, and no file past
+            // the largest.
             return { status: STATUS.SECTION_TOO_BIG };
         }
+        const writesFile = FILE_WRITING_PAGES.includes(page);
         // A size of zero over a file means the file's own size, which is
         // how a program maps a file whole without asking first.
-        return { node, writable, size: asked || length, attributes: SEC_FILE | caching,
-            writesFile: FILE_WRITING_PAGES.includes(page), protect: page };
+        const made = { node, writable, size: asked || length, attributes: SEC_FILE | caching,
+            writesFile, protect: page };
+        return writesFile && asked > length ? grownFor(made) : made;
+    };
+
+    /**
+     * A section larger than the file it writes makes the file as large as itself, there and
+     * then (CreateFileMapping's documentation).
+     *
+     * @param {Section} made @returns {SectionResult | Promise<SectionResult>}
+     */
+    const grownFor = made=>{
+        /** @param {number} error @returns {SectionResult} */
+        const answer = error=>(error === 0 ? made : { status: error === ERROR_DISK_FULL
+            ? STATUS.DISK_FULL : STATUS.IO_DEVICE_ERROR });
+        const grown = lengthSet(()=>host.files.grow?.(made.node, made.size),
+            why=>host.divergence?.('NtCreateSection',
+                `a file not made ${made.size} bytes long: ${why}`, 'loss'));
+        return typeof grown === 'number' ? answer(grown) : grown.then(answer);
     };
 
     /**
@@ -853,12 +902,11 @@ export function createMappingFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if (!found && name !== null && /^global\\/i.test(name))
+            if (!found && name !== null && /^global\\/i.test(name)
+                && host.globalPrivilege?.() !== 'enabled')
             {
                 // Making a section in the global namespace takes
-                // SeCreateGlobalPrivilege, which a program started the usual
-                // way -- not elevated -- does not hold; opening one that a
-                // service made is allowed.
+                // SeCreateGlobalPrivilege enabled; opening one is allowed without.
                 return fail(ERROR_ACCESS_DENIED);
             }
             if (found)
@@ -870,21 +918,13 @@ export function createMappingFunctions(host){
                 }
                 return host.handles.open('mapping', found);
             }
-            const anonymous = file === INVALID_HANDLE_VALUE || file === 0;
+            const anonymous = (file >>> 0) === INVALID_HANDLE_VALUE || file === 0;
             const opened = anonymous ? null : object(file, 'file');
             if (!anonymous && !opened)
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            // A directory has no bytes to map; a section asks no more of its
-            // file than its handle was opened for: writing for a read-write
-            // one, executing for an executable one.
-            const page = protect & PAGE_MASK;
-            const fileRights = opened ? host.handleAccess?.(file) ?? null : null;
-            if (opened?.directory || (opened && opened.write === false
-                    && FILE_WRITING_PAGES.includes(page))
-                || (fileRights !== null && [0x20, 0x40, 0x80].includes(page)
-                    && (fileRights & (FILE_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL)) === 0))
+            if (opened && !opensSection(file, opened, protect & PAGE_MASK))
             {
                 return fail(ERROR_ACCESS_DENIED);
             }
@@ -1075,31 +1115,35 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, , attributes, maximum, page, flags, file])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const opened = file === 0 ? null : object(file, 'file');
-                if (file !== 0 && !opened)
+                const opened = (file >>> 0) === 0 ? null : object(file, 'file');
+                if ((file >>> 0) !== 0 && !opened)
                 {
                     return STATUS.INVALID_HANDLE;
                 }
+                if (opened && !opensSection(file, opened, page & PAGE_MASK))
+                {
+                    return STATUS.ACCESS_DENIED;
+                }
                 // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
-                if (attributes !== 0
-                    && guest.ptr(attributes + 2 * (host.pointerSize ?? 4)) !== 0)
+                if (wholeAddress(attributes) !== 0
+                    && guest.ptr(wholeAddress(attributes) + 2 * (host.pointerSize ?? 4)) !== 0)
                 {
                     host.divergence?.('NtCreateSection',
                         'a named section is made without its name');
                 }
-                const size = maximum === 0 ? [0, 0]
-                    : [guest.u32(maximum + 4), guest.u32(maximum)];
+                const size = wholeAddress(maximum) === 0 ? [0, 0]
+                    : [guest.u32(wholeAddress(maximum) + 4), guest.u32(wholeAddress(maximum))];
                 return settle(makeSection(opened ? opened.node : null, page & PAGE_MASK,
                     flags || SEC_COMMIT, size[0], size[1]), made=>{
                     if ('status' in made)
                     {
                         return made.status;
                     }
-                    guest.setPtr(out, openSection(made));
+                    guest.setPtr(wholeAddress(out), openSection(made));
                     return STATUS.SUCCESS;
                 });
             },
@@ -1119,7 +1163,7 @@ export function createMappingFunctions(host){
                 + 'POBJECT_ATTRIBUTES ObjectAttributes)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -1147,7 +1191,7 @@ export function createMappingFunctions(host){
                     }
                     if (found)
                     {
-                        guest.setPtr(out, openNamed(found));
+                        guest.setPtr(wholeAddress(out), openNamed(found));
                         return STATUS.SUCCESS;
                     }
                 }
@@ -1171,7 +1215,7 @@ export function createMappingFunctions(host){
                     return STATUS.INVALID_INFO_CLASS;
                 }
                 const size = kind === SECTION_BASIC_INFORMATION ? basic.SIZE : imageSize;
-                if (length < size)
+                if (wholeAddress(length) < size)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
@@ -1181,32 +1225,34 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.SECTION_NOT_IMAGE;
                 }
-                if (buffer === 0)
+                const at = wholeAddress(buffer);
+                const result = wholeAddress(returned);
+                if (at === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.assertRange?.(buffer, size, 'write');
-                if (returned)
+                guest.assertRange?.(at, size, 'write');
+                if (result)
                 {
-                    guest.assertRange?.(returned, guest.pointerSize, 'write');
+                    guest.assertRange?.(result, guest.pointerSize, 'write');
                 }
                 // A managed image's header lies in a section of it.
                 const managed = image && (image.image.directories[COM_DESCRIPTOR]?.size ?? 0) > 0;
                 return settle(managed ? image.capture(section.node) : undefined, ()=>{
                     if (image)
                     {
-                        writeImageInformation(guest, buffer, image);
+                        writeImageInformation(guest, at, image);
                     }
                     else
                     {
-                        guest.setPtr(buffer + basic.base, 0);
+                        guest.setPtr(at + basic.base, 0);
                         // The upper dword is padding in the 64-bit layout.
-                        guest.setPtr(buffer + basic.attributes, section.attributes >>> 0);
-                        guest.set64(buffer + basic.maximum, section.maximum ?? section.size);
+                        guest.setPtr(at + basic.attributes, section.attributes >>> 0);
+                        guest.set64(at + basic.maximum, section.maximum ?? section.size);
                     }
-                    if (returned)
+                    if (result)
                     {
-                        guest.setPtr(returned, size);
+                        guest.setPtr(result, size);
                     }
                     return STATUS.SUCCESS;
                 });
@@ -1240,19 +1286,19 @@ export function createMappingFunctions(host){
                         'a view maps into this process only, not a child\'s');
                     return STATUS.NOT_SUPPORTED;
                 }
-                if (base === 0 || sizeAt === 0)
+                if (wholeAddress(base) === 0 || wholeAddress(sizeAt) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (guest.ptr(base) !== 0)
+                if (guest.ptr(wholeAddress(base)) !== 0)
                 {
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
                 }
-                const [low, high] = offsetAt === 0 ? [0, 0]
-                    : [guest.u32(offsetAt), guest.u32(offsetAt + 4)];
+                const from = wholeAddress(offsetAt);
+                const [low, high] = from === 0 ? [0, 0] : [guest.u32(from), guest.u32(from + 4)];
                 const { status, length } = windowOf(section, fileOffset(low, high),
-                    guest.ptr(sizeAt));
+                    guest.ptr(wholeAddress(sizeAt)));
                 if (status !== STATUS.SUCCESS)
                 {
                     return status;
@@ -1265,8 +1311,8 @@ export function createMappingFunctions(host){
                     {
                         return STATUS.NO_MEMORY;
                     }
-                    guest.setPtr(base, address);
-                    guest.setPtr(sizeAt, pageRound(length));
+                    guest.setPtr(wholeAddress(base), address);
+                    guest.setPtr(wholeAddress(sizeAt), pageRound(length));
                     return section.image && address !== section.image.image.imageBase
                         ? STATUS.IMAGE_NOT_AT_BASE : STATUS.SUCCESS;
                 });
@@ -1292,7 +1338,7 @@ export function createMappingFunctions(host){
                         currentThread: host.currentThread ?? (()=>null),
                         setLastErrorFor: host.setLastErrorFor ?? (()=>{}) },
                     target.child, { call: 'NtUnmapViewOfSection',
-                        args: [CURRENT_PROCESS, address] }, []);
+                        args: [CURRENT_PROCESS, wholeAddress(address)] }, []);
                     if (asked === null)
                     {
                         host.divergence?.('NtUnmapViewOfSection', 'a child the run cannot reach');
@@ -1300,7 +1346,7 @@ export function createMappingFunctions(host){
                     }
                     return asked;
                 }
-                const base = viewHolding(address);
+                const base = viewHolding(wholeAddress(address));
                 if (base === null)
                 {
                     return STATUS.NOT_MAPPED_VIEW;
@@ -1341,7 +1387,7 @@ export function createMappingFunctions(host){
                 }
                 // A view asks for no more than its section's protection allows
                 // and its handle was granted; asking for nothing is reading.
-                const needs = (access & VIEW_RIGHTS) || FILE_MAP_READ;
+                const needs = ((access >>> 0) & VIEW_RIGHTS) || FILE_MAP_READ;
                 const granted = host.handleAccess?.(handle) ?? FILE_MAP_ALL_ACCESS;
                 const rights = sectionRights(mapping.protect ?? 0x04)
                     & (granted | FILE_MAP_EXECUTE);
@@ -1386,8 +1432,8 @@ export function createMappingFunctions(host){
                 // A copy-on-write section's view is written in memory alone:
                 // its pages are the process's own copies, never the file's.
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
-                    && (access & (FILE_MAP_WRITE | FILE_MAP_ALL_ACCESS)) !== 0;
-                const protection = viewProtection(access);
+                    && ((access >>> 0) & FILE_MAP_WRITE) !== 0;
+                const protection = viewProtection(access >>> 0);
                 const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;
                 if (lies && !sourced && !host.back(address, address + room))
@@ -1604,7 +1650,7 @@ export function createMappingFunctions(host){
             handler: ([address])=>{
                 const owner = host.currentThread?.() ?? null;
                 let waited = false;
-                const answer = settle(unmap(address), status=>{
+                const answer = settle(unmap(wholeAddress(address)), status=>{
                     if (status === STATUS.SUCCESS)
                     {
                         return 1;
@@ -1630,16 +1676,17 @@ export function createMappingFunctions(host){
             sig: 'BOOL FlushViewOfFile(LPCVOID lpBaseAddress, SIZE_T dwNumberOfBytesToFlush)',
             /** @param {number[]} args */
             handler: ([address, given])=>{
+                const at = wholeAddress(address);
                 const count = sizeOf(given);
                 for (const [base, view] of views)
                 {
-                    if (address < base || address >= base + view.length)
+                    if (at < base || at >= base + view.length)
                     {
                         continue;
                     }
                     const end = count === 0 ? base + view.length
-                        : Math.min(base + view.length, address + count);
-                    return written(view, address, end, (done, tell)=>{
+                        : Math.min(base + view.length, at + count);
+                    return written(view, at, end, (done, tell)=>{
                         if (!done)
                         {
                             tell(ERROR_DISK_FULL);

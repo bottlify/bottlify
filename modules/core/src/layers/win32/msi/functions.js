@@ -22,6 +22,7 @@
 
 import { SERVE_CUSTOM_ACTIONS } from './serve.js';
 import { openCompound } from './compound.js';
+import { createHeldFiles } from './held-files.js';
 import { createEmptyDatabase, decoderFor, isKey, openDatabase } from './database.js';
 import {
     ERROR_BAD_QUERY_SYNTAX, ERROR_FUNCTION_FAILED, ERROR_NO_MORE_ITEMS, columnInfo,
@@ -218,7 +219,7 @@ const IDOK = 1;
  * @property {(commandLine: string, at: number) => { settle: () => Promise<number> } | null}
  *     [startServer]  Start a custom action server with a link in the run.
  * @property {(path: string) => Uint8Array | null | Promise<Uint8Array | null>} [versionInfo]
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {(text: string) => void} [log]
  */
 
@@ -229,15 +230,36 @@ const IDOK = 1;
  *     => Promise<number> }}
  */
 export function createMsiFunctions(host){
-    /** @type {Map<number, { kind: string, object: any }>} */
+    /** @type {Map<number, { kind: string, object: any, source: object | null }>} */
     const handles = new Map();
     let nextHandle = 1;
-    /** @param {string} kind @param {any} object */
-    const open = (kind, object)=>{
+    const heldFiles = createHeldFiles(node=>host.files.close(node));
+    /**
+     * A new handle; `source` is the database its object reads from, whose file
+     * stays open for it.
+     *
+     * @param {string} kind @param {any} object @param {object | null} [source]
+     */
+    const open = (kind, object, source = null)=>{
         const handle = nextHandle++;
-        handles.set(handle, { kind, object });
+        if (source)
+        {
+            heldFiles.keep(source);
+        }
+        handles.set(handle, { kind, object, source });
         return handle;
     };
+    /** Closes a handle; false when it is none. @param {number} handle */
+    const close = handle=>{
+        const entry = handles.get(handle >>> 0);
+        if (entry?.source)
+        {
+            heldFiles.letGo(entry.source);
+        }
+        return handles.delete(handle >>> 0);
+    };
+    /** What another handle to the same database keeps. @param {number} handle */
+    const sourceOf = handle=>handles.get(handle >>> 0)?.source ?? null;
     /** @param {number} handle @param {string} kind */
     const get = (handle, kind)=>{
         const entry = handles.get(handle >>> 0);
@@ -459,7 +481,7 @@ export function createMsiFunctions(host){
             }
             finally
             {
-                handles.delete(handle);
+                close(handle);
             }
         }
         if (externalUi && (externalUi.filter & bit) !== 0)
@@ -505,12 +527,12 @@ export function createMsiFunctions(host){
      * The engine a session runs its actions in.
      *
      * @param {import('./session.js').Session} session
-     * @param {unknown} thread  Whose call the installation answers: what it
-     *     loads, frees and calls is that thread's, read once at the call --
-     *     past an await, the thread on the processor is any other, which may
-     *     be in the middle of its own code.
+     * @param {unknown} thread  Whose call the installation answers, read once
+     *     at the call: past an await the processor's thread is any other.
+     * @param {import('./engine.js').EngineHost} [within]  The installation this one is
+     *     part of, whose undoing undoes this one's changes too.
      */
-    const engineFor = (session, thread)=>{
+    const engineFor = (session, thread, within)=>{
         let engine = engines.get(session);
         if (!engine)
         {
@@ -523,15 +545,14 @@ export function createMsiFunctions(host){
                 commit: [],
                 async: [],
                 host: {
-                    files: host.files,
+                    files: within?.files ?? host.files,
                     memory,
-                    hive: host.hive,
-                    registration,
+                    hive: within?.hive ?? host.hive,
+                    registration: within?.registration ?? registration,
                     message: (type, record)=>deliver(type, record, session, made.thread),
-                    openHandle: (owner, deferred)=>open('session', { session: owner, deferred }),
-                    closeHandle: handle=>{
-                        handles.delete(handle);
-                    },
+                    openHandle: (owner, deferred)=>open('session', { session: owner, deferred },
+                        owner.db),
+                    closeHandle: close,
                     callDll: (path, entry, args)=>callDll(path, entry, args, made.thread),
                     startDll: (path, entry, args)=>startDll(path, entry, args, made.thread),
                     runExe: async(commandLine, directory, wait)=>
@@ -542,9 +563,9 @@ export function createMsiFunctions(host){
                     unregisterTypeLib: (libId, major, minor, language)=>
                         unregisterTypeLib(libId, major, minor, language, made.thread),
                     removeProduct: (product, features)=>maintain(product,
-                        `REMOVE=${quoted(features)}`, made.thread),
+                        `REMOVE=${quoted(features)}`, made.thread, made.host),
                     installNested: (kind, source, commandLine)=>installNested(session, kind,
-                        source, commandLine, made.thread),
+                        source, commandLine, made),
                     cachePackage,
                     runScript: script=>runScript(made, script),
                     applyDelta: (old, delta, output)=>{
@@ -556,7 +577,11 @@ export function createMsiFunctions(host){
                         {
                             const kept = entry.fresh
                                 ? await keepCopy(entry.path, folder, '.msp') : entry.path;
-                            registration.registerPatch(productCode, entry.patch.code,
+                            if (entry.fresh && kept)
+                            {
+                                made.rollback?.created(kept);
+                            }
+                            made.host.registration.registerPatch(productCode, entry.patch.code,
                                 kept ?? entry.path, entry.transforms);
                         }
                         const removed = session.getProperty('MSIPATCHREMOVE').split(';')
@@ -565,11 +590,11 @@ export function createMsiFunctions(host){
                         {
                             const local = registration.patches(productCode)
                                 .find(item=>item.code.toUpperCase() === code.toUpperCase());
-                            registration.unregisterPatch(productCode, code);
+                            made.host.registration.unregisterPatch(productCode, code);
                             if (local && local.localPackage.toLowerCase()
                                 .startsWith(folder.toLowerCase()))
                             {
-                                host.files.remove(local.localPackage);
+                                made.host.files.remove(local.localPackage);
                             }
                         }
                     },
@@ -585,7 +610,12 @@ export function createMsiFunctions(host){
                         const name = list ? valueText(host.hive.getValue(list, 'PackageName'))
                             : null;
                         const folder = session.getProperty('SourceDir');
-                        return name && folder ? loadDatabase(`${folder}${name}`) : null;
+                        const db = name && folder ? await loadDatabase(`${folder}${name}`) : null;
+                        if (db)
+                        {
+                            heldFiles.carry(session.db, db);
+                        }
+                        return db;
                     },
                     divergence: host.divergence,
                     // What the engine notes is an informational line of the
@@ -762,7 +792,7 @@ export function createMsiFunctions(host){
         try
         {
             const address = await withString(entry,
-                name=>on(thread, ()=>host.libraries.procAddress(module, name)));
+                name=>on(thread, ()=>host.libraries.procAddress(module >>> 0, name)));
             if (!address)
             {
                 note(`Library ${path} has no export ${entry}.`);
@@ -772,7 +802,7 @@ export function createMsiFunctions(host){
         }
         finally
         {
-            await on(thread, ()=>host.libraries.free(module));
+            await on(thread, ()=>host.libraries.free(module >>> 0));
         }
     }
 
@@ -955,7 +985,7 @@ export function createMsiFunctions(host){
             }
             finally
             {
-                handles.delete(handle);
+                close(handle);
             }
         }, detail=>host.divergence?.('MSI', detail));
     }
@@ -994,11 +1024,11 @@ export function createMsiFunctions(host){
         {
             return null;
         }
-        const free = async()=>on(installing, ()=>host.libraries.free(module));
+        const free = async()=>on(installing, ()=>host.libraries.free(module >>> 0));
         const address = await withString(entry,
-            name=>on(installing, ()=>host.libraries.procAddress(module, name)));
+            name=>on(installing, ()=>host.libraries.procAddress(module >>> 0, name)));
         const thread = address
-            ? await on(installing, ()=>threads.start(address, args[0] ?? 0)) : 0;
+            ? await on(installing, ()=>threads.start(address >>> 0, args[0] ?? 0)) : 0;
         if (!thread)
         {
             await free();
@@ -1060,13 +1090,6 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * The file each opened database reads its streams from.
-     *
-     * @type {WeakMap<import('./database.js').Database, any>}
-     */
-    const readers = new WeakMap();
-
-    /**
      * What a summary information handle belongs to: its database, the file
      * when it was opened by path, whether it was opened for changes and
      * whether any were made.
@@ -1112,12 +1135,7 @@ export function createMsiFunctions(host){
             return ERROR_FUNCTION_FAILED;
         }
         host.files.close(node);
-        const old = readers.get(db);
-        if (old)
-        {
-            host.files.close(old);
-            readers.delete(db);
-        }
+        heldFiles.put(db, null);
         if (host.files.stat(target))
         {
             host.files.remove(target);
@@ -1135,7 +1153,7 @@ export function createMsiFunctions(host){
             {
                 /** @type {any} */ (db)[name] = /** @type {any} */ (fresh)[name];
             }
-            readers.set(db, readers.get(fresh));
+            heldFiles.move(fresh, db);
         }
         return ERROR_SUCCESS;
     };
@@ -1183,11 +1201,7 @@ export function createMsiFunctions(host){
         const name = `${folder.replace(/\\$/, '')}\\${Math.floor(Math.random() * 0x100000000).toString(16)}.msi`;
         const cabinets = embeddedCabinets(db);
         const code = await saveDatabase(db, name, { omitStreams: stream=>cabinets.has(stream) });
-        const node = readers.get(db);
-        if (node)
-        {
-            host.files.close(node);
-        }
+        heldFiles.letGo(db);
         return code === ERROR_SUCCESS ? name : null;
     };
 
@@ -1245,7 +1259,8 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * A database out of a file on the volume, read where it lies.
+     * A database out of a file on the volume, read where it lies: the caller
+     * keeps it (`heldFiles`) or lets it go.
      *
      * @param {string} path
      * @returns {Promise<import('./database.js').Database | null>}
@@ -1269,8 +1284,7 @@ export function createMsiFunctions(host){
                 read: (offset, length)=>host.files.read(node, offset, length),
                 readInto: (offset, length, put)=>host.files.readInto(node, offset, length, put),
             }));
-            // Read where it lies, the file stays open until a commit replaces it.
-            readers.set(db, node);
+            heldFiles.put(db, node);
             return db;
         }
         catch (e){
@@ -1281,8 +1295,8 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * A patch file opened for as long as an installation reads the cabinets
-     * inside it; the patch, or the error the patch calls answer.
+     * A patch file opened, its cabinets read inside it for as long as it is
+     * kept (`heldFiles`); the patch, or the error the patch calls answer.
      *
      * @param {string} path @returns {Promise<import('./patch.js').Patch | number>}
      */
@@ -1302,6 +1316,10 @@ export function createMsiFunctions(host){
         {
             host.files.close(node);
         }
+        else
+        {
+            heldFiles.put(patch, node);
+        }
         return patch;
     };
 
@@ -1317,7 +1335,7 @@ export function createMsiFunctions(host){
 
     /**
      * Applies an installation's patches to its package before the session
-     * reads it.
+     * reads it. The database carries every patch file opened here.
      *
      * @param {import('./database.js').Database} db @param {string} commandLine
      */
@@ -1337,6 +1355,7 @@ export function createMsiFunctions(host){
             {
                 return patch;
             }
+            heldFiles.carry(db, patch);
             found.push({ patch, path: resolvePath(path) ?? path, fresh: true });
         }
         for (const installed of registration.patches(productCode))
@@ -1349,6 +1368,7 @@ export function createMsiFunctions(host){
             const patch = await loadPatch(installed.localPackage);
             if (typeof patch !== 'number')
             {
+                heldFiles.carry(db, patch);
                 found.push({ patch, path: installed.localPackage, fresh: false });
             }
         }
@@ -1373,7 +1393,7 @@ export function createMsiFunctions(host){
 
     /**
      * A package opened as a session: a path, or "#n" for a database handle
-     * already open.
+     * already open. The caller keeps the session's database or lets it go.
      *
      * @param {string} path @param {string} [commandLine]
      * @param {{ db: import('./database.js').Database, packagePath: string }} [given]
@@ -1389,6 +1409,14 @@ export function createMsiFunctions(host){
         {
             return ERROR_INSTALL_PACKAGE_OPEN_FAILED;
         }
+        /** The refusal, the package opened here closed with it. @param {number} code */
+        const refused = code=>{
+            if (!byHandle)
+            {
+                heldFiles.letGo(db);
+            }
+            return code;
+        };
         // The transforms the installation names, applied to the package before
         // anything is read from it. A database handed over by handle is the
         // caller's, transformed already if it wanted that.
@@ -1402,13 +1430,13 @@ export function createMsiFunctions(host){
             if (applied.code !== ERROR_SUCCESS)
             {
                 host.log?.(`${packagePath}: transforms ${transforms} answered ${applied.code}.`);
-                return ERROR_INSTALL_TRANSFORM_FAILURE;
+                return refused(ERROR_INSTALL_TRANSFORM_FAILURE);
             }
         }
         const patched = byHandle ? [] : await patchesFor(db, commandLine);
         if (typeof patched === 'number')
         {
-            return patched;
+            return refused(patched);
         }
         db.readOnly = true;
         const session = createSession({
@@ -1437,21 +1465,42 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * MsiInstallProduct's work: the UI sequence when the interface is full or
-     * reduced, which starts the execute sequence through ExecuteAction; the
-     * execute sequence alone otherwise.
+     * MsiInstallProduct's work: the UI sequence, which starts the execute one
+     * by ExecuteAction, when the interface is full or reduced; else that alone.
      *
      * @param {string} path @param {string} commandLine
      * @param {unknown} [thread]  Whose call the installation answers.
      * @param {{ db: import('./database.js').Database, packagePath: string }} [given]
      *     The package already open, for one nested in another's storage.
+     * @param {import('./engine.js').EngineHost} [within]  As `engineFor` takes it.
      */
-    const installPackage = async(path, commandLine, thread = host.callerThread(), given)=>{
+    const installPackage = async(path, commandLine, thread = host.callerThread(), given,
+        within)=>
+    {
         const session = await openSession(path, commandLine, given);
         if (typeof session === 'number')
         {
             return session;
         }
+        heldFiles.keep(session.db);
+        try
+        {
+            return await installSession(session, path, engineFor(session, thread, within));
+        }
+        finally
+        {
+            heldFiles.letGo(session.db);
+        }
+    };
+
+    /**
+     * The installation of an opened package.
+     *
+     * @param {import('./session.js').Session} session @param {string} path
+     * @param {import('./engine.js').Engine} engine
+     */
+    const installSession = async(session, path, engine)=>{
+        const { thread } = engine;
         session.setProperty('ACTION', session.getProperty('ACTION') || 'INSTALL');
         const advertising = session.getProperty('ACTION') === 'ADVERTISE';
         if (advertising && session.getProperty('ADVERTISE') === '')
@@ -1459,7 +1508,6 @@ export function createMsiFunctions(host){
             session.setProperty('ADVERTISE', 'ALL');
         }
         session.setProperty('EXECUTEACTION', advertising ? 'ADVERTISE' : 'INSTALL');
-        const engine = engineFor(session, thread);
         await deliver(INSTALLMESSAGE.INITIALIZE, createRecord(0), session, thread);
         const level = uiLevel & 0x0f;
         const ui = level === INSTALLUILEVEL.FULL || level === INSTALLUILEVEL.REDUCED;
@@ -1530,10 +1578,12 @@ export function createMsiFunctions(host){
      *
      * @param {string | null} productCode @param {string} request
      * @param {unknown} [thread]  Whose call the installation answers.
+     * @param {import('./engine.js').EngineHost} [within]  As `engineFor` takes it.
      */
-    const maintain = async(productCode, request, thread = host.callerThread())=>{
+    const maintain = async(productCode, request, thread = host.callerThread(), within)=>{
         const local = localPackage(productCode);
-        return typeof local === 'number' ? local : installPackage(local, request, thread);
+        return typeof local === 'number' ? local
+            : installPackage(local, request, thread, undefined, within);
     };
 
     /**
@@ -1544,18 +1594,19 @@ export function createMsiFunctions(host){
      *
      * @param {import('./session.js').Session} parent
      * @param {'storage' | 'path' | 'product'} kind @param {string} source
-     * @param {string} commandLine @param {unknown} thread
+     * @param {string} commandLine @param {import('./engine.js').Engine} engine  The parent's.
      */
-    const installNested = async(parent, kind, source, commandLine, thread)=>{
+    const installNested = async(parent, kind, source, commandLine, engine)=>{
+        const { thread, host: within } = engine;
         if (kind === 'product')
         {
-            return maintain(source, commandLine, thread);
+            return maintain(source, commandLine, thread, within);
         }
         if (kind === 'path')
         {
             const path = /^[A-Za-z]:\\|^\\\\/.test(source) ? source
                 : `${parent.sourceDir}${source}`;
-            return installPackage(path, commandLine, thread);
+            return installPackage(path, commandLine, thread, undefined, within);
         }
         const compound = parent.db.compound;
         const storage = compound ? [...compound.root.children.values()]
@@ -1567,7 +1618,7 @@ export function createMsiFunctions(host){
         const db = await openDatabase({ ...compound, root: storage }).catch(()=>null);
         return db ? installPackage(source, commandLine, thread,
             { db, packagePath: `${parent.packagePath.slice(0,
-                parent.packagePath.lastIndexOf('\\') + 1)}${source}.msi` })
+                parent.packagePath.lastIndexOf('\\') + 1)}${source}.msi` }, within)
             : ERROR_INSTALL_PACKAGE_INVALID;
     };
 
@@ -1592,7 +1643,7 @@ export function createMsiFunctions(host){
         try
         {
             const address = await withString(entry,
-                name=>on(thread, ()=>host.libraries.procAddress(module, name)));
+                name=>on(thread, ()=>host.libraries.procAddress(module >>> 0, name)));
             if (!address)
             {
                 return null;
@@ -1603,7 +1654,7 @@ export function createMsiFunctions(host){
         finally
         {
             host.free(block);
-            await on(thread, ()=>host.libraries.free(module));
+            await on(thread, ()=>host.libraries.free(module >>> 0));
         }
     };
 
@@ -1755,12 +1806,21 @@ export function createMsiFunctions(host){
             },
             openPackage: async path=>{
                 const db = await loadDatabase(path);
+                if (db)
+                {
+                    heldFiles.letGo(db);
+                }
                 return db ? { compound: db.compound } : null;
             },
             maintain: (productCode, request)=>maintain(productCode, request),
             openProduct: async productCode=>{
                 const local = localPackage(productCode);
-                return typeof local === 'number' ? local : openSession(local);
+                const session = typeof local === 'number' ? local : await openSession(local);
+                if (typeof session !== 'number')
+                {
+                    heldFiles.letGo(session.db);
+                }
+                return session;
             },
             messageBox: host.messageBox
                 ? (text, caption, type)=>/** @type {any} */ (host.messageBox)(text, caption, type)
@@ -1770,11 +1830,19 @@ export function createMsiFunctions(host){
                 `ACTION=ADVERTISE${transforms ? ` TRANSFORMS="${transforms}"` : ''}`),
             inspectPatch: async path=>{
                 const patch = await loadPatch(path);
-                return typeof patch === 'number' ? patch
-                    : { code: patch.code, targets: patch.targets };
+                if (typeof patch === 'number')
+                {
+                    return patch;
+                }
+                heldFiles.letGo(patch);
+                return { code: patch.code, targets: patch.targets };
             },
             productCodeOf: async path=>{
                 const db = await loadDatabase(path);
+                if (db)
+                {
+                    heldFiles.letGo(db);
+                }
                 const row = db?.table('Property')?.rows
                     .find((/** @type {any[]} */ entry)=>entry[0] === 'ProductCode');
                 return row ? String(row[1]) : null;
@@ -1785,7 +1853,7 @@ export function createMsiFunctions(host){
         MsiCloseHandle: {
             sig: 'UINT MsiCloseHandle(MSIHANDLE hAny)',
             handler: ([handle])=>{
-                if (handle === 0)
+                if ((handle >>> 0) === 0)
                 {
                     return ERROR_SUCCESS;
                 }
@@ -1801,28 +1869,28 @@ export function createMsiFunctions(host){
                 {
                     releaseStreams(record);
                 }
-                return handles.delete(handle) ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+                return close(handle) ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
             },
         },
         MsiCloseAllHandles: {
             sig: 'UINT MsiCloseAllHandles(void)',
             handler: ()=>{
                 const count = handles.size;
-                for (const { kind, object } of handles.values())
+                for (const [handle, { kind, object }] of [...handles])
                 {
                     if (kind === 'record')
                     {
                         releaseStreams(object);
                     }
+                    close(handle);
                 }
-                handles.clear();
                 return count;
             },
         },
         MsiCreateRecord: {
             sig: 'MSIHANDLE MsiCreateRecord(UINT cParams)',
-            handler: ([count])=>(count > MAX_FIELDS ? 0
-                : open('record', createRecord(count))),
+            handler: ([count])=>((count >>> 0) > MAX_FIELDS ? 0
+                : open('record', createRecord(count >>> 0))),
         },
         MsiRecordGetFieldCount: {
             sig: 'UINT MsiRecordGetFieldCount(MSIHANDLE hRecord)',
@@ -1835,22 +1903,22 @@ export function createMsiFunctions(host){
             sig: 'BOOL MsiRecordIsNull(MSIHANDLE hRecord, UINT iField)',
             handler: ([handle, field])=>{
                 const record = recordOf(handle);
-                return record ? (isNull(record, field) ? 1 : 0) : 0;
+                return record ? (isNull(record, field >>> 0) ? 1 : 0) : 0;
             },
         },
         MsiRecordDataSize: {
             sig: 'UINT MsiRecordDataSize(MSIHANDLE hRecord, UINT iField)',
             handler: ([handle, field])=>{
                 const record = recordOf(handle);
-                return record && field < record.fields.length
-                    ? dataSize(record, field) : 0;
+                return record && (field >>> 0) < record.fields.length
+                    ? dataSize(record, field >>> 0) : 0;
             },
         },
         MsiRecordGetInteger: {
             sig: 'int MsiRecordGetInteger(MSIHANDLE hRecord, UINT iField)',
             handler: ([handle, field])=>{
                 const record = recordOf(handle);
-                return record ? getInteger(record, field) : MSI_NULL_INTEGER;
+                return record ? getInteger(record, field >>> 0) : MSI_NULL_INTEGER;
             },
         },
         MsiRecordSetInteger: {
@@ -1861,7 +1929,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                return setInteger(record, field, value) ? ERROR_SUCCESS
+                return setInteger(record, field >>> 0, value | 0) ? ERROR_SUCCESS
                     : ERROR_INVALID_PARAMETER;
             },
         },
@@ -1872,12 +1940,12 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_HANDLE;
             }
-            const value = record.fields[field] ?? null;
+            const value = record.fields[field >>> 0] ?? null;
             if (value !== null && typeof value === 'object')
             {
                 return ERROR_INVALID_DATATYPE;
             }
-            return answerString(wide, fieldText(record, field), buffer, size);
+            return answerString(wide, fieldText(record, field >>> 0), buffer, size);
         }),
         ...both('UINT MsiRecordSetString(MSIHANDLE hRecord, UINT iField, '
             + 'LPCSTR szValue)', wide=>([handle, field, text])=>{
@@ -1886,7 +1954,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_HANDLE;
             }
-            return setString(record, field, reader(wide)(text)) ? ERROR_SUCCESS
+            return setString(record, field >>> 0, reader(wide)(text)) ? ERROR_SUCCESS
                 : ERROR_INVALID_PARAMETER;
         }),
         ...both('UINT MsiRecordSetStream(MSIHANDLE hRecord, UINT iField, '
@@ -1899,7 +1967,7 @@ export function createMsiFunctions(host){
             const name = reader(wide)(path);
             if (name === null)
             {
-                const value = record.fields[field] ?? null;
+                const value = record.fields[field >>> 0] ?? null;
                 if (value !== null && typeof value === 'object')
                 {
                     value.position = 0;
@@ -1926,7 +1994,7 @@ export function createMsiFunctions(host){
                     Math.max(0, Math.min(length, size - offset)),
                     (consume, start, part)=>use(part), /** @type {void} */ (undefined)),
                 release: ()=>host.free(at) };
-            if (!setStream(record, field, stream))
+            if (!setStream(record, field >>> 0, stream))
             {
                 stream.release?.();
                 return ERROR_INVALID_PARAMETER;
@@ -1942,11 +2010,11 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if (size === 0 || field >= record.fields.length)
+                if ((size >>> 0) === 0 || (field >>> 0) >= record.fields.length)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const value = record.fields[field];
+                const value = record.fields[field >>> 0];
                 if (value === null)
                 {
                     writeU32(size, 0);
@@ -1956,7 +2024,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_DATATYPE;
                 }
-                if (buffer === 0)
+                if ((buffer >>> 0) === 0)
                 {
                     value.position = 0;
                     writeU32(size, value.stream.size);
@@ -2014,15 +2082,15 @@ export function createMsiFunctions(host){
         ...both('UINT MsiOpenDatabase(LPCSTR szDatabasePath, LPCSTR szPersist, '
             + 'MSIHANDLE *phDatabase)', wide=>async([path, persist, out])=>{
             const name = reader(wide)(path);
-            if (name === null || out === 0)
+            if (name === null || (out >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
             // A persist value past the modes is a pointer: the file a commit
             // writes to, the database opened for changes.
-            const outPath = persist > 0xffff ? reader(wide)(persist) : null;
+            const outPath = (persist >>> 0) > 0xffff ? reader(wide)(persist) : null;
             const mode = outPath !== null ? MSIDBOPEN_TRANSACT
-                : persist & ~MSIDBOPEN_PATCHFILE;
+                : (persist >>> 0) & ~MSIDBOPEN_PATCHFILE;
             let db;
             if (mode === MSIDBOPEN_CREATE || mode === MSIDBOPEN_CREATEDIRECT)
             {
@@ -2040,7 +2108,7 @@ export function createMsiFunctions(host){
                 db.readOnly = mode === MSIDBOPEN_READONLY;
             }
             writeU32(out, open('database', { db, path: resolvePath(name) ?? name, mode,
-                outPath: outPath === null ? null : resolvePath(outPath) ?? outPath }));
+                outPath: outPath === null ? null : resolvePath(outPath) ?? outPath }, db));
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiDatabaseOpenView(MSIHANDLE hDatabase, LPCSTR szQuery, '
@@ -2052,7 +2120,7 @@ export function createMsiFunctions(host){
                 return ERROR_INVALID_HANDLE;
             }
             const text = reader(wide)(query);
-            if (text === null || out === 0)
+            if (text === null || (out >>> 0) === 0)
             {
                 return ERROR_BAD_QUERY_SYNTAX;
             }
@@ -2076,7 +2144,8 @@ export function createMsiFunctions(host){
             {
                 return result.error;
             }
-            writeU32(out, open('view', { view: result.view, db: opened.db }));
+            writeU32(out, open('view', { view: result.view, db: opened.db },
+                sourceOf(database)));
             return ERROR_SUCCESS;
         }),
         MsiViewExecute: {
@@ -2085,7 +2154,7 @@ export function createMsiFunctions(host){
                 const remote = remoteOf(view, 'remote-view');
                 if (remote)
                 {
-                    const record = params === 0 ? null : recordOf(params);
+                    const record = (params >>> 0) === 0 ? null : recordOf(params);
                     return remote.client.askRecord('execute', [remote.id], record)
                         .then(code=>code ?? ERROR_FUNCTION_FAILED);
                 }
@@ -2094,7 +2163,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                return opened.view.execute(params === 0 ? null : recordOf(params));
+                return opened.view.execute((params >>> 0) === 0 ? null : recordOf(params));
             },
         },
         MsiViewFetch: {
@@ -2103,7 +2172,7 @@ export function createMsiFunctions(host){
                 const remote = remoteOf(view, 'remote-view');
                 if (remote)
                 {
-                    if (out === 0)
+                    if ((out >>> 0) === 0)
                     {
                         return ERROR_INVALID_PARAMETER;
                     }
@@ -2118,7 +2187,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if (out === 0)
+                if ((out >>> 0) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -2133,7 +2202,8 @@ export function createMsiFunctions(host){
                     return opened.view.kind === 'select' ? ERROR_NO_MORE_ITEMS
                         : ERROR_FUNCTION_FAILED;
                 }
-                writeU32(out, open('record', record));
+                // Its streams are read in the database's file.
+                writeU32(out, open('record', record, sourceOf(view)));
                 return ERROR_SUCCESS;
             },
         },
@@ -2164,7 +2234,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                return opened.view.modify(mode, record);
+                return opened.view.modify(mode | 0, record);
             },
         },
         MsiViewGetColumnInfo: {
@@ -2176,7 +2246,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if (out === 0 || (kind >>> 0) > 1)
+                if ((out >>> 0) === 0 || (kind >>> 0) > 1)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -2274,7 +2344,7 @@ export function createMsiFunctions(host){
                 }
                 const owner = sessionOf(install);
                 return owner ? open('database', { db: owner.session.active,
-                    path: owner.session.packagePath }) : 0;
+                    path: owner.session.packagePath }, owner.session.db) : 0;
             },
         },
         MsiGetLastErrorRecord: { sig: 'MSIHANDLE MsiGetLastErrorRecord(void)', handler: ()=>0 },
@@ -2283,13 +2353,13 @@ export function createMsiFunctions(host){
         ...both('UINT MsiGetSummaryInformation(MSIHANDLE hDatabase, LPCSTR szDatabasePath, '
             + 'UINT uiUpdateCount, MSIHANDLE *phSummaryInfo)',
         wide=>async([database, path, count, out])=>{
-            if (out === 0)
+            if ((out >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
             const opened = get(database, 'database');
             let db = opened?.db ?? null;
-            if (!db && database !== 0)
+            if (!db && (database >>> 0) !== 0)
             {
                 return ERROR_INVALID_HANDLE;
             }
@@ -2305,7 +2375,7 @@ export function createMsiFunctions(host){
             const summary = readSummary(db.summaryStream());
             summaries.set(summary, { db, path: opened ? null : reader(wide)(path), changed: false,
                 readOnly: Boolean(opened?.db.readOnly ?? (count | 0) === 0) });
-            writeU32(out, open('summary', summary));
+            writeU32(out, open('summary', summary, opened ? sourceOf(database) : db));
             return ERROR_SUCCESS;
         }),
         MsiSummaryInfoGetPropertyCount: {
@@ -2317,7 +2387,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if (out !== 0)
+                if ((out >>> 0) !== 0)
                 {
                     writeU32(out, summary.size);
                 }
@@ -2337,8 +2407,8 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_PROPERTY;
             }
-            const entry = summary.get(property) ?? null;
-            if (type !== 0)
+            const entry = summary.get(property >>> 0) ?? null;
+            if ((type >>> 0) !== 0)
             {
                 writeU32(type, entry?.type ?? VT.EMPTY);
             }
@@ -2352,14 +2422,14 @@ export function createMsiFunctions(host){
             }
             if (entry.type === VT.FILETIME)
             {
-                if (filetime !== 0)
+                if ((filetime >>> 0) !== 0)
                 {
                     guest.setBytes(filetime, new Uint8Array(
                         BigUint64Array.of(BigInt(entry.value)).buffer));
                 }
                 return ERROR_SUCCESS;
             }
-            if (integer !== 0)
+            if ((integer >>> 0) !== 0)
             {
                 writeSigned(integer, Number(entry.value));
             }
@@ -2374,24 +2444,24 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_HANDLE;
             }
-            const wanted = /** @type {Record<number, number>} */ (PID_TYPES)[property];
+            const wanted = /** @type {Record<number, number>} */ (PID_TYPES)[property >>> 0];
             if (wanted === undefined)
             {
                 return ERROR_UNKNOWN_PROPERTY;
             }
-            if (type !== wanted)
+            if ((type >>> 0) !== wanted)
             {
                 return ERROR_DATATYPE_MISMATCH;
             }
             // A string or a time property set from no value at all.
-            if ((wanted === VT.LPSTR && text === 0)
-                || (wanted === VT.FILETIME && filetime === 0))
+            if ((wanted === VT.LPSTR && (text >>> 0) === 0)
+                || (wanted === VT.FILETIME && (filetime >>> 0) === 0))
             {
                 return ERROR_INVALID_PARAMETER;
             }
             const value = wanted === VT.LPSTR ? reader(wide)(text) ?? ''
-                : wanted === VT.FILETIME ? guest.u64(filetime) : integer;
-            summary.set(property, { type: wanted, value });
+                : wanted === VT.FILETIME ? guest.u64(filetime) : integer | 0;
+            summary.set(property >>> 0, { type: wanted, value });
             const owner = summaries.get(summary);
             if (owner)
             {
@@ -2430,7 +2500,7 @@ export function createMsiFunctions(host){
         ...both('UINT MsiOpenPackage(LPCSTR szPackagePath, '
             + 'MSIHANDLE *hProduct)', wide=>async([path, out])=>{
             const name = reader(wide)(path);
-            if (name === null || out === 0)
+            if (name === null || (out >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -2439,14 +2509,14 @@ export function createMsiFunctions(host){
             {
                 return session;
             }
-            writeU32(out, open('session', { session, deferred: null }));
+            writeU32(out, open('session', { session, deferred: null }, session.db));
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiOpenPackageEx(LPCSTR szPackagePath, DWORD dwOptions, '
             + 'MSIHANDLE *hProduct)', wide=>async([path, options, out])=>{
             void options;
             const name = reader(wide)(path);
-            if (name === null || out === 0)
+            if (name === null || (out >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -2455,7 +2525,7 @@ export function createMsiFunctions(host){
             {
                 return session;
             }
-            writeU32(out, open('session', { session, deferred: null }));
+            writeU32(out, open('session', { session, deferred: null }, session.db));
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiGetProperty(MSIHANDLE hInstall, LPCSTR szName, LPSTR szValueBuf, '
@@ -2670,11 +2740,11 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_UNKNOWN_COMPONENT;
                 }
-                if (installed !== 0)
+                if ((installed >>> 0) !== 0)
                 {
                     writeSigned(installed, states[0]);
                 }
-                if (action !== 0)
+                if ((action >>> 0) !== 0)
                 {
                     writeSigned(action, states[1]);
                 }
@@ -2700,7 +2770,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_COMPONENT;
             }
-            component.action = state;
+            component.action = state | 0;
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiGetFeatureState(MSIHANDLE hInstall, LPCSTR szFeature, '
@@ -2716,11 +2786,11 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            if (installed !== 0)
+            if ((installed >>> 0) !== 0)
             {
                 writeSigned(installed, feature.installed);
             }
-            if (action !== 0)
+            if ((action >>> 0) !== 0)
             {
                 writeSigned(action, feature.action);
             }
@@ -2738,7 +2808,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            feature.request = state;
+            feature.request = state | 0;
             owner.session.settleStates();
             return ERROR_SUCCESS;
         }),
@@ -2754,7 +2824,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            feature.attributes = attributes;
+            feature.attributes = attributes >>> 0;
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiGetFeatureCost(MSIHANDLE hInstall, LPCSTR szFeature, '
@@ -2771,7 +2841,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            if (cost !== 0)
+            if ((cost >>> 0) !== 0)
             {
                 writeU32(cost, 0);
             }
@@ -2788,7 +2858,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_UNKNOWN_FEATURE;
             }
-            if (states !== 0)
+            if ((states >>> 0) !== 0)
             {
                 writeU32(states, (1 << INSTALLSTATE.LOCAL) | (1 << INSTALLSTATE.SOURCE)
                     | (1 << INSTALLSTATE.ABSENT));
@@ -2803,7 +2873,7 @@ export function createMsiFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                owner.session.setProperty('INSTALLLEVEL', String(level));
+                owner.session.setProperty('INSTALLLEVEL', String(level | 0));
                 owner.session.settleStates();
                 return ERROR_SUCCESS;
             },
@@ -2845,7 +2915,7 @@ export function createMsiFunctions(host){
         ...both('INSTALLUI_HANDLERA MsiSetExternalUI(INSTALLUI_HANDLERA puiHandler, '
             + 'DWORD dwMessageFilter, LPVOID pvContext)', wide=>([handler, filter, context])=>{
             const previous = externalUi?.handler ?? 0;
-            externalUi = !handler ? null : { handler, filter, context, wide };
+            externalUi = !handler ? null : { handler, filter: filter >>> 0, context, wide };
             return previous;
         }),
         MsiSetExternalUIRecord: {
@@ -2858,7 +2928,7 @@ export function createMsiFunctions(host){
                 {
                     guest.setPtr(previous, recordUi?.handler ?? 0);
                 }
-                recordUi = !handler ? null : { handler, filter, context };
+                recordUi = !handler ? null : { handler, filter: filter >>> 0, context };
                 return ERROR_SUCCESS;
             },
         },
@@ -2867,9 +2937,9 @@ export function createMsiFunctions(host){
         ...both('UINT MsiEnableLog(DWORD dwLogMode, LPCSTR szLogFile, '
             + 'DWORD dwLogAttributes)', wide=>([mode, file, attributes])=>{
             const path = reader(wide)(file);
-            log = path === null || path.trim() === '' || mode === 0 ? null
-                : { mode, path: path.trim(),
-                    fresh: (attributes & INSTALLLOGATTRIBUTES_APPEND) === 0 };
+            log = path === null || path.trim() === '' || (mode >>> 0) === 0 ? null
+                : { mode: mode >>> 0, path: path.trim(),
+                    fresh: ((attributes >>> 0) & INSTALLLOGATTRIBUTES_APPEND) === 0 };
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiInstallProduct(LPCSTR szPackagePath, '
@@ -2892,7 +2962,7 @@ export function createMsiFunctions(host){
         ...both('UINT MsiConfigureFeature(LPCSTR szProduct, LPCSTR szFeature, '
             + 'INSTALLSTATE eInstallState)', wide=>async([product, feature, state])=>{
             const name = reader(wide)(feature);
-            const request = name === null ? null : FEATURE_REQUESTS.get(state);
+            const request = name === null ? null : FEATURE_REQUESTS.get(state | 0);
             if (request === undefined || name === null)
             {
                 return ERROR_INVALID_PARAMETER;
@@ -2915,7 +2985,7 @@ export function createMsiFunctions(host){
         ...both('UINT MsiOpenProduct(LPCSTR szProduct, '
             + 'MSIHANDLE *hProduct)', wide=>async([product, out])=>{
             const code = reader(wide)(product);
-            if (code === null || out === 0)
+            if (code === null || (out >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -2929,7 +2999,7 @@ export function createMsiFunctions(host){
             {
                 return session;
             }
-            writeU32(out, open('session', { session, deferred: null }));
+            writeU32(out, open('session', { session, deferred: null }, session.db));
             return ERROR_SUCCESS;
         }),
         ...both('UINT MsiDatabaseApplyTransform(MSIHANDLE hDatabase, LPCSTR szTransformFile, '
@@ -2944,7 +3014,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            return withFiles(openFile=>applyTransform(opened.db, name, conditions, openFile,
+            return withFiles(openFile=>applyTransform(opened.db, name, conditions | 0, openFile,
                 host.log));
         }),
         ...both('UINT MsiDatabaseGenerateTransform(MSIHANDLE hDatabase, '
@@ -3072,7 +3142,7 @@ export function createMsiFunctions(host){
                 return ERROR_INVALID_PARAMETER;
             }
             const made = await withPath(name, bytes=>createTransformSummary(bytes, opened.db,
-                base.db, conditions, validation));
+                base.db, conditions | 0, validation | 0));
             if (made === NO_ROOM)
             {
                 return ERROR_OUTOFMEMORY;
@@ -3104,11 +3174,11 @@ export function createMsiFunctions(host){
         ...both('UINT MsiEnumProducts(DWORD iProductIndex, '
             + 'LPSTR lpProductBuf)', wide=>([index, buffer])=>{
             const products = registration.products();
-            if (index >= products.length)
+            if ((index >>> 0) >= products.length)
             {
                 return ERROR_NO_MORE_ITEMS;
             }
-            const text = `${products[index]}\0`;
+            const text = `${products[index >>> 0]}\0`;
             guest.setBytes(buffer, wide ? utf16(text) : encodeAnsi(text));
             return ERROR_SUCCESS;
         }),

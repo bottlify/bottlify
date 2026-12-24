@@ -14,12 +14,11 @@
  * The answers to a comparison are CompareString's less one, -1, 0 or 1.
  */
 
+import { formatToString } from '../msvcrt/format.js';
 import { wholeAddress } from '../common/pointers.js';
-import { formatToString, varargsSlots } from '../msvcrt/format.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 import { bothOf, one } from './text.js';
-import { STRRET, STRRET_CAPACITY } from '../common/strret.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -35,11 +34,12 @@ const CSTR_EQUAL = 2;
 const STRRET_WSTR = 0;
 const STRRET_OFFSET = 1;
 const STRRET_CSTR = 2;
+const STRRET_UNION = 4;
+const STRRET_CSTR_LENGTH = 260;
 
 /**
  * @typedef {Object} StringHost
  * @property {import('../common/guest.js').Guest} guest
- * @property {(address: number) => { base: number, size: number } | null} [regionAt]
  * @property {(bytes: number) => number} [allocate]
  *           The process heap, which LocalFree releases a StrDup copy to.
  * @property {(address: number) => void} [free]
@@ -280,17 +280,16 @@ export function createStringFunctions(host, { A, W }){
      * @param {import('./text.js').Width} width @param {number[]} args
      */
     const strRetToBuf = (width, [strret, item, buffer, room])=>{
-        if (buffer === 0 || room === 0 || strret === 0)
+        if ((buffer >>> 0) === 0 || (room >>> 0) === 0 || (strret >>> 0) === 0)
         {
             return E_FAIL;
         }
         const kind = guest.u32(strret);
-        const at = STRRET.at(guest.pointerSize);
+        const field = guest.u32(strret + STRRET_UNION);
         /** @type {string | null} */
         let text = null;
         if (kind === STRRET_WSTR)
         {
-            const field = guest.ptr(strret + at.pOleStr);
             text = W.read(field);
             if (text !== null)
             {
@@ -299,13 +298,13 @@ export function createStringFunctions(host, { A, W }){
         }
         else if (kind === STRRET_CSTR)
         {
-            text = A.read(strret + at.cStr, STRRET_CAPACITY);
+            text = A.read((strret >>> 0) + STRRET_UNION, STRRET_CSTR_LENGTH);
         }
-        else if (kind === STRRET_OFFSET && item !== 0)
+        else if (kind === STRRET_OFFSET && (item >>> 0) !== 0)
         {
-            text = A.read(item + guest.u32(strret + at.uOffset));
+            text = A.read((item >>> 0) + field);
         }
-        writeCut(width, buffer, text ?? '', room);
+        writeCut(width, buffer, text ?? '', room >>> 0);
         return text === null ? E_FAIL : S_OK;
     };
 
@@ -338,7 +337,7 @@ export function createStringFunctions(host, { A, W }){
             const text = width.read(start);
             const wanted = searched(width, code);
             const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
-            return at < 0 ? 0 : start + at * width.unit;
+            return at < 0 ? 0 : (start >>> 0) + at * width.unit;
         }),
 
         /** StrChr with case ignored. */
@@ -347,7 +346,7 @@ export function createStringFunctions(host, { A, W }){
             const wanted = searched(width, code);
             const at = text === null || wanted === null ? -1
                 : foldName(text).indexOf(foldName(wanted));
-            return at < 0 ? 0 : start + at * width.unit;
+            return at < 0 ? 0 : (start >>> 0) + at * width.unit;
         }),
 
         /**
@@ -362,10 +361,10 @@ export function createStringFunctions(host, { A, W }){
                 {
                     return 0;
                 }
-                const stop = end === 0 ? text.length
-                    : Math.min(text.length, Math.floor((end - start) / width.unit));
+                const stop = (end >>> 0) === 0 ? text.length
+                    : Math.min(text.length, Math.floor(((end >>> 0) - (start >>> 0)) / width.unit));
                 const at = stop <= 0 ? -1 : text.lastIndexOf(wanted, stop - 1);
-                return at < 0 ? 0 : start + at * width.unit;
+                return at < 0 ? 0 : (start >>> 0) + at * width.unit;
             }),
 
         /**
@@ -384,19 +383,19 @@ export function createStringFunctions(host, { A, W }){
             compare(width, first, second, NORM_IGNORECASE, null)),
 
         ...both('int StrCmpN(PCSTR psz1, PCSTR psz2, int nChar)', (width, [first, second, count])=>
-            compare(width, first, second, 0, count)),
+            compare(width, first, second, 0, count | 0)),
 
         ...both('int StrCmpNI(PCSTR psz1, PCSTR psz2, int nChar)', (width, [first, second, count])=>
-            compare(width, first, second, NORM_IGNORECASE, count)),
+            compare(width, first, second, NORM_IGNORECASE, count | 0)),
 
         /** The copy's destination. */
         StrCpyW: one('PWSTR StrCpyW(PWSTR psz1, PCWSTR psz2)', W, (width, [destination, source])=>{
             const text = width.read(source);
-            if (destination !== 0 && text !== null)
+            if ((destination >>> 0) !== 0 && text !== null)
             {
                 guest.setBytes(destination, width.sz(text));
             }
-            return destination;
+            return wholeAddress(destination);
         }),
 
         /**
@@ -407,12 +406,12 @@ export function createStringFunctions(host, { A, W }){
          */
         StrCpyNW: one('PWSTR StrCpyNW(PWSTR pszDst, PCWSTR pszSrc, int cchMax)',
             W, (width, [destination, source, room])=>{
-                if (destination !== 0 && room > 0)
+                if ((destination >>> 0) !== 0 && (room | 0) > 0)
                 {
-                    writeCut(width, destination, room > 1 ? width.read(source) ?? '' : '',
-                        room);
+                    writeCut(width, destination, (room | 0) > 1 ? width.read(source) ?? '' : '',
+                        room | 0);
                 }
-                return destination;
+                return wholeAddress(destination);
             }),
 
         /** Psz2 appended to psz1. */
@@ -424,7 +423,7 @@ export function createStringFunctions(host, { A, W }){
                 guest.setBytes(destination + head.length * width.unit,
                     width.sz(tail));
             }
-            return destination;
+            return wholeAddress(destination);
         }),
 
         /** pszSrc appended, cut to what the buffer holds with its terminator. */
@@ -432,12 +431,12 @@ export function createStringFunctions(host, { A, W }){
             (width, [destination, source, size])=>{
                 const head = width.read(destination);
                 const tail = width.read(source);
-                if (head !== null && tail !== null && size > head.length)
+                if (head !== null && tail !== null && (size | 0) > head.length)
                 {
-                    writeCut(width, destination + head.length * width.unit, tail,
-                        size - head.length);
+                    writeCut(width, (destination >>> 0) + head.length * width.unit, tail,
+                        (size | 0) - head.length);
                 }
-                return destination;
+                return wholeAddress(destination);
             }),
 
         /** A copy the caller LocalFrees. */
@@ -449,11 +448,11 @@ export function createStringFunctions(host, { A, W }){
          * test_SHStrDupN).
          */
         ...both('HRESULT SHStrDup(LPCSTR psz, LPWSTR *ppwsz)', (width, [source, out])=>{
-            if (out === 0)
+            if ((out >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
-            const text = source === 0 ? null : width.read(source);
+            const text = (source >>> 0) === 0 ? null : width.read(source);
             const block = text === null ? 0 : host.allocate?.((text.length + 1) * 2) ?? 0;
             if (block !== 0)
             {
@@ -472,7 +471,7 @@ export function createStringFunctions(host, { A, W }){
             const text = width.read(first);
             const wanted = width.read(second);
             const at = text === null || !wanted ? -1 : text.indexOf(wanted);
-            return at < 0 ? 0 : first + at * width.unit;
+            return at < 0 ? 0 : (first >>> 0) + at * width.unit;
         }),
 
         /**
@@ -484,7 +483,7 @@ export function createStringFunctions(host, { A, W }){
             const text = width.read(first);
             const wanted = width.read(second);
             const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
-            return at < 0 ? 0 : first + at * width.unit;
+            return at < 0 ? 0 : (first >>> 0) + at * width.unit;
         }),
 
         /**
@@ -500,23 +499,23 @@ export function createStringFunctions(host, { A, W }){
                 {
                     return 0;
                 }
-                const stop = last === 0 ? text.length
+                const stop = (last >>> 0) === 0 ? text.length
                     : Math.min(text.length,
-                        Math.floor((last - source) / width.unit));
+                        Math.floor(((last >>> 0) - (source >>> 0)) / width.unit));
                 const at = stop <= 0 ? -1 : foldName(text).lastIndexOf(foldName(wanted), stop - 1);
-                return at < 0 ? 0 : source + at * width.unit;
+                return at < 0 ? 0 : (source >>> 0) + at * width.unit;
             }),
 
         /** `timeInterval`'s text, cut to the buffer; the characters written. */
         ...both('int StrFromTimeInterval(PSTR pszOut, UINT cchMax, DWORD dwTimeMS, int digits)',
             (width, [buffer, room, milliseconds, digits])=>{
                 const text = timeInterval(milliseconds, digits);
-                if (buffer === 0 || room === 0)
+                if ((buffer >>> 0) === 0 || (room >>> 0) === 0)
                 {
                     return 0;
                 }
-                writeCut(width, buffer, text, room);
-                return Math.min(text.length, room - 1);
+                writeCut(width, buffer, text, room >>> 0);
+                return Math.min(text.length, (room >>> 0) - 1);
             }),
 
         ...both('HRESULT StrRetToBuf(STRRET *pstr, PCUITEMID_CHILD pidl, LPSTR pszBuf, '
@@ -527,7 +526,7 @@ export function createStringFunctions(host, { A, W }){
             sig: 'HRESULT StrRetToBSTR(STRRET *pstr, PCUITEMID_CHILD pidl, BSTR *pbstr)',
             /** @param {number[]} args */
             handler: ([strret, item, out])=>{
-                if (out === 0 || !host.allocate)
+                if (wholeAddress(out) === 0 || !host.allocate)
                 {
                     return E_INVALIDARG;
                 }
@@ -561,10 +560,10 @@ export function createStringFunctions(host, { A, W }){
         /** StrChr within the first cchMax characters. */
         StrChrNW: one('PWSTR StrChrNW(PCWSTR pszStart, WCHAR wMatch, UINT cchMax)',
             W, (width, [start, code, count])=>{
-                const text = width.read(start)?.slice(0, count) ?? null;
+                const text = width.read(start)?.slice(0, count >>> 0) ?? null;
                 const wanted = searched(width, code);
                 const at = text === null || wanted === null ? -1 : text.indexOf(wanted);
-                return at < 0 ? 0 : start + at * width.unit;
+                return at < 0 ? 0 : (start >>> 0) + at * width.unit;
             }),
 
         /** The first character of the string that is in the set, or NULL. */
@@ -576,7 +575,7 @@ export function createStringFunctions(host, { A, W }){
                 return 0;
             }
             const at = [...string].findIndex(c=>stops.includes(c));
-            return at < 0 ? 0 : text + at * width.unit;
+            return at < 0 ? 0 : (text >>> 0) + at * width.unit;
         }),
 
         /**
@@ -589,14 +588,14 @@ export function createStringFunctions(host, { A, W }){
                 const text = width.read(first);
                 const wanted = width.read(second);
                 const at = text === null || !wanted ? -1 : text.indexOf(wanted);
-                return at < 0 || at >= count ? 0 : first + at * width.unit;
+                return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
             }),
         StrStrNIW: one('LPWSTR StrStrNIW(LPCWSTR pszFirst, LPCWSTR pszSrch, UINT cchMax)',
             W, (width, [first, second, count])=>{
                 const text = width.read(first);
                 const wanted = width.read(second);
                 const at = text === null || !wanted ? -1 : foldName(text).indexOf(foldName(wanted));
-                return at < 0 || at >= count ? 0 : first + at * width.unit;
+                return at < 0 || at >= (count >>> 0) ? 0 : (first >>> 0) + at * width.unit;
             }),
 
         /**
@@ -607,16 +606,17 @@ export function createStringFunctions(host, { A, W }){
          */
         StrCatChainW: one('DWORD StrCatChainW(PWSTR pszDst, DWORD cchDst, DWORD ichAt, '
             + 'PCWSTR pszSrc)', W, (width, [destination, size, place, source])=>{
-            let at = (place | 0) === -1 ? (width.read(destination) ?? '').length : place;
-            if (destination === 0 || size === 0 || at > size)
+            const room = size >>> 0;
+            let at = (place | 0) === -1 ? (width.read(destination) ?? '').length : place >>> 0;
+            if ((destination >>> 0) === 0 || room === 0 || at > room)
             {
                 return at;
             }
-            if (at === size)
+            if (at === room)
             {
                 at--;
             }
-            const text = (width.read(source) ?? '').slice(0, size - at - 1);
+            const text = (width.read(source) ?? '').slice(0, room - at - 1);
             guest.setBytes(destination + at * width.unit, width.sz(text));
             return at + text.length;
         }),
@@ -624,20 +624,20 @@ export function createStringFunctions(host, { A, W }){
         /** StrCpyN that answers where the copy's terminator went. */
         ...both('PSTR StrCpyNX(PSTR pszDst, PCSTR pszSrc, int cchMax)',
             (width, [destination, source, count])=>{
-                if (destination === 0 || count <= 0)
+                if ((destination >>> 0) === 0 || (count | 0) <= 0)
                 {
-                    return destination;
+                    return wholeAddress(destination);
                 }
-                const text = (width.read(source) ?? '').slice(0, count - 1);
+                const text = (width.read(source) ?? '').slice(0, (count | 0) - 1);
                 guest.setBytes(destination, width.sz(text));
-                return destination + text.length * width.unit;
+                return (destination >>> 0) + text.length * width.unit;
             }),
 
         /** A copy cut to the buffer; the characters written, terminator and all. */
         SHAnsiToAnsi: one('DWORD SHAnsiToAnsi(LPCSTR lpszSrc, LPSTR lpszDst, int iLen)',
             A, (width, [source, destination, count])=>{
-                const text = (width.read(source) ?? '').slice(0, Math.max(0, count - 1));
-                if (destination === 0 || count <= 0)
+                const text = (width.read(source) ?? '').slice(0, Math.max(0, (count | 0) - 1));
+                if ((destination >>> 0) === 0 || (count | 0) <= 0)
                 {
                     return 0;
                 }
@@ -646,8 +646,8 @@ export function createStringFunctions(host, { A, W }){
             }),
         SHUnicodeToUnicode: one('DWORD SHUnicodeToUnicode(LPCWSTR lpszSrc, LPWSTR lpszDst, '
             + 'int iLen)', W, (width, [source, destination, count])=>{
-            const text = (width.read(source) ?? '').slice(0, Math.max(0, count - 1));
-            if (destination === 0 || count <= 0)
+            const text = (width.read(source) ?? '').slice(0, Math.max(0, (count | 0) - 1));
+            if ((destination >>> 0) === 0 || (count | 0) <= 0)
             {
                 return 0;
             }
@@ -671,28 +671,28 @@ export function createStringFunctions(host, { A, W }){
          */
         ...both('BOOL StrIsIntlEqual(BOOL fCaseSens, LPCSTR pString1, LPCSTR pString2, int nChar)',
             (width, [sensitive, first, second, count])=>
-                (compare(width, first, second, sensitive ? 0 : NORM_IGNORECASE, count) === 0
+                (compare(width, first, second, sensitive ? 0 : NORM_IGNORECASE, count | 0) === 0
                     ? 1 : 0)),
         ...both('BOOL IntlStrEqWorker(BOOL fCaseSens, LPCWSTR lpString1, LPCWSTR lpString2, '
             + 'int nChar)', (width, [sensitive, first, second, count])=>
-            (compare(width, first, second, sensitive ? 0 : NORM_IGNORECASE, count) === 0
+            (compare(width, first, second, sensitive ? 0 : NORM_IGNORECASE, count | 0) === 0
                 ? 1 : 0)),
 
         /** `byteSize`'s text, cut to the buffer; the buffer. */
         StrFormatByteSizeA: one('PSTR StrFormatByteSizeA(DWORD dw, PSTR pszBuf, UINT cchBuf)',
             A, (width, [size, buffer, room])=>{
-                writeCut(width, buffer, byteSize(BigInt(size)), room);
-                return buffer;
+                writeCut(width, buffer, byteSize(BigInt(size >>> 0)), room >>> 0);
+                return wholeAddress(buffer);
             }),
         StrFormatByteSizeW: one('PWSTR StrFormatByteSizeW(LONGLONG qdw, PWSTR pszBuf, UINT cchBuf)',
             W, (width, [low, high, buffer, room])=>{
-                writeCut(width, buffer, byteSize(int64(low, high)), room);
-                return buffer;
+                writeCut(width, buffer, byteSize(int64(low, high)), room >>> 0);
+                return wholeAddress(buffer);
             }),
         StrFormatByteSize64A: one('PSTR StrFormatByteSize64A(LONGLONG qdw, PSTR pszBuf, '
             + 'UINT cchBuf)', A, (width, [low, high, buffer, room])=>{
-            writeCut(width, buffer, byteSize(int64(low, high)), room);
-            return buffer;
+            writeCut(width, buffer, byteSize(int64(low, high)), room >>> 0);
+            return wholeAddress(buffer);
         }),
 
         /**
@@ -702,20 +702,20 @@ export function createStringFunctions(host, { A, W }){
          */
         StrFormatByteSizeEx: one('HRESULT StrFormatByteSizeEx(ULONGLONG ull, SFBS_FLAGS flags, '
             + 'PWSTR pszBuf, UINT cchBuf)', W, (width, [low, high, flags, buffer, room])=>{
-            if ((flags !== 1 && flags !== 2) || room === 0 || buffer === 0)
+            if ((flags !== 1 && flags !== 2) || (room >>> 0) === 0 || (buffer >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
             const size = BigInt.asUintN(64, int64(low, high));
-            writeCut(width, buffer, byteSize(size, flags === 1), room);
+            writeCut(width, buffer, byteSize(size, flags === 1), room >>> 0);
             return S_OK;
         }),
 
         /** `kbSize`'s text, cut to the buffer; the buffer. */
         ...both('PSTR StrFormatKBSize(LONGLONG qdw, PSTR pszBuf, UINT cchBuf)',
             (width, [low, high, buffer, room])=>{
-                writeCut(width, buffer, kbSize(int64(low, high)), room);
-                return buffer;
+                writeCut(width, buffer, kbSize(int64(low, high)), room >>> 0);
+                return wholeAddress(buffer);
             }),
 
         /**
@@ -726,10 +726,10 @@ export function createStringFunctions(host, { A, W }){
          */
         wnsprintfA: signed(
             'int wnsprintfA(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)',
-            { ...printer(A), convention: 'cdecl' }),
+            printer(A)),
         wnsprintfW: signed(
             'int wnsprintfW(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)',
-            { ...printer(W), convention: 'cdecl' }),
+            printer(W)),
 
         /**
          * wnsprintf's text with its arguments read from the list the caller
@@ -739,11 +739,11 @@ export function createStringFunctions(host, { A, W }){
         wvnsprintfA: signed(
             'int wvnsprintfA(PSTR pszDest, int cchDest, PCSTR pszFmt, '
                 + 'va_list arglist)',
-            printer(A)),
+            listPrinter(A)),
         wvnsprintfW: signed(
             'int wvnsprintfW(PSTR pszDest, int cchDest, PCSTR pszFmt, '
                 + 'va_list arglist)',
-            printer(W)),
+            listPrinter(W)),
 
         /**
          * The C-locale comparisons: character by character by code, with no
@@ -757,10 +757,10 @@ export function createStringFunctions(host, { A, W }){
                 null)),
         ...both('int StrCmpNC(LPCSTR pszStr1, LPCSTR pszStr2, int nChar)',
             (width, [first, second, count])=>
-                ordinal(width, first, second, false, count)),
+                ordinal(width, first, second, false, count | 0)),
         ...both('int StrCmpNIC(LPCSTR pszStr1, LPCSTR pszStr2, int nChar)',
             (width, [first, second, count])=>
-                ordinal(width, first, second, true, count)),
+                ordinal(width, first, second, true, count | 0)),
 
         /**
          * Explorer's ordering of names: case ignored, and a run of digits
@@ -785,13 +785,13 @@ export function createStringFunctions(host, { A, W }){
             (width, [front, back, count])=>{
                 const head = width.read(front);
                 const tail = width.read(back);
-                if (head === null || tail === null || count <= 0)
+                if (head === null || tail === null || (count | 0) <= 0)
                 {
-                    return front;
+                    return wholeAddress(front);
                 }
                 guest.setBytes(front + head.length * width.unit,
-                    width.sz(tail.slice(0, count - 1)));
-                return front;
+                    width.sz(tail.slice(0, (count | 0) - 1)));
+                return wholeAddress(front);
             }),
 
         /** StrRChr with case ignored. */
@@ -803,13 +803,13 @@ export function createStringFunctions(host, { A, W }){
                     return 0;
                 }
                 const wanted = foldName(width.char(code));
-                const stop = end === 0 ? text.length
-                    : Math.min(text.length, Math.floor((end - start) / width.unit));
+                const stop = (end >>> 0) === 0 ? text.length
+                    : Math.min(text.length, Math.floor(((end >>> 0) - (start >>> 0)) / width.unit));
                 for (let at = stop - 1; at >= 0; at--)
                 {
                     if (foldName(text[at]) === wanted)
                     {
-                        return start + at * width.unit;
+                        return (start >>> 0) + at * width.unit;
                     }
                 }
                 return 0;
@@ -867,7 +867,7 @@ export function createStringFunctions(host, { A, W }){
          */
         ...both('HRESULT StrRetToStr(STRRET *pstr, PCUITEMID_CHILD pidl, LPSTR *ppsz)',
             (width, [strret, item, out])=>{
-                if (out === 0 || !host.allocate)
+                if ((out >>> 0) === 0 || !host.allocate)
                 {
                     return E_INVALIDARG;
                 }
@@ -888,7 +888,7 @@ export function createStringFunctions(host, { A, W }){
                     const ole32 = host.library?.('ole32.dll');
                     const size = (text.length + 1) * width.unit;
                     const block = ole32?.CoTaskMemAlloc
-                        ? /** @type {number} */ wholeAddress(ole32.CoTaskMemAlloc.handler([size])) : 0;
+                        ? /** @type {number} */ (ole32.CoTaskMemAlloc.handler([size])) >>> 0 : 0;
                     if (block === 0)
                     {
                         return E_OUTOFMEMORY;
@@ -938,27 +938,45 @@ export function createStringFunctions(host, { A, W }){
         return 0;
     }
 
-    /** @param {import('./text.js').Width} width */
-    function printer(width){
+    /**
+     * The `va_list` variant: up to 32 argument words from the list.
+     *
+     * @param {import('./text.js').Width} width
+     */
+    function listPrinter(width){
+        const { handler } = printer(width);
         return {
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [destination, room, format, list])=>{
+                const words = (list >>> 0) === 0 ? []
+                    : Array.from({ length: 32 }, (_, at)=>guest.u32(list + at * 4));
+                return handler([destination, room, format, ...words]);
+            },
+        };
+    }
+
+    /** @param {import('./text.js').Width} width */
+    function printer(width){
+        return {
+            convention: /** @type {'cdecl'} */ ('cdecl'),
+            argBytes: 12 + 4 * 32,
+            /** @param {number[]} args */
+            handler: (/** @type {number[]} */ [destination, room, format, ...slots])=>{
                 const ansiArgument = (/** @type {number} */ at)=>A.read(at) ?? '(null)';
                 const wideArgument = (/** @type {number} */ at)=>W.read(at) ?? '(null)';
-                const text = formatToString(width.read(format) ?? '',
-                    varargsSlots(guest, at=>host.regionAt?.(at) ?? null, list), ansiArgument,
+                const text = formatToString(width.read(format) ?? '', slots, ansiArgument,
                     { readWideString: wideArgument, wide: width.wide });
-                if (destination === 0 || room === 0)
+                if ((destination >>> 0) === 0 || (room | 0) === 0)
                 {
                     return -1;
                 }
-                if (room < 0)
+                if ((room | 0) < 0)
                 {
                     guest.setBytes(destination, width.sz(''));
                     return -1;
                 }
-                writeCut(width, destination, text, room);
-                return text.length < room ? text.length : -1;
+                writeCut(width, destination, text, room | 0);
+                return text.length < (room | 0) ? text.length : -1;
             },
         };
     }

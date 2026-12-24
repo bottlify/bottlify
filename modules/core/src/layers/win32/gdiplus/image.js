@@ -558,9 +558,11 @@ export function createImageFunctions(kit, host){
      * @param {Plane} source @param {number} x @param {number} y
      * @param {Plane} target @param {number} u @param {number} v
      * @param {number} width @param {number} height
+     * @param {boolean} [whole] The target's rows end with the rectangle: a last byte part of
+     *     which is past the width is copied whole, as GDI+ does.
      * @returns {boolean} false if overlapping rows could not be staged
      */
-    const copyPixels = (source, x, y, target, u, v, width, height)=>{
+    const copyPixels = (source, x, y, target, u, v, width, height, whole = false)=>{
         const bits = bitsOf(source.format);
         const to = bitsOf(target.format);
         const shift = (x * bits) & 7;
@@ -575,7 +577,7 @@ export function createImageFunctions(kit, host){
             && Math.min(dest, bottom) < Math.max(from, last) + input;
         const same = source.format === target.format && (!isIndexed(source.format)
             || sameColours(source.palette.entries, target.palette.entries));
-        const direct = same && !shift && !skip && !(width * bits & 7);
+        const direct = same && !shift && !skip && (whole || !(width * bits & 7));
         if (same && from === dest && shift === skip && source.stride === target.stride)
         {
             return true;
@@ -830,7 +832,7 @@ export function createImageFunctions(kit, host){
         copy.dpiY = image.dpiY;
         try
         {
-            if (!copyPixels(image, x, y, copy, 0, 0, width, height))
+            if (!copyPixels(image, x, y, copy, 0, 0, width, height, true))
             {
                 dispose(copy);
                 return null;
@@ -1359,17 +1361,17 @@ export function createImageFunctions(kit, host){
         GdipCreateBitmapFromScan0: fn('Status GdipCreateBitmapFromScan0(INT width, INT height, '
             + 'INT stride, PixelFormat format, BYTE *scan0, GpBitmap **bitmap)',
         ([width, height, stride, format, scan0, out])=>{
-            if (!out || (scan0 !== 0 && stride === 0))
+            if (!out || (scan0 !== 0 && (stride | 0) === 0))
             {
                 return InvalidParameter;
             }
-            if (width <= 0 || height <= 0 || !WIC_NAME.has(format >>> 0)
-            || (scan0 !== 0 && stride % 4 !== 0))
+            if ((width | 0) <= 0 || (height | 0) <= 0 || !WIC_NAME.has(format >>> 0)
+            || (scan0 !== 0 && (stride | 0) % 4 !== 0))
             {
                 guest.setPtr(out, 0);
                 return InvalidParameter;
             }
-            const image = makeBitmap(width, height, format >>> 0, stride, scan0);
+            const image = makeBitmap(width | 0, height | 0, format >>> 0, stride, scan0);
             return image ? publish(image, out) : OutOfMemory;
         }),
         /**
@@ -1838,34 +1840,34 @@ export function createImageFunctions(kit, host){
             {
                 return InvalidParameter;
             }
-            if (type === 0)
+            if ((type | 0) === 0)
             {
                 return Ok;
             }
-            if (type === 1)
+            if ((type | 0) === 1)
             {
                 const image = get(bitmap);
                 if (!image)
                 {
                     return InvalidParameter;
                 }
-                if (guest.u32(palette + 4) < (optimal >>> 0) || optimal <= 0)
+                if (guest.u32(palette + 4) < (optimal >>> 0) || (optimal | 0) <= 0)
                 {
                     return GenericError;
                 }
                 const colours = medianCut(readBgra(image, 0, 0, image.width, image.height),
-                    optimal, transparent !== 0, true);
+                    optimal | 0, transparent !== 0, true);
                 guest.set32(palette, 0);
                 guest.set32(palette + 4, colours.length);
                 guest.set32s(palette + 8, colours);
                 return Ok;
             }
-            const colours = predefinedPalette(type, transparent !== 0);
-            if (!colours || type > 9)
+            const colours = predefinedPalette(type | 0, transparent !== 0);
+            if (!colours || (type | 0) > 9)
             {
                 return InvalidParameter;
             }
-            guest.set32(palette, type << 8);
+            guest.set32(palette, (type | 0) << 8);
             guest.set32(palette + 4, colours.length);
             guest.set32s(palette + 8, colours);
             return Ok;

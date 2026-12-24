@@ -137,8 +137,8 @@ export function classServers(deps){
             code = await runProcesses()(runOptionsNow(), line, true);
         }
         catch (e){
-            // A run the page ended under it is no failure of the server.
-            if (/** @type {any} */ (e)?.reason !== 'disposed')
+            // A run the page ended or stopped under it is no failure of the server.
+            if (!['disposed', 'stopped'].includes(/** @type {any} */ (e)?.reason))
             {
                 events.emit('error', { reason: 'server', error: e });
             }

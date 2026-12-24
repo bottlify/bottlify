@@ -21,6 +21,7 @@ import { createSubclassFunctions } from './subclass.js';
 import { DLLVERSIONINFO2, INITCOMMONCONTROLSEX, fieldsIn } from './structs.js';
 import { TRACKMOUSEEVENT, structIn, userLayouts } from '../user32/structs.js';
 import { UDM_SETBUDDY, UDM_SETPOS, UDM_SETRANGE, UPDOWN_CLASS } from './updown.js';
+import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -183,7 +184,7 @@ export function createComctlFunctions(host){
             sig: 'BOOL InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce)',
             /** @param {number[]} args */
             handler: ([controls])=>(
-                fieldsIn(guest).get(controls, INITCOMMONCONTROLSEX.at(), 'cbSize')
+                fieldsIn(guest).get(wholeAddress(controls), INITCOMMONCONTROLSEX.at(), 'cbSize')
                     === INITCOMMONCONTROLSEX.sizeOf() ? 1 : 0),
         },
 
@@ -201,10 +202,10 @@ export function createComctlFunctions(host){
             handler: ([track])=>{
                 if (host.trackMouseEvent)
                 {
-                    return host.trackMouseEvent(track);
+                    return host.trackMouseEvent(wholeAddress(track));
                 }
                 const request = structIn(guest, TRACKMOUSEEVENT);
-                return request.get(track, 'cbSize') === request.SIZE ? 1 : 0;
+                return request.get(wholeAddress(track), 'cbSize') === request.SIZE ? 1 : 0;
             },
         },
 
@@ -279,24 +280,25 @@ function dllGetVersion(host, version){
     return {
         /** @param {number[]} args */
         handler: ([info])=>{
-            if (info === 0)
+            if (wholeAddress(info) === 0)
             {
                 return E_INVALIDARG;
             }
             const { get, put } = fieldsIn(guest);
-            const size = get(info, VERSION, 'cbSize');
+            const at = wholeAddress(info);
+            const size = get(at, VERSION, 'cbSize');
             if (size !== VERSION.dwFlags && size !== VERSION.SIZE)
             {
                 return E_INVALIDARG;
             }
-            put(info, VERSION, 'dwMajorVersion', version.major);
-            put(info, VERSION, 'dwMinorVersion', version.minor);
-            put(info, VERSION, 'dwBuildNumber', version.build);
-            put(info, VERSION, 'dwPlatformID', DLLVER_PLATFORM_NT);
+            put(at, VERSION, 'dwMajorVersion', version.major);
+            put(at, VERSION, 'dwMinorVersion', version.minor);
+            put(at, VERSION, 'dwBuildNumber', version.build);
+            put(at, VERSION, 'dwPlatformID', DLLVER_PLATFORM_NT);
             if (size === VERSION.SIZE)
             {
-                put(info, VERSION, 'dwFlags', 0);
-                write(guest, info, VERSION, 'ullVersion', [version.major, version.minor,
+                put(at, VERSION, 'dwFlags', 0);
+                write(guest, at, VERSION, 'ullVersion', [version.major, version.minor,
                     version.build, version.qfe]
                     .reduce((whole, part)=>whole << 16n | BigInt(part), 0n));
             }
@@ -323,7 +325,7 @@ function registerClassName(host, classes){
     return {
         /** @param {number[]} args */
         handler: ([name])=>{
-            if (name === 0)
+            if (wholeAddress(name) === 0)
             {
                 return 0;
             }
@@ -335,7 +337,7 @@ function registerClassName(host, classes){
             const info = host.allocate(userLayouts(guest.pointerSize).WNDCLASSA.SIZE);
             try
             {
-                return host.user32('GetClassInfoW')?.handler([0, name, info]) ? 1 : 0;
+                return host.user32('GetClassInfoW')?.handler([0, wholeAddress(name), info]) ? 1 : 0;
             }
             finally
             {

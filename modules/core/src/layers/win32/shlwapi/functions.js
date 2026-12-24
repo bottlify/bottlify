@@ -31,6 +31,7 @@ import { createStringFunctions } from './strings.js';
 import { createWidths } from './text.js';
 import { createUrlFunctions } from './url.js';
 import { createRefusals } from '../common/refusal.js';
+import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
@@ -153,15 +154,11 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
  *           advapi32's exports, for the registry helpers -- read when called, so
  *           an HKEY the program holds names the key it does there. Absent, those
  *           helpers answer ERROR_CALL_NOT_IMPLEMENTED.
- * @property {(address: number) => { base: number, size: number } | null} [regionAt]
- *           The region an address is in, which a printer's `va_list` ends with.
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
  *           Guest memory for the handle and counts a helper asks advapi32 for.
  * @property {(library: string, use: (exports: any) => any) => any} [arrived]  What `use`
  *     makes of another library's exports, waited for where it is not here yet
- * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
- *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
  *     [library]  Another library's exports, for the exports that are only another library's
  *           function under a number (`forwards.js`). Absent, those are not bound.
@@ -326,10 +323,10 @@ export function createShlwapiFunctions(host){
     const { guest } = host;
     /** @param {number} address */
     const pathAt = address=>
-        address === 0 ? null : guest.cstr(address, MAX_LENGTH);
+        (address >>> 0) === 0 ? null : guest.cstr(address, MAX_LENGTH);
 
     /** @param {number} address */
-    const widePathAt = address=>(address === 0
+    const widePathAt = address=>((address >>> 0) === 0
         ? null : guest.wstr(address, MAX_LENGTH * 2));
 
     /** In the ANSI page a path is read in. @param {string} text */
@@ -346,13 +343,13 @@ export function createShlwapiFunctions(host){
     const pathCombine = (read, encode)=>({
         /** @param {number[]} args */
         handler: ([destination, directory, file])=>{
-            if (destination === 0)
+            if ((destination >>> 0) === 0)
             {
                 return 0;
             }
             const result = combine(read(directory), read(file));
             guest.setBytes(destination, encode(result ?? ''));
-            return result === null ? 0 : destination;
+            return result === null ? 0 : wholeAddress(destination);
         },
     });
 
@@ -368,7 +365,7 @@ export function createShlwapiFunctions(host){
         /** @param {number[]} args */
         handler: ([pointer])=>{
             const path = read(pointer);
-            return path === null ? 0 : pointer + extensionIndex(path) * unit;
+            return path === null ? 0 : wholeAddress(pointer) + extensionIndex(path) * unit;
         },
     });
 
@@ -392,7 +389,7 @@ export function createShlwapiFunctions(host){
                 host.divergence?.('PathCompactPath', 'no text measure: the path is left whole');
                 return 1;
             }
-            const text = compactPath(path, limit, part=>measure(hdc, part));
+            const text = compactPath(path, limit >>> 0, part=>measure(hdc >>> 0, part));
             if (text !== path)
             {
                 guest.setBytes(pointer, encode(text));
@@ -416,7 +413,7 @@ export function createShlwapiFunctions(host){
             {
                 return 0;
             }
-            return pointer + fileNameStart(path) * unit;
+            return wholeAddress(pointer) + fileNameStart(path) * unit;
         },
     });
 
@@ -539,7 +536,7 @@ export function createShlwapiFunctions(host){
 
     /** A WORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOutWord = (address, value)=>{
-        if (address !== 0)
+        if ((address >>> 0) !== 0)
         {
             guest.set16(address, value);
         }
@@ -621,8 +618,8 @@ export function createShlwapiFunctions(host){
         /** @param {number[]} args */
         handler: ([pointer, flags, out])=>{
             const text = read(pointer);
-            const value = text === null || out === 0
-                ? null : leadingInteger(text, flags);
+            const value = text === null || (out >>> 0) === 0
+                ? null : leadingInteger(text, flags >>> 0);
             if (value === null)
             {
                 return 0;
@@ -667,7 +664,8 @@ export function createShlwapiFunctions(host){
     const copyText = (read, encode, unit)=>({
         /** @param {number[]} args */
         handler: ([source, destination, room])=>{
-            if (room <= 0 || destination === 0)
+            const limit = room | 0;
+            if (limit <= 0 || (destination >>> 0) === 0)
             {
                 return 0;
             }
@@ -678,7 +676,7 @@ export function createShlwapiFunctions(host){
             for (const char of text)
             {
                 const piece = encode(char);
-                if (bytes.length + piece.length + unit > room * unit)
+                if (bytes.length + piece.length + unit > limit * unit)
                 {
                     break;
                 }
@@ -753,7 +751,7 @@ export function createShlwapiFunctions(host){
         SHAutoComplete: {
             ...unattached,
             /** @param {number[]} args */
-            handler: ([window])=>(window === 0 ? E_INVALIDARG : unattached.handler()),
+            handler: ([window])=>((window >>> 0) === 0 ? E_INVALIDARG : unattached.handler()),
         },
 
         StrToIntA: signed('int StrToIntA(LPCSTR pszSrc)', strToInt(pathAt)),
@@ -855,7 +853,7 @@ export function createShlwapiFunctions(host){
         DllGetVersion: {
             sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
-            handler: ([info])=>answerDllVersion(guest, info, SHLWAPI_VERSION),
+            handler: ([info])=>answerDllVersion(guest, wholeAddress(info), SHLWAPI_VERSION),
         },
 
         /**
@@ -1099,10 +1097,10 @@ export function createShlwapiFunctions(host){
             sig: 'COLORREF ColorAdjustLuma(COLORREF clrRGB, int n, BOOL fScale)',
             /** @param {number[]} args */
             handler: ([rgb, amount, scale])=>{
-                const scratch = amount === 0 ? 0 : host.allocate?.(8) ?? 0;
+                const scratch = (amount | 0) === 0 ? 0 : host.allocate?.(8) ?? 0;
                 if (!scratch)
                 {
-                    return rgb;
+                    return wholeAddress(rgb);
                 }
                 try
                 {
@@ -1110,9 +1108,9 @@ export function createShlwapiFunctions(host){
                     const hue = guest.u16(scratch);
                     const luminance = guest.u16(scratch + 2);
                     const saturation = guest.u16(scratch + 4);
-                    const base = scale !== 0 ? luminance : HLSMAX;
+                    const base = (scale | 0) !== 0 ? luminance : HLSMAX;
                     const moved = Math.max(0, Math.min(HLSMAX,
-                        luminance + Math.trunc(base * amount / 1000)));
+                        luminance + Math.trunc(base * (amount | 0) / 1000)));
                     return table.ColorHLSToRGB.handler([hue, moved, saturation]);
                 }
                 finally

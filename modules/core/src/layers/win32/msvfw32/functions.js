@@ -227,12 +227,12 @@ export function createMsvfwFunctions(host){
         /** Closes its codec and frees its frame. */
         DrawDibClose: { sig: 'BOOL DrawDibClose(HDRAWDIB hdd)',
             handler: async(/** @type {number[]} */ [handle])=>{
-                const state = drawdibs.get(handle);
+                const state = drawdibs.get(handle >>> 0);
                 if (!state)
                 {
                     return 0;
                 }
-                drawdibs.delete(handle);
+                drawdibs.delete(handle >>> 0);
                 if (state.hic)
                 {
                     await icm.close(state.hic);
@@ -289,16 +289,16 @@ export function createMsvfwFunctions(host){
         DrawDibBegin: { sig: 'BOOL DrawDibBegin(HDRAWDIB hdd, HDC hdc, int dxDest, int dyDest, '
                 + 'LPBITMAPINFOHEADER lpbi, int dxSrc, int dySrc, UINT wFlags)',
         handler: (/** @type {number[]} */ [handle])=>
-            (drawdibs.has(handle) ? 1 : 0) },
+            (drawdibs.has(handle >>> 0) ? 1 : 0) },
         DrawDibEnd: { sig: 'BOOL DrawDibEnd(HDRAWDIB hdd)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle) ? 1 : 0) },
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
         DrawDibStart: { sig: 'BOOL DrawDibStart(HDRAWDIB hdd, DWORD rate)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle) ? 1 : 0) },
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
         DrawDibStop: { sig: 'BOOL DrawDibStop(HDRAWDIB hdd)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle) ? 1 : 0) },
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
         /**
          * The
          * colours that changed in the system palette - none, the display is
@@ -311,7 +311,7 @@ export function createMsvfwFunctions(host){
         /** A true-colour display takes any. */
         DrawDibSetPalette: { sig: 'BOOL DrawDibSetPalette(HDRAWDIB hdd, HPALETTE hpal)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle) ? 1 : 0) },
+                (drawdibs.has(handle >>> 0) ? 1 : 0) },
         /** None, on a true-colour display. */
         DrawDibGetPalette: { sig: 'HPALETTE DrawDibGetPalette(HDRAWDIB hdd)', handler: ()=>0 },
 

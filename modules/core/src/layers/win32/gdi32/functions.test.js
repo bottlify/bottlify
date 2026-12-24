@@ -1694,7 +1694,9 @@ test('with a font engine a string is as wide as the engine draws it', ()=>{
     memory.fill(OUT, 4);
     assert.equal(fns.GetCharWidth32A.handler([hdc, 0x41, 0x43, OUT]), 1);
     assert.deepEqual([memory.i32(OUT), memory.i32(OUT + 4), memory.i32(OUT + 8)], [5, 4, 5]);
-    assert.equal(fns.GetCharWidthA, fns.GetCharWidth32A);
+    memory.fill(OUT, 4);
+    assert.equal(fns.GetCharWidthA.handler([hdc, 0x41, 0x43, OUT]), 1, 'under its older name');
+    assert.deepEqual([memory.i32(OUT), memory.i32(OUT + 4), memory.i32(OUT + 8)], [5, 4, 5]);
     assert.equal(fns.GetCharWidth32A.handler([hdc, 0x43, 0x41, OUT]), 0, 'a backwards range');
 });
 
@@ -2536,7 +2538,9 @@ test('the W spellings of the font calls measure what the A ones measure', ()=>{
     fns.GetTextExtentPoint32A.handler([hdc, TEXT_A, 5, SIZE_A]);
     assert.equal(fns.GetTextExtentPoint32W.handler([hdc, TEXT_W, 5, SIZE_W]), 1);
     assert.equal(memory.i32(SIZE_W), memory.i32(SIZE_A));
-    assert.equal(fns.GetTextExtentPointW, fns.GetTextExtentPoint32W);
+    memory.fill(SIZE_W, 2);
+    assert.equal(fns.GetTextExtentPointW.handler([hdc, TEXT_W, 5, SIZE_W]), 1);
+    assert.equal(memory.i32(SIZE_W), memory.i32(SIZE_A), 'under its older name');
     assert.equal(argBytesOf(fns.CreateFontW), 56);
 });
 
@@ -2555,7 +2559,10 @@ test('ABC widths are each character\'s own advance, and agree with GetCharWidth'
             [0, memory.i32(WIDTHS + index * 4), 0]);
     }
     assert.equal(fns.GetCharABCWidthsA.handler([hdc, 0x43, 0x41, ABCS]), 0, 'a reversed range');
-    assert.equal(fns.GetCharWidthW, fns.GetCharWidth32W);
+    const third = memory.i32(WIDTHS + 8);
+    memory.fill(WIDTHS, 3);
+    assert.equal(fns.GetCharWidthW.handler([hdc, 0x41, 0x43, WIDTHS]), 1);
+    assert.equal(memory.i32(WIDTHS + 8), third, 'under its older name');
 });
 
 test('TranslateCharsetInfo answers a character set, a code page or a font signature\'s bits', ()=>{
@@ -2623,7 +2630,7 @@ test('the miter limit is 10 until set, refuses one below 1, and is saved with th
     fns.SetMiterLimit.handler([hdc, bits(7), 0]);
     fns.SetTextCharacterExtra.handler([hdc, 9]);
     fns.SetTextAlign.handler([hdc, 0]);
-    assert.equal(fns.RestoreDC.handler([hdc, -1]), 1);
+    assert.equal(fns.RestoreDC.handler([hdc, -1 >>> 0]), 1);
     fns.GetMiterLimit.handler([hdc, LIMIT]);
     assert.equal(limit(), Math.fround(3.4), 'RestoreDC brings the miter limit back');
     assert.equal(fns.GetTextCharacterExtra.handler([hdc]), 5, 'and the character extra');
@@ -2901,7 +2908,7 @@ test('an enhanced metafile DC closes into a metafile handle; a Windows 3 one rec
     // The Windows 3 metafile the same way, each Close ending only its own kind.
     const old = fns.CreateMetaFileA.handler([0]);
     assert.equal(fns.GetObjectType.handler([old]), 4, 'OBJ_METADC');
-    assert.ok(said.some(line=>line.startsWith('CreateMetaFileA: drawing')));
+    assert.ok(said.some(line=>line.startsWith('CreateMetaFile: drawing')));
     assert.equal(fns.CloseEnhMetaFile.handler([old]), 0);
     const closed = fns.CloseMetaFile.handler([old]);
     assert.equal(fns.GetObjectType.handler([closed]), 9, 'OBJ_METAFILE');
@@ -3086,7 +3093,7 @@ test('GetTextExtentExPoint answers the extent of each prefix and how many fit', 
     assert.equal(memory.u32(SIZE_AT), one * 3);
     assert.equal(fns.GetTextExtentExPointW.handler([hdc, 0, 3, 0, 0, 0, SIZE_AT]), 0);
     assert.equal(fns.GetOutlineTextMetricsW.handler([hdc, 0, 0]), 0, 'no outline font here');
-    assert.equal(fns.GetKerningPairsW.handler(), 0);
+    assert.equal(fns.GetKerningPairsW.handler([hdc, 0, 0]), 0);
     assert.equal(fns.GetFontData.handler([hdc, 0, 0, 0, 0]), 0xffffffff, 'no whole file');
     assert.equal(fns.GetFontData.handler([hdc, 0x64616568, 0, 0, 0]), 0xffffffff, "no 'head'");
     const CMAP = 0x70616d63;
@@ -3289,7 +3296,7 @@ test('a metafile is copied in memory, enumerates as empty, and plays no record',
     errors.length = 0;
     memory.putString(STRUCT, 'copy.wmf');
     assert.equal(fns.CopyMetaFileA.handler([copy, STRUCT]), 0, 'not onto disk');
-    assert.ok(said.some(line=>line.startsWith('CopyMetaFileA:') && line.includes('on disk')));
+    assert.ok(said.some(line=>line.startsWith('CopyMetaFile:') && line.includes('on disk')));
     assert.equal(fns.CopyMetaFileW.handler([0x9999, 0]), 0, 'not a metafile');
     assert.deepEqual(errors, [50, 6]);
 
@@ -3417,6 +3424,39 @@ test('CopyImage\'s bitmap copy takes the form its flags ask and the size given',
     const plain = fns.CreateDIBSection.handler([hdc, STRUCT, 0, BITS_POINTER, 0, 0]);
     assert.deepEqual(shape(gdi.copyBitmap(plain, 0, 0, 0)), [2, 2, 1, 0]);
     assert.equal(gdi.copyBitmap(hdc, 0, 0, 0), 0, 'no bitmap, no copy');
+});
+
+test('a DIB loaded as a section keeps its depth, its colours and its indices', ()=>{
+    // LoadImage's documentation of LR_CREATEDIBSECTION: "a DIB section bitmap rather than a
+    // compatible bitmap", "without mapping it to the colors of the display device". A setup
+    // reads the colour count from GetObject and asks GetDIBColorTable for as many.
+    const { fns, memory, gdi, hdc: screen } = withDC();
+    const INFO = STRUCT;
+    const COLOURS = OUT + 0x100;
+    const [WIDTH, HEIGHT, USED] = [6, 2, 3];
+    // biClrUsed 3 of an 8-bit image: the section's table is whole, the rest of it black.
+    memory.putU32s(INFO, [40, WIDTH, HEIGHT, 8 << 16 | 1, 0, 0, 0, 0, USED, 0,
+        0x112233, 0x112233, 0x445566]);
+    const rows = [[2, 1, 0, 1, 2, 1, 0, 0], [1, 1, 2, 2, 0, 0, 0, 0]];
+    const bits = INFO + 40 + USED * 4;
+    memory.bytes.set(rows.flat(), bits);
+    const hdc = fns.CreateCompatibleDC.handler([screen]);
+    /** @param {number} section */
+    const read = section=>{
+        assert.equal(fns.GetObjectA.handler([section, 84, OUT]), 84, 'a DIBSECTION');
+        const used = memory.u32(OUT + 24 + 32);
+        fns.SelectObject.handler([hdc, section]);
+        assert.equal(fns.GetDIBColorTable.handler([hdc, 0, used, COLOURS]), 256);
+        const at = memory.u32(OUT + 20);
+        return { used, depth: memory.u32(OUT + 16) >>> 16,
+            rows: [...memory.bytes.slice(at, at + 16)],
+            colours: [0, 1, 2, 3].map(index=>memory.u32(COLOURS + index * 4)) };
+    };
+    const expected = { used: 256, depth: 8, rows: rows.flat(),
+        colours: [0x112233, 0x112233, 0x445566, 0] };
+    assert.deepEqual(read(gdi.sectionFromDib(INFO, bits)), expected,
+        'two entries of one colour are two indices still');
+    assert.equal(gdi.sectionFromDib(INFO + 4, bits), 0, 'what is no header makes none');
 });
 
 test('a bitmap made of bits this layer holds reads back those bits', ()=>{

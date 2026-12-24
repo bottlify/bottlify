@@ -121,6 +121,28 @@ export function collectFrom(app, media){
 }
 
 /**
+ * The program a bottle starts, or the refusal to make one: an installation that failed or
+ * was cancelled leaves its own tools and no program of the package's.
+ *
+ * @param {import('./prefix.js').Prefix} prefix @param {Record<string, unknown>} manifest
+ */
+function programOf(prefix, manifest){
+    // The registry is always there, so it is not evidence that anything ran.
+    if (!prefix.files.some(file=>file.path !== REGISTRY_PATH))
+    {
+        throw new Error('the installer produced no files, so there is no bottle to make');
+    }
+    const entry = String(manifest.entry ?? prefix.entry ?? '');
+    const program = prefix.files.find(file=>file.path.toLowerCase() === entry.toLowerCase());
+    if (!program)
+    {
+        throw new Error(`the program to start, ${entry || 'none'}, `
+            + 'is not among the installed files');
+    }
+    return program;
+}
+
+/**
  * Turns a finished prefix into a bottle on a server.
  *
  * Packed on the way out: the blocks are compressed here and posted a part at a
@@ -142,11 +164,7 @@ export function collectFrom(app, media){
 export async function publish({ prefix, endpoint, id, manifest = {}, report }){
     windowsChoice(manifest.windows);
     graphicsChoice(manifest.graphics);
-    // The registry is always there, so it is not evidence that anything ran.
-    if (!prefix.files.some(file=>file.path !== REGISTRY_PATH))
-    {
-        throw new Error('the installer produced no files, so there is no bottle to make');
-    }
+    const program = programOf(prefix, manifest);
 
     const sink = partSink(endpoint, id, sent=>
         report?.({ stage: 'packing', bytes: sent }));
@@ -167,11 +185,11 @@ export async function publish({ prefix, endpoint, id, manifest = {}, report }){
     report?.({ stage: 'finishing' });
     const answer = await finish(endpoint, id, packed, {
         title: id,
-        entry: prefix.entry,
         // Where the installation put it, which is where it is mounted again
         // (`placementOf`): the registry it left names that place.
         root: prefix.root,
         ...manifest,
+        entry: program.path,
     });
 
     report?.({ stage: 'done', bytes: packed.bytes });
@@ -201,17 +219,7 @@ export async function publish({ prefix, endpoint, id, manifest = {}, report }){
 export async function saveBottle({ prefix, directory, id, manifest = {}, report }){
     windowsChoice(manifest.windows);
     graphicsChoice(manifest.graphics);
-    if (!prefix.files.some(file=>file.path !== REGISTRY_PATH))
-    {
-        throw new Error('the installer produced no files, so there is no bottle to make');
-    }
-    const entry = String(manifest.entry ?? prefix.entry ?? '');
-    const program = prefix.files.find(file=>file.path.toLowerCase() === entry.toLowerCase());
-    if (!program)
-    {
-        throw new Error(`the program to start, ${entry || 'none'}, `
-            + 'is not among the installed files');
-    }
+    const program = programOf(prefix, manifest);
 
     const folder = await directory.getDirectoryHandle(id, { create: true });
     const packed = await packInto(folder, prefix, report);

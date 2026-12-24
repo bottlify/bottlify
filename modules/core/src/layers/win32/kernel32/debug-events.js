@@ -351,7 +351,7 @@ export function createDebuggerFunctions(host){
 
     /** @param {number} id @returns {any} the child of that id the kernel knows */
     const processOf = id=>kernel.processes.all().find(
-        (/** @type {any} */ made)=>(made.id >>> 0) === id) ?? null;
+        (/** @type {any} */ made)=>(made.id >>> 0) === (id >>> 0)) ?? null;
 
     /**
      * A call made in a child, answered on the calling thread; null where the
@@ -466,7 +466,7 @@ export function createDebuggerFunctions(host){
 
     /** @param {number} handle @returns {any} the process a handle names, or null */
     const processHandle = handle=>{
-        const plain = untagged(handle);
+        const plain = untagged(handle >>> 0);
         return kernel.handles.typeOf(plain) === 'process' ? kernel.handles.resolve(plain) : null;
     };
 
@@ -632,8 +632,8 @@ export function createDebuggerFunctions(host){
      */
     const continueEvent = (object, processId, threadId, status)=>{
         const child = debuggees().find(each=>each.debugged.object === object
-            && (each.id >>> 0) === processId
-            && each.debugged.current?.report.threadId === threadId);
+            && (each.id >>> 0) === (processId >>> 0)
+            && each.debugged.current?.report.threadId === (threadId >>> 0));
         if (!child)
         {
             return false;
@@ -650,8 +650,8 @@ export function createDebuggerFunctions(host){
      *
      * @param {number} pointer
      */
-    const timeoutAt = pointer=>(pointer === 0 ? INFINITE
-        : Math.min(Math.ceil(dueInMs(guest.i64(pointer),
+    const timeoutAt = pointer=>((pointer >>> 0) === 0 ? INFINITE
+        : Math.min(Math.ceil(dueInMs(guest.i64(wholeAddress(pointer)),
             kernel.clock.wallClock())), INFINITE - 1));
 
     /**
@@ -667,7 +667,7 @@ export function createDebuggerFunctions(host){
         {
             host.divergence?.('NtWaitForDebugEvent', 'an alertable wait is not ended by an APC');
         }
-        return waitOn(object, timeoutAt(timeout), state=>guest.setBytes(out, state),
+        return waitOn(object, timeoutAt(timeout), state=>guest.setBytes(wholeAddress(out), state),
             { woken: STATUS_SUCCESS, expired: STATUS_TIMEOUT, win32: false });
     };
 
@@ -678,11 +678,12 @@ export function createDebuggerFunctions(host){
      * @param {DebugObject} object @param {number} client @param {number} status
      */
     const nativeContinue = (object, client, status)=>{
-        if (!CONTINUE_STATUSES.has(status >>> 0) || client === 0)
+        if (!CONTINUE_STATUSES.has(status >>> 0) || (client >>> 0) === 0)
         {
             return STATUS_INVALID_PARAMETER;
         }
-        return continueEvent(object, guest.u32(client), guest.u32(client + 4),
+        const at = wholeAddress(client);
+        return continueEvent(object, guest.u32(at), guest.u32(at + 4),
             status >>> 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
     };
 
@@ -767,12 +768,12 @@ export function createDebuggerFunctions(host){
                         host.setLastError?.(ERROR_INVALID_HANDLE);
                         return 0;
                     }
-                    if (out === 0)
+                    if (wholeAddress(out) === 0)
                     {
                         host.setLastError?.(ERROR_SEM_TIMEOUT);
                         return 0;
                     }
-                    return waitOn(object, timeout, state=>guest.setBytes(out,
+                    return waitOn(object, timeout >>> 0, state=>guest.setBytes(wholeAddress(out),
                         /** @type {Uint8Array} */ (convertStateChange(state))),
                     { woken: 1, expired: 0, win32: true });
                 },
@@ -793,7 +794,7 @@ export function createDebuggerFunctions(host){
                     + 'DWORD dwContinueStatus)',
                 /** @param {number[]} args */
                 handler: ([processId, threadId, status])=>{
-                    let value = status;
+                    let value = wholeAddress(status);
                     if (value === DBG_REPLY_LATER
                         && (host.windows?.major ?? 0) >= 10 && (host.windows?.build ?? 0) >= 16299)
                     {
@@ -833,12 +834,12 @@ export function createDebuggerFunctions(host){
                 sig: 'BOOL DebugActiveProcess(DWORD dwProcessId)',
                 /** @param {number[]} args */
                 handler: ([id])=>{
-                    if (id !== 0 && id === (host.processId ?? 0) >>> 0)
+                    if ((id >>> 0) !== 0 && (id >>> 0) === (host.processId ?? 0) >>> 0)
                     {
                         host.setLastError?.(ERROR_ACCESS_DENIED);
                         return 0;
                     }
-                    const child = id === 0 ? null : processOf(id);
+                    const child = (id >>> 0) === 0 ? null : processOf(id);
                     if (!child)
                     {
                         host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -858,11 +859,11 @@ export function createDebuggerFunctions(host){
                 sig: 'BOOL DebugBreakProcess(HANDLE Process)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
-                    if (handle === OWN_PROCESS)
+                    if ((handle >>> 0) === OWN_PROCESS)
                     {
                         return host.debugged?.() ? host.breakIn?.() ?? 1 : 1;
                     }
-                    const plain = untagged(handle);
+                    const plain = untagged(handle >>> 0);
                     const child = kernel.handles.typeOf(plain) === 'process'
                         ? kernel.handles.resolve(plain) : null;
                     if (!child)
@@ -890,7 +891,7 @@ export function createDebuggerFunctions(host){
                 /** @param {number[]} args */
                 handler: ([id])=>{
                     const child = kernel.processes.all().find(
-                        (/** @type {any} */ made)=>(made.id >>> 0) === id);
+                        (/** @type {any} */ made)=>(made.id >>> 0) === (id >>> 0));
                     if (!child)
                     {
                         host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -933,16 +934,16 @@ export function createDebuggerFunctions(host){
                             + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
                         /** @param {number[]} args */
                         handler: ([out, , , flags])=>{
-                            if ((flags & ~DEBUG_KILL_ON_CLOSE) !== 0)
+                            if (((flags >>> 0) & ~DEBUG_KILL_ON_CLOSE) !== 0)
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (out === 0)
+                            if (wholeAddress(out) === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
                             guest.setPtr(out, kernel.handles.open('debug-object',
-                                { killOnClose: (flags & DEBUG_KILL_ON_CLOSE) !== 0 }));
+                                { killOnClose: ((flags >>> 0) & DEBUG_KILL_ON_CLOSE) !== 0 }));
                             return STATUS_SUCCESS;
                         },
                     },
@@ -960,9 +961,9 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (length !== 4)
+                            if ((length >>> 0) !== 4)
                             {
-                                if (returned !== 0)
+                                if (wholeAddress(returned) !== 0)
                                 {
                                     guest.set32(returned, 4);
                                 }
@@ -973,7 +974,7 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_INVALID_HANDLE;
                             }
-                            const value = guest.u32(info);
+                            const value = guest.u32(wholeAddress(info));
                             if ((value & ~DEBUG_KILL_ON_CLOSE) !== 0)
                             {
                                 return STATUS_INVALID_PARAMETER;
@@ -1005,7 +1006,7 @@ export function createDebuggerFunctions(host){
                             }
                             if (!child)
                             {
-                                return process === OWN_PROCESS ? STATUS_ACCESS_DENIED
+                                return (process >>> 0) === OWN_PROCESS ? STATUS_ACCESS_DENIED
                                     : STATUS_INVALID_HANDLE;
                             }
                             return attachStatus(attach(child, object));
@@ -1110,12 +1111,12 @@ export function createDebuggerFunctions(host){
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
                             const event = convertStateChange(
-                                guestFields(guest, state, STATE_CHANGE_SIZE));
+                                guestFields(guest, wholeAddress(state), STATE_CHANGE_SIZE));
                             if (!event)
                             {
                                 return STATUS_UNSUCCESSFUL;
                             }
-                            guest.setBytes(out, event);
+                            guest.setBytes(wholeAddress(out), event);
                             return STATUS_SUCCESS;
                         },
                     },

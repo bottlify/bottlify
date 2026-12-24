@@ -31,7 +31,6 @@
  * setlocale takes ("German", "English_United States.1252").
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { LOCALES } from '../kernel32/locales.js';
 import { LCTYPE, localeValues } from '../kernel32/locale-data.js';
 import { WHOLE } from '../common/guest.js';
@@ -241,7 +240,7 @@ export function createStreams(context){
 
     /** A C string, its terminator after it, on the runtime's heap. @param {string} text */
     const heapString = text=>{
-        const at = wholeAddress(crt.malloc.handler([text.length + 1]));
+        const at = crt.malloc.handler([text.length + 1]) >>> 0;
         guest.writeAnsi(at, text);
         return at;
     };
@@ -287,7 +286,7 @@ export function createStreams(context){
      * @param {number} lcid @param {number} decimal @param {number} thousands @param {string} name
      */
     const makeLocimp = (lcid, decimal, thousands, name)=>{
-        const at = wholeAddress(crt.malloc.handler([LOCIMP.SIZE]));
+        const at = crt.malloc.handler([LOCIMP.SIZE]) >>> 0;
         setU32(at + LOCIMP.VTABLE, host.addressOf('??_7facet@locale@std@@6B@'));
         setU32(at + LOCIMP.REFS, 1);
         setU32(at + LOCIMP.LCID, lcid);
@@ -1514,7 +1513,7 @@ export function createStreams(context){
             {
                 return 0;
             }
-            const iob = wholeAddress(crt.__iob_func.handler([]));
+            const iob = crt.__iob_func.handler([]) >>> 0;
             if (iob === 0)
             {
                 loss('basic_filebuf', 'a standard stream with no C runtime placed: its file is not '

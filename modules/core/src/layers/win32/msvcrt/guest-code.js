@@ -684,8 +684,8 @@ export function guestEntry(source, compiled, host, fallback){
  *   form:                                 ; the v form's code
  *
  * A call the form hands to the host reaches the form's handler with a frame
- * of its own, whose return is to the `add` above. The function's own handler is
- * the form's: the bridge hands it the same list (`Shape.list`).
+ * of its own, whose return is to the `add` above. `own` is the function's
+ * spec as it was: its signature and its handler, the reference the code is held to.
  *
  * Where the form has x86-64 code (`long`), so has the function: the four
  * argument registers put in the home space the caller left above the return
@@ -701,13 +701,12 @@ export function guestEntry(source, compiled, host, fallback){
  *     ret
  *   form:                                  ; the v form's x86-64
  *
- * @param {string} sig  the function's own, `...` last
- * @param {{ handler: (args: any[]) => any,
- *     code: Uint8Array | ((builder?: CodeBuilder) => Uint8Array),
+ * @param {number} fixed  the arguments before `...`
+ * @param {{ code: Uint8Array | ((builder?: CodeBuilder) => Uint8Array),
  *     long?: (builder?: CodeBuilder) => Uint8Array }} form
+ * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} own
  */
-export function variadicEntry(sig, form){
-    const fixed = /** @type {number} */ (argBytesOf({ sig })) / 4;
+export function variadicEntry(fixed, form, own){
     const reach = 4 + 4 * fixed;
     const head = [0x8d, 0x44, 0x24, reach, 0x50];
     for (let i = 0; i < fixed; i++)
@@ -753,7 +752,8 @@ export function variadicEntry(sig, form){
         0x48, 0x83, 0xc4, 0x28,                             // add rsp, 40
         0xc3,                                               // ret
     ];
-    return { sig, convention: /** @type {'cdecl'} */ ('cdecl'), handler: form.handler,
+    return { ...own.sig === undefined ? {} : { sig: own.sig }, convention: 'cdecl',
+        argBytes: argBytesOf(own), handler: own.handler,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>joined(head, form.code, builder),
         ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             joined(longHead, long, builder) } : {} };

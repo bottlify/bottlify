@@ -15,13 +15,11 @@
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
- *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
- *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
- *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none. A
- *     routine of the program's called at its low dword is one wherever it is.
+ *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
+ *     the boundary.
  *
- * The exports are read of win32 and the layers above it as the bridge is handed them, so one
- * made by a helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
+ * The exports are read of the layer as the bridge is handed it (`layerAt`), so a spec made by a
+ * helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
  *
  *     node tools/checks/check-signatures.mjs [--write] [--list [library]]
  */
@@ -29,7 +27,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import { declaredOf, handlersOf, settled, sourceOf } from './handler-parameters.mjs';
+import { handlersOf, sourceOf } from './handler-parameters.mjs';
 import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
@@ -79,20 +77,6 @@ export function exportsOf(libraries){
 }
 
 /**
- * Where a routine of the program's is called at its low dword (`call(proc >>> 0, ...)`,
- * `callGuest({ entry: proc >>> 0 })`): one in an image kept past 4 GiB lies elsewhere, and
- * the program ran zeros there. It is passed on as it came: the bridge makes it whole, once.
- *
- * @param {string} text  a source file's
- * @returns {{ line: number, call: string }[]}
- */
-export function routineCuts(text){
-    const cut = /\b(?:call|callGuest)\(\s*(?:\{[^}]*?\bentry:\s*)?[\w$.[\]]+\s*(?:>>>|\|)\s*0\b/g;
-    return [...text.matchAll(cut)].map(one=>({
-        line: text.slice(0, one.index).split('\n').length, call: one[0].replace(/\s+/g, ' ') }));
-}
-
-/**
  * The patches of every handler of the layers, by patch.
  *
  * @returns {Record<string, string[]>}
@@ -108,22 +92,11 @@ export function patches(){
             continue;
         }
         const path = join(entry.parentPath, entry.name);
-        const text = readFileSync(path, 'utf8');
-        for (const { line, call } of routineCuts(text))
+        const source = sourceOf(path, readFileSync(path, 'utf8'));
+        for (const { sites } of handlersOf(source))
         {
-            (found['a routine at its dword'] ??= []).push(
-                `${path.slice(REPO_ROOT.length + 1)}:${line} ${call}`);
-        }
-        const source = sourceOf(path, text);
-        for (const { sites, spec } of handlersOf(source))
-        {
-            const declared = declaredOf(spec);
-            for (const { patch, place, node } of sites)
+            for (const { patch, node } of sites)
             {
-                if (declared ? !settled(patch, declared.get(place)) : patch === '=== -1')
-                {
-                    continue;
-                }
                 const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
                 (found[patch] ??= []).push(`${path.slice(REPO_ROOT.length + 1)}:${line + 1} ${
                     node.getText(source).slice(0, 60)}`);
@@ -163,15 +136,11 @@ export function compare(counts, baseline){
 if (isMain(import.meta.url))
 {
     const layer = await layerAt(0x00100000);
-    const libraries = { ...layer.libraries,
-        ...await layer.above('graphics/module.js', 'graphicsModule'),
-        ...await layer.above('audio/module.js', 'audioModule'),
-        ...await layer.above('input/module.js', 'inputModule') };
     /** @type {Record<string, Record<string, string[]>>} */
     let found;
     try
     {
-        found = { ...exportsOf(libraries), patches: patches() };
+        found = { ...exportsOf(layer.libraries), patches: patches() };
     }
     finally
     {

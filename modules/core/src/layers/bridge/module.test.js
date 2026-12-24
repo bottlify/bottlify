@@ -48,9 +48,9 @@ async function bridge(record = 0){
 
     /**
      * @param {string} name @param {{ top: number, limit: number }} stack
-     * @returns {{ name: string, stackTop: number, stackLimit: number, state?: string }}
+     * @returns {{ name: string, stackBase: number, stackLimit: number, state?: string }}
      */
-    const thread = (name, stack)=>({ name, stackTop: stack.top, stackLimit: stack.limit });
+    const thread = (name, stack)=>({ name, stackBase: stack.top, stackLimit: stack.limit });
     const main = thread('main', MAIN);
     const worker = thread('thread-3', WORKER);
     /** @type {any} */
@@ -344,7 +344,7 @@ test('a stack an ended thread gave back is the next thread\'s to be called back 
     // bounds of a stack the kernel has since handed to a new thread.
     const machine = await bridge();
     Object.assign(machine.worker,
-        { state: 'terminated', stackTop: MAIN.top, stackLimit: MAIN.limit });
+        { state: 'terminated', stackBase: MAIN.top, stackLimit: MAIN.limit });
     machine.api.register('TEST.dll!CallsBack', {
         argBytes: 4,
         handler: ()=>machine.api.callGuest({ entry: 0x00402000, args: [1] }),

@@ -25,6 +25,7 @@ import {
 } from './codecs.js';
 import { struct } from '../../../system/layout.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
+import { paired } from '../common/text.js';
 
 const MMSYSERR_NOERROR = 0;
 const MMSYSERR_INVALHANDLE = 5;
@@ -829,19 +830,6 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         sig=>namesOf(partsOf(sig).name).map(name=>[name,
             { sig, handler: ()=>MMSYSERR_NOTSUPPORTED }])));
 
-    /**
-     * A call in both spellings, its body told whether the structure's strings are wide.
-     *
-     * @param {string} sig  the family's @param {(args: number[], wide: boolean) => any} body
-     */
-    const both = (sig, body)=>{
-        const { name } = partsOf(sig);
-        return {
-            [`${name}A`]: { sig, handler: (/** @type {number[]} */ args)=>body(args, false) },
-            [`${name}W`]: { sig, handler: (/** @type {number[]} */ args)=>body(args, true) },
-        };
-    };
-
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const functions = {
         acmGetVersion: { sig: 'DWORD acmGetVersion(void)', handler: ()=>ACM_VERSION },
@@ -849,9 +837,9 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmMetrics: {
             sig: 'MMRESULT acmMetrics(HACMOBJ hao, UINT uMetric, LPVOID pMetric)',
             handler: ([object, metric, out])=>{
-                const named = object === 0 ? null
-                    : driverOf(object) ?? (streams.has(object) ? 'stream' : null);
-                if (object !== 0 && named === null)
+                const named = (object >>> 0) === 0 ? null
+                    : driverOf(object) ?? (streams.has(object >>> 0) ? 'stream' : null);
+                if ((object >>> 0) !== 0 && named === null)
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -939,11 +927,11 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                if (flags !== 0)
+                if ((flags >>> 0) !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                const driver = allDrivers().find(candidate=>candidate.id === id);
+                const driver = allDrivers().find(candidate=>candidate.id === (id >>> 0));
                 if (!driver)
                 {
                     return MMSYSERR_INVALHANDLE;
@@ -957,15 +945,15 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmDriverClose: {
             sig: 'MMRESULT acmDriverClose(HACMDRIVER had, DWORD fdwClose)',
             handler: ([handle, flags])=>{
-                if (!opened.has(handle))
+                if (!opened.has(handle >>> 0))
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (flags !== 0)
+                if ((flags >>> 0) !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                opened.delete(handle);
+                opened.delete(handle >>> 0);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -981,7 +969,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                if (flags !== 0)
+                if ((flags >>> 0) !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
@@ -1026,12 +1014,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                if ((flags & ~ACM_FORMATSUGGESTF_TYPEMASK) !== 0)
+                if (((flags >>> 0) & ~ACM_FORMATSUGGESTF_TYPEMASK) !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                const named = handle === 0 ? null : driverOf(handle);
-                if (handle !== 0 && !named)
+                const named = (handle >>> 0) === 0 ? null : driverOf(handle);
+                if ((handle >>> 0) !== 0 && !named)
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -1053,7 +1041,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return ACMERR_NOTPOSSIBLE;
                 }
-                if (room < largest)
+                if ((room >>> 0) < largest)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1126,12 +1114,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmStreamClose: {
             sig: 'MMRESULT acmStreamClose(HACMSTREAM has, DWORD fdwClose)',
             handler: ([handle])=>{
-                const stream = streams.get(handle);
+                const stream = streams.get(handle >>> 0);
                 if (!stream)
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                streams.delete(handle);
+                streams.delete(handle >>> 0);
                 stream.codec?.close?.();
                 return MMSYSERR_NOERROR;
             },
@@ -1144,7 +1132,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             sig: 'MMRESULT acmStreamSize(HACMSTREAM has, DWORD cbInput, LPDWORD pdwOutputBytes, '
                 + 'DWORD fdwSize)',
             handler: ([handle, input, out, flags])=>{
-                const stream = streams.get(handle);
+                const stream = streams.get(handle >>> 0);
                 if (!stream)
                 {
                     return MMSYSERR_INVALHANDLE;
@@ -1162,7 +1150,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 let size;
                 if (stream.codec)
                 {
-                    size = stream.codec.size(input, toDestination);
+                    size = stream.codec.size(input >>> 0, toDestination);
                 }
                 else if (from.tag === WAVE_FORMAT_PCM)
                 {
@@ -1190,7 +1178,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmStreamPrepareHeader: {
             sig: 'MMRESULT acmStreamPrepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD)',
             handler: ([handle, header])=>{
-                if (!streams.has(handle))
+                if (!streams.has(handle >>> 0))
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -1207,7 +1195,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmStreamUnprepareHeader: {
             sig: 'MMRESULT acmStreamUnprepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD)',
             handler: ([handle, header])=>{
-                if (!streams.has(handle))
+                if (!streams.has(handle >>> 0))
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -1232,7 +1220,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             sig: 'MMRESULT acmStreamConvert(HACMSTREAM has, LPACMSTREAMHEADER pash, '
                 + 'DWORD fdwConvert)',
             handler: ([handle, header])=>{
-                const stream = streams.get(handle);
+                const stream = streams.get(handle >>> 0);
                 if (!stream)
                 {
                     return MMSYSERR_INVALHANDLE;
@@ -1309,20 +1297,41 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         /** Nothing is ever pending. */
         acmStreamReset: {
             sig: 'MMRESULT acmStreamReset(HACMSTREAM has, DWORD fdwReset)',
-            handler: ([handle])=>(streams.has(handle)
+            handler: ([handle])=>(streams.has(handle >>> 0)
                 ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
         },
-        ...both('MMRESULT acmDriverDetails(HACMDRIVERID hadid, LPACMDRIVERDETAILSA padd, '
-            + 'DWORD fdwDetails)', driverDetails),
-        ...both('MMRESULT acmFormatEnum(HACMDRIVER had, LPACMFORMATDETAILSA pafd, '
-            + 'ACMFORMATENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)', formatEnum),
-        ...both('MMRESULT acmFormatTagEnum(HACMDRIVER had, LPACMFORMATTAGDETAILSA paftd, '
-            + 'ACMFORMATTAGENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
-        formatTagEnum),
-        ...both('MMRESULT acmFormatTagDetails(HACMDRIVER had, LPACMFORMATTAGDETAILSA paftd, '
-            + 'DWORD fdwDetails)', formatTagDetails),
-        ...both('MMRESULT acmFormatDetails(HACMDRIVER had, LPACMFORMATDETAILSA pafd, '
-            + 'DWORD fdwDetails)', formatDetails),
+        ...paired(guest, {
+            acmDriverDetails: {
+                text: true,
+                sig: 'MMRESULT acmDriverDetails(HACMDRIVERID hadid, LPACMDRIVERDETAILSA/W padd, '
+                    + 'DWORD fdwDetails)',
+                handler: (args, text)=>driverDetails(args, text.wide),
+            },
+            acmFormatEnum: {
+                text: true,
+                sig: 'MMRESULT acmFormatEnum(HACMDRIVER had, LPACMFORMATDETAILSA/W pafd, '
+                    + 'ACMFORMATENUMCBA/W fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+                handler: (args, text)=>formatEnum(args, text.wide),
+            },
+            acmFormatTagEnum: {
+                text: true,
+                sig: 'MMRESULT acmFormatTagEnum(HACMDRIVER had, LPACMFORMATTAGDETAILSA/W paftd, '
+                    + 'ACMFORMATTAGENUMCBA/W fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+                handler: (args, text)=>formatTagEnum(args, text.wide),
+            },
+            acmFormatTagDetails: {
+                text: true,
+                sig: 'MMRESULT acmFormatTagDetails(HACMDRIVER had, '
+                    + 'LPACMFORMATTAGDETAILSA/W paftd, DWORD fdwDetails)',
+                handler: (args, text)=>formatTagDetails(args, text.wide),
+            },
+            acmFormatDetails: {
+                text: true,
+                sig: 'MMRESULT acmFormatDetails(HACMDRIVER had, LPACMFORMATDETAILSA/W pafd, '
+                    + 'DWORD fdwDetails)',
+                handler: (args, text)=>formatDetails(args, text.wide),
+            },
+        }),
     };
     return functions;
 }

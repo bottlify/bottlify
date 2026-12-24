@@ -36,6 +36,7 @@ import {
 } from '../user32/controls.js';
 import { notifyWindow } from './notify.js';
 import { fieldsIn } from './structs.js';
+import { messageAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const TRACKBAR_CLASS = 'msctls_trackbar32';
@@ -383,8 +384,8 @@ export function createTrackbarProcedure(host, tk){
             case WM_LBUTTONDOWN: {
                 const point = pointOf(message.lParam);
                 const { thumb, along } = layout(record);
-                return after(host.setFocus(record.hwnd, thread), ()=>{
-                    host.setCapture(record.hwnd);
+                return after(after(host.setFocus(record.hwnd, thread),
+                    ()=>host.setCapture(record.hwnd, thread)), ()=>{
                     if (inside(thumb, point) && (record.style & TBS_NOTHUMB) === 0)
                     {
                         held.dragging = true;
@@ -411,16 +412,10 @@ export function createTrackbarProcedure(host, tk){
                 const paged = held.paging;
                 held.dragging = false;
                 held.paging = false;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (!dragged && !paged)
-                {
-                    return 0;
-                }
-                return after(dragged ? tell(record, TB_THUMBPOSITION, thread) : 0,
-                    ()=>tell(record, TB_ENDTRACK, thread));
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+                    ()=>(!dragged && !paged ? 0
+                        : after(dragged ? tell(record, TB_THUMBPOSITION, thread) : 0,
+                            ()=>tell(record, TB_ENDTRACK, thread))));
             }
             case WM_CAPTURECHANGED:
                 held.dragging = false;
@@ -564,7 +559,7 @@ export function createTrackbarProcedure(host, tk){
                 return 0;
             case TBM_GETTHUMBRECT:
             case TBM_GETCHANNELRECT: {
-                const out = message.lParam;
+                const out = messageAddress(message);
                 if (out !== 0)
                 {
                     const { channel, thumb } = layout(record);

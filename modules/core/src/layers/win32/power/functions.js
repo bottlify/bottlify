@@ -145,7 +145,7 @@ export function createPowrprofFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (access !== ACCESS_SCHEME || index !== 0)
+                if (access !== ACCESS_SCHEME || (index >>> 0) !== 0)
                 {
                     return ERROR_NO_MORE_ITEMS;
                 }
@@ -194,7 +194,7 @@ export function createPowrprofFunctions(host){
             sig: 'BOOLEAN SetActivePwrScheme(UINT uiID, PGLOBAL_POWER_POLICY, PPOWER_POLICY)',
             /** @param {number[]} args */
             handler: ([id])=>{
-                if (id === 0)
+                if ((id >>> 0) === 0)
                 {
                     return 1;
                 }
@@ -262,7 +262,7 @@ export function createPdhFunctions(host){
         sig: 'PDH_STATUS PdhAddCounterA(PDH_HQUERY hQuery, LPCSTR szFullCounterPath, '
             + 'DWORD_PTR dwUserData, PDH_HCOUNTER *phCounter)',
         /** @param {number[]} args */
-        handler: ([query])=>(queries.has(query) ? PDH_CSTATUS_NO_OBJECT : PDH_INVALID_HANDLE),
+        handler: ([query])=>(queries.has(query >>> 0) ? PDH_CSTATUS_NO_OBJECT : PDH_INVALID_HANDLE),
     };
 
     return {

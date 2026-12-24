@@ -30,29 +30,9 @@ export const OBJECTS_AND_SID = struct([['PRESENT', 'u32'], ['OBJECT_TYPE', 'u8',
 export const OBJECTS_AND_NAME = struct([['PRESENT', 'u32'], ['OBJECT_TYPE', 'u32'],
     ['TYPE_NAME', 'ptr'], ['INHERITED_NAME', 'ptr'], ['NAME', 'ptr']]);
 
-/** SECURITY_DESCRIPTOR, its parts of a kind. @param {'u32' | 'ptr'} part */
-const securityDescriptor = part=>struct([['REVISION', 'u8'], [null, 'u8'], ['CONTROL', 'u16'],
-    ['OWNER', part], ['GROUP', part], ['SACL', part], ['DACL', part]]);
-/** Self-relative: each part's offset from the descriptor's start, at either width. */
-export const SD = securityDescriptor('u32').at(4);
-/** Absolute: a pointer to each part. */
-export const ABSOLUTE_SD = securityDescriptor('ptr');
-
-/**
- * Where a part of a descriptor of either form lies, 0 for one it has not.
- *
- * @param {import('../common/guest.js').Guest} guest @param {number} descriptor
- * @param {'OWNER' | 'GROUP' | 'SACL' | 'DACL'} name
- */
-export function descriptorPart(guest, descriptor, name){
-    if ((guest.u16(descriptor + SD.CONTROL) & SE_SELF_RELATIVE) === 0)
-    {
-        return guest.ptr(descriptor + ABSOLUTE_SD.at(guest.pointerSize)[name]);
-    }
-    const offset = guest.u32(descriptor + SD[name]);
-    return offset === 0 ? 0 : descriptor + offset;
-}
-
+/** SECURITY_DESCRIPTOR, absolute on a 32-bit machine: pointers where the offsets go. */
+export const SD = Object.freeze({ REVISION: 0, CONTROL: 2, OWNER: 4, GROUP: 8, SACL: 12, DACL: 16,
+    SIZE: 20 });
 export const SE_OWNER_DEFAULTED = 0x0001;
 export const SE_GROUP_DEFAULTED = 0x0002;
 export const SE_DACL_PRESENT = 0x0004;
@@ -89,6 +69,24 @@ const TRUSTEE_ACE_TYPES = new Set([0, 1, 2, 3, 0x11]);
  * @property {Uint8Array} [group]
  * @property {Uint8Array | null} [dacl]
  * @property {Uint8Array | null} [sacl]
+ */
+
+/**
+ * What authz.dll asks of advapi32: every right a descriptor grants whoever
+ * `member` says a SID means - all ones with no DACL, null for no descriptor.
+ *
+ * @typedef {{ sidAt: (sid: number) => Uint8Array | null, isToken: (handle: number) => boolean,
+ *     granted: (descriptor: number, member: (sid: any) => boolean) => number | null
+ *     }} DescriptorRights
+ */
+
+/**
+ * A registry key's security by its handle, null or false where that is no
+ * key's; `record` keeps what a key, by its number, was created with.
+ *
+ * @typedef {{ describe: (handle: number, wanted: number) => Uint8Array | null,
+ *     keep: (handle: number, given: number, parts: DescriptorParts) => boolean,
+ *     record: (key: number, descriptor: number) => void }} KeySecurity
  */
 
 /**
@@ -165,12 +163,16 @@ export function createDescriptorCodec(guest){
         }
         const at = wholeAddress(descriptor);
         const control = guest.u16(at + SD.CONTROL);
-        const part = (/** @type {'OWNER' | 'GROUP' | 'SACL' | 'DACL'} */ name)=>
-            descriptorPart(guest, at, name);
+        const relative = (control & SE_SELF_RELATIVE) !== 0;
+        /** @param {number} slot */
+        const part = slot=>{
+            const value = guest.u32(at + slot);
+            return relative && value !== 0 ? (at + value) >>> 0 : value;
+        };
         /** @type {DescriptorParts} */
         const parts = { control };
-        const owner = sidAt(part('OWNER'));
-        const group = sidAt(part('GROUP'));
+        const owner = sidAt(part(SD.OWNER));
+        const group = sidAt(part(SD.GROUP));
         if (owner)
         {
             parts.owner = owner;
@@ -181,11 +183,11 @@ export function createDescriptorCodec(guest){
         }
         if ((control & SE_DACL_PRESENT) !== 0)
         {
-            parts.dacl = aclAt(part('DACL'));
+            parts.dacl = aclAt(part(SD.DACL));
         }
         if ((control & SE_SACL_PRESENT) !== 0)
         {
-            parts.sacl = aclAt(part('SACL'));
+            parts.sacl = aclAt(part(SD.SACL));
         }
         return parts;
     };

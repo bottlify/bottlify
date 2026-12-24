@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    ARGUMENT_WORDS, byteRunNames, byteRunWidth, createOpengl, declarationOf,
+    ARGUMENT_WORDS, byteRunNames, byteRunWidth, argumentShape, createOpengl,
 } from './exports.js';
 import { GL, PFD, WGL } from './constants.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
@@ -26,9 +26,6 @@ import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { settledBytes } from './allocation.fixture.js';
-
-/** The stack an export takes. @param {string} name */
-const bytesOf = name=>argBytesOf({ sig: declarationOf(name) });
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -129,7 +126,7 @@ test('no export is declared twice, and every one takes a whole number of words',
     const { table } = library();
     for (const [name, entry] of Object.entries(table))
     {
-        assert.equal(bytesOf(name) % 4, 0, `${name} takes a fraction of a word`);
+        assert.equal(argBytesOf(entry) % 4, 0, `${name} takes a fraction of a word`);
         assert.equal(typeof entry.handler, 'function', `${name} has no handler`);
     }
 });
@@ -138,27 +135,29 @@ test('a double-precision entry point takes twice the stack of its float twin', (
     // The whole reason the sizes are written out rather than derived: a
     // GLdouble is two words, and every derivation from a JavaScript parameter
     // list says one.
+    const { table } = library();
 
-    assert.equal(bytesOf('glVertex3f'), 12);
-    assert.equal(bytesOf('glVertex3d'), 24);
-    assert.equal(bytesOf('glTranslatef'), 12);
-    assert.equal(bytesOf('glTranslated'), 24);
-    assert.equal(bytesOf('glClearDepth'), 8, 'its one argument is a GLclampd');
-    assert.equal(bytesOf('glDepthRange'), 16, 'and its two are as well, so four words');
-    assert.equal(bytesOf('glOrtho'), 48);
-    assert.equal(bytesOf('glMap2d'), 56, 'the largest of them');
+    assert.equal(argBytesOf(table.glVertex3f), 12);
+    assert.equal(argBytesOf(table.glVertex3d), 24);
+    assert.equal(argBytesOf(table.glTranslatef), 12);
+    assert.equal(argBytesOf(table.glTranslated), 24);
+    assert.equal(argBytesOf(table.glClearDepth), 8, 'its one argument is a GLclampd');
+    assert.equal(argBytesOf(table.glDepthRange), 16, 'and its two are as well, so four words');
+    assert.equal(argBytesOf(table.glOrtho), 48);
+    assert.equal(argBytesOf(table.glMap2d), 56, 'the largest of them');
 });
 
 test('an argument list is the C one, not the implementation\'s', ()=>{
+    const { table } = library();
 
     // glGenTextures answers with an array here and takes an out-pointer there.
-    assert.equal(bytesOf('glGenTextures'), 8);
+    assert.equal(argBytesOf(table.glGenTextures), 8);
     // The descriptor SetPixelFormat never reads is still on the stack.
-    assert.equal(bytesOf('wglSetPixelFormat'), 12);
+    assert.equal(argBytesOf(table.wglSetPixelFormat), 12);
     // Nine arguments, the last of them the pixels.
-    assert.equal(bytesOf('glTexImage2D'), 36);
-    assert.equal(bytesOf('glReadPixels'), 28);
-    assert.equal(bytesOf('wglUseFontOutlinesA'), 32);
+    assert.equal(argBytesOf(table.glTexImage2D), 36);
+    assert.equal(argBytesOf(table.glReadPixels), 28);
+    assert.equal(argBytesOf(table.wglUseFontOutlinesA), 32);
 });
 
 test('a float argument is the bits of one, not the word', ()=>{
@@ -253,7 +252,7 @@ test('an unimplemented export cleans its stack, answers zero, and is a loss each
     startDrawing(table);
 
     // Selection is a part of GL 1.1 nothing here implements.
-    assert.equal(bytesOf('glPushName'), 4);
+    assert.equal(argBytesOf(table.glPushName), 4);
     assert.equal(table.glPushName.handler([7]), 0);
     table.glPushName.handler([7]);
     table.glLoadName.handler([8]);
@@ -1247,14 +1246,20 @@ test('a context handle deleted or never made is ERROR_INVALID_HANDLE to delete o
 });
 
 test('every export has a signature, of as many words as it pops', ()=>{
-    for (const [words, names] of Object.entries(ARGUMENT_WORDS))
+    for (const name of Object.values(ARGUMENT_WORDS).flat())
     {
-        for (const name of names)
-        {
-            assert.equal(bytesOf(name), Number(words) * 4, name);
-        }
+        // Held to its words as it is read.
+        assert.doesNotThrow(()=>argumentShape(name));
     }
-    assert.throws(()=>declarationOf('glNoSuch'), /no signature/);
+    assert.deepEqual(argumentShape('glOrtho').floats,
+        { 0: 'f64', 2: 'f64', 4: 'f64', 6: 'f64', 8: 'f64', 10: 'f64' });
+    assert.deepEqual(argumentShape('glMultiTexCoord2dARB').floats, { 1: 'f64', 3: 'f64' });
+    assert.deepEqual(argumentShape('glBitmap').floats,
+        { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' });
+    assert.deepEqual(argumentShape('glUniform3f'), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } });
+    assert.deepEqual(argumentShape('glVertex3i'), {});
+    assert.deepEqual(argumentShape('glLoadMatrixf'), { addresses: [0] },
+        'a pointer to floats is a pointer');
 });
 
 test('glCallLists reads GL_2_BYTES, GL_3_BYTES and GL_4_BYTES names two to four bytes wide,'

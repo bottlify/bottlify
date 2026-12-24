@@ -527,7 +527,7 @@ export function createNdr(host){
         {
             base = guest.u32(base);
         }
-        let value = readCorrelation(base, type);
+        let value = readCorrelation(base >>> 0, type);
         switch (operator)
         {
             case 0:

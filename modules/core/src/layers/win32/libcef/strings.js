@@ -319,7 +319,7 @@ export function createCefStrings(host, { utf8 = false } = {}){
             ([handle])=>list(handle).length),
         cef_string_list_value: cdecl('int cef_string_list_value(void*, size_t, cef_string_t*)',
             ([handle, index, value])=>{
-                const item = list(handle)[index];
+                const item = list(handle)[index >>> 0];
                 if (item === undefined)
                 {
                     return 0;
@@ -338,7 +338,7 @@ export function createCefStrings(host, { utf8 = false } = {}){
             ([handle])=>map(handle).length),
         cef_string_map_key: cdecl('int cef_string_map_key(void*, size_t, cef_string_t*)',
             ([handle, index, out])=>{
-                const pair = map(handle)[index];
+                const pair = map(handle)[index >>> 0];
                 if (!pair)
                 {
                     return 0;
@@ -347,7 +347,7 @@ export function createCefStrings(host, { utf8 = false } = {}){
             }),
         cef_string_map_value: cdecl('int cef_string_map_value(void*, size_t, cef_string_t*)',
             ([handle, index, out])=>{
-                const pair = map(handle)[index];
+                const pair = map(handle)[index >>> 0];
                 if (!pair)
                 {
                     return 0;

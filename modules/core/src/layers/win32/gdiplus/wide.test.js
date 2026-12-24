@@ -47,7 +47,7 @@ test('a transform takes its order from R9 where its REALs fill XMM1 and XMM2', (
     const registers = { rcx: 1n, r11: 0n, r8: 0n, r9: 1n };
     readLongArguments(argumentPlan(4, shape), { readReg64: name=>registers[name],
         readXmm: index=>[index === 3 ? 0x7f7f7f7f : 0x3f800000 + index, 0, 0, 0] },
-    { readU32: ()=>0, writeU32: ()=>{} }, 0, args);
+    { readU32: ()=>0 }, 0, args, []);
     assert.deepEqual(args, [1, 0x3f800001, 0x3f800002, 1]);
 });
 

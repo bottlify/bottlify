@@ -16,8 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANY_WINDOW, WM_TIMER, createMessageQueue } from './messages.js';
 import {
-    DEVMODEA, DEVMODEW, DISPLAY_DEVICEA, DISPLAY_DEVICEW, DM_BITSPERPEL, DM_DISPLAYFREQUENCY,
-    DM_PELSHEIGHT, DM_PELSWIDTH, PAINTSTRUCT, RECT,
+    DEVMODE, DISPLAY_DEVICE, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
+    PAINTSTRUCT, RECT,
 } from './structs.js';
 import { createWindowFunctions } from './windows.js';
 import { createInputRouter } from '../../input/router.js';
@@ -27,8 +27,10 @@ import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
-import { argBytesOf, shapeOf } from '../../../system/signature.js';
-import { spreadLists } from '../msvcrt/variadic.fixture.js';
+import { argBytesOf } from '../../../system/signature.js';
+
+const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
+const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -38,8 +40,6 @@ const RECT_BUFFER = 0x11200;
 const TEXT_BUFFER = 0x11300;
 const FORMAT_BUFFER = 0x11500;
 const OUT_BUFFER = 0x11600;
-/** Where a variadic call's arguments are put. */
-const VARIADIC_LIST = 0x11d00;
 const DEVMODE_BUFFER = 0x11800;
 const INPUT_BUFFER = 0x11a00;
 const KEYBOARD_BUFFER = 0x11c00;
@@ -207,6 +207,7 @@ function fakeContexts(){
  *        The bitmap a packed DIB in guest memory is made into.
  * @param {(width: number, height: number, depth: number, pixels: Uint8Array) => number}
  *     [options.bitmapFromBits]  The bitmap made of an icon's plane.
+ * @param {Record<string, (...args: any[]) => any>} [options.gdi]  Any other of GDI's calls.
  * @param {4 | 8} [options.pointerSize]
  * @param {any} [options.files]  The volume, for an image loaded from a file.
  * @param {(bytes: number) => number} [options.allocate]
@@ -222,7 +223,7 @@ function setup(
     { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
-        processExists, registry, memorySize, pointerSize, bitmapFromBits } = {})
+        processExists, registry, memorySize, pointerSize, bitmapFromBits, gdi } = {})
 {
     screen ??= { ...SCREEN, displayWidth: SCREEN.width, displayHeight: SCREEN.height };
     const memory = fakeMemory(memorySize, pointerSize);
@@ -265,6 +266,7 @@ function setup(
         moduleBase,
         bitmapFromDib,
         bitmapFromBits,
+        ...gdi,
         files,
         allocate,
         release,
@@ -297,8 +299,7 @@ function setup(
     // a guest call always arrives with the whole argument array.
     const table = /** @type {Record<string, { argBytes?: number, sig?: string, convention?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
-    return { memory, queue, fns: spreadLists(table, memory.guest, VARIADIC_LIST),
-        contexts, clock, said, diverged, errors,
+    return { memory, queue, fns: table, contexts, clock, said, diverged, errors,
         screen, cursors, placed, sent };
 }
 
@@ -1449,6 +1450,29 @@ test('a bitmap resource is made from its packed DIB, past the header and its col
     assert.equal(fns.LoadBitmapA.handler([HINSTANCE, 999]), 0, 'and one it does not carry is null');
 });
 
+test('LoadImage with LR_CREATEDIBSECTION loads the DIB as a section, at the size asked for', ()=>{
+    /** @type {any[][]} */
+    const calls = [];
+    const { memory, fns } = setup({
+        findResource: ()=>({ rva: 0x100 }), moduleBase: ()=>0x8000,
+        bitmapFromDib: ()=>assert.fail('a device bitmap has lost the colours'),
+        gdi: {
+            sectionFromDib: (info, bits)=>calls.push(['section', info, bits]) && 0x7001,
+            bitmapSize: ()=>({ width: 16, height: 8 }),
+            copyBitmap: (...args)=>calls.push(['copy', ...args]) && 0x7002,
+            deleteObject: handle=>calls.push(['delete', handle]),
+        },
+    });
+    memory.putU32s(0x8100, [40, 16, 8, 8 << 16 | 1]);
+    const [IMAGE_BITMAP, SECTION] = [0, 0x2000];
+    const made = ['section', 0x8100, 0x8100 + 40 + 256 * 4];
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 0, SECTION]), 0x7001);
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 16, 0, SECTION]), 0x7001);
+    assert.deepEqual(calls.splice(0), [made, made], 'its own size');
+    assert.equal(fns.LoadImageW.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 4, SECTION]), 0x7002);
+    assert.deepEqual(calls, [made, ['copy', 0x7001, 16, 4, SECTION], ['delete', 0x7001]]);
+});
+
 /**
  * `readInto` over a node that is its file's bytes, a piece at a time, later.
  *
@@ -1699,6 +1723,12 @@ test('CharNext walks a string a byte at a time and stops at its end', ()=>{
     assert.equal(previous(2), 0);
     assert.equal(previous(3), 2);
     assert.equal(previous(6), 4, 'past a pair whose trail is NUL');
+    // Nothing is read there: Wine's test passes a start that is no memory, as this is none.
+    for (const page of [0, 1252])
+    {
+        assert.equal(fns.CharPrevExA.handler([page, 0x40000000, 0x40000010, 0]), 0x4000000f);
+    }
+    assert.throws(()=>fns.CharPrevExA.handler([932, 0x40000000, 0x40000010, 0]), 'walked to');
     assert.equal(fns.CharPrevExA.handler([0, TEXT_BUFFER, TEXT_BUFFER + 2, 0]), TEXT_BUFFER + 1,
         'one byte back in a single-byte page');
 });
@@ -2251,6 +2281,8 @@ test('SPI_GETNONCLIENTMETRICS answers the frame the metrics describe and its fon
 });
 
 test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
+    // cdecl: the caller cleans up, so the count declared here says how many
+    // slots to read. Declaring too few is a conversion that gets nothing.
     const { memory, fns } = setup();
     memory.putString(FORMAT_BUFFER, '%s scored %d of %d');
     memory.putString(TEXT_BUFFER, 'Player');
@@ -2262,7 +2294,8 @@ test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
     assert.equal(written, 'Player scored 42 of 100'.length);
     assert.equal(fns.wsprintfA.convention, 'cdecl',
         'the caller pops these, and saying otherwise corrupts the guest stack');
-    assert.equal(shapeOf(fns.wsprintfA).list, true);
+    assert.ok(argBytesOf(fns.wsprintfA) >= 8 + 4 * 4,
+        'and enough slots are read for a format with several conversions');
 });
 
 test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16', ()=>{
@@ -2298,7 +2331,7 @@ test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16
     assert.equal(readWide(OUT_BUFFER), 'Wide: narrow #7');
     assert.equal(written, 'Wide: narrow #7'.length);
     assert.equal(fns.wsprintfW.convention, 'cdecl');
-    assert.equal(shapeOf(fns.wsprintfW).list, true);
+    assert.equal(argBytesOf(fns.wsprintfW), argBytesOf(fns.wsprintfA));
 });
 
 test('wsprintf keeps the ANSI page: a byte of the format, a %s or a %c is itself', ()=>{
@@ -2335,14 +2368,15 @@ test('resource string outputs terminate at the caller limit in both encodings', 
     }
 });
 
-test('the wallpaper output respects odd byte limits without writing past them', ()=>{
+test('the wallpaper is cut to a room in characters, terminated, and nothing written past it', ()=>{
     const { memory, fns } = setup();
     memory.writeMemory(TEXT_BUFFER, Uint8Array.of(0xac, 0x20, 0x34, 0x12, 0, 0));
     const spi = fns.SystemParametersInfoW;
     assert.equal(spi.handler([0x14, 0, TEXT_BUFFER, 0]), 1);
     memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
-    assert.equal(spi.handler([0x73, 3, OUT_BUFFER, 0]), 1);
-    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0xac, 0x20, 0x34, 0xcc]);
+    assert.equal(spi.handler([0x73, 2, OUT_BUFFER, 0]), 1);
+    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 5)], [0xac, 0x20, 0, 0, 0xcc]);
+    memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
     assert.equal(fns.SystemParametersInfoA.handler([0x73, 8, OUT_BUFFER, 0]), 1);
     assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0x80, 0x3f, 0, 0xcc]);
 });
@@ -3019,7 +3053,7 @@ test('SetCursorPos puts the cursor where the program says, and says so', ()=>{
     // distance is the whole way to the edge every frame.
     const { fns, placed } = setup({ cursor: { x: 0, y: 0 } });
     assert.equal(fns.SetCursorPos.handler([320, 240]), 1);
-    assert.equal(fns.SetCursorPos.handler([-2, 5]), 1);
+    assert.equal(fns.SetCursorPos.handler([0xfffffffe, 5]), 1);
     assert.deepEqual(placed, [{ x: 320, y: 240 }, { x: -2, y: 5 }],
         'each placement, as signed integers');
 });

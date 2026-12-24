@@ -316,7 +316,7 @@ test('references: the base, the dual twin, the standard imports, and the contain
     assert.equal(host.invoke(info, 'GetImplTypeFlags', [0, OUT]), 0);
     assert.equal(host.u32(OUT), 0);
     assert.equal(host.invoke(info, 'GetRefTypeOfImplType', [1, OUT]) >>> 0, 0x8002802b);
-    assert.equal(host.invoke(info, 'GetRefTypeOfImplType', [0xffffffff, OUT]), 0);
+    assert.equal(host.invoke(info, 'GetRefTypeOfImplType', [-1, OUT]), 0);
     assert.equal(host.invoke(info, 'GetRefTypeInfo', [host.u32(OUT), OUT2]), 0);
     assert.equal(host.u32(OUT2), info, 'the dual\'s twin is itself');
 

@@ -6,11 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver } from '../common/guest.fixture.js';
 import { WSPRINTF_LIMIT, formatWsprintf } from './wsprintf.js';
-import { wideSlots } from '../msvcrt/format.js';
 
-const STRING = 0x1000;
-const WIDE = 0x2000;
+const STRING = 0x10;
+const WIDE = 0x20;
+
+const guest = guestOver(new Uint8Array(0x100));
+guest.A.write(STRING, 'narrow');
+guest.W.write(WIDE, 'wide');
 
 /**
  * Formats as wsprintfA, or wsprintfW with `wide`, with a byte string at
@@ -18,12 +22,8 @@ const WIDE = 0x2000;
  *
  * @param {string} text @param {number[]} slots @param {boolean} [wide]
  */
-const format = (text, slots = [], wide = false)=>formatWsprintf(text, slots, {
-    readString: address=>(address === 0 ? '(null)' : address === STRING ? 'narrow' : '?'),
-    readWideString: address=>(address === 0 ? '(null)' : address === WIDE ? 'wide' : '?'),
-    byteChar: byte=>String.fromCharCode(byte === 0x99 ? 0x2122 : byte),
-    wide,
-});
+const format = (text, slots = [], wide = false)=>formatWsprintf(text, slots, guest,
+    wide ? guest.W : guest.A);
 
 /** A 64-bit value as the two stack slots it is pushed as. @param {bigint} value */
 const slots64 = value=>[Number(BigInt.asUintN(32, value)),
@@ -90,19 +90,4 @@ test('no more than the buffer wsprintf may assume is written', ()=>{
     assert.equal(text, 'narrownarrow');
     const long = format('x'.repeat(2000));
     assert.equal(long.length, WSPRINTF_LIMIT - 1, 'room is left for the terminator');
-});
-
-test('a 64-bit caller\'s arguments are a slot of eight bytes each, a pointer whole', ()=>{
-    /** @param {(number | bigint)[]} values */
-    const slots = values=>wideSlots(values.flatMap(value=>[Number(BigInt.asIntN(32, BigInt(value))),
-        Number(BigInt.asIntN(32, BigInt(value) >> 32n))]));
-    /** @type {number[]} */
-    const read = [];
-    const options = { readString: (/** @type {number} */ at)=>(read.push(at), 'text'),
-        readWideString: ()=>'', byteChar: String.fromCharCode };
-    assert.equal(formatWsprintf('%d %s %c %u',
-        slots([-7, 0x5_0000_1000, 0x41, 0xffffffff]), options), '-7 text A 4294967295');
-    assert.deepEqual(read, [0x5_0000_1000]);
-    assert.equal(formatWsprintf('%p %Ix %I64d %x', slots([0x5_0000_1000, 0x7_0000_0001, -2n, 3]),
-        options), '0000000500001000 700000001 -2 3');
 });

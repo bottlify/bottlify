@@ -17,15 +17,14 @@
  * the run's, not a process's (a setup writes one and a service reads it in
  * another process of the one run), so they live in a store beside the hive
  * for the run's lifetime; nothing is written to the volume, so a later run
- * starts fresh. This replaces decision A34, whose FAT32 null DACL a setup
- * that read a folder's DACL, merged an entry and wrote it back could not see
- * take; see roadmap/decisions.md.
+ * starts fresh (decisions.md A34).
  *
- * A registry key is answered in the shape Windows gives its own keys, which
- * its own tests check: owned by BUILTIN\Administrators, its group the local
- * system, its DACL reading for the users and everything for the
- * administrators and the system. Nothing here enforces it -- the one account
- * is an administrator -- and setting it is accepted and kept nowhere.
+ * A registry key none was set on is answered in the shape Windows gives its
+ * own keys, which its own tests check: owned by BUILTIN\Administrators, its
+ * group the local system, its DACL reading for the users and everything for
+ * the administrators and the system. What is set is kept beside the files',
+ * by the key's number. Nothing here enforces either -- the one account is an
+ * administrator.
  *
  * Both calls answer their error as the return value and leave the last error
  * alone, as Windows' own tests see SetNamedSecurityInfo do.
@@ -42,6 +41,11 @@ import { wholeAddress } from '../common/pointers.js';
 
 /** Where the file-security record hook sits in the table, past the named exports. */
 export const RECORD_SECURITY = Symbol('recordSecurity');
+/**
+ * Where a registry key's security sits in the table (`descriptors.js`'s KeySecurity), for the
+ * calls that name the key by its handle.
+ */
+export const KEY_SECURITY = Symbol('keySecurity');
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -78,6 +82,9 @@ const REGISTRY_ROOTS = new Map([
     ['MACHINE', HKEY_LOCAL_MACHINE], ['USERS', HKEY_USERS],
 ]);
 
+/** The classes under the user's root and the machine's, which HKEY_CLASSES_ROOT shows as one. */
+const CLASSES = 'Software\\Classes';
+
 /** Longer than any path or key name a program could mean. */
 const MAX_NAME = 0x8000;
 
@@ -87,7 +94,9 @@ const CONTAINER_INHERIT_ACE = 0x2;
 const INHERITED_ACE = 0x10;
 const KEY_READ = 0x20019;
 const KEY_ALL_ACCESS = 0xf003f;
-/** FILE_ALL_ACCESS, and the generic rights a file maps to read/write/execute/all. */
+/** The generic rights a key maps to read/write/execute/all. */
+const KEY_GENERIC = [KEY_READ, 0x20006, KEY_READ, KEY_ALL_ACCESS];
+/** FILE_ALL_ACCESS, and the generic rights a file maps the same way. */
 const FILE_ALL_ACCESS = 0x1f01ff;
 const FILE_GENERIC = [0x120089, 0x120116, 0x1200a0, FILE_ALL_ACCESS];
 const GENERIC_READ = 0x80000000;
@@ -96,18 +105,18 @@ const GENERIC_EXECUTE = 0x20000000;
 const GENERIC_ALL = 0x10000000;
 
 /**
- * The generic rights of a mask turned into a file's specific ones, the
+ * The generic rights of a mask turned into the object's specific ones, the
  * generic bits themselves dropped: what GetNamedSecurityInfo answers for an
  * ACE a program set with GENERIC_ALL.
  *
- * @param {number} mask
+ * @param {number} mask @param {readonly number[]} specific
  */
-const toFileMask = mask=>{
+const toSpecificMask = (mask, specific)=>{
     let mapped = mask & ~(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
     [GENERIC_READ, GENERIC_WRITE, GENERIC_EXECUTE, GENERIC_ALL].forEach((bit, at)=>{
         if ((mask & bit) !== 0)
         {
-            mapped |= FILE_GENERIC[at];
+            mapped |= specific[at];
         }
     });
     return wholeAddress(mapped);
@@ -145,16 +154,16 @@ const defaultFileDacl = directory=>{
         .map(sid=>aceBytes(ACCESS_ALLOWED_ACE_TYPE, flags, FILE_ALL_ACCESS, sidBytes(sid))));
 };
 
-/** @param {string} path  The path a descriptor is kept under, forward slashes folded. */
+/** @param {string} path  Case and forward slashes folded. */
 const keyForPath = path=>path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 
 /**
- * Each ACE of an ACL with its mask mapped from the generic rights to a
- * file's, so a DACL set with GENERIC_ALL reads back as FILE_ALL_ACCESS.
+ * Each ACE of an ACL with its mask mapped from the generic rights to the
+ * object's, so a file's DACL set with GENERIC_ALL reads back as FILE_ALL_ACCESS.
  *
- * @param {Uint8Array} acl @returns {Uint8Array} the ACL rebuilt
+ * @param {Uint8Array} acl @param {readonly number[]} specific @returns {Uint8Array} the ACL rebuilt
  */
-const fileMappedAcl = acl=>{
+const mappedAcl = (acl, specific)=>{
     const view = new DataView(acl.buffer, acl.byteOffset, acl.length);
     const count = view.getUint16(4, true);
     const aces = [];
@@ -163,7 +172,8 @@ const fileMappedAcl = acl=>{
     {
         const size = view.getUint16(at + 2, true);
         const ace = acl.slice(at, at + size).slice();
-        new DataView(ace.buffer).setUint32(4, toFileMask(view.getUint32(at + 4, true)), true);
+        const mask = toSpecificMask(view.getUint32(at + 4, true), specific);
+        new DataView(ace.buffer).setUint32(4, mask, true);
         aces.push(ace);
         at += size;
     }
@@ -189,7 +199,8 @@ const parentOf = path=>{
 };
 
 /**
- * The run's store of the descriptors programs set on files, by path: a map, or
+ * The run's store of the descriptors programs set on files and registry keys,
+ * by `fileKey` and `registryKey`: a map, or
  * the run's across a link (`system-link.js`), which answers these two.
  *
  * @typedef {Pick<Map<string, { owner?: Uint8Array, group?: Uint8Array,
@@ -201,16 +212,18 @@ const parentOf = path=>{
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(bytes: number) => number} [allocate]  LocalFree-compatible: where a
  *           descriptor is handed out. Without it a read fails as out of memory.
- * @property {{ stat: (path: string) => { exists: boolean, isDirectory: boolean } | null }}
- *           [files]  The volume. Without it no file is found.
+ * @property {{ stat: (path: string) => { exists: boolean, isDirectory: boolean } | null,
+ *              fileId?: (path: string) => number }} [files]
+ *           The volume. Without it no file is found.
  * @property {{ root: (root: number) => number | null,
- *              open: (key: number, path?: string | null) => number | null }} hive
+ *              open: (key: number, path?: string | null) => number | null,
+ *              throughClasses: (key: number) => boolean,
+ *              placeOf: (key: number) => { name: string } | null }} hive
+ * @property {(handle: number) => number | null} keyOf  The key an HKEY names, by its number.
  * @property {FileSecurity} security
- *           The run's store of the descriptors programs set on files, by path,
+ *           The run's store of the descriptors programs set on files,
  *           shared by every process of the run.
  * @property {(path: string) => string} [resolvePath]  A path made absolute, to key the store by.
- * @property {(path: string) => void} [dropSecurity]  Drops a path's entry on delete.
- * @property {(from: string, to: string) => void} [moveSecurity]  Moves it on rename.
  * @property {(code: number) => void} [setLastError]  For the BOOL file-security calls.
  * @property {() => { describe: (name: string, wanted: number) => Uint8Array | null,
  *              keep: (name: string, parts: { owner?: Uint8Array, group?: Uint8Array,
@@ -230,9 +243,19 @@ export function createNamedSecurityFunctions(host){
     const codec = createDescriptorCodec(guest);
     const store = host.security;
 
-    /** @param {string} path */
-    const pathKey = path=>keyForPath(host.resolvePath?.(path) ?? path);
-
+    /**
+     * What a file's descriptor is kept under: the file's number on its drive,
+     * which every name of it has, a rename carries and no later file is given;
+     * its path for one the volume does not number (a library standing in the
+     * system folder).
+     *
+     * @param {string} path
+     */
+    const fileKey = path=>{
+        const at = host.resolvePath?.(path) ?? path;
+        const number = host.files?.fileId?.(at) ?? 0;
+        return number === 0 ? keyForPath(at) : `${at.slice(0, 2).toLowerCase()}#${number}`;
+    };
 
     /**
      * Whether a path names something on the volume, and if not, why: the
@@ -255,23 +278,56 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * Whether a key's name -- a root's name, then the path under it -- names
-     * a key in the hive.
+     * What a key's descriptor is kept under: its number, the run's for as long
+     * as the key is there and never another's. A key seen through the classes
+     * root is the user's of that name, or the machine's.
      *
-     * @param {string} name @returns {number}
+     * @param {number} key
      */
-    const findKey = name=>{
-        const at = name.indexOf('\\');
-        const root = REGISTRY_ROOTS.get((at < 0 ? name : name.slice(0, at)).toUpperCase());
+    const registryKey = key=>{
+        if (host.hive.throughClasses(key))
+        {
+            const path = host.hive.placeOf(key)?.name;
+            for (const id of [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE])
+            {
+                const root = host.hive.root(id);
+                const real = root === null ? null
+                    : host.hive.open(root, CLASSES + (path ? `\\${path}` : ''));
+                if (real !== null)
+                {
+                    return `key#${real}`;
+                }
+            }
+        }
+        return `key#${key}`;
+    };
+
+    /**
+     * The key a name -- a root's name, then the path under it -- names in the
+     * hive, or the error that says there is none.
+     *
+     * @param {string} name @returns {{ kind: 'key', at: string } | number}
+     */
+    const keyNamed = name=>{
+        const cut = name.indexOf('\\');
+        const root = REGISTRY_ROOTS.get((cut < 0 ? name : name.slice(0, cut)).toUpperCase());
         if (root === undefined)
         {
             return ERROR_INVALID_PARAMETER;
         }
         const key = host.hive.root(root);
-        const found = key === null ? null : host.hive.open(key, at < 0 ? null : name.slice(at + 1));
-        return found === null ? ERROR_FILE_NOT_FOUND : ERROR_SUCCESS;
+        const found = key === null ? null
+            : host.hive.open(key, cut < 0 ? null : name.slice(cut + 1));
+        return found === null ? ERROR_FILE_NOT_FOUND : { kind: 'key', at: registryKey(found) };
     };
 
+    /**
+     * An object with security here: a file or a key by where in the store its
+     * descriptor is kept, a service by its name.
+     *
+     * @typedef {{ kind: 'file', at: string, directory: boolean } | { kind: 'key', at: string }
+     *     | { kind: 'service', name: string }} SecuredObject
+     */
     /**
      * The kind of object a name names, or the error that says there is none.
      * A service is the service manager's, by its name. The kinds of object
@@ -280,10 +336,10 @@ export function createNamedSecurityFunctions(host){
      * can tell from "not there".
      *
      * @param {string} api @param {number} pointer @param {number} type @param {boolean} wide
-     * @returns {{ kind: 'file' | 'key' | 'service', name: string } | number}
+     * @returns {SecuredObject | number}
      */
     const objectOf = (api, pointer, type, wide)=>{
-        if (pointer === 0)
+        if ((pointer >>> 0) === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -293,8 +349,8 @@ export function createNamedSecurityFunctions(host){
             case SE_FILE_OBJECT:
             {
                 const error = findFile(name);
-                return error === ERROR_SUCCESS ? { kind: /** @type {const} */ ('file'), name }
-                    : error;
+                return error === ERROR_SUCCESS ? { kind: 'file', at: fileKey(name),
+                    directory: host.files?.stat(name)?.isDirectory === true } : error;
             }
             case SE_SERVICE:
             {
@@ -302,17 +358,13 @@ export function createNamedSecurityFunctions(host){
                 if (services)
                 {
                     return services.describe(name, 0) === null ? ERROR_SERVICE_DOES_NOT_EXIST
-                        : { kind: /** @type {const} */ ('service'), name };
+                        : { kind: 'service', name };
                 }
                 break;
             }
             case SE_REGISTRY_KEY:
             case SE_REGISTRY_WOW64_32KEY:
-            {
-                const error = findKey(name);
-                return error === ERROR_SUCCESS ? { kind: /** @type {const} */ ('key'), name }
-                    : error;
-            }
+                return keyNamed(name);
             default:
                 break;
         }
@@ -325,66 +377,38 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * The descriptor an object has, with the parts asked for. A file's is
-     * what a program set on it, kept in the store, or -- having set none --
-     * the NTFS volume's: owned by the administrators, its group the system,
-     * its DACL full control to the administrators, the system and the owner.
-     * A directory's DACL is inheritable, a file's inherited, and a mask set
-     * with the generic rights reads back as a file's specific ones.
+     * The descriptor an object has, with the parts asked for: what a program set on it, or, with
+     * none set, the volume's or the hive's - the administrators its owner, the system its group,
+     * `defaultFileDacl` or `KEY_DACL` its DACL. Generic rights set read back as specific ones.
      *
-     * A service's is the service manager's, as QueryServiceObjectSecurity
-     * answers it.
-     *
-     * @param {'file' | 'key' | 'service'} kind @param {string} name @param {number} wanted
+     * @param {SecuredObject} object @param {number} wanted
      * @returns {{ bytes: Uint8Array, offsets: { owner: number, group: number, dacl: number,
      *             sacl: number } }}
      */
-    const descriptorOf = (kind, name, wanted)=>{
+    const descriptorOf = (object, wanted)=>{
         /** @param {number} bit */
         const asked = bit=>(wanted & bit) !== 0;
-        if (kind === 'service')
+        if (object.kind === 'service')
         {
-            const bytes = /** @type {Uint8Array} */ (host.services?.()?.describe(name, wanted));
+            const bytes = /** @type {Uint8Array} */ (
+                host.services?.()?.describe(object.name, wanted));
             const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
             return { bytes, offsets: { owner: view.getUint32(4, true),
                 group: view.getUint32(8, true), sacl: view.getUint32(12, true),
                 dacl: view.getUint32(16, true) } };
         }
-        if (kind === 'file')
-        {
-            const held = store.get(pathKey(name));
-            const directory = host.files?.stat(name)?.isDirectory === true;
-            const dacl = held && 'dacl' in held
-                ? (held.dacl ? fileMappedAcl(held.dacl) : null)
-                : defaultFileDacl(directory);
-            return selfRelativeDescriptor({
-                ...asked(OWNER_SECURITY_INFORMATION)
-                    ? { owner: held?.owner ?? sidBytes(WELL_KNOWN_SIDS.administrators) } : {},
-                ...asked(GROUP_SECURITY_INFORMATION)
-                    ? { group: held?.group ?? sidBytes(WELL_KNOWN_SIDS.system) } : {},
-                ...asked(DACL_SECURITY_INFORMATION) ? { dacl } : {},
-                ...asked(SACL_SECURITY_INFORMATION) ? { sacl: null } : {},
-            });
-        }
+        const held = store.get(object.at);
+        const dacl = held && 'dacl' in held
+            ? held.dacl && mappedAcl(held.dacl, object.kind === 'file' ? FILE_GENERIC : KEY_GENERIC)
+            : object.kind === 'file' ? defaultFileDacl(object.directory) : KEY_DACL;
         return selfRelativeDescriptor({
             ...asked(OWNER_SECURITY_INFORMATION)
-                ? { owner: sidBytes(WELL_KNOWN_SIDS.administrators) } : {},
-            ...asked(GROUP_SECURITY_INFORMATION) ? { group: sidBytes(WELL_KNOWN_SIDS.system) } : {},
-            ...asked(DACL_SECURITY_INFORMATION) ? { dacl: KEY_DACL } : {},
+                ? { owner: held?.owner ?? sidBytes(WELL_KNOWN_SIDS.administrators) } : {},
+            ...asked(GROUP_SECURITY_INFORMATION)
+                ? { group: held?.group ?? sidBytes(WELL_KNOWN_SIDS.system) } : {},
+            ...asked(DACL_SECURITY_INFORMATION) ? { dacl } : {},
+            ...object.kind === 'file' && asked(SACL_SECURITY_INFORMATION) ? { sacl: null } : {},
         });
-    };
-
-    /**
-     * Keeps on a file's path the parts a program set, for the run: the SIDs
-     * and the DACL it gave, each only where its bit is in `given`. A key's are
-     * taken and kept nowhere, as the one account enforces nothing.
-     *
-     * @param {string} name @param {number} given @param {number} owner @param {number} group
-     * @param {number} dacl
-     */
-    const keepFileSecurity = (name, given, owner, group, dacl)=>{
-        store.set(pathKey(name), { ...store.get(pathKey(name)),
-            ...partsGiven(given, owner, group, dacl) });
     };
 
     /**
@@ -414,7 +438,7 @@ export function createNamedSecurityFunctions(host){
         }
         if ((given & DACL_SECURITY_INFORMATION) !== 0)
         {
-            if (dacl === 0)
+            if ((dacl >>> 0) === 0)
             {
                 held.dacl = null;
             }
@@ -429,13 +453,13 @@ export function createNamedSecurityFunctions(host){
 
     /**
      * Keeps the parts a descriptor holds -- owner, group and a present DACL,
-     * each only where its bit is in `given` -- on a file's path.
+     * each only where its bit is in `given` -- on a file or a key.
      *
-     * @param {string} name @param {number} given
+     * @param {string} at  Where in the store. @param {number} given
      * @param {import('./descriptors.js').DescriptorParts} parts
      */
-    const recordDescriptor = (name, given, parts)=>{
-        const held = { ...store.get(pathKey(name)) };
+    const recordDescriptor = (at, given, parts)=>{
+        const held = { ...store.get(at) };
         if ((given & OWNER_SECURITY_INFORMATION) !== 0 && parts.owner)
         {
             held.owner = parts.owner;
@@ -448,7 +472,7 @@ export function createNamedSecurityFunctions(host){
         {
             held.dacl = parts.dacl;
         }
-        store.set(pathKey(name), held);
+        store.set(at, held);
     };
 
     /** @param {number} code @returns {0} fails a BOOL call with a last error */
@@ -475,8 +499,8 @@ export function createNamedSecurityFunctions(host){
             descriptor])=>{
             const outs = [[OWNER_SECURITY_INFORMATION, owner], [GROUP_SECURITY_INFORMATION, group],
                 [DACL_SECURITY_INFORMATION, dacl], [SACL_SECURITY_INFORMATION, sacl]];
-            if (descriptor === 0 && (outs.every(([, out])=>out === 0)
-                || outs.some(([bit, out])=>(wanted & bit) !== 0 && out === 0)))
+            if ((descriptor >>> 0) === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
+                || outs.some(([bit, out])=>(wanted & bit) !== 0 && (out >>> 0) === 0)))
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -489,18 +513,18 @@ export function createNamedSecurityFunctions(host){
             {
                 return ERROR_NOT_ENOUGH_MEMORY;
             }
-            const { bytes, offsets } = descriptorOf(object.kind, object.name, wanted);
+            const { bytes, offsets } = descriptorOf(object, wanted >>> 0);
             const block = host.allocate(bytes.length);
             guest.setBytes(block, bytes);
             for (const [out, offset] of [[owner, offsets.owner], [group, offsets.group],
                 [dacl, offsets.dacl], [sacl, offsets.sacl]])
             {
-                if (out !== 0)
+                if ((out >>> 0) !== 0)
                 {
                     guest.set32(out, offset === 0 ? 0 : block + offset);
                 }
             }
-            if (descriptor !== 0)
+            if ((descriptor >>> 0) !== 0)
             {
                 guest.setPtr(descriptor, block);
             }
@@ -517,7 +541,7 @@ export function createNamedSecurityFunctions(host){
      * @param {number} sid
      */
     const badSid = sid=>{
-        if (sid === 0)
+        if ((sid >>> 0) === 0)
         {
             return false;
         }
@@ -525,7 +549,7 @@ export function createNamedSecurityFunctions(host){
     };
     /** @param {number} acl */
     const badAcl = acl=>{
-        if (acl === 0)
+        if ((acl >>> 0) === 0)
         {
             return false;
         }
@@ -534,8 +558,7 @@ export function createNamedSecurityFunctions(host){
 
     /**
      * The object has to be there, and the parts given have to be a SID or an
-     * ACL; then the call succeeds and nothing is kept, so a read afterwards
-     * answers what it answered before.
+     * ACL; then the object keeps them, and a read afterwards answers them.
      *
      * @param {boolean} wide
      */
@@ -560,13 +583,14 @@ export function createNamedSecurityFunctions(host){
             {
                 return ERROR_INVALID_ACL;
             }
-            if (object.kind === 'file')
+            const parts = partsGiven(given >>> 0, owner, group, dacl);
+            if (object.kind === 'service')
             {
-                keepFileSecurity(object.name, given, owner, group, dacl);
+                host.services?.()?.keep(object.name, parts);
             }
-            else if (object.kind === 'service')
+            else
             {
-                host.services?.()?.keep(object.name, partsGiven(given, owner, group, dacl));
+                store.set(object.at, { ...store.get(object.at), ...parts });
             }
             return ERROR_SUCCESS;
         },
@@ -589,12 +613,12 @@ export function createNamedSecurityFunctions(host){
             {
                 return setError(object);
             }
-            const { bytes } = descriptorOf('file', object.name, wanted);
-            if (needed !== 0)
+            const { bytes } = descriptorOf(object, wanted >>> 0);
+            if ((needed >>> 0) !== 0)
             {
                 guest.set32(needed, bytes.length);
             }
-            if (length < bytes.length || descriptor === 0)
+            if ((length >>> 0) < bytes.length || (descriptor >>> 0) === 0)
             {
                 return setError(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -605,7 +629,7 @@ export function createNamedSecurityFunctions(host){
 
     /**
      * The parts the information names, taken from the descriptor, kept on the
-     * file's path for the run.
+     * file for the run.
      *
      * @param {boolean} wide
      */
@@ -624,14 +648,43 @@ export function createNamedSecurityFunctions(host){
             {
                 return setError(ERROR_INVALID_SECURITY_DESCR);
             }
-            recordDescriptor(object.name, given, parts);
+            recordDescriptor(/** @type {{ at: string }} */ (object).at, given >>> 0, parts);
             return 1;
         },
     });
 
+    /** What an object's creation gives it: every part its descriptor has. */
+    const EVERY_PART = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION
+        | DACL_SECURITY_INFORMATION;
+
+    /** @type {import('./descriptors.js').KeySecurity} */
+    const keySecurity = {
+        describe: (handle, wanted)=>{
+            const key = host.keyOf(handle);
+            return key === null ? null
+                : descriptorOf({ kind: 'key', at: registryKey(key) }, wanted).bytes;
+        },
+        keep: (handle, given, parts)=>{
+            const key = host.keyOf(handle);
+            if (key === null)
+            {
+                return false;
+            }
+            recordDescriptor(registryKey(key), given, parts);
+            return true;
+        },
+        record: (key, descriptor)=>{
+            const parts = descriptor === 0 ? null : codec.partsOf(descriptor);
+            if (parts !== null)
+            {
+                recordDescriptor(registryKey(key), EVERY_PART, parts);
+            }
+        },
+    };
+
     /**
-     * An open key's descriptor, self-relative, in the shape Windows gives its
-     * own keys (as GetNamedSecurityInfo answers one by name); a buffer too
+     * An open key's descriptor, self-relative, as GetNamedSecurityInfo answers
+     * one by name; a buffer too
      * small is told the size, ERROR_INSUFFICIENT_BUFFER. The error is the
      * return value.
      */
@@ -640,18 +693,18 @@ export function createNamedSecurityFunctions(host){
             + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [key, wanted, descriptor, size])=>{
-            if (key === 0)
+            const bytes = keySecurity.describe(key, wanted >>> 0);
+            if (bytes === null)
             {
                 return ERROR_INVALID_HANDLE;
             }
-            if (size === 0)
+            if ((size >>> 0) === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const { bytes } = descriptorOf('key', '', wanted);
             const room = guest.u32(size);
             guest.set32(size, bytes.length);
-            if (room < bytes.length || descriptor === 0)
+            if (room < bytes.length || (descriptor >>> 0) === 0)
             {
                 return ERROR_INSUFFICIENT_BUFFER;
             }
@@ -661,29 +714,28 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * A descriptor that reads as one is accepted and kept nowhere, as a key's
-     * set by name is: the one account is an administrator, and nothing here
-     * enforces a key's security.
+     * The parts the information names, taken from the descriptor, kept on the
+     * key for the run.
      */
     const regSetKeySecurity = {
         sig: 'LONG RegSetKeySecurity(HKEY hKey, SECURITY_INFORMATION SecurityInformation, '
             + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
         /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [key, , descriptor])=>{
-            if (key === 0)
+        handler: (/** @type {number[]} */ [key, given, descriptor])=>{
+            const parts = codec.partsOf(descriptor);
+            if (parts === null)
             {
-                return ERROR_INVALID_HANDLE;
+                return host.keyOf(key) === null ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER;
             }
-            return codec.partsOf(descriptor) === null ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
+            return keySecurity.keep(key, given >>> 0, parts) ? ERROR_SUCCESS
+                : ERROR_INVALID_HANDLE;
         },
     };
 
     /**
-     * No file on this volume is encrypted (there is no EFS), so a file that is
-     * there is already in the clear and the call succeeds without changing
-     * it, as Windows answers for a file that was never encrypted; one that is
-     * not there fails as a lookup does. A setup engine calls it on each file
-     * it copies into its cache.
+     * No file on this volume is encrypted, so one that is there is already in the clear and the
+     * call succeeds, as Windows answers for a file never encrypted; one that is not there fails
+     * as a lookup does.
      *
      * @param {boolean} wide
      */
@@ -708,10 +760,11 @@ export function createNamedSecurityFunctions(host){
         SetFileSecurityW: setFileSecurity(true),
         RegGetKeySecurity: regGetKeySecurity,
         RegSetKeySecurity: regSetKeySecurity,
+        [KEY_SECURITY]: keySecurity,
         /**
          * Keeps the descriptor CreateFile or CreateDirectory was given, as
-         * SetFileSecurity keeps one: the owner, group and DACL it holds, under
-         * the new object's path. Nothing when no descriptor was passed.
+         * SetFileSecurity keeps one: the owner, group and DACL it holds, on
+         * the new object. Nothing when no descriptor was passed.
          *
          * @param {string} path @param {number} sd  The SECURITY_DESCRIPTOR, or 0.
          */
@@ -719,8 +772,7 @@ export function createNamedSecurityFunctions(host){
             const parts = (sd >>> 0) === 0 ? null : codec.partsOf(sd);
             if (parts !== null)
             {
-                recordDescriptor(path, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION, parts);
+                recordDescriptor(fileKey(path), EVERY_PART, parts);
             }
         },
     };

@@ -258,8 +258,8 @@ export function createRuntime(host){
         handler: ([message, at, format, mustAlloc])=>{
             const thread = host.callerThread();
             return raising(thread, async()=>{
-                await run({ message, thread }, wholeAddress(at),
-                    format, (mustAlloc & 0xff) !== 0);
+                await run({ message: wholeAddress(message), thread }, wholeAddress(at),
+                    wholeAddress(format), (mustAlloc & 0xff) !== 0);
                 return 0;
             });
         },
@@ -334,7 +334,7 @@ export function createRuntime(host){
     const unknownMethods = (refs, answers, destroy)=>[
         { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
             handler: (/** @type {number[]} */ [self, riid, out])=>{
-                if (out === 0)
+                if ((out >>> 0) === 0)
                 {
                     return E_POINTER;
                 }
@@ -367,7 +367,7 @@ export function createRuntime(host){
         {
             sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
             handler: ([buffer, riid, out])=>{
-                if (out === 0)
+                if ((out >>> 0) === 0)
                 {
                     return E_POINTER;
                 }
@@ -441,12 +441,12 @@ export function createRuntime(host){
                 const thread = host.callerThread();
                 for (const out of [ppProxy, ppv])
                 {
-                    if (out !== 0)
+                    if ((out >>> 0) !== 0)
                     {
                         w32(out, 0);
                     }
                 }
-                if (ppProxy === 0 || (ppv >>> 0) === 0)
+                if ((ppProxy >>> 0) === 0 || (ppv >>> 0) === 0)
                 {
                     return E_POINTER;
                 }
@@ -476,14 +476,14 @@ export function createRuntime(host){
                 w32(pointer + PROXY.VTABLE, entry.proxyVtbl);
                 w32(pointer + PROXY.REFS, 1);
                 // Without an outer unknown the proxy is its own: the buffer.
-                w32(pointer + PROXY.OUTER, outer || buffer);
+                w32(pointer + PROXY.OUTER, (outer >>> 0) || buffer);
                 w32(pointer + PROXY.FACTORY, factory);
                 holdFactory(factory);
                 w32(ppProxy, buffer);
                 w32(ppv, pointer);
                 // The interface is handed out with a reference, which an
                 // aggregated proxy counts on its outer object.
-                if (outer === 0)
+                if ((outer >>> 0) === 0)
                 {
                     w32(pointer + PROXY.REFS, 2);
                     return S_OK;
@@ -515,7 +515,7 @@ export function createRuntime(host){
                 w32(stub + STUB.REFS, 1);
                 w32(stub + STUB.FACTORY, factory);
                 holdFactory(factory);
-                if (server === 0)
+                if ((server >>> 0) === 0)
                 {
                     w32(ppStub, stub);
                     return S_OK;
@@ -650,7 +650,7 @@ export function createRuntime(host){
                 w32(rpc + RPC_MESSAGE.PROC_NUM, procedure);
                 w32(rpc + RPC_MESSAGE.INTERFACE_INFORMATION,
                     u32(descriptor + STUB_DESC.INTERFACE_INFORMATION));
-                initialize(message, rpc, descriptor,
+                initialize(wholeAddress(message), wholeAddress(rpc), wholeAddress(descriptor),
                     true);
                 w32(message + STUB_MESSAGE.STUB_PHASE, PROXY_PHASE.CALCSIZE);
                 const channel = u32(proxy + PROXY.CHANNEL);
@@ -678,7 +678,7 @@ export function createRuntime(host){
                     {
                         throw new RpcException(hr >>> 0);
                     }
-                    buffered.add(message);
+                    buffered.add(wholeAddress(message));
                     takeBuffer(message);
                     w32(message + STUB_MESSAGE.STUB_PHASE, PROXY_PHASE.MARSHAL);
                     return 0;
@@ -725,7 +725,7 @@ export function createRuntime(host){
             handler: ([proxy, message])=>{
                 // Called from every proxy's RpcFinally, whether or not a
                 // buffer was ever taken.
-                if (!buffered.delete(message))
+                if (!buffered.delete(wholeAddress(message)))
                 {
                     return 0;
                 }
@@ -748,11 +748,12 @@ export function createRuntime(host){
             sig: 'HRESULT NdrProxyErrorHandler(DWORD dwExceptionCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
-                if ((code & 0x80000000) !== 0 || code === 0)
+                const status = code >>> 0;
+                if ((status & 0x80000000) !== 0 || status === 0)
                 {
-                    return code | 0;
+                    return status | 0;
                 }
-                return (0x80070000 | (code & 0xffff)) | 0;
+                return (0x80070000 | (status & 0xffff)) | 0;
             },
         },
 
@@ -763,9 +764,9 @@ export function createRuntime(host){
             handler: ([message, format, argument])=>{
                 const thread = host.callerThread();
                 return raising(thread, async()=>{
-                    await ndr.clearOut({ message, thread },
-                        format,
-                        argument);
+                    await ndr.clearOut({ message: wholeAddress(message), thread },
+                        wholeAddress(format),
+                        wholeAddress(argument));
                     return 0;
                 });
             },
@@ -792,7 +793,7 @@ export function createRuntime(host){
                 + 'IRpcChannelBuffer *pRpcChannelBuffer)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor, channel])=>{
-                initialize(message, rpc, descriptor,
+                initialize(wholeAddress(message), wholeAddress(rpc), wholeAddress(descriptor),
                     false);
                 w32(message + STUB_MESSAGE.REUSE_BUFFER, 1);
                 w32(message + STUB_MESSAGE.CHANNEL, channel);
@@ -833,15 +834,15 @@ export function createRuntime(host){
         NdrOleAllocate: {
             sig: 'void *NdrOleAllocate(size_t Size)',
             /** @param {number[]} args */
-            handler: ([size])=>host.allocate(size),
+            handler: ([size])=>host.allocate(size >>> 0),
         },
         NdrOleFree: {
             sig: 'void NdrOleFree(void *NodeToFree)',
             /** @param {number[]} args */
             handler: ([node])=>{
-                if (node !== 0)
+                if ((node >>> 0) !== 0)
                 {
-                    host.free(node);
+                    host.free(node >>> 0);
                 }
                 return 0;
             },
@@ -911,7 +912,7 @@ export function createRuntime(host){
                 + 'void **ppv)',
             /** @param {number[]} args */
             handler: ([stub, riid, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
@@ -940,13 +941,13 @@ export function createRuntime(host){
         NdrCStdStubBuffer_Release: {
             sig: 'ULONG NdrCStdStubBuffer_Release(IRpcStubBuffer *This, IPSFactoryBuffer *pPSF)',
             /** @param {number[]} args */
-            handler: ([stub, factory])=>releaseStub(stub, factory,
+            handler: ([stub, factory])=>releaseStub(wholeAddress(stub), wholeAddress(factory),
                 host.callerThread()),
         },
         CStdStubBuffer_Release: {
             sig: 'ULONG CStdStubBuffer_Release(IRpcStubBuffer *This)',
             /** @param {number[]} args */
-            handler: ([stub])=>releaseStub(stub, u32(stub + STUB.FACTORY),
+            handler: ([stub])=>releaseStub(wholeAddress(stub), u32(stub + STUB.FACTORY),
                 host.callerThread()),
         },
         /**
@@ -957,7 +958,7 @@ export function createRuntime(host){
         NdrCStdStubBuffer2_Release: {
             sig: 'ULONG NdrCStdStubBuffer2_Release(IRpcStubBuffer *This, IPSFactoryBuffer *pPSF)',
             /** @param {number[]} args */
-            handler: ([stub, factory])=>releaseStub(stub, factory,
+            handler: ([stub, factory])=>releaseStub(wholeAddress(stub), wholeAddress(factory),
                 host.callerThread()),
         },
         CStdStubBuffer_Connect: {
@@ -965,7 +966,7 @@ export function createRuntime(host){
             /** @param {number[]} args */
             handler: ([stub, server])=>{
                 const thread = host.callerThread();
-                if (server === 0)
+                if (wholeAddress(server) === 0)
                 {
                     return E_UNEXPECTED;
                 }
@@ -1053,7 +1054,7 @@ export function createRuntime(host){
             /** @param {number[]} args */
             handler: ([stub, out])=>{
                 const server = u32(stub + STUB.SERVER);
-                if (out !== 0)
+                if (wholeAddress(out) !== 0)
                 {
                     w32(out, server);
                 }
@@ -1077,13 +1078,13 @@ export function createRuntime(host){
                 + 'CStdPSFactoryBuffer *pPSFactoryBuffer)',
             /** @param {number[]} args */
             handler: ([rclsid, riid, out, list, pclsid, factory])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
                 w32(out, 0);
-                const interfaces = readProxyFiles(guest, list);
-                const clsid = factoryClass(guest, interfaces, pclsid);
+                const interfaces = readProxyFiles(guest, wholeAddress(list));
+                const clsid = factoryClass(guest, interfaces, wholeAddress(pclsid));
                 const asked = guidAt(rclsid);
                 if (clsid === null
                     || (asked !== clsid && !interfaces.some(entry=>entry.iid === asked)))
@@ -1125,9 +1126,9 @@ export function createRuntime(host){
                 + 'const ProxyFileInfo **pProxyFileList, const CLSID *pclsid)',
             /** @param {number[]} args */
             handler: ([module, list, pclsid])=>{
-                const interfaces = readProxyFiles(guest, list);
-                const clsid = factoryClass(guest, interfaces, pclsid);
-                const path = host.modulePath?.(module) ?? null;
+                const interfaces = readProxyFiles(guest, wholeAddress(list));
+                const clsid = factoryClass(guest, interfaces, wholeAddress(pclsid));
+                const path = host.modulePath?.(wholeAddress(module)) ?? null;
                 if (!host.hive || clsid === null || path === null)
                 {
                     report('NdrDllRegisterProxy: nothing to register, or nowhere to register it');
@@ -1141,8 +1142,8 @@ export function createRuntime(host){
             sig: 'HRESULT NdrDllUnregisterProxy(HMODULE, const ProxyFileInfo **, const CLSID *)',
             /** @param {number[]} args */
             handler: ([, list, pclsid])=>{
-                const interfaces = readProxyFiles(guest, list);
-                const clsid = factoryClass(guest, interfaces, pclsid);
+                const interfaces = readProxyFiles(guest, wholeAddress(list));
+                const clsid = factoryClass(guest, interfaces, wholeAddress(pclsid));
                 if (!host.hive || clsid === null)
                 {
                     return E_FAIL;
@@ -1165,7 +1166,7 @@ export function createRuntime(host){
             handler: (/** @type {number[]} */ [message, memory, fc])=>{
                 try
                 {
-                    ndr.simple({ message }, memory,
+                    ndr.simple({ message: wholeAddress(message) }, wholeAddress(memory),
                         fc & 0xff, direction);
                     return 0;
                 }

@@ -18,11 +18,16 @@
     "untyped": {
         "MSVCP71.dll": 2,
         "MSVCP80.dll": 2,
-        "MSVCP90.dll": 2
+        "MSVCP90.dll": 2,
+        "dhcpcsvc.dll": 1
     },
     "patches": {
-        ">>> 0": 14,
-        "lowDword": 2,
-        "| 0": 6
+        "=== -1": 2,
+        ">>> 0": 2814,
+        "forwarded": 19,
+        "lowDword": 5,
+        "pointerArg": 27,
+        "wholeAddress": 3515,
+        "| 0": 705
     }
 }

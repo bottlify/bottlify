@@ -213,12 +213,11 @@ export function createKit(host){
     /**
      * A guest object's method by its vtable slot, its HRESULT.
      *
-     * @param {unknown} thread @param {number} pointer @param {number} slot
-     * @param {(number | bigint)[]} args
+     * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
      */
     const method = (thread, pointer, slot, args)=>host.callGuest({
         entry: guest.method(pointer, slot),
-        args: [pointer, ...args].map(value=>wholeAddress(Number(value))),
+        args: [wholeAddress(pointer), ...args.map(wholeAddress)],
         ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
 
     /**

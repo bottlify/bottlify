@@ -2202,8 +2202,8 @@ export function createDirectSound({
         const guid = reserve('device guid', DEVICE_GUID.length);
         guest.setBytes(guid, DEVICE_GUID);
         return callEach(callback, [
-            [0, stringForGuest('Primary Sound Driver', wide), blank, context],
-            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, context],
+            [0, stringForGuest('Primary Sound Driver', wide), blank, wholeAddress(context)],
+            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, wholeAddress(context)],
         ]);
     };
 
@@ -2432,7 +2432,7 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        const asked = guidAt(source);
+                        const asked = guidAt(wholeAddress(source));
                         if (DEFAULT_CAPTURE_IDS.includes(asked))
                         {
                             return DSERR_NODRIVER;
@@ -2441,7 +2441,7 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        guest.setBytes(dest, DEVICE_GUID);
+                        guest.setBytes(wholeAddress(dest), DEVICE_GUID);
                         return DS_OK;
                     },
                 },
@@ -2456,11 +2456,7 @@ export function createDirectSound({
                         + 'LPDIRECTSOUNDCAPTURE*, IUnknown*)',
                     handler: noCaptureDevice,
                 },
-                DirectSoundCaptureCreate8: {
-                    sig: 'HRESULT DirectSoundCaptureCreate8(LPCGUID pcGuidDevice, '
-                        + 'LPDIRECTSOUNDCAPTURE8 *ppDSC8, LPUNKNOWN pUnkOuter)',
-                    handler: noCaptureDevice,
-                },
+                DirectSoundCaptureCreate8: { argBytes: 12, handler: noCaptureDevice },
                 /** Full duplex needs the capture device there is not. */
                 DirectSoundFullDuplexCreate: {
                     sig: 'HRESULT DirectSoundFullDuplexCreate(LPCGUID capture, LPCGUID render, '
@@ -2512,13 +2508,13 @@ export function createDirectSound({
                             return DSERR_INVALIDPARAM;
                         }
                         answerPtr(out, 0);
-                        const asked = clsid === 0 ? '' : guidAt(clsid);
+                        const asked = clsid === 0 ? '' : guidAt(wholeAddress(clsid));
                         const kind = CLASS_KINDS.get(asked);
                         if (!kind)
                         {
                             return CLASS_E_CLASSNOTAVAILABLE;
                         }
-                        const wanted = iid === 0 ? '' : guidAt(iid);
+                        const wanted = iid === 0 ? '' : guidAt(wholeAddress(iid));
                         if (wanted !== IID_IClassFactory && wanted !== IID_IUNKNOWN)
                         {
                             return E_NOINTERFACE;

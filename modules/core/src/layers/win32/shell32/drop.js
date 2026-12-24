@@ -4,7 +4,10 @@
  * See LICENSE for details
  */
 
-import { signed } from '../../../system/signature.js';
+import { wholeAddress } from '../common/pointers.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
 /**
  * A drop's HDROP: the global block WM_DROPFILES hands a window, a DROPFILES
@@ -26,50 +29,19 @@ const MOST_LIST = 0x10000;
 /**
  * @typedef {Object} DropHost
  * @property {import('../common/guest.js').Guest} guest
- * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
- *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  */
 
-/**
- * @param {Uint8Array} bytes @param {boolean} wide
- * @returns {string[]} the paths of a list, to its empty one
- */
-export function dropPaths(bytes, wide){
-    const unit = wide ? 2 : 1;
-    /** @type {string[]} */
-    const paths = [];
-    let text = '';
-    for (let at = 0; at + unit <= bytes.length; at += unit)
-    {
-        const code = wide ? bytes[at] | bytes[at + 1] << 8 : bytes[at];
-        if (code !== 0)
-        {
-            text += String.fromCharCode(code);
-            continue;
-        }
-        if (text === '')
-        {
-            break;
-        }
-        paths.push(text);
-        text = '';
-    }
-    return paths;
-}
+/** @typedef {import('../common/text.js').Text} Text */
 
-/**
- * @param {DropHost} host
- * @param {(bytes: Uint8Array) => string} decode  The ANSI page.
- * @param {(text: string) => Uint8Array} encode   The ANSI page, no terminator.
- */
-export function createDropFunctions(host, decode, encode){
+/** @param {DropHost} host */
+export function createDropFunctions(host){
     const { guest } = host;
     /** @param {string} name @param {number[]} args */
     const kernel32 = async(name, args)=>{
         const target = host.library?.('KERNEL32.dll')?.[name];
-        return target ? /** @type {number} */ (await host.callExport?.(target, args)) : 0;
+        return target ? wholeAddress(/** @type {number} */ (await target.handler(args))) : 0;
     };
 
     /**
@@ -86,24 +58,22 @@ export function createDropFunctions(host, decode, encode){
         }
         try
         {
-            const wide = guest.u32(at + DROPFILES.fWide) !== 0;
+            const text = guest.u32(at + DROPFILES.fWide) !== 0 ? guest.W : guest.A;
             const size = await kernel32('GlobalSize', [drop]);
             const start = guest.u32(at + DROPFILES.pFiles);
             const length = Math.max(0, Math.min(size || MOST_LIST, MOST_LIST) - start);
-            const unit = wide ? 2 : 1;
+            const units = Math.floor(length / text.unit);
             const paths = [];
-            for (let offset = 0; offset + unit <= length;)
+            for (let read = 0; read < units;)
             {
-                const from = at + start + offset;
-                const count = guest.stringByteLength(from, wide, length - offset);
-                if (!count || offset + count + unit > length)
+                const from = at + start + read * text.unit;
+                const count = text.span(from, units - read);
+                if (!count || read + count >= units)
                 {
                     break;
                 }
-                paths.push(wide ? guest.text(from, true, count, true)
-                    : guest.foldBytes(from, count, (value, relative, part)=>value + decode(part),
-                        ''));
-                offset += count + unit;
+                paths.push(text.counted(from, count));
+                read += count + 1;
             }
             return {
                 paths,
@@ -123,48 +93,34 @@ export function createDropFunctions(host, decode, encode){
      * length for no buffer, else the path cut to the buffer with its
      * terminator and the characters copied (Wine's shellole drop test).
      *
-     * @param {boolean} wide
+     * @param {number[]} args @param {Text} text
      */
-    const dragQueryFile = wide=>({
-        /** @param {number[]} args */
-        handler: async([drop, index, buffer, room])=>{
-            const read = await readDrop(drop);
-            if (read === null)
-            {
-                return 0;
-            }
-            if (index === COUNT_FILES)
-            {
-                return read.paths.length;
-            }
-            const path = read.paths[index];
-            if (path === undefined)
-            {
-                return 0;
-            }
-            if (buffer === 0 || room === 0)
-            {
-                return wide ? path.length : encode(path).length;
-            }
-            const cut = path.slice(0, room - 1);
-            if (wide)
-            {
-                guest.writeWide(buffer, cut);
-                return cut.length;
-            }
-            const bytes = encode(cut);
-            guest.setBytes(buffer, Uint8Array.of(...bytes, 0));
-            return bytes.length;
-        },
-    });
+    const dragQueryFile = async([drop, index, buffer, room], text)=>{
+        const read = await readDrop(drop);
+        if (read === null)
+        {
+            return 0;
+        }
+        if ((index >>> 0) === COUNT_FILES)
+        {
+            return read.paths.length;
+        }
+        const path = read.paths[index >>> 0];
+        if (path === undefined)
+        {
+            return 0;
+        }
+        return wholeAddress(buffer) === 0 || (room >>> 0) === 0 ? text.length(path)
+            : text.write(buffer, path, room >>> 0);
+    };
 
-    return {
-        DragQueryFileA: signed(
-            'UINT DragQueryFileA(HDROP hDrop, UINT iFile, LPSTR lpszFile, UINT cch)',
-            dragQueryFile(false)),
-        DragQueryFileW: signed(
-            'UINT DragQueryFileW(HDROP hDrop, UINT iFile, LPWSTR lpszFile, UINT cch)',
-            dragQueryFile(true)),
+    return paired(guest, {
+        DragQueryFile: {
+            text: true,
+            bare: 'A',
+            sig: 'UINT DragQueryFile(HDROP hDrop, UINT iFile, LPTSTR lpszFile, UINT cch)',
+            handler: dragQueryFile,
+        },
 
         /**
          * Where the drop fell, in the window's client coordinates; TRUE when
@@ -179,7 +135,7 @@ export function createDropFunctions(host, decode, encode){
                 {
                     return 0;
                 }
-                if (point !== 0)
+                if (wholeAddress(point) !== 0)
                 {
                     const bytes = new Uint8Array(8);
                     const view = new DataView(bytes.buffer);
@@ -200,5 +156,5 @@ export function createDropFunctions(host, decode, encode){
                 return 0;
             },
         },
-    };
+    });
 }

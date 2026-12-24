@@ -249,6 +249,39 @@ test('names and strings are kept in the ANSI page, whichever form set them', ()=
     assert.deepEqual([...memory.bytes.subarray(OUT_DATA, OUT_DATA + 5)], [...text, 0]);
 });
 
+test('a key is made with the descriptor RegCreateKeyEx was given, in both forms', ()=>{
+    const { memory, fns } = setup();
+    const [ATTRIBUTES, DESCRIPTOR, ACL, SIZE, READ] = [0x700, 0x710, 0x730, 0x740, 0x750];
+    [12, DESCRIPTOR, 0].forEach((value, at)=>memory.putDword(ATTRIBUTES + at * 4, value));
+    // Absolute, SE_DACL_PRESENT, its DACL with no entry.
+    [1 | 4 << 16, 0, 0, 0, ACL].forEach((value, at)=>
+        memory.putDword(DESCRIPTOR + at * 4, value));
+    [2 | 8 << 16, 0].forEach((value, at)=>memory.putDword(ACL + at * 4, value));
+    /** @param {(name: string) => number} make */
+    const entries = make=>['One', 'One'].map(name=>{
+        const handle = make(name);
+        memory.putDword(SIZE, 0xa0);
+        assert.equal(fns.RegGetKeySecurity.handler([handle, 4, READ, SIZE]), ERROR_SUCCESS);
+        return memory.dword(READ + memory.dword(READ + 16) + 4) & 0xffff;
+    });
+    const narrow = (/** @type {string} */ name)=>{
+        memory.putString(SUBKEY, name);
+        assert.equal(fns.RegCreateKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, 0, 0,
+            ATTRIBUTES, OUT_HANDLE, 0]), ERROR_SUCCESS);
+        return memory.dword(OUT_HANDLE);
+    };
+    assert.deepEqual(entries(narrow), [0, 0]);
+    // One that is there keeps its own: SOFTWARE is the machine's.
+    assert.equal(entries(()=>narrow('SOFTWARE'))[0], 3);
+    const wide = ()=>{
+        memory.putString(SUBKEY, 'T\0w\0o\0\0');
+        assert.equal(fns.RegCreateKeyExW.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, 0, 0,
+            ATTRIBUTES, OUT_HANDLE, 0]), ERROR_SUCCESS);
+        return memory.dword(OUT_HANDLE);
+    };
+    assert.deepEqual(entries(wide), [0, 0]);
+});
+
 test('a key keeps the class RegCreateKeyEx gave it, read back by RegQueryInfoKey', ()=>{
     const { memory, fns } = setup();
     const CLASS_IN = 0x300;

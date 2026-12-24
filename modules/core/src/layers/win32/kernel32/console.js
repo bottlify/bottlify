@@ -3,6 +3,7 @@
  * Licensed under the Mozilla Public License, version 2.0
  * See LICENSE for details
  */
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The kernel32 surface a console program needs to say something and exit.
@@ -100,7 +101,7 @@ export function createConsoleFunctions(host){
                 {
                     return 0;
                 }
-                redirected.set(which | 0, handle);
+                redirected.set(which | 0, handle >>> 0);
                 return 1;
             },
         },
@@ -112,9 +113,9 @@ export function createConsoleFunctions(host){
             handler: ([code])=>{
                 if (host.end)
                 {
-                    return host.end(code);
+                    return host.end(code >>> 0);
                 }
-                host.exit(code);
+                host.exit(code >>> 0);
                 // It does not return, so there is no value to return: the stub's
                 // own `ret` is redirected to the park loop instead.
                 return host.park();
@@ -131,7 +132,7 @@ export function createConsoleFunctions(host){
             sig: 'VOID FatalAppExitA(UINT uAction, LPCSTR lpMessageText)',
             /** @param {number[]} args */
             handler: ([, text])=>{
-                const shown = host.messageBox?.(text);
+                const shown = host.messageBox?.(wholeAddress(text));
                 const end = ()=>table.ExitProcess.handler([0]);
                 return typeof shown?.then === 'function' ? shown.then(end) : end();
             },

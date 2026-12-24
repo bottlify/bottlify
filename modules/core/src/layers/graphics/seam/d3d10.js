@@ -4291,10 +4291,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {number} data
      * @param {number} size
      */
-    const shaderBytes = (data, size)=>(data === 0 || size === 0
-        || size > LARGEST_BLOB
+    const shaderBytes = (data, size)=>(data === 0 || (size >>> 0) === 0
+        || (size >>> 0) > LARGEST_BLOB
         ? null
-        : checkedSpan(memory.guest, data, size));
+        : checkedSpan(memory.guest, wholeAddress(data), size >>> 0));
 
     /**
      * Where each reflection's copy of its container sits: every name it hands
@@ -4874,7 +4874,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(mask, ...rest.map(value=>value >>> 0));
             if (mask && hr === S_OK)
             {
-                memory.writeMemory(address, mask);
+                memory.writeMemory(wholeAddress(address), mask);
             }
             return hr;
         },
@@ -4896,7 +4896,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(readMask(a), readMask(b), result);
             if (result && hr === S_OK)
             {
-                memory.writeMemory(out, result);
+                memory.writeMemory(wholeAddress(out), result);
             }
             return hr;
         },
@@ -5045,9 +5045,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return size > LARGEST_BLOB
+                return (size >>> 0) > LARGEST_BLOB
                     ? E_OUTOFMEMORY
-                    : blobInto(out, new Uint8Array(size), E_OUTOFMEMORY);
+                    : blobInto(out, new Uint8Array(size >>> 0), E_OUTOFMEMORY);
             },
         },
         D3D10GetInputSignatureBlob: signatureEntry('D3D10GetInputSignatureBlob', ['ISGN']),
@@ -5169,7 +5169,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 + 'D3D10_DEVICE_STATE_TYPES, UINT)',
             /** @param {number[]} args */
             handler: ([maskAt, type, entry])=>stateBlockMask.GetSetting(readMask(maskAt),
-                type >>> 0, entry),
+                type >>> 0, entry >>> 0),
         },
         D3D10StateBlockMaskDifference: combineEntry('D3D10StateBlockMaskDifference',
             stateBlockMask.Difference),
@@ -5259,7 +5259,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                         const id = readGuid(memory.guest, guid);
                         /** @type {{ object?: any }} */
                         const held = {};
-                        const hr = root().CreateDXGIFactory2(flags, id, held);
+                        const hr = root().CreateDXGIFactory2(flags >>> 0, id, held);
                         if (hr !== S_OK)
                         {
                             guest.setPtr(out, 0);

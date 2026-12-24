@@ -102,16 +102,23 @@ a VARIANT (a pointer to the caller's copy there, read where it lies, past 4 GiB 
 `{ name: 'Seek', sig: 'HRESULT Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *pos)', ... }`,
 counting `this` as 0: the signature is the declaration, and the bridge reads `argBytes: 20` and
 `quadwords: [1]` from it (`shapeOf`, [arguments and answers](arguments.md)). `npm run
-check:boundaries` runs `tools/checks/check-signatures.mjs`, which lets the exports with no
-signature, and the handlers that make an argument again what its type made it, only grow fewer.
+check:boundaries` runs `tools/checks/check-wide-arguments.mjs`, which holds the fields a spec
+still names beside its `sig`, and the comments that are left, to the signature.
 
-An address reaches a handler whole and unsigned, past 4 GiB too, where its signature types it one
-(a `P`, `LP` or `REF` typedef, a `*`, a `va_list`, an `HMODULE`; a C++ member's `this` among them),
-and memory takes it whole. No table by name stands between: each spec says its own, so one name in
-two libraries is two declarations. An answer typed an address is written into RAX whole as well, past
-4 GiB too. A handler that cuts an address back to a dword fails by its own source in every win32
-library as built, a helper's spec too (`check-wide-addresses.mjs`'s `cutHandlers`). A 64-bit program's call to a function with no signature is a divergence, said
-once: an address past 4 GiB among its arguments arrives as its low dword.
+A dword argument reaches the handler as its slot's low half; an address reaches it whole. The
+dwords that carry one are the function's `addresses` (`CreateThread` names `addresses: [2, 3]`
+beside its `sig`), which the bridge joins to their high half when a 64-bit program keeps the
+address past 4 GiB. A spec that does not name them gets them from its own signature (a `P`, `LP`
+or `REF` typedef, a `*`, a `va_list`: `declarationOf`), read when the function is registered - a
+C++ member's `this` among them. No table by name stands between: each spec says its own, so one
+name in two libraries is two declarations. So a handler keeps an address with `wholeAddress`, never `>>> 0`,
+and memory takes it whole. An answer typed an address is written into RAX whole as well, past
+4 GiB too. The same check holds each declared dword to an address of the signature, and fails a
+handler that cuts one back to a dword: under its signature (`checkTableCuts`), and by its
+own source in every win32 library as built, a helper's spec too (`check-wide-addresses.mjs`'s
+`cutHandlers`). An undeclared argument whose high half names an address past 4 GiB is watched
+while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
+said once a function - its bytes would be read or written 4 GiB below.
 
 The memory layer's `readInto` fills the requested span of a caller's buffer and returns the
 number of bytes read. After disposal it clears just that span and returns zero. A counted
@@ -142,13 +149,16 @@ and wrote that way, taking the bytes itself only where it needs them; the gate r
 seeds through such a port. A handler has it as `host.guest`
 ([`common/guest.js`](../../modules/core/src/layers/win32/common/guest.js)), with the process's
 text beside it, which the win32 layer builds once per process and hands to each library, and to
-the sound and input layers through its api. Its text is one reader and one writer, the width
-(ANSI or UTF-16) their modifier, and every A/W pair's guest text goes through them: `text` reads a
-string to its terminator or to a limit in bytes (cut there, a fault only where memory ends), or a
-counted string's length whole, and `stringBytes` is the bytes it decodes, in place, for a caller
-that decodes in a page of its own; `setText` writes one cut to its room, terminated or, for a call that counts its output, not;
-`cstr`, `wstr`,
-`writeAnsi` and `writeWide` are the two widths named. `guid` and `setGuid` read and write a
+the sound and input layers through its api. Its text is `guest.A`, the
+process's ANSI page, and `guest.W`, UTF-16, the same calls on both
+([`common/text.js`](../../modules/core/src/layers/win32/common/text.js)): `read` a string to its
+terminator or a limit (cut there, a fault only where memory ends; `optional`, null for NULL), `counted` one of a count whole,
+`write` one cut to its room, terminated or, for a call that counts its output, not, and `length`,
+`fit`, `encode` and `decode` for a text not in memory yet. Every count is in the text's own units,
+bytes or words. A function with an A and a W form is given one of the two
+([a pair's declaration](arguments.md#a-pairs-declaration)). `text`, `setText`, `cstr`, `wstr`,
+`writeAnsi` and `writeWide` are the same two under the names of callers not yet given a width of
+their own, their read limits in bytes. `guid` and `setGuid` read and write a
 GUID in its canonical form. A write whose length is
 the program's is never made on the host first: `fill` is the memory layer's own, and `setMade`
 (`writeMade` for a library handed only a write, `writeZeros` for zeros) makes a pattern or random
@@ -164,9 +174,7 @@ a handler ([`msvcrt/guest-code.js`](../../modules/core/src/layers/win32/msvcrt/g
 they lay out in guest memory, `__pioinfo`'s entries among them, is declared once with
 [`system/layout.js`](../../modules/core/src/system/layout.js)'s `struct` and laid out at the
 process's width, its fields read and written through the port (or `bufferPort`'s, the same calls
-over a host buffer, for a structure put together before it is written whole). A structure read
-at an offset written by hand is right at one width only: `tools/checks/check-struct-tables.mjs`
-counts those left, by file, and lets the count only fall.
+over a host buffer, for a structure put together before it is written whole).
 
 The port is the border of what is called memory access, and no more: how a value is read or
 written where a pointer says, at what width and sign, with what check and fault, and what a write
@@ -255,8 +263,8 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events and mutexes nobody
-  waits on. An event has a word of its own in program memory: SetEvent and ResetEvent change it
+  initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events and
+  mutexes nobody waits on. An event has a word of its own in program memory: SetEvent and ResetEvent change it
   and WaitForSingleObject takes a signalled one with `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one

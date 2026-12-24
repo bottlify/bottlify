@@ -240,6 +240,63 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     assert.equal(errors.at(-1), 87);
 });
 
+test('a section larger than a file can be is refused, whatever may be written', ()=>{
+    // Wine's kernel32 file.c, test_MapFile: 0x8000000_00010000 bytes over an empty file.
+    const { fns, errors, file, fileHandle } = setup();
+    file.data = new Uint8Array(0);
+    for (const [high, low] of [[0x8000000, 0x10000], [0x1000, 0], [0xfff, 0xffff0001],
+        [0xffffffff, 0xffffffff]])
+    {
+        errors.length = 0;
+        assert.equal(fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, high, low, 0]),
+            0, `${high.toString(16)}:${low.toString(16)}`);
+        assert.deepEqual(errors, [8], 'ERROR_NOT_ENOUGH_MEMORY, of STATUS_SECTION_TOO_BIG');
+    }
+    assert.notEqual(fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READWRITE, 0xfff, 0xffff0000, 0]), 0, 'as large as one can be');
+});
+
+test('a section whose file cannot be made as large is refused: the disk is full', async()=>{
+    const full = ()=>Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    for (const grow of [()=>{
+        throw full();
+    }, ()=>Promise.reject(full())])
+    {
+        const { fns, errors, errorsFor, table, fileHandle } = setup({}, { files: { grow } });
+        const before = table.size;
+        assert.equal(await fns.CreateFileMappingA.handler(
+            [fileHandle, 0, PAGE_READWRITE, 0, 0x10000, 0]), 0);
+        assert.equal(errorsFor.at(-1)?.[1] ?? errors.at(-1), 112, 'ERROR_DISK_FULL');
+        assert.equal(table.size, before, 'no handle');
+    }
+});
+
+test('a section whose file\'s blocks cannot be fetched is refused, the loss said', async()=>{
+    // As SetEndOfFile answers the same failure.
+    /** @type {any[][]} */
+    const said = [];
+    const { fns, errors, errorsFor, table, fileHandle } = setup({}, {
+        divergence: (/** @type {any[]} */ ...what)=>said.push(what),
+        files: { grow: ()=>Promise.reject(new Error('no network')) } });
+    const before = table.size;
+    assert.equal(await fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READWRITE, 0, 0x10000, 0]), 0);
+    assert.equal(errorsFor.at(-1)?.[1] ?? errors.at(-1), 1117, 'ERROR_IO_DEVICE');
+    assert.equal(table.size, before, 'no handle');
+    assert.deepEqual(said.map(([api, , kind])=>[api, kind]), [['NtCreateSection', 'loss']]);
+});
+
+test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is refused', ()=>{
+    // A handle opened for FILE_EXECUTE alone, as a loader may open a library.
+    const { fns, file, fileHandle } = setup({}, { handleAccess: ()=>0x1000a0 });
+    file.data = imageAt(0x79720000);
+    const create = (/** @type {number} */ page)=>Number(
+        fns.CreateFileMappingW.natives.NtCreateSection.handler(
+            [0x300, 0xf001f, 0, 0, page, SEC_IMAGE, fileHandle])) >>> 0;
+    assert.equal(create(0x10), 0xc0000045, 'STATUS_INVALID_PAGE_PROTECTION');
+    assert.equal(create(0x20), 0xc0000022, 'to be read as well');
+});
+
 // Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
 // every byte lies within the section. What a refusal answers is Wine's tests' to say:
 // ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte
@@ -526,18 +583,23 @@ test('OpenFileMapping finds a named mapping, and says why when it cannot', ()=>{
     assert.equal(argBytesOf(fns.OpenFileMappingW), 12);
 });
 
-test('a section in the global namespace is not the program\'s to make, not being elevated', ()=>{
-    // SeCreateGlobalPrivilege, which a program started the usual way does not
-    // hold (Wine's dinput hid.c skips its driver tests on this answer).
+test('a section in the global namespace is made with SeCreateGlobalPrivilege enabled', ()=>{
+    // Microsoft's CreateFileMapping: creating one asks for the privilege, opening does not.
     const GLOBAL = 0x900;
     const LOCAL = 0x940;
-    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' });
+    let privilege = 'held';
+    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' },
+        { globalPrivilege: ()=>privilege });
+    const make = (/** @type {number} */ name)=>fns.CreateFileMappingW.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, name]);
     errors.length = 0;
-    assert.equal(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, GLOBAL]), 0);
+    assert.equal(make(GLOBAL), 0);
     assert.deepEqual(errors, [5], 'ERROR_ACCESS_DENIED');
-    assert.notEqual(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, LOCAL]), 0);
+    assert.notEqual(make(LOCAL), 0);
+    privilege = 'enabled';
+    assert.notEqual(make(GLOBAL), 0);
+    privilege = 'held';
+    assert.notEqual(make(GLOBAL), 0, 'one that is there is opened');
 });
 
 const SEC_FILE = 0x800000;
@@ -1013,6 +1075,51 @@ test('an image information is read from the headers in its mapping, as from its 
     assert.equal(view.getUint32(0, true), laid.base + laid.image.entryPointRva, 'entry');
     assert.equal(view.getUint32(40, true), file.length, 'ImageFileSize');
     assert.equal(view.getUint16(32, true), 0x014c, 'Machine');
+});
+
+test('a section says of its image what the file\'s headers do, however few SizeOfHeaders counts',
+    ()=>{
+        // Wine's kernel32:loader maps files whose SizeOfHeaders ends inside their headers.
+        /** @param {number | null} counted */
+        const informationOf = counted=>{
+            const { fns, bytes, file, fileHandle } = setup();
+            file.data = imageAt(0x79720000);
+            if (counted !== null)
+            {
+                const pe = dword(file.data, 0x3c);
+                new DataView(file.data.buffer, file.data.byteOffset)
+                    .setUint32(pe + 24 + 60, counted, true);
+            }
+            const section = fns.CreateFileMappingA.handler(
+                [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+            assert.notEqual(section, 0);
+            assert.equal(fns.CreateFileMappingW.natives.NtQuerySection.handler(
+                [section, 1, 0x300, 48, 0]), 0);
+            return bytes.slice(0x300, 0x300 + 48);
+        };
+        const whole = informationOf(null);
+        for (const counted of [0, 0x20, 0x40, 0x80, 0xa0])
+        {
+            assert.deepEqual(informationOf(counted), whole, `SizeOfHeaders ${counted}`);
+        }
+    });
+
+test('a program\'s own image is described where its headers count fewer bytes than they are', ()=>{
+    const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0x90] });
+    const laid = mapImage(file);
+    const mappedAt = 0x400000;
+    const guest = splitGuestOver(laid.bytes.slice(), 4, [], 0, mappedAt);
+    const described = (/** @type {number} */ sizeOfHeaders)=>{
+        const into = new Uint8Array(48);
+        const target = guestOver(into);
+        writeImageInformation(Object.assign(Object.create(guest), { set32: target.set32,
+            setPtr: target.setPtr }), 0,
+        { mappedAt, size: file.length, image: { ...laid.image, sizeOfHeaders } });
+        return into;
+    };
+    const whole = described(laid.image.sizeOfHeaders);
+    assert.notDeepEqual(whole, new Uint8Array(48));
+    assert.deepEqual(described(0x20), whole);
 });
 
 test('process image queries read live PE and CLR fields across frames before writing', ()=>{

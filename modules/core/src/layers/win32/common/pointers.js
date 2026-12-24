@@ -90,6 +90,18 @@ export function pointerWidth(size = 4){
     return width;
 }
 
+/**
+ * A pointer argument whole: its low dword, which every handler is given, and
+ * the high one a 64-bit call carries beside it (the bridge's `args.high`). A
+ * space's image and its data lie past 4 GiB (cork's `spaceLayout`); in a
+ * 32-bit process, or a 64-bit one in 4 GiB, the high half is zero and this is
+ * the low dword unsigned.
+ *
+ * @param {number[] & { high?: number[] }} args @param {number} index
+ */
+export const pointerArg = (args, index)=>(args.high?.[index] ?? 0) * 2 ** 32
+    + lowDword(args[index]);
+
 /** The highest address a program may hold on 32-bit Windows, or one not large-address aware. */
 const LOW_USER_TOP = 0x7ffeffff;
 
@@ -143,3 +155,181 @@ export const halvesOf = value=>[lowDword(value),
  * @param {number | bigint} value
  */
 export const wholeNumber = value=>(value === (lowDword(value) | 0) ? value : BigInt(value));
+
+/**
+ * A message's WPARAM and LPARAM as a 64-bit caller passed them, where a dword
+ * does not say it: user32 keeps both as dwords, a WPARAM widened as the UINT
+ * and an LPARAM as the LONG, so a pointer past 2 GiB in an LPARAM (its high
+ * half zero, not its sign's ones) and any value past 4 GiB are carried beside
+ * the message, whole, to the procedure that takes it.
+ *
+ * `r` is the answer the procedure gave, set where the dword it resolved with
+ * is not the whole of it, for the sender to answer whole (`wholeAnswer`).
+ *
+ * A translated message may substitute an address. Its answer still belongs
+ * to the original sender, whose parameters must stay unchanged.
+ * @typedef {{ w?: bigint, l?: bigint, r?: bigint, reply?: WideParams }} WideParams
+ */
+
+/**
+ * @param {number | bigint} wLow @param {number} wHigh
+ * @param {number | bigint} lLow @param {number} lHigh
+ * @returns {WideParams | undefined}  undefined where the dwords say it all
+ */
+export const wideParams = (wLow, wHigh, lLow, lHigh)=>{
+    const w = (wHigh >>> 0) !== 0;
+    const l = (lHigh >>> 0) !== ((lowDword(lLow) | 0) < 0 ? 0xffffffff : 0);
+    if (!w && !l)
+    {
+        return undefined;
+    }
+    /** @param {number | bigint} low @param {number} high */
+    const whole = (low, high)=>BigInt(high >>> 0) << 32n | BigInt(lowDword(low));
+    return { ...w ? { w: whole(wLow, wHigh) } : {}, ...l ? { l: whole(lLow, lHigh) } : {} };
+};
+
+/**
+ * An LPARAM the engine holds whole, as a message carries one: its dword, and the whole beside it
+ * where the dword's sign does not say it.
+ *
+ * @param {number | bigint} value
+ * @returns {{ lParam: number, wide?: WideParams }}
+ */
+export const lParamOf = value=>{
+    const lParam = lowDword(value) | 0;
+    return value === lParam ? { lParam }
+        : { lParam, wide: { l: BigInt.asUintN(64, BigInt(value)) } };
+};
+
+/**
+ * The same of a 64-bit call's arguments (`args.high`, the bridge's); undefined
+ * for a 32-bit call, whose dwords are the values.
+ *
+ * @param {number[] & { high?: number[] }} args @param {number} w @param {number} l
+ * @param {boolean} [answered]  the caller answers what the procedure does (a
+ *     send): a 64-bit one is given a holder for the answer even where its
+ *     parameters need none
+ */
+export const wideOf = (args, w, l, answered = false)=>(args.high
+    ? wideParams(args[w], args.high[w], args[l], args.high[l]) ?? (answered ? {} : undefined)
+    : undefined);
+
+/**
+ * A message's WPARAM and LPARAM out of a call's arguments: their dwords, and beside them what a
+ * 64-bit caller passed that the dwords do not say.
+ *
+ * @param {number[] & { high?: number[] }} args @param {number} w @param {number} l
+ * @returns {{ wParam: number, lParam: number, wide?: WideParams }}
+ */
+export const messageOf = (args, w, l)=>{
+    const wide = wideOf(args, w, l);
+    return { wParam: lowDword(args[w]), lParam: lowDword(args[l]), ...wide ? { wide } : {} };
+};
+
+/**
+ * The arguments of a call one export hands on to another's handler: `values`, those at `from`'s
+ * places taken from this call's own, each with its high half as the bridge would hand it.
+ *
+ * @param {(number | bigint)[]} values @param {number[] & { high?: number[] }} args
+ * @param {Record<number, number>} from  a place in `values`, and the place in `args` it is from
+ * @returns {number[] & { high?: number[] }}
+ */
+export const passedOn = (values, args, from)=>{
+    const passed = /** @type {number[] & { high?: number[] }} */ (
+        values.map((value, at)=>(at in from ? args[from[at]] : value)));
+    if (args.high)
+    {
+        const { high } = args;
+        passed.high = values.map((value, at)=>(at in from ? high[from[at]]
+            : Number(BigInt.asUintN(64, BigInt(value)) >> 32n)));
+    }
+    return passed;
+};
+
+/**
+ * A send's answer for a 64-bit sender: the procedure's whole where it left one
+ * that is still the answer's dword, the dword otherwise (the bridge widens it).
+ *
+ * @param {number | null} result @param {WideParams | undefined} wide
+ * @returns {number | bigint | null}
+ */
+export const wholeAnswer = (result, wide)=>(result !== null && wide?.r !== undefined
+    && Number(wide.r & 0xffffffffn) === (result >>> 0) ? wide.r : result);
+
+/**
+ * Address supplied by a library in place of LPARAM. A signed LONG would
+ * turn addresses from 2 to 4 GiB into negative values on the x64 bridge.
+ * @param {number} width @param {number} address @param {WideParams} [original]
+ * @returns {WideParams | undefined}
+ */
+export function addressParams(width, address, original){
+    if (width !== 8 || (original?.l === undefined && address < 0x80000000))
+    {
+        return original;
+    }
+    return { w: original?.w, l: BigInt(address), reply: original?.reply ?? original };
+}
+
+/** @param {WideParams} wide @param {bigint} result */
+export function recordAnswer(wide, result){
+    (wide.reply ?? wide).r = result;
+}
+
+/**
+ * A message can carry a full numeric address or its two words from the bridge.
+ * A replacement address takes precedence over the original high word.
+ * @param {number} value @param {bigint} [saved]
+ */
+export const carried = (value, saved)=>value >= 2 ** 32 ? BigInt(value)
+    : saved !== undefined && Number(saved & 0xffffffffn) === (value >>> 0) ? saved : undefined;
+
+/**
+ * What a message carries past its dwords where the engine itself sends an address by its
+ * number, one past 4 GiB: with what the caller's own words already say.
+ *
+ * @param {number} wParam @param {number} lParam @param {WideParams} [said]
+ * @returns {WideParams | undefined}
+ */
+export const addressed = (wParam, lParam, said)=>(wParam < 2 ** 32 && lParam < 2 ** 32 ? said
+    : { ...said, ...said ? { reply: said.reply ?? said } : {}, w: carried(wParam, said?.w),
+        l: carried(lParam, said?.l) });
+
+/** @param {{ lParam: number, wide?: WideParams }} message */
+export const messageAddress = message=>Number(carried(message.lParam, message.wide?.l)
+    ?? (message.lParam >>> 0));
+
+/** The same of a WPARAM that is an address. @param {{ wParam: number, wide?: WideParams }} message */
+export const messageWord = message=>Number(carried(message.wParam, message.wide?.w)
+    ?? (message.wParam >>> 0));
+
+/**
+ * @param {{ wParam: number, lParam: number, wide?: WideParams }} message
+ * @returns {[number | bigint, number | bigint]}
+ */
+export const paramsOf = message=>[
+    carried(message.wParam, message.wide?.w) ?? (message.wParam >>> 0),
+    carried(message.lParam, message.wide?.l) ?? (message.lParam | 0),
+];
+
+/**
+ * An argument a handler only hands on to a routine of the program's - an
+ * enumeration's context, an APC's parameter: the value as a 64-bit caller
+ * passed it, a bigint where a dword widened by its type would not be it, and
+ * the dword of a 32-bit caller as it is.
+ *
+ * @param {number[] & { high?: number[] }} args @param {number} index
+ * @param {boolean} [signed]  an LPARAM or a LONG_PTR, widened by its sign;
+ *     otherwise a pointer or a ULONG_PTR, by zeros
+ * @returns {number | bigint}
+ */
+export const forwarded = (args, index, signed = false)=>{
+    const high = args.high?.[index];
+    if (high === undefined)
+    {
+        return args[index];
+    }
+    const low = lowDword(args[index]);
+    const said = signed && (low | 0) < 0 ? 0xffffffff : 0;
+    return (high >>> 0) === said ? (signed ? low | 0 : low)
+        : BigInt(high >>> 0) << 32n | BigInt(low);
+};

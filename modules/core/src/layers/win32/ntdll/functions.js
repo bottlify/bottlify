@@ -219,8 +219,9 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  * @property {import('../kernel32/versions.js').WindowsVersion} [windows]
  *           The machine's Windows, for what RtlGetVersion cannot read from the
  *           process block. Absent, the default.
- * @property {() => { win32: string, native: string }} [imagePath]  The program's
- *           path, and as the object manager names it (`\\Device\\HarddiskVolume1\\...`).
+ * @property {(child?: any) => { win32: string, native: string }} [imagePath]  The program's
+ *           path, or a child's from its record, and as the object manager names it
+ *           (`\\Device\\HarddiskVolume1\\...`).
  * @property {() => import('./query.js').SystemProcess[]} [processes]
  *           What SystemProcessInformation lists.
  * @property {(handle: number) => string | null} [handleType]
@@ -309,18 +310,18 @@ function createUserInfoFunctions(kernel32, guest){
                 + 'PULONG UserFlags)',
             /** @param {number[]} args */
             handler: ([heap, , block, value, flags])=>{
-                const info = infoOf(heap, block);
+                const info = infoOf(heap >>> 0, wholeAddress(block));
                 if (!info)
                 {
                     return 0;
                 }
-                if (value !== 0 && info.value !== undefined)
+                if (wholeAddress(value) !== 0 && info.value !== undefined)
                 {
-                    guest.setPtr(value, info.value);
+                    guest.setPtr(wholeAddress(value), info.value);
                 }
-                if (flags !== 0)
+                if (wholeAddress(flags) !== 0)
                 {
-                    guest.set32(flags, info.flags);
+                    guest.set32(wholeAddress(flags), info.flags);
                 }
                 return 1;
             },
@@ -329,12 +330,12 @@ function createUserInfoFunctions(kernel32, guest){
             sig: 'BOOLEAN RtlSetUserValueHeap(HANDLE, ULONG, PVOID, PVOID UserValue)',
             /** @param {number[]} args */
             handler: ([heap, , block, value])=>{
-                const info = infoOf(heap, block, true);
+                const info = infoOf(heap >>> 0, wholeAddress(block), true);
                 if (!info)
                 {
                     return 0;
                 }
-                info.value = value;
+                info.value = wholeAddress(value);
                 return 1;
             },
         },
@@ -348,7 +349,7 @@ function createUserInfoFunctions(kernel32, guest){
                     kernel32.SetLastError?.handler([ERROR_INVALID_PARAMETER]);
                     return 0;
                 }
-                const info = infoOf(heap, block, true);
+                const info = infoOf(heap >>> 0, wholeAddress(block), true);
                 if (!info)
                 {
                     return 0;
@@ -401,10 +402,10 @@ export function createNtdllFunctions(host){
         const pattern = new Uint8Array(Uint32Array.from(dwords, dword=>dword >>> 0).buffer);
         if (pattern.every(byte=>byte === pattern[0]))
         {
-            host.guest.fill(destination, pattern[0], length);
+            host.guest.fill(wholeAddress(destination), pattern[0], length);
             return;
         }
-        writeRecords(host.guest, destination, length, (chunk, offset)=>{
+        writeRecords(host.guest, wholeAddress(destination), length, (chunk, offset)=>{
             for (let at = 0; at < chunk.length; at++)
             {
                 chunk[at] = pattern[(offset + at) % pattern.length];
@@ -508,14 +509,14 @@ export function createNtdllFunctions(host){
                     + 'SIZE_T CommitSize, PVOID Lock, PRTL_HEAP_PARAMETERS Parameters)',
                 /** @param {number[]} args */
                 handler: ([flags, base, reserve, commit])=>{
-                    if (base !== 0)
+                    if (wholeAddress(base) !== 0)
                     {
                         host.divergence?.('RtlCreateHeap', 'a heap over memory the caller'
                             + ' gives is not made');
                         return 0;
                     }
                     return kernel32.HeapCreate.handler([flags & HEAP_CREATE_FLAGS,
-                        commit, reserve]) >>> 0;
+                        commit >>> 0, reserve >>> 0]) >>> 0;
                 },
             },
             /** NULL once the heap is gone; the heap itself when it could not be. */
@@ -523,7 +524,7 @@ export function createNtdllFunctions(host){
                 sig: 'PVOID RtlDestroyHeap(PVOID Heap)',
                 /** @param {number[]} args */
                 handler: ([heap])=>(kernel32.HeapDestroy.handler([heap]) !== 0 ? 0
-                    : heap),
+                    : wholeAddress(heap)),
             },
         } : {},
         ...natives,
@@ -796,11 +797,11 @@ export function createNtdllFunctions(host){
                     sig: 'NTSTATUS NtQuerySystemTime(PLARGE_INTEGER SystemTime)',
                     /** @param {number[]} args */
                     handler: ([out])=>{
-                        if (out === 0)
+                        if (wholeAddress(out) === 0)
                         {
                             return STATUS.ACCESS_VIOLATION;
                         }
-                        kernel32.GetSystemTimeAsFileTime.handler([out]);
+                        kernel32.GetSystemTimeAsFileTime.handler([wholeAddress(out)]);
                         return STATUS.SUCCESS;
                     },
                 },
@@ -823,7 +824,7 @@ export function createNtdllFunctions(host){
                     handler: ([user, out])=>{
                         const lcid = ((user & 0xff) !== 0 ? kernel32.GetUserDefaultLCID
                             : kernel32.GetSystemDefaultLCID).handler([]);
-                        guest.set32(out, lcid);
+                        guest.set32(wholeAddress(out), lcid);
                         return STATUS.SUCCESS;
                     },
                 },
@@ -834,10 +835,10 @@ export function createNtdllFunctions(host){
                         const which = (user & 0xff) !== 0 ? 'user' : 'system';
                         const current = ((user & 0xff) !== 0 ? kernel32.GetUserDefaultLCID
                             : kernel32.GetSystemDefaultLCID).handler([]);
-                        if (lcid !== current >>> 0)
+                        if ((lcid >>> 0) !== current >>> 0)
                         {
                             host.divergence?.('NtSetDefaultLocale', `the ${which} default `
-                                + `0x${lcid.toString(16)} is not installed; `
+                                + `0x${(lcid >>> 0).toString(16)} is not installed; `
                                 + `0x${(current >>> 0).toString(16)} stays`);
                         }
                         return STATUS.SUCCESS;
@@ -899,7 +900,7 @@ export function createNtdllFunctions(host){
                 NtClose: {
                     sig: 'NTSTATUS NtClose(HANDLE Handle)',
                     /** @param {number[]} args */
-                    handler: ([handle])=>registry?.close(handle)
+                    handler: ([handle])=>registry?.close(handle >>> 0)
                         ?? natives.NtClose.handler([handle]),
                 },
             }
@@ -948,9 +949,10 @@ export function createNtdllFunctions(host){
                     return STATUS.NO_MEMORY;
                 }
                 guest.writeWide(buffer, text);
-                guest.set16(out, text.length * 2);
-                guest.set16(out + 2, (text.length + 1) * 2);
-                guest.setPtr(out + guest.pointerSize, buffer);
+                const at = wholeAddress(out);
+                guest.set16(at, text.length * 2);
+                guest.set16(at + 2, (text.length + 1) * 2);
+                guest.setPtr(at + guest.pointerSize, buffer);
                 return STATUS.SUCCESS;
             },
         },
@@ -967,7 +969,7 @@ export function createNtdllFunctions(host){
                         + 'POBJECT_ATTRIBUTES ObjectAttributes, ULONG OpenOptions)',
                     /** @param {number[]} args */
                     handler: ([out, access, attributes, options])=>(
-                        (options & ~OPEN_KEY_OPTIONS) !== 0 ? STATUS.INVALID_PARAMETER
+                        ((options >>> 0) & ~OPEN_KEY_OPTIONS) !== 0 ? STATUS.INVALID_PARAMETER
                             : registry.entries.NtOpenKey.handler([out, access, attributes])),
                 },
             }
@@ -981,15 +983,16 @@ export function createNtdllFunctions(host){
             sig: 'PIMAGE_NT_HEADERS RtlImageNtHeader(PVOID BaseOfImage)',
             /** @param {number[]} args */
             handler: ([base])=>{
-                if (base === 0)
+                const at = wholeAddress(base);
+                if (at === 0)
                 {
                     return 0;
                 }
-                if (guest.u16(base) !== IMAGE_DOS_SIGNATURE)
+                if (guest.u16(at) !== IMAGE_DOS_SIGNATURE)
                 {
                     return 0;
                 }
-                const headers = (base + guest.u32(base + 0x3c)) >>> 0;
+                const headers = (at + guest.u32(at + 0x3c)) >>> 0;
                 return guest.u32(headers) === IMAGE_NT_SIGNATURE ? headers : 0;
             },
         },
@@ -1060,8 +1063,8 @@ export function createNtdllFunctions(host){
             sig: 'SIZE_T RtlCompareMemory(const VOID *Source1, const VOID *Source2, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([left, right, length])=>{
-                return matchingGuestBytes(guest.foldBytes, left,
-                    right, length);
+                return matchingGuestBytes(guest.foldBytes, wholeAddress(left),
+                    wholeAddress(right), length >>> 0);
             },
         },
 
@@ -1073,9 +1076,10 @@ export function createNtdllFunctions(host){
             sig: 'SIZE_T RtlCompareMemoryUlong(PVOID Source, SIZE_T Length, ULONG Pattern)',
             /** @param {number[]} args */
             handler: ([source, length, pattern])=>{
-                const words = length >>> 2;
+                const words = (length >>> 0) >>> 2;
+                const at = wholeAddress(source);
                 let matched = 0;
-                while (matched < words && guest.u32(source + matched * 4) === pattern)
+                while (matched < words && guest.u32(at + matched * 4) === pattern >>> 0)
                 {
                     matched++;
                 }
@@ -1119,27 +1123,27 @@ export function createNtdllFunctions(host){
                 {
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                if (inputLength < 4 || input === 0)
+                if ((inputLength >>> 0) < 4 || (input >>> 0) === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const relation = guest.u32(input);
+                const relation = guest.u32(wholeAddress(input));
                 const size = allocate(4);
                 try
                 {
                     guest.set32(size, length);
                     const ok = kernel32.GetLogicalProcessorInformationEx.handler(
-                        [relation, buffer, size]) !== 0;
+                        [relation, buffer >>> 0, size]) !== 0;
                     const needed = guest.u32(size);
-                    if (returnLength !== 0)
+                    if ((returnLength >>> 0) !== 0)
                     {
-                        guest.copy(returnLength, size, 4);
+                        guest.copy(wholeAddress(returnLength), size, 4);
                     }
                     if (ok)
                     {
                         return STATUS.SUCCESS;
                     }
-                    return needed > length ? STATUS.INFO_LENGTH_MISMATCH
+                    return needed > (length >>> 0) ? STATUS.INFO_LENGTH_MISMATCH
                         : STATUS.INVALID_PARAMETER;
                 }
                 finally

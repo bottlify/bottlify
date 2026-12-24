@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { writeRecords } from '../../../system/records.js';
 /**
  * Text between the two kinds of window procedure.
  *
@@ -24,12 +23,9 @@ import { writeRecords } from '../../../system/records.js';
  * is converted as it would be for an ANSI procedure of the program's.
  */
 
-import { decodeAnsi, encodeAnsi, encodeAnsiInto } from '../kernel32/locale.js';
 import { withGuestBlock } from '../common/kept.js';
 import { userLayouts } from './structs.js';
-import { withParams } from '../common/message.js';
-import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
+import { addressParams, messageAddress } from '../common/pointers.js';
 
 const WM_CREATE = 0x0001;
 const WM_SETTEXT = 0x000c;
@@ -119,76 +115,25 @@ const MAX_TEXT = 0x8000;
  *     has its pointers eight bytes wide.
  */
 
-/**
- * A string as the guest stores it, terminator included.
- *
- * @param {string} text @param {boolean} unicode
- * @returns {Uint8Array}
- */
-export function textBytes(text, unicode){
-    if (!unicode)
-    {
-        const bytes = new Uint8Array(text.length + 1);
-        encodeAnsiInto(text, bytes, 0);
-        return bytes;
-    }
-    return utf16z(text);
-}
+/** @typedef {import('../common/text.js').Text} Text */
 
 /**
- * Reads a string in either encoding.
+ * The text a window procedure or a message is of.
  *
- * @param {TextMemory} memory @param {number} address @param {boolean} unicode
- * @param {number} [limit]
- * @returns {string}
+ * @param {{ A: Text, W: Text }} guest @param {boolean} unicode
  */
-export function readText(memory, address, unicode, limit = MAX_TEXT){
-    return memory.guest.text(address, unicode, unicode ? limit * 2 : limit);
-}
-
-/**
- * Writes a string into a buffer of `room` characters, cut to fit with its
- * terminator, and answers how many characters it wrote before it.
- *
- * @param {TextMemory} memory @param {number} address @param {string} text
- * @param {number} room @param {boolean} unicode
- * @returns {number}
- */
-export function writeText(memory, address, text, room, unicode){
-    if (room <= 0)
-    {
-        return 0;
-    }
-    const at = wholeAddress(address);
-    if (unicode)
-    {
-        return memory.guest.writeWide(at, text, room);
-    }
-    const clipped = text.slice(0, room - 1);
-    const size = clipped.length + 1;
-    writeRecords(memory.guest, at, size, bytes=>{
-        encodeAnsiInto(clipped, bytes, 0);
-        bytes[clipped.length] = 0;
-    }, size);
-    return clipped.length;
-}
+export const textAs = (guest, unicode)=>(unicode ? guest.W : guest.A);
 
 /**
  * A character code as the other kind of procedure reads it: the ANSI page's
  * byte for a UTF-16 unit and the other way round. A character the page has no
  * byte for is `?`, as the conversion Windows makes answers it.
  *
- * @param {number} code @param {boolean} toUnicode
+ * @param {number} code @param {Text} from @param {Text} to
  * @returns {number}
  */
-export function convertCharacter(code, toUnicode){
-    if (toUnicode)
-    {
-        return decodeAnsi(Uint8Array.of(code & 0xff)).charCodeAt(0);
-    }
-    const encoded = encodeAnsi(String.fromCharCode(code & 0xffff));
-    return encoded.length > 0 ? encoded[0] : 0x3f;
-}
+export const convertCharacter = (code, from, to)=>(to.wide ? from.char(code).charCodeAt(0)
+    : to.encode(from.char(code))[0] ?? 0x3f);
 
 /** @param {any} value @param {(answer: any) => any} then */
 const andThen = (value, then)=>(typeof value?.then === 'function'
@@ -201,7 +146,7 @@ const andThen = (value, then)=>(typeof value?.then === 'function'
  * @property {number} message
  * @property {number} wParam
  * @property {number} lParam
- * @property {import('../common/message.js').Params['whole']} [whole]
+ * @property {import('../common/pointers.js').WideParams} [wide]
  * @property {boolean} [unicode]  whether its text is wide; ANSI when absent
  */
 
@@ -231,14 +176,15 @@ export function translated(memory, message, toUnicode, call, style = undefined){
     }
     /** @type {M} */
     const converted = { ...message, unicode: toUnicode };
-    const source = message.lParam;
+    const source = messageAddress(message);
+    const from = textAs(memory.guest, fromUnicode);
+    const to = textAs(memory.guest, toUnicode);
     switch (message.message >>> 0){
         case WM_CHAR:
         case WM_DEADCHAR:
         case WM_SYSCHAR:
         case WM_SYSDEADCHAR:
-            return call(withParams(converted,
-                { wParam: convertCharacter(message.wParam, toUnicode) }));
+            return call({ ...converted, wParam: convertCharacter(message.wParam, from, to) });
         case WM_SETTEXT:
         {
             if (source === 0)
@@ -249,9 +195,9 @@ export function translated(memory, message, toUnicode, call, style = undefined){
             {
                 return 0;
             }
-            const text = readText(memory, source, fromUnicode);
-            const size = (text.length + 1) * (toUnicode ? 2 : 1);
-            return lending(memory, size, at=>memory.guest.setText(at, text, toUnicode),
+            const text = from.read(source, MAX_TEXT);
+            const size = (to.length(text) + 1) * to.unit;
+            return lending(memory, size, at=>to.write(at, text),
                 at=>call(withAddress(memory, converted, at)));
         }
         case WM_GETTEXT:
@@ -265,8 +211,8 @@ export function translated(memory, message, toUnicode, call, style = undefined){
             {
                 return 0;
             }
-            // Room for the characters in the procedure's encoding; a character
-            // of the ANSI page is never more than two bytes. As many
+            // The procedure is told of twice the room, for a character of the
+            // ANSI page is never more than two bytes, as Wine tells it. As many
             // characters as the procedure answers it wrote are read back, up
             // to a terminator - a procedure that answers 0 has written
             // nothing, whatever the buffer holds (dialog.c
@@ -274,10 +220,11 @@ export function translated(memory, message, toUnicode, call, style = undefined){
             // characters the caller's buffer took.
             const size = room * 2 + 2;
             return lending(memory, size, at=>memory.guest.fill(at, 0, size),
-                into=>andThen(call(withAddress(memory, converted, into)), answer=>{
+                into=>andThen(call({ ...withAddress(memory, converted, into),
+                    wParam: toUnicode ? room : room * 2 }), answer=>{
                     const count = Math.max(0, Math.min(answer | 0, toUnicode ? room : room * 2));
-                    const text = count === 0 ? '' : readText(memory, into, toUnicode, count);
-                    return writeText(memory, source, text, room, fromUnicode);
+                    const text = count === 0 ? '' : to.read(into, count);
+                    return from.write(source, text, room);
                 }));
         }
         case EM_GETLINE:
@@ -298,9 +245,7 @@ export function translated(memory, message, toUnicode, call, style = undefined){
                 memory.guest.set16(at, toUnicode ? room : room * 2);
             }, into=>andThen(call(withAddress(memory, converted, into)), count=>{
                 const got = Math.max(0, count | 0);
-                const text = memory.guest.text(into, toUnicode, toUnicode ? got * 2 : got, true);
-                return memory.guest.setText(source, text, fromUnicode,
-                    room, false);
+                return from.write(source, to.counted(into, got), room, false);
             }));
         }
         case LB_GETTEXT:
@@ -327,8 +272,7 @@ export function translated(memory, message, toUnicode, call, style = undefined){
                 return lending(memory, size, at=>memory.guest.fill(at, 0, size),
                     into=>andThen(call(withAddress(memory, converted, into)),
                         answer=>((answer | 0) < 0 ? answer
-                            : writeText(memory, source, readText(memory, into, toUnicode),
-                                MAX_TEXT, fromUnicode))));
+                            : from.write(source, to.read(into, MAX_TEXT), MAX_TEXT))));
             });
         }
         case WM_NCCREATE:
@@ -338,7 +282,7 @@ export function translated(memory, message, toUnicode, call, style = undefined){
             {
                 return call(converted);
             }
-            const copy = createStruct(memory, source, fromUnicode, toUnicode);
+            const copy = createStruct(memory.guest, source, from, to);
             return lending(memory, copy.size, copy.write,
                 address=>call(withAddress(memory, converted, address)));
         }
@@ -352,9 +296,9 @@ export function translated(memory, message, toUnicode, call, style = undefined){
                 {
                     return -1;
                 }
-                const text = readText(memory, source, fromUnicode);
-                const size = (text.length + 1) * (toUnicode ? 2 : 1);
-                return lending(memory, size, at=>memory.guest.setText(at, text, toUnicode),
+                const text = from.read(source, MAX_TEXT);
+                const size = (to.length(text) + 1) * to.unit;
+                return lending(memory, size, at=>to.write(at, text),
                     at=>call(withAddress(memory, converted, at)));
             }
             return call(converted);
@@ -368,7 +312,13 @@ export function translated(memory, message, toUnicode, call, style = undefined){
  * @param {number} address @param {number} [kind] @returns {M}
  */
 function withAddress(memory, message, address, kind = message.message){
-    return { ...withParams(message, { lParam: address }), message: kind };
+    const changed = { ...message, message: kind, lParam: address };
+    const wide = addressParams(memory.guest.pointerSize, address, message.wide);
+    if (wide)
+    {
+        changed.wide = wide;
+    }
+    return changed;
 }
 
 /**
@@ -377,26 +327,25 @@ function withAddress(memory, message, address, kind = message.message){
  * atom, and a null name stays null. An MDI child's creation parameter is an
  * MDICREATESTRUCT, copied into the block the same way with its two names.
  *
- * @param {TextMemory} memory @param {number} address
- * @param {boolean} fromUnicode @param {boolean} toUnicode
+ * @param {import('../common/guest.js').Guest} guest @param {number} address
+ * @param {Text} from @param {Text} to
  * @returns {{ size: number, write: (base: number) => void }}
  */
-function createStruct(memory, address, fromUnicode, toUnicode){
-    const { guest } = memory;
+function createStruct(guest, address, from, to){
     const { CREATESTRUCTA: header, MDICREATESTRUCT: child, pointerSize } =
         userLayouts(guest.pointerSize);
     const name = guest.ptr(address + header.lpszName);
     const cls = guest.ptr(address + header.lpszClass);
-    const title = name === 0 ? null : readText(memory, name, fromUnicode);
-    const className = cls <= LAST_ATOM ? null : readText(memory, cls, fromUnicode);
+    const title = name === 0 ? null : from.read(name, MAX_TEXT);
+    const className = cls <= LAST_ATOM ? null : from.read(cls, MAX_TEXT);
     const mdi = (guest.u32(address + header.dwExStyle) & WS_EX_MDICHILD) !== 0
         ? guest.ptr(address + header.lpCreateParams) : 0;
     const mdiClass = mdi ? guest.ptr(mdi + child.szClass) : 0;
     const mdiTitle = mdi ? guest.ptr(mdi + child.szTitle) : 0;
-    const childClass = mdiClass <= LAST_ATOM ? null : readText(memory, mdiClass, fromUnicode);
-    const childTitle = mdiTitle === 0 ? null : readText(memory, mdiTitle, fromUnicode);
+    const childClass = mdiClass <= LAST_ATOM ? null : from.read(mdiClass, MAX_TEXT);
+    const childTitle = mdiTitle === 0 ? null : from.read(mdiTitle, MAX_TEXT);
     /** @param {string | null} text */
-    const length = text=>text === null ? 0 : (text.length + 1) * (toUnicode ? 2 : 1);
+    const length = text=>(text === null ? 0 : (to.length(text) + 1) * to.unit);
     const names = header.SIZE + length(title) + length(className);
     const childAt = Math.ceil(names / pointerSize) * pointerSize;
     const size = mdi ? childAt + child.SIZE + length(childClass) + length(childTitle) : names;
@@ -410,7 +359,7 @@ function createStruct(memory, address, fromUnicode, toUnicode){
                 if (text !== null)
                 {
                     guest.setPtr(field, at);
-                    guest.setText(at, text, toUnicode);
+                    to.write(at, text);
                     at += length(text);
                 }
             };

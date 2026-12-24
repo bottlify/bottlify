@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeAnsi } from '../kernel32/locale.js';
-import { convertCharacter, readText, textBytes, translated, writeText } from './unicode.js';
-import { messageParams, paramsOf } from '../common/message.js';
+import { convertCharacter, textAs, translated } from './unicode.js';
+import { paramsOf, recordAnswer, wholeAnswer } from '../common/pointers.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 const WM_CREATE = 0x0001;
@@ -64,13 +64,13 @@ test('a failed initialization returns the guest text buffer before propagating t
 });
 
 test('a wide string and an ANSI one are stored as the guest stores them', ()=>{
-    assert.deepEqual([...textBytes('A€', true)], [0x41, 0, 0xac, 0x20, 0, 0]);
-    // The euro sign is 0x80 in the ANSI page.
-    assert.deepEqual([...textBytes('A€', false)], [0x41, 0x80, 0]);
     const m = memory();
-    m.writeMemory(0x100, textBytes('wide text', true));
-    assert.equal(readText(m, 0x100, true), 'wide text');
-    assert.equal(readText(m, 0x100, true, 4), 'wide');
+    assert.deepEqual([...textAs(m.guest, true).encode('A€', true)], [0x41, 0, 0xac, 0x20, 0, 0]);
+    // The euro sign is 0x80 in the ANSI page.
+    assert.deepEqual([...textAs(m.guest, false).encode('A€', true)], [0x41, 0x80, 0]);
+    m.writeMemory(0x100, textAs(m.guest, true).encode('wide text', true));
+    assert.equal(textAs(m.guest, true).read(0x100), 'wide text');
+    assert.equal(textAs(m.guest, true).read(0x100, 4), 'wide');
 });
 
 test('a wide string ending just short of the end of its memory is read without reading past it',
@@ -82,25 +82,26 @@ test('a wide string ending just short of the end of its memory is read without r
         // The guest is over the test's bytes alone: a read past their end faults.
         for (const at of [end - 8 - 20, end - 9 - 20])
         {
-            m.writeMemory(at, textBytes('wide text', true));
-            assert.equal(readText(m, at, true), 'wide text', `at 0x${at.toString(16)}`);
+            m.writeMemory(at, textAs(m.guest, true).encode('wide text', true));
+            assert.equal(textAs(m.guest, true).read(at), 'wide text', `at 0x${at.toString(16)}`);
         }
     });
 
 test('text written into a buffer is cut to its room, terminator counted', ()=>{
     const m = memory();
-    assert.equal(writeText(m, 0x200, 'abcdef', 4, true), 3);
-    assert.equal(readText(m, 0x200, true), 'abc');
-    assert.equal(writeText(m, 0x300, 'abcdef', 0, false), 0);
+    assert.equal(textAs(m.guest, true).write(0x200, 'abcdef', 4), 3);
+    assert.equal(textAs(m.guest, true).read(0x200), 'abc');
+    assert.equal(textAs(m.guest, false).write(0x300, 'abcdef', 0), 0);
     assert.equal(m.bytes[0x300], 0);
 });
 
 test('a character code crosses as the page maps it', ()=>{
-    assert.equal(convertCharacter(0x80, true), 0x20ac);
-    assert.equal(convertCharacter(0x20ac, false), 0x80);
-    assert.equal(convertCharacter(0x41, true), 0x41);
+    const { A, W } = memory().guest;
+    assert.equal(convertCharacter(0x80, A, W), 0x20ac);
+    assert.equal(convertCharacter(0x20ac, W, A), 0x80);
+    assert.equal(convertCharacter(0x41, A, W), 0x41);
     // A character the page has no byte for.
-    assert.equal(convertCharacter(0x4e2d, false), 0x3f);
+    assert.equal(convertCharacter(0x4e2d, W, A), 0x3f);
 });
 
 test('a message to a procedure of its own encoding crosses as it came', ()=>{
@@ -117,7 +118,7 @@ test('a message to a procedure of its own encoding crosses as it came', ()=>{
 
 test('WM_SETTEXT from a wide caller reaches an ANSI procedure as ANSI text, lent', ()=>{
     const m = memory();
-    m.writeMemory(0x100, textBytes('Café', true));
+    m.writeMemory(0x100, textAs(m.guest, true).encode('Café', true));
     let read = '';
     const answer = translated(m, { hwnd: 1, message: WM_SETTEXT, wParam: 0, lParam: 0x100,
         unicode: true }, false, got=>{
@@ -135,10 +136,10 @@ test('WM_GETTEXT answers the wide caller in its own buffer, in characters', ()=>
     const answer = translated(m, { hwnd: 1, message: WM_GETTEXT, wParam: 5, lParam: 0x400,
         unicode: true }, false, got=>{
         // The ANSI procedure fills the lent buffer as it would the caller's.
-        return writeText(m, got.lParam, 'Title bar', got.wParam, false);
+        return textAs(m.guest, false).write(got.lParam, 'Title bar', got.wParam);
     });
     assert.equal(answer, 4);
-    assert.equal(readText(m, 0x400, true), 'Titl');
+    assert.equal(textAs(m.guest, true).read(0x400), 'Titl');
     assert.equal(m.lent.size, 0);
 });
 
@@ -150,7 +151,7 @@ test('WM_GETTEXT copies back only as many characters as the procedure answers', 
     m.writeMemory(0x400, new Uint8Array(8).fill(0x41));
     const answer = translated(m, { hwnd: 1, message: WM_GETTEXT, wParam: 8, lParam: 0x400 },
         true, got=>{
-            writeText(m, got.lParam, 'WndText', got.wParam, true);
+            textAs(m.guest, true).write(got.lParam, 'WndText', got.wParam);
             return 0;
         });
     assert.equal(answer, 0);
@@ -162,7 +163,7 @@ test('a broadcast\'s section and a file to add cross converted, as a path does',
     // dialog.c test_aw_conversion_dlgproc: WM_WININICHANGE, WM_DEVMODECHANGE
     // and LB_ADDFILE carry a string in lParam like LB_DIR.
     const m = memory();
-    m.writeMemory(0x100, textBytes('intl', true));
+    m.writeMemory(0x100, textAs(m.guest, true).encode('intl', true));
     for (const kind of [0x001a, 0x001b, 0x0196])
     {
         let read = '';
@@ -182,7 +183,7 @@ test('an edit\'s replacement text and the line it copies out cross converted', (
     const EM_REPLACESEL = 0x00c2;
     const EM_GETLINE = 0x00c4;
     const m = memory();
-    m.writeMemory(0x100, textBytes('Extracting Data', true));
+    m.writeMemory(0x100, textAs(m.guest, true).encode('Extracting Data', true));
     let read = '';
     translated(m, { hwnd: 1, message: EM_REPLACESEL, wParam: 0, lParam: 0x100, unicode: true },
         false, got=>{
@@ -198,11 +199,11 @@ test('an edit\'s replacement text and the line it copies out cross converted', (
         unicode: true }, false, got=>{
         const room = m.bytes[got.lParam] | m.bytes[got.lParam + 1] << 8;
         const text = 'Café au lait'.slice(0, room);
-        m.writeMemory(got.lParam, textBytes(text, false).subarray(0, text.length));
+        m.writeMemory(got.lParam, textAs(m.guest, false).encode(text));
         return text.length;
     });
     assert.equal(answer, 4);
-    assert.equal(readText(m, 0x400, true, 4), 'Café');
+    assert.equal(textAs(m.guest, true).read(0x400, 4), 'Café');
     assert.deepEqual([...m.bytes.subarray(0x408, 0x40a)], [0x77, 0x77], 'nothing past its room');
     assert.equal(m.lent.size, 0);
 });
@@ -210,7 +211,7 @@ test('an edit\'s replacement text and the line it copies out cross converted', (
 test('WM_GETTEXT from an ANSI caller of a wide procedure, answered after a wait', async()=>{
     const m = memory();
     const answer = translated(m, { hwnd: 1, message: WM_GETTEXT, wParam: 16, lParam: 0x400 },
-        true, async got=>writeText(m, got.lParam, '€5', got.wParam, true));
+        true, async got=>textAs(m.guest, true).write(got.lParam, '€5', got.wParam));
     assert.equal(await answer, 2);
     assert.deepEqual([...m.bytes.subarray(0x400, 0x403)], [0x80, 0x35, 0]);
     assert.equal(m.lent.size, 0);
@@ -223,7 +224,7 @@ test('WM_CREATE carries a copy of the structure with its strings converted, an a
     view.setUint32(0x500 + 36, 0x600, true);
     view.setUint32(0x500 + 40, 0xc123, true);
     view.setUint32(0x500 + 44, 0x200, true);
-    m.writeMemory(0x600, textBytes('Window', true));
+    m.writeMemory(0x600, textAs(m.guest, true).encode('Window', true));
     translated(m, { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: 0x500, unicode: true }, false,
         got=>{
             assert.notEqual(got.lParam, 0x500);
@@ -244,11 +245,11 @@ test('an MDI child\'s WM_CREATE carries its MDICREATESTRUCT converted too', ()=>
     view.setUint32(0x500 + 36, 0x600, true);
     view.setUint32(0x500 + 40, 0xc123, true);
     view.setUint32(0x500 + 44, 0x40, true);
-    m.writeMemory(0x600, textBytes('Child', true));
+    m.writeMemory(0x600, textAs(m.guest, true).encode('Child', true));
     // The MDICREATESTRUCT: an atom class, a wide title, the rest as asked.
     [0xc123, 0x7c0, 0x400000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0, 0x1234]
         .forEach((value, at)=>view.setUint32(0x700 + at * 4, value >>> 0, true));
-    m.writeMemory(0x7c0, textBytes('Child', true));
+    m.writeMemory(0x7c0, textAs(m.guest, true).encode('Child', true));
     translated(m, { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: 0x500, unicode: true }, false,
         got=>{
             const mdi = view.getUint32(got.lParam, true);
@@ -273,18 +274,19 @@ test('WM_CREATE writes all four MDI strings into the lent block, including empty
     view.setUint32(0x500 + 44, 0x40, true);
     view.setUint32(0x700, 0x10200, true);
     view.setUint32(0x704, 0x10300, true);
-    m.writeMemory(0x10100, textBytes('Class', false));
-    m.writeMemory(0x10200, textBytes('Child', false));
-    m.writeMemory(0x10300, textBytes('€', false));
+    m.writeMemory(0x10100, textAs(m.guest, false).encode('Class', true));
+    m.writeMemory(0x10200, textAs(m.guest, false).encode('Child', true));
+    m.writeMemory(0x10300, textAs(m.guest, false).encode('€', true));
     translated(m, { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: 0x500, unicode: false }, true,
         got=>{
             const child = view.getUint32(got.lParam, true);
             const title = view.getUint32(got.lParam + 36, true);
             assert.equal(title, got.lParam + 48);
-            assert.equal(readText(m, title, true), '');
-            assert.equal(readText(m, view.getUint32(got.lParam + 40, true), true), 'Class');
-            assert.equal(readText(m, view.getUint32(child, true), true), 'Child');
-            assert.equal(readText(m, view.getUint32(child + 4, true), true), '€');
+            assert.equal(textAs(m.guest, true).read(title), '');
+            assert.equal(textAs(m.guest, true).read(view.getUint32(got.lParam + 40, true)),
+                'Class');
+            assert.equal(textAs(m.guest, true).read(view.getUint32(child, true)), 'Child');
+            assert.equal(textAs(m.guest, true).read(view.getUint32(child + 4, true)), '€');
             return 0;
         });
     assert.equal(view.getUint32(0x500, true), 0x700);
@@ -328,7 +330,7 @@ test('a list or combo box\'s item string crosses converted where the box keeps s
     const LBS_OWNERDRAWFIXED = 0x0010;
     const CBS_DROPDOWNLIST = 0x0003;
     const m = memory();
-    m.writeMemory(0x100, textBytes('English', true));
+    m.writeMemory(0x100, textAs(m.guest, true).encode('English', true));
     /** @type {string[]} */
     const read = [];
     const add = translated(m, { hwnd: 1, message: CB_ADDSTRING, wParam: 0, lParam: 0x100,
@@ -357,12 +359,12 @@ test('a list or combo box\'s item string crosses converted where the box keeps s
         {
             return 7;
         }
-        m.writeMemory(ansi.lParam, textBytes('English', false));
+        m.writeMemory(ansi.lParam, textAs(m.guest, false).encode('English', true));
         return 7;
     }, CBS_DROPDOWNLIST);
     assert.equal(got, 7);
     assert.deepEqual(asked, [CB_GETLBTEXTLEN, CB_GETLBTEXT]);
-    assert.equal(readText(m, 0x400, true), 'English');
+    assert.equal(textAs(m.guest, true).read(0x400), 'English');
 });
 
 test('WM_CREATE converts an entire high MDI creation in guest memory in both directions', ()=>{
@@ -387,17 +389,18 @@ test('WM_CREATE converts an entire high MDI creation in guest memory in both dir
         guest.set64(child + 48, 0xabcdef0123456789n);
         guest.setText(name, 'Title', wide);
         guest.setText(cls, 'Class', wide);
-        const message = { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: base,
-            unicode: wide };
+        const message = { hwnd: 1, message: WM_CREATE, wParam: 0, lParam: 0,
+            wide: { l: BigInt(base) }, unicode: wide };
         assert.equal(translated(host, message, !wide, got=>{
             assert.equal(got.lParam, lent);
+            assert.equal(paramsOf(got)[1], BigInt(lent));
             const mdi = guest.ptr(lent);
             assert.ok(mdi > lent && mdi % 8 === 0);
             assert.equal(guest.ptr(mdi), 0xc123);
             assert.equal(guest.u64(mdi + 48), 0xabcdef0123456789n);
-            assert.equal(readText(host, guest.ptr(mdi + 8), !wide), 'Title');
-            assert.equal(readText(host, guest.ptr(lent + 56), !wide), 'Title');
-            assert.equal(readText(host, guest.ptr(lent + 64), !wide), 'Class');
+            assert.equal(textAs(host.guest, !wide).read(guest.ptr(mdi + 8)), 'Title');
+            assert.equal(textAs(host.guest, !wide).read(guest.ptr(lent + 56)), 'Title');
+            assert.equal(textAs(host.guest, !wide).read(guest.ptr(lent + 64)), 'Class');
             return 7;
         }), 7);
         assert.equal(guest.ptr(base), child);
@@ -417,27 +420,34 @@ test('a high text pointer with low word zero stays live through the awaited proc
         await Promise.resolve();
         assert.equal(live, true);
         assert.equal(guest.cstr(got.lParam), 'test');
+        assert.equal(paramsOf(got)[1], BigInt(got.lParam));
         throw new Error('procedure failed');
     });
     await assert.rejects(Promise.resolve(answer), /procedure failed/);
     assert.equal(live, false);
 });
 
-test('a text\'s own address takes the LPARAM\'s place, and a quadword WPARAM goes on whole', ()=>{
+test('a generated x64 LPARAM above 2 GiB is an address and leaves the sender its answer', ()=>{
     const base = 0x90000000;
     const guest = guestOver(new Uint8Array(0x10000), 8, [], 0, base);
     guest.writeWide(base, 'test');
     const address = base + 0x100;
     const host = { guest, allocate: ()=>address, release: ()=>{} };
-    for (const wParam of [8, 0x7ff8_0000_0000_0008n])
+    /** @type {(import('../common/pointers.js').WideParams | undefined)[]} */
+    const senders = [undefined, {}, { w: 0x1_00000008n, l: BigInt(base) }];
+    for (const wide of senders)
     {
-        const msg = { hwnd: 1, message: WM_SETTEXT, unicode: true,
-            ...messageParams(wParam, base, 8) };
+        const msg = { hwnd: 1, message: WM_SETTEXT, wParam: 8, lParam: base, unicode: true, wide };
         assert.equal(translated(host, msg, false, got=>{
-            assert.deepEqual(paramsOf(got), [wParam, address]);
+            const [w, l] = paramsOf(got);
+            assert.equal(l, BigInt(address));
+            assert.equal(w, wide?.w ?? 8);
             assert.equal(guest.cstr(got.lParam), 'test');
+            assert.ok(got.wide);
+            recordAnswer(got.wide, 0x1_00000007n);
             return 7;
         }), 7);
-        assert.deepEqual(paramsOf(msg), [wParam, base]);
+        assert.equal(wholeAnswer(7, wide), wide ? 0x1_00000007n : 7);
+        assert.equal(paramsOf(msg)[1], wide?.l ?? (base | 0));
     }
 });

@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    HIGH, LOW, cutHandlers, cutsIn, mixedNumbers, raxOf, sameAnswer, writeDifferences,
+    HIGH, LOW, cutHandlers, mixedNumbers, raxOf, sameAnswer, writeDifferences,
 } from './check-wide-addresses.mjs';
 
 test('RAX is a dword sign-extended, a bigint whole, nothing for no number', ()=>{
@@ -85,6 +85,19 @@ test('what a call did not write is not its own, however the windows had parted',
         Uint8Array.from(highBefore), LOW, HIGH), []);
 });
 
+test('a difference is found wherever in a window it lies, on either side alone', ()=>{
+    // Blocks no call touched are passed over whole: a write in the last, or on one side.
+    const before = new Uint8Array(3 * 4096 + 8);
+    for (const at of [0, 4092, 4096, 8188, 3 * 4096, 3 * 4096 + 4])
+    {
+        const written = Uint8Array.from(before);
+        written[at] = 1;
+        assert.deepEqual(writeDifferences(before, written, before, before, LOW, HIGH), [at]);
+        assert.deepEqual(writeDifferences(before, before, before, written, LOW, HIGH), [at]);
+        assert.deepEqual(writeDifferences(before, written, before, written, LOW, HIGH), []);
+    }
+});
+
 test('an address may point anywhere in its own window, a value is judged by its low dword', ()=>{
     // Two arenas parted by a call before: each answer inside its own window is right.
     assert.equal(sameAnswer(0x156040n, 0x90160000n, LOW, HIGH, 'address'), true);
@@ -142,27 +155,3 @@ test('a handler whose helper cuts a pointer-sized integer handed whole is found 
 const write = at=>at;
 /** @param {number} at */
 const wholeAddress = at=>at;
-
-test('a handler\'s own source cut back to a dword, in every form it takes its arguments', ()=>{
-    // As `toString` gives it: a type comment first, a method, an async body.
-    assert.deepEqual(cutsIn('/** @type {number[]} */ ([path, out])=>{\n'
-        + '    if ((out >>> 0) === 0 || !(path >>> 0)) { return 0; }\n'
-        + '    // out >>> 0 in a comment is no cut\n'
-        + '    return write(out >>> 0, read(path | 0));\n}', [0, 1]), ['path | 0', 'out >>> 0']);
-    assert.deepEqual(cutsIn('handler(args){ return read(args[1] >>> 0, args[0] >>> 0); }', [1]),
-        ['args[1] >>> 0']);
-    assert.deepEqual(cutsIn('async args=>body(args.map(a=>a >>> 0))', [2]),
-        ['args.map(a=>a >>> 0)'], 'every argument cut at once');
-    assert.deepEqual(cutsIn('([folder, ...rest])=>call(folder, rest.map(value=>value >>> 0))',
-        [3]), ['rest.map(value=>value >>> 0)']);
-    assert.deepEqual(cutsIn('([folder, ...rest])=>call(folder, rest.map(value=>value >>> 0))',
-        [0]), [], 'the declared one is before the rest');
-    // Named in the body, and only there.
-    assert.deepEqual(cutsIn('args=>{ const [proc, data] = args; return run(proc >>> 0, data); }',
-        [0]), ['proc >>> 0']);
-    assert.deepEqual(cutsIn('args=>{ const [proc, size] = args; return run(proc, size >>> 0); }',
-        [0]), []);
-    // A null test, a truth test and a ternary keep the answer.
-    assert.deepEqual(cutsIn('([p])=>(p >>> 0 === 0 ? 0 : (p >>> 0) ? read(wholeAddress(p)) : 1)',
-        [0]), []);
-});

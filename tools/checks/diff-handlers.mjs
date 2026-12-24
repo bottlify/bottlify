@@ -11,7 +11,8 @@
  * RAX or EAX, its fault and every byte it wrote compared.
  *
  * A 64-bit caller's slots have what a program leaves above a narrower argument in their high
- * halves; a 32-bit caller's are the dwords alone. The old checkout is called twice, on two
+ * halves; a 32-bit caller's are the dwords alone, read off a stack by the checkout's own
+ * dispatcher. The old checkout is called twice, on two
  * layers of its own: a function whose two answers differ there (a clock's, a random number's)
  * says nothing and is counted apart.
  *
@@ -30,9 +31,11 @@ import { DATA, ENDS, LOW, WINDOW, layerAt, outcome } from './check-wide-addresse
 
 /** How long one function's calls may take before the child is stopped. */
 const PATIENCE_MS = 8000;
-/** Where a variadic call's arguments after the declared ones lie, and how many are given. */
-const LIST = LOW + 0x30000;
-const TAIL = 16;
+
+/** An address with no memory behind it: an answer Windows gives without reading it stays one. */
+const NO_MEMORY = 0x7ffe8000;
+/** Where a 32-bit call's stack lies, outside what a handler reaches. */
+const STACK = 0x7ff00000;
 
 /** @param {number} seed @returns {() => number} */
 const random = seed=>()=>{
@@ -54,14 +57,63 @@ const pick = (next, from)=>from[Math.floor(next() * from.length)];
 function slotOf(next, kind){
     if (kind === 'address')
     {
-        const at = pick(next, [0, 1, 2, 3, 4, 5, 6, 7]);
-        return { low: at === 0 ? 0 : at === 1 ? Math.floor(next() * 0x10000)
-            : LOW + DATA + Math.floor(next() * 0x40) * 0x10, high: 0 };
+        const at = pick(next, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        return { low: at === 0 ? 0 : at === 8 ? 0xffffffff : at === 9 ? NO_MEMORY
+            : at === 1 ? Math.floor(next() * 0x10000)
+                : LOW + DATA + Math.floor(next() * 0x40) * 0x10, high: 0 };
     }
     const low = pick(next, [0, 1, 2, 4, 8, 16, 255, 0x8001, 0xffff, 0x80000000, 0xffffffff,
         Math.floor(next() * 0x400), Math.floor(next() * 2 ** 32)]);
-    return { low, high: kind === 'size' ? 0 : kind === 'number' ? (low | 0) < 0 ? 0xffffffff : 0
+    if (kind === 'number')
+    {
+        return { low, high: (low | 0) < 0 ? 0xffffffff : 0 };
+    }
+    return { low, high: kind === 'size' ? pick(next, [0, 0, 0, 1, 0xffffffff])
         : pick(next, [0, 1, 0xffffffff, Math.floor(next() * 2 ** 32)]) };
+}
+
+/**
+ * What a checkout's dispatcher hands the handler of a 32-bit call: the slots pushed on a stack
+ * (and the first of a thiscall or fastcall in its registers), the stub crossed.
+ *
+ * @param {{ createDispatcher: (deps: any) => any, parking: any }} own  the checkout's
+ * @param {any} spec @param {string} name
+ * @param {{ low: number }[]} slots
+ * @returns {any[]}
+ */
+function crossed({ createDispatcher, parking }, spec, name, slots){
+    const { convention = 'stdcall' } = spec;
+    const inRegisters = convention === 'thiscall' ? 1 : convention === 'fastcall' ? 2 : 0;
+    // Fastcall's EDX is pushed by the stub, below the return address.
+    const saved = inRegisters === 2 ? 1 : 0;
+    const words = [...saved ? [slots[1]?.low ?? 0] : [], 0x401234,
+        ...slots.slice(inRegisters).map(({ low })=>low)];
+    const word = (/** @type {number} */ at)=>words[(at - STACK) / 4] ?? 0;
+    /** @type {any[]} */
+    let handed = [];
+    const dispatcher = createDispatcher({
+        cpu: { bits: ()=>32, writeReg32: ()=>{}, readReg32: (/** @type {string} */ reg)=>(
+            reg === 'esp' ? STACK : reg === 'ecx' ? slots[0]?.low ?? 0 : 0) },
+        memory: { writer: ()=>-1, readU32: word, writeU32: ()=>{},
+            /**
+             * @param {number} at @param {number} count @param {number[]} into
+             * @param {number} [first]
+             */
+            readU32sInto(at, count, into, first = 0){
+                for (let i = 0; i < count; i++)
+                {
+                    into[first + i] = word(at + i * 4) | 0;
+                }
+            } },
+        parking, suspend: ()=>{},
+    });
+    dispatcher.register(1, { ...spec, convention, name, saved: saved * 4,
+        handler: (/** @type {any[]} */ args)=>{
+            handed = [...args];
+            return 0;
+        } });
+    dispatcher.dispatch(1);
+    return handed;
 }
 
 /**
@@ -72,12 +124,16 @@ function slotOf(next, kind){
 async function sideOf(root, bits){
     /** @param {string} path */
     const load = path=>import(pathToFileURL(join(root, 'modules/core/src', path)).href);
-    const { shapeOf, signatureIn } = await load('system/signature.js');
+    const { shapeOf } = await load('system/signature.js');
     const decode = await load('layers/bridge/internal/arguments.js');
+    const { createDispatcher } = await load('layers/bridge/internal/dispatch.js');
+    const { createParking } = await load('layers/bridge/internal/parking.js');
+    const parking = createParking({
+        kernel: { currentThread: ()=>({ id: 1 }), parkThread: ()=>{} } });
     const { ORIGINAL_EXPORT } = await load('layers/win32/msvcrt/invalid-parameter.js');
     const make = ()=>layerAt(LOW, { bits, root });
     let layer = await make();
-    /** @param {any} layer @param {string} library @param {string} name */
+    /** @param {string} library @param {string} name */
     const specOf = (library, name)=>{
         const entry = layer.libraries[library]?.[name];
         return entry?.[ORIGINAL_EXPORT] ?? entry;
@@ -103,7 +159,7 @@ async function sideOf(root, bits){
             const count = (shape.argBytes ?? 0) >>> 2;
             const plan = decode.argumentPlan(count, shape);
             /** @type {any} */
-            const args = new Array(count).fill(0);
+            let args = new Array(count).fill(0);
             if (bits === 64)
             {
                 const at = (/** @type {number} */ slot)=>slots[slot] ?? { low: 0, high: 0 };
@@ -120,41 +176,17 @@ async function sideOf(root, bits){
                         : at((address - 4) / 8 + 0x1000).high)
                     : address >= LOW && address < LOW + WINDOW - 4
                         ? view.getUint32(address - LOW, true) : 0),
-                writeU32: ()=>{} }, -0x8000 - 8, args, args.high);
+                }, -0x8000 - 8, args, args.high);
             }
             else
             {
-                slots.slice(0, count).forEach(({ low }, i)=>{
-                    args[i] = low | 0;
-                });
-                decode.typedArguments?.(plan, args);
-            }
-            // A variadic's arguments lie in memory too, for a side that hands their address.
-            const sig = signatureIn(spec, { thiscall, name });
-            if (sig?.includes('...'))
-            {
-                const fixed = (shapeOf({ sig }, { thiscall }).argBytes ?? 0) >>> 2;
-                const view = new DataView(layer.window.buffer);
-                slots.slice(fixed).forEach(({ low, high }, i)=>{
-                    const slot = LIST - LOW + i * (bits >>> 3);
-                    view.setUint32(slot, low, true);
-                    if (bits === 64)
-                    {
-                        view.setUint32(slot + 4, high, true);
-                    }
-                });
-                if (shape.list)
-                {
-                    args[fixed] = LIST;
-                }
+                args = crossed({ createDispatcher, parking }, { ...spec, ...shape }, name, slots);
             }
             const { answer, threw } = await outcome(spec.handler, args);
             const number = typeof answer === 'number' || typeof answer === 'bigint';
             return threw !== undefined ? `threw ${threw}` : !number ? `${typeof answer}`
-                // A double or a float goes to a register of its own.
-                : typeof answer === 'number' && !Number.isInteger(answer) ? `real ${answer}`
-                    : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
-                        .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
+                : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
+                    .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
         },
     };
 }
@@ -210,8 +242,6 @@ async function child(){
                     word += bits === 64 && (shape.quadwords?.includes(word)
                         || shape.floats?.[word] === 'f64') ? 1 : 0;
                 }
-                kinds.push(...Array.from({ length: shape.list ? TAIL : 0 },
-                    ()=>pick(next, ['address', 'dword'])));
                 const given = kinds.map(kind=>slotOf(next, kind));
                 /** @type {string[]} */
                 const said = [];

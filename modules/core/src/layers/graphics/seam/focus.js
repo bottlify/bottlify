@@ -48,8 +48,6 @@
  * test_coop_level_mode_set, test_lost_device).
  */
 
-import { numberOf } from '../../win32/common/message.js';
-
 const GWLP_WNDPROC = -4;
 const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
@@ -202,12 +200,12 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
      * @param {number[]} args
      */
     const dispatch = ([hwnd, message, wParam, lParam])=>{
-        const entry = hooked.get(hwnd);
+        const entry = hooked.get(hwnd >>> 0);
         // What the runtime's own changes to the window make is not the
         // program's to hear, but for a mode change and the application
         // becoming active by them (test_reset_fullscreen).
-        if (!entry || (entry.filtering > 0 && message !== WM_DISPLAYCHANGE
-            && message !== WM_ACTIVATEAPP))
+        if (!entry || (entry.filtering > 0 && (message >>> 0) !== WM_DISPLAYCHANGE
+            && (message >>> 0) !== WM_ACTIVATEAPP))
         {
             return call('DefWindowProcA', [hwnd, message, wParam, lParam]);
         }
@@ -216,9 +214,9 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
         const before = [];
         for (const one of entry.devices)
         {
-            switch (message){
+            switch (message >>> 0){
                 case WM_ACTIVATEAPP:
-                    before.push(()=>quietly(one, ()=>activate(one, wParam !== 0)));
+                    before.push(()=>quietly(one, ()=>activate(one, (wParam >>> 0) !== 0)));
                     break;
                 case WM_DISPLAYCHANGE:
                     // The window of an exclusive DirectDraw object is the new
@@ -228,7 +226,7 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
                         if (one.changes)
                         {
                             before.push(()=>call('SetWindowPos', [one.window, 0, 0, 0,
-                                numberOf(lParam) & 0xffff, numberOf(lParam) >>> 16 & 0xffff,
+                                (lParam >>> 0) & 0xffff, (lParam >>> 16) & 0xffff,
                                 SWP_NOACTIVATE | SWP_NOZORDER]));
                         }
                         break;
@@ -243,7 +241,7 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
                     break;
             }
         }
-        if (message === WM_SYSCOMMAND && (numberOf(wParam) & 0xfff0) === SC_RESTORE
+        if ((message >>> 0) === WM_SYSCOMMAND && ((wParam >>> 0) & 0xfff0) === SC_RESTORE
             && [...entry.devices].some(one=>!one.announce))
         {
             before.push(()=>call('DefWindowProcA', [hwnd, message, wParam, lParam]));

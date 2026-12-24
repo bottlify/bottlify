@@ -52,6 +52,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { notifyWindow, sendNotify } from './notify.js';
 import { NMUPDOWN, fieldsIn } from './structs.js';
 import { EVENT_OBJECT_VALUECHANGE, CHILDID_SELF, raiseEvent } from './winevents.js';
+import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const UPDOWN_CLASS = 'msctls_updown32';
@@ -461,11 +462,12 @@ export function createUpDownProcedure(host, tk, subclassing){
     const buddyMessage = ([hwnd, message, wParam, lParam, id, data])=>{
         const { call, callerThread } = /** @type {Subclassing} */ (subclassing);
         const control = host.live(data);
-        if (message === WM_KEYDOWN && control && (wParam === VK_UP || wParam === VK_DOWN))
+        const key = wholeAddress(wParam);
+        if ((message >>> 0) === WM_KEYDOWN && control && (key === VK_UP || key === VK_DOWN))
         {
-            return after(act(control, wParam === VK_UP ? 1 : -1, callerThread?.()), ()=>0);
+            return after(act(control, key === VK_UP ? 1 : -1, callerThread?.()), ()=>0);
         }
-        if (message === WM_NCDESTROY)
+        if ((message >>> 0) === WM_NCDESTROY)
         {
             call('RemoveWindowSubclass', [hwnd, buddyProc, id]);
         }
@@ -552,11 +554,10 @@ export function createUpDownProcedure(host, tk, subclassing){
                 const point = pointOf(message.lParam);
                 const { up } = arrowsOf(record, tk.clientRect(record));
                 const direction = tk.contains(up, point.x, point.y) ? 1 : -1;
-                held.pressed = direction;
                 const focused = classOf(held.buddy) === 'edit' && host.live(held.buddy)
                     ? host.setFocus(held.buddy, thread) : 0;
-                return after(focused, ()=>{
-                    host.setCapture(record.hwnd);
+                return after(after(focused, ()=>host.setCapture(record.hwnd, thread)), ()=>{
+                    held.pressed = direction;
                     return after(act(record, direction, thread), ()=>0);
                 });
             }
@@ -567,11 +568,8 @@ export function createUpDownProcedure(host, tk, subclassing){
                 }
                 held.pressed = 0;
                 host.invalidate(record);
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                return after(tell(record, SB_ENDSCROLL, thread), ()=>0);
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+                    ()=>after(tell(record, SB_ENDSCROLL, thread), ()=>0));
             }
             case WM_CAPTURECHANGED:
                 held.pressed = 0;
@@ -605,11 +603,11 @@ export function createUpDownProcedure(host, tk, subclassing){
             case UDM_GETRANGE32:
                 if ((message.wParam >>> 0) !== 0)
                 {
-                    putInts(message.wParam, [held.lower]);
+                    putInts(messageWord(message), [held.lower]);
                 }
                 if ((message.lParam >>> 0) !== 0)
                 {
-                    putInts(message.lParam, [held.upper]);
+                    putInts(messageAddress(message), [held.upper]);
                 }
                 return 0;
             case UDM_SETPOS:
@@ -623,7 +621,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return after(readBuddy(record, thread), read=>{
                     if ((message.lParam >>> 0) !== 0)
                     {
-                        putInts(message.lParam, [read ? 0 : 1]);
+                        putInts(messageAddress(message), [read ? 0 : 1]);
                     }
                     return held.pos;
                 });
@@ -645,7 +643,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return held.base;
             case UDM_SETACCEL: {
                 const count = message.wParam >>> 0;
-                const at = message.lParam;
+                const at = messageAddress(message);
                 if (count === 0 || at === 0)
                 {
                     return 0;
@@ -658,7 +656,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return 1;
             }
             case UDM_GETACCEL: {
-                const at = message.lParam;
+                const at = messageAddress(message);
                 const count = Math.min(message.wParam >>> 0, held.accel.length);
                 if (at !== 0)
                 {

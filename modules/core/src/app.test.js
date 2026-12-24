@@ -2539,9 +2539,13 @@ test('resource handles point at live PE data entries until their module goes awa
             setLastError: code=>errors.push(code) });
         const handle = fns.FindResourceA.handler([instance, 1, 10]);
         assert.equal(handle, base + start + 72);
+        const split = Object.assign([instance >>> 0, handle >>> 0], { high: [1, 1] });
+        assert.equal(fns.SizeofResource.handler(split), 4);
         assert.equal(fns.SizeofResource.handler([0, handle]), 4);
         assert.equal(fns.LoadResource.handler([0, handle]), base + start + 88);
-        assert.equal(fns.FindResourceW.handler([instance, 1, 10]), handle);
+        assert.equal(fns.LoadResource.handler(split), base + start + 88);
+        assert.equal(fns.FindResourceW.handler(Object.assign([instance >>> 0, 1, 10],
+            { high: [1, 0, 0] })), handle);
         assert.equal(fns.FindResourceExW.handler([instance, 10, 1, 0x409]), handle);
         assert.equal(fns.SizeofResource.handler([instance, handle]), 4);
         assert.equal(fns.LoadResource.handler([instance, handle]), base + start + 88);

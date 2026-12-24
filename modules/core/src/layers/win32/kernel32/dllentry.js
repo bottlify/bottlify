@@ -84,7 +84,7 @@ export function createGuardedCaller(host){
         }
         handler = host.register('<guarded-call>', {
             convention: 'cdecl',
-            sig: 'int GuardedCall(void *record, void *frame, void *context, void *dispatcher)',
+            argBytes: 16,
             /** @param {number[]} args */
             handler: ([record, frame])=>{
                 const call = guarded.get(frame >>> 0);

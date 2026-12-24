@@ -4,15 +4,20 @@
  * See LICENSE for details
  */
 
-import { assembleModules } from '../../src/core.js';
+/** The engine's modules put together, none of it started. */
+const assembled = (async()=>{
+    const [{ assembleModules }, { runConfig }] = await Promise.all([
+        import('../../src/core.js'), import('../../src/run-config.fixture.js')]);
+    return assembleModules(await runConfig());
+})();
 
-const core = await assembleModules({});
-const modules = core.diagnostics().map(entry=>`${entry.name}[${entry.status}]`);
-
-self.onmessage = event=>{
+// Set before anything is waited for, the imports too: a message that comes earlier is lost.
+self.onmessage = async event=>{
     const message = event.data;
     if (message && message.peer === 'bottlify-probe' && message.verb === 'ping')
     {
+        const modules = (await assembled).diagnostics()
+            .map(entry=>`${entry.name}[${entry.status}]`);
         self.postMessage({
             peer: 'bottlify-probe',
             verb: 'pong',
@@ -21,3 +26,6 @@ self.onmessage = event=>{
         });
     }
 };
+
+// A build that fails is the worker's error, which the page reports.
+await assembled;

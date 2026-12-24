@@ -46,13 +46,16 @@ import { createDropFunctions } from './drop.js';
 import { createShellExtras } from './extras.js';
 import { argify, createAssociations, pathOfFileUrl } from './associations.js';
 import { decodeShellLink } from '../common/shell-link.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { fileAttributes, msToFileTime } from '../kernel32/filetime.js';
-import { WIN32_FIND_DATAA } from '../kernel32/files.js';
+import { decodeAnsi } from '../kernel32/locale.js';
+import { WIN32_FIND_DATA, findDataBytes } from '../common/find-data.js';
 import { urlOfShortcut } from './internet-shortcut.js';
-import { wholeAddress, pointerWidth } from '../common/pointers.js';
+import { NOTIFYICONDATA, SHELLEXECUTEINFO, fileOperationAt } from './structs.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
-import { struct } from '../../../system/layout.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -140,13 +143,6 @@ const SHPPFW_IGNOREFILENAME = 0x04;
 /** The longest command line a process can be given, in characters. */
 const MAX_COMMAND_LINE = 32767;
 
-const SHELLEXECUTEINFO = struct([['cbSize', 'u32'], ['fMask', 'u32'], ['hwnd', 'handle'],
-    ['lpVerb', 'ptr'], ['lpFile', 'ptr'], ['lpParameters', 'ptr'], ['lpDirectory', 'ptr'],
-    ['nShow', 'i32'], ['hInstApp', 'ptr'], ['lpIDList', 'ptr'], ['lpClass', 'ptr'],
-    ['hkeyClass', 'handle'], ['dwHotKey', 'u32'], ['hIcon', 'handle'], ['hProcess', 'handle']]);
-/** NOTIFYICONDATA up to what names the icon. */
-const NOTIFYICONDATA = struct([['cbSize', 'u32'], ['hWnd', 'handle'], ['uID', 'u32']]);
-
 /**
  * The mask bits that change what the record means rather than what is done:
  * an item id list or a class name in place of a file, neither of which is a
@@ -163,13 +159,6 @@ const NIM_DELETE = 2;
 const NIM_SETFOCUS = 3;
 const NIM_SETVERSION = 4;
 const SEE_MASK_DOENVSUBST = 0x00000200;
-
-const SHFILEOPSTRUCT_FIELDS = /** @type {const} */ ([['hwnd', 'handle'], ['wFunc', 'u32'],
-    ['pFrom', 'ptr'], ['pTo', 'ptr'], ['fFlags', 'u16'], ['fAnyOperationsAborted', 'u32'],
-    ['hNameMappings', 'ptr'], ['lpszProgressTitle', 'ptr']]);
-/** SHFILEOPSTRUCT, either spelling: shellapi.h packs it to a byte in a 32-bit program alone. */
-const SHFILEOPSTRUCT = Object.freeze({ 4: struct(SHFILEOPSTRUCT_FIELDS, { pack: 1 }),
-    8: struct(SHFILEOPSTRUCT_FIELDS) });
 
 /** Asks for the renames FOF_RENAMEONCOLLISION made, in hNameMappings. */
 const FOF_WANTMAPPINGHANDLE = 0x0020;
@@ -241,8 +230,6 @@ const CSIDL_FOLDERS = Object.freeze({
  * @property {(steps: Generator<{ entry: number, args: number[] }, any, number>) => any} [drive]
  *           Runs a handler's calls into the guest: SHBindToObject on a folder
  *           of the program's own.
- * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
- *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  *           Another library's exports, read when a call is made: what the
@@ -299,8 +286,6 @@ const CSIDL_FOLDERS = Object.freeze({
  *     => void} [registerClass]  Where CoCreateInstance finds a class of the shell's.
  */
 
-/** @param {string} text @returns {Uint8Array} text in the ANSI page, with its terminator */
-const sz = text=>encodeAnsi(`${text}\0`);
 
 /**
  * `then` on a value, or on what a promise of one settles to: an icon read
@@ -322,7 +307,6 @@ const MAX_EXTRACTED = 0x100;
 /** SHGetDataFromIDList's formats, and the sizes of what the first and third fill. */
 const SHGDFIL_FINDDATA = 1;
 const SHGDFIL_DESCRIPTIONID = 3;
-const WIN32_FIND_DATAW_SIZE = 592;
 const SHDESCRIPTIONID_SIZE = 20;
 /** SHDESCRIPTIONID's kinds for what a path names. */
 const SHDID_FS_FILE = 2;
@@ -334,9 +318,6 @@ const SHDID_COMPUTER_FIXED = 8;
  */
 export function createShellFunctions(host){
     const { guest } = host;
-    const SEI = SHELLEXECUTEINFO.at(guest.pointerSize);
-    const OP = SHFILEOPSTRUCT[guest.pointerSize].at(guest.pointerSize);
-    const ICON = NOTIFYICONDATA.at(guest.pointerSize);
 
     /** @param {number} csidl @returns {string | null} */
     const folderOf = csidl=>host.folders?.[CSIDL_FOLDERS[csidl & ~CSIDL_FLAG_MASK]] ?? null;
@@ -345,28 +326,24 @@ export function createShellFunctions(host){
      * A path into a buffer that MAX_PATH was sized for: written whole or, when
      * the buffer is not there, not at all.
      *
-     * @param {number} buffer @param {string} path
+     * @param {number} buffer @param {string} path @param {Text} text
      */
-    const writePath = (buffer, path)=>{
+    const writePath = (buffer, path, text)=>{
         if (buffer !== 0)
         {
-            guest.setBytes(buffer, sz(path.slice(0, MAX_PATH - 1)));
+            text.write(buffer, path, MAX_PATH);
         }
     };
 
     /**
-     * The same path into a buffer sized for wide characters: each code unit
-     * two bytes, terminated by two zero bytes.
+     * A folder's path written, empty where there is no such folder; whether there is.
      *
-     * @param {number} buffer @param {string} path
+     * @param {number} csidl @param {number} path @param {Text} text
      */
-    const writeWidePath = (buffer, path)=>{
-        if (buffer === 0)
-        {
-            return;
-        }
-        const text = path.slice(0, MAX_PATH - 1);
-        guest.writeWide(buffer, text);
+    const writeFolder = (csidl, path, text)=>{
+        const folder = folderOf(csidl | 0);
+        writePath(wholeAddress(path), folder ?? '', text);
+        return folder !== null;
     };
 
     const namespace = host.volume && host.publish && host.allocate
@@ -417,20 +394,16 @@ export function createShellFunctions(host){
             : pathOfList(guest, list));
 
     /**
-     * The ANSI string an argument points at, or null when there is none to
-     * read: a null pointer, no reader, or a pointer to unterminated data.
+     * The string an argument points at, or null when there is none to read: a
+     * null pointer, or one to nothing.
      *
-     * @param {number} address
+     * @param {number} address @param {Text} text
      * @returns {string | null}
      */
-    const stringOf = address=>{
-        if (address === 0)
-        {
-            return null;
-        }
+    const argumentText = (address, text)=>{
         try
         {
-            return guest.cstr(address, WHOLE_NAME);
+            return text.optional(wholeAddress(address), WHOLE_NAME);
         }
         catch (e){
             void e;
@@ -512,109 +485,78 @@ export function createShellFunctions(host){
      * A pFrom or pTo list: names each ended by a terminator, the list by an
      * empty name. Null for a null pointer, which is not an empty list.
      *
-     * @param {number} address @param {boolean} wide
+     * @param {number} address @param {Text} text
      * @returns {string[] | null}
      */
-    const listAt = (address, wide)=>{
+    const listAt = (address, text)=>{
         if (address === 0)
         {
             return null;
         }
         /** @type {string[]} */
         const names = [];
-        const unit = wide ? 2 : 1;
         // A name cut short by the end of the list's room is no name.
-        for (let at = address, read = 0; read < MAX_LIST;)
+        for (let read = 0; read < MAX_LIST;)
         {
-            const room = (MAX_LIST - read) * unit;
-            const length = guest.stringByteLength(at, wide, room);
-            if (length === room || length === 0)
+            const at = address + read * text.unit;
+            const length = text.span(at, MAX_LIST - read);
+            if (length === MAX_LIST - read || length === 0)
             {
                 return names;
             }
-            names.push(guest.text(at, wide, length, true));
-            read += length / unit + 1;
-            at += length + unit;
+            names.push(text.counted(at, length));
+            read += length + 1;
         }
         return names;
     };
-
-    /**
-     * The UTF-16 string an argument points at, or null for a null pointer.
-     *
-     * @param {number} address
-     * @param {number} [limit]  How many characters are read at most.
-     * @returns {string | null}
-     */
-    const wideStringOf = (address, limit = MAX_PATH)=>guest.optionalText(address, true,
-        limit * 2);
-
-    /**
-     * A string argument in the spelling the call was made in.
-     *
-     * @param {number} address @param {boolean} wide
-     * @returns {string | null}
-     */
-    const textOf = (address, wide)=>(wide ? wideStringOf(address) : stringOf(address));
 
     /**
      * SHFileOperation, for either spelling of the record: its lists read,
      * FALSE written where the caller reads whether anything was cancelled --
      * nothing is, there being nobody to cancel it -- and the operation run.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const fileOperation = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [operation])=>{
-            if (operation === 0)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            const volume = fileVolume();
-            if (!volume)
-            {
-                guest.set32(operation + OP.fAnyOperationsAborted, 1);
-                return ERROR_CALL_NOT_IMPLEMENTED;
-            }
-            const from = listAt(guest.ptr(operation + OP.pFrom), wide);
-            const flags = guest.u16(operation + OP.fFlags);
-            if (from !== null)
-            {
-                guest.set32(operation + OP.fAnyOperationsAborted, 0);
-            }
-            if ((flags & FOF_WANTMAPPINGHANDLE) !== 0)
-            {
-                // Renames made on a collision are not kept as a mapping
-                // object, so there is none to hand over.
-                guest.setPtr(operation + OP.hNameMappings, 0);
-            }
-            const deps = { volume, resolve: host.resolve, divergence: host.divergence };
-            return runFileOperation(deps, {
-                func: guest.u32(operation + OP.wFunc),
-                from,
-                to: listAt(guest.ptr(operation + OP.pTo), wide),
-                flags,
-            });
-        },
-    });
+    const fileOperation = ([operation], text)=>{
+        const at = wholeAddress(operation);
+        if (at === 0)
+        {
+            return ERROR_INVALID_PARAMETER;
+        }
+        const record = fileOperationAt(guest.pointerSize);
+        const volume = fileVolume();
+        if (!volume)
+        {
+            guest.set32(at + record.fAnyOperationsAborted, 1);
+            return ERROR_CALL_NOT_IMPLEMENTED;
+        }
+        const from = listAt(guest.ptr(at + record.pFrom), text);
+        const flags = guest.u16(at + record.fFlags);
+        if (from !== null)
+        {
+            guest.set32(at + record.fAnyOperationsAborted, 0);
+        }
+        if ((flags & FOF_WANTMAPPINGHANDLE) !== 0)
+        {
+            // Renames made on a collision are not kept as a mapping
+            // object, so there is none to hand over.
+            guest.setPtr(at + record.hNameMappings, 0);
+        }
+        const deps = { volume, resolve: host.resolve, divergence: host.divergence };
+        return runFileOperation(deps, {
+            func: guest.u32(at + record.wFunc),
+            from,
+            to: listAt(guest.ptr(at + record.pTo), text),
+            flags,
+        });
+    };
 
-    /**
-     * SHCreateDirectoryEx, for either spelling of the path.
-     *
-     * @param {boolean} wide
-     */
-    const createDirectory = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [, path])=>{
-            const volume = fileVolume();
-            if (!volume)
-            {
-                return ERROR_ACCESS_DENIED;
-            }
-            return createDirectoryPath({ volume }, wide ? wideStringOf(path) : stringOf(path));
-        },
-    });
+    /** SHCreateDirectoryEx. @type {import('../common/text.js').PairedHandler} */
+    const createDirectory = ([, path], text)=>{
+        const volume = fileVolume();
+        return volume ? createDirectoryPath({ volume }, argumentText(path, text))
+            : ERROR_ACCESS_DENIED;
+    };
 
     /** @type {Set<string>} The notification area's icons, by window and id. */
     const trayIcons = new Set();
@@ -625,9 +567,11 @@ export function createShellFunctions(host){
             {
                 return 0;
             }
-            const icon = `${guest.u32(data + ICON.hWnd)}:${guest.u32(data + ICON.uID)}`;
+            const at = wholeAddress(data);
+            const { hWnd, uID } = NOTIFYICONDATA.at(guest.pointerSize);
+            const icon = `${guest.u32(at + hWnd)}:${guest.u32(at + uID)}`;
             const known = trayIcons.has(icon);
-            switch (message)
+            switch (message >>> 0)
             {
                 case NIM_ADD:
                     if (known)
@@ -851,7 +795,7 @@ export function createShellFunctions(host){
     const environment = ()=>{
         const kernel32 = host.library?.('KERNEL32.dll');
         const block = kernel32
-            ? /** @type {number} */ wholeAddress(kernel32.GetEnvironmentStringsW?.handler([])) : 0;
+            ? /** @type {number} */ (kernel32.GetEnvironmentStringsW?.handler([])) >>> 0 : 0;
         if (!block || !kernel32)
         {
             return null;
@@ -1061,61 +1005,55 @@ export function createShellFunctions(host){
     /**
      * ShellExecute, for either spelling of its strings.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const shellExecute = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [, operation, file, parameters, directory])=>start(
-            textOf(operation, wide), textOf(file, wide),
-            textOf(parameters, wide), textOf(directory, wide)).answer,
-    });
+    const shellExecute = ([, operation, file, parameters, directory], text)=>start(
+        argumentText(operation, text), argumentText(file, text),
+        argumentText(parameters, text), argumentText(directory, text)).answer;
 
     /**
      * ShellExecuteEx, for either spelling of the record: SHELLEXECUTEINFOW is
      * SHELLEXECUTEINFOA field for field, its strings pointers to wide ones.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const shellExecuteEx = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [info])=>{
-            if (info === 0)
-            {
-                return 0;
-            }
-            const mask = guest.u32(info + SEI.fMask);
-            /** @param {number} offset */
-            const field = offset=>textOf(guest.ptr(info + offset), wide);
-            const expanded = (mask & SEE_MASK_DOENVSUBST) !== 0 ? substitute : (/** @type {string | null} */ text)=>text;
-            // A class asked for and not named is no class to open with.
-            const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(SEI.lpClass) : null;
-            const started = (mask & SEE_MASK_IDLIST) !== 0
-                || ((mask & SEE_MASK_CLASSNAME) !== 0 && !given)
-                ? { answer: SE_ERR_NOASSOC, record: null }
-                : start(field(SEI.lpVerb), expanded(field(SEI.lpFile)), field(SEI.lpParameters),
-                    expanded(field(SEI.lpDirectory)), given);
-            guest.setPtr(info + SEI.hInstApp, started.answer);
-            if ((mask & SEE_MASK_NOCLOSEPROCESS) !== 0)
-            {
-                guest.setPtr(info + SEI.hProcess, started.record?.handle ?? 0);
-            }
-            return started.answer === LAUNCH_SUCCESS ? 1 : 0;
-        },
-    });
+    const shellExecuteEx = ([info], form)=>{
+        const at = wholeAddress(info);
+        if (at === 0)
+        {
+            return 0;
+        }
+        const record = SHELLEXECUTEINFO.at(guest.pointerSize);
+        const mask = guest.u32(at + record.fMask);
+        /** @param {number} offset */
+        const field = offset=>argumentText(guest.ptr(at + offset), form);
+        const expanded = (mask & SEE_MASK_DOENVSUBST) !== 0 ? substitute
+            : (/** @type {string | null} */ given)=>given;
+        // A class asked for and not named is no class to open with.
+        const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(record.lpClass) : null;
+        const started = (mask & SEE_MASK_IDLIST) !== 0
+            || ((mask & SEE_MASK_CLASSNAME) !== 0 && !given)
+            ? { answer: SE_ERR_NOASSOC, record: null }
+            : start(field(record.lpVerb), expanded(field(record.lpFile)),
+                field(record.lpParameters), expanded(field(record.lpDirectory)), given);
+        guest.setPtr(at + record.hInstApp, started.answer);
+        if ((mask & SEE_MASK_NOCLOSEPROCESS) !== 0)
+        {
+            guest.setPtr(at + record.hProcess, started.record?.handle ?? 0);
+        }
+        return started.answer === LAUNCH_SUCCESS ? 1 : 0;
+    };
 
     /**
      * SHGetPathFromIDList, for either spelling of the buffer.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const pathFromList = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [list, path])=>{
-            const found = pathOf(list);
-            (wide ? writeWidePath : writePath)(path, found ?? '');
-            return found === null ? 0 : 1;
-        },
-    });
+    const pathFromList = ([list, path], text)=>{
+        const found = pathOf(wholeAddress(list));
+        writePath(wholeAddress(path), found ?? '', text);
+        return found === null ? 0 : 1;
+    };
 
     /**
      * The volume as reading a file needs it, or null in a build without one.
@@ -1157,46 +1095,43 @@ export function createShellFunctions(host){
      * ExtractIcon, for either spelling of the file name. The instance names
      * the caller, which plays no part in which file is read.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const extractIcon = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [, file, index])=>{
-            const name = (textOf(file, wide) ?? '').trim();
-            const volume = readableVolume();
-            const path = name === '' || !volume ? null : locate(volume, name);
-            if (path === null || !volume)
+    const extractIcon = ([, file, index], text)=>{
+        const name = (argumentText(file, text) ?? '').trim();
+        const volume = readableVolume();
+        const path = name === '' || !volume ? null : locate(volume, name);
+        if (path === null || !volume)
+        {
+            return 0;
+        }
+        const wanted = index | 0;
+        /** @param {import('./icons.js').FileIcons} found */
+        const answer = found=>{
+            if (found.unread !== null)
+            {
+                host.divergence?.('ExtractIcon',
+                    `${path} is ${found.unread}, whose icons are not read`);
+            }
+            if (wanted === -1)
+            {
+                return found.count;
+            }
+            if (found.picture === null)
             {
                 return 0;
             }
-            const wanted = index | 0;
-            /** @param {import('./icons.js').FileIcons} found */
-            const answer = found=>{
-                if (found.unread !== null)
-                {
-                    host.divergence?.('ExtractIcon',
-                        `${path} is ${found.unread}, whose icons are not read`);
-                }
-                if (wanted === -1)
-                {
-                    return found.count;
-                }
-                if (found.picture === null)
-                {
-                    return 0;
-                }
-                if (!host.icon)
-                {
-                    host.divergence?.('ExtractIcon',
-                        'no icon can be made here: the icon in the file is not handed out');
-                    return 0;
-                }
-                return host.icon(found.picture);
-            };
-            const found = readFileIcons(volume, path, wanted);
-            return found instanceof Promise ? found.then(answer) : answer(found);
-        },
-    });
+            if (!host.icon)
+            {
+                host.divergence?.('ExtractIcon',
+                    'no icon can be made here: the icon in the file is not handed out');
+                return 0;
+            }
+            return host.icon(found.picture);
+        };
+        const found = readFileIcons(volume, path, wanted);
+        return found instanceof Promise ? found.then(answer) : answer(found);
+    };
 
     /**
      * SHPathPrepareForWrite, for either spelling of the path: whether the
@@ -1206,50 +1141,47 @@ export function createShellFunctions(host){
      * the directory above it is looked at; a bare file name is in the current
      * directory, which is always there.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const prepareForWrite = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [, , path, flags])=>{
-            const named = textOf(path, wide);
-            if (named === null)
-            {
-                return E_INVALIDARG;
-            }
-            let directory = named.trim().replace(/\//g, '\\');
-            if ((flags & SHPPFW_IGNOREFILENAME) !== 0)
-            {
-                directory = directory.slice(0, directory.lastIndexOf('\\') + 1);
-            }
-            // A directory's trailing separator is not part of its name, except
-            // the root's.
-            directory = directory.replace(/([^:\\])\\+$/, '$1');
-            if (directory === '')
-            {
-                return S_OK;
-            }
-            const full = fullPath(directory, '');
-            const volume = fileVolume();
-            const entry = volume?.stat(full) ?? null;
-            if (entry)
-            {
-                return entry.isDirectory ? S_OK : fromWin32(ERROR_DIRECTORY);
-            }
-            // A relative path is looked for but never made: Windows reports
-            // it missing whatever the flags, as Wine's conformance test has it.
-            const whole = /^[A-Za-z]:\\/.test(directory) || directory.startsWith('\\\\');
-            if (!volume || !whole || (flags & (SHPPFW_DIRCREATE | SHPPFW_ASKDIRCREATE)) === 0)
-            {
-                return fromWin32(ERROR_PATH_NOT_FOUND);
-            }
-            if ((flags & SHPPFW_DIRCREATE) === 0)
-            {
-                host.divergence?.('SHPathPrepareForWrite',
-                    `${full} is made without asking: there is nobody to ask`);
-            }
-            return fromWin32(createDirectoryPath({ volume }, full));
-        },
-    });
+    const prepareForWrite = ([, , path, flags], text)=>{
+        const named = argumentText(path, text);
+        if (named === null)
+        {
+            return E_INVALIDARG;
+        }
+        let directory = named.trim().replace(/\//g, '\\');
+        if ((flags & SHPPFW_IGNOREFILENAME) !== 0)
+        {
+            directory = directory.slice(0, directory.lastIndexOf('\\') + 1);
+        }
+        // A directory's trailing separator is not part of its name, except
+        // the root's.
+        directory = directory.replace(/([^:\\])\\+$/, '$1');
+        if (directory === '')
+        {
+            return S_OK;
+        }
+        const full = fullPath(directory, '');
+        const volume = fileVolume();
+        const entry = volume?.stat(full) ?? null;
+        if (entry)
+        {
+            return entry.isDirectory ? S_OK : fromWin32(ERROR_DIRECTORY);
+        }
+        // A relative path is looked for but never made: Windows reports
+        // it missing whatever the flags, as Wine's conformance test has it.
+        const whole = /^[A-Za-z]:\\/.test(directory) || directory.startsWith('\\\\');
+        if (!volume || !whole || (flags & (SHPPFW_DIRCREATE | SHPPFW_ASKDIRCREATE)) === 0)
+        {
+            return fromWin32(ERROR_PATH_NOT_FOUND);
+        }
+        if ((flags & SHPPFW_DIRCREATE) === 0)
+        {
+            host.divergence?.('SHPathPrepareForWrite',
+                `${full} is made without asking: there is nobody to ask`);
+        }
+        return fromWin32(createDirectoryPath({ volume }, full));
+    };
 
     /**
      * The arguments (`commandline.js`) in one block: the array of pointers,
@@ -1265,8 +1197,8 @@ export function createShellFunctions(host){
                 host.setLastError?.(code);
                 return 0;
             };
-            const text = wideStringOf(line, MAX_COMMAND_LINE);
-            if (text === null || count === 0)
+            const text = guest.W.optional(wholeAddress(line), MAX_COMMAND_LINE);
+            if (text === null || (count >>> 0) === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -1304,57 +1236,53 @@ export function createShellFunctions(host){
     /**
      * FindExecutable, for either spelling of its strings.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const findExecutable = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [file, directory, result])=>{
-            const name = textOf(file, wide);
-            const write = wide ? writeWidePath : writePath;
-            // A text document's program is Notepad, as the registry has it:
-            // a setup asks this before it starts the program on its readme.
-            if (name !== null && TEXT_DOCUMENTS.has(extensionOf(name)) && host.launcher
-                && host.launcher.imageOf(NOTEPAD) !== null)
+    const findExecutable = ([file, directory, result], text)=>{
+        const name = argumentText(file, text);
+        // A text document's program is Notepad, as the registry has it:
+        // a setup asks this before it starts the program on its readme.
+        if (name !== null && TEXT_DOCUMENTS.has(extensionOf(name)) && host.launcher
+            && host.launcher.imageOf(NOTEPAD) !== null)
+        {
+            if (host.launcher.imageOf(name) === null)
             {
-                if (host.launcher.imageOf(name) === null)
-                {
-                    write(result, '');
-                    return SE_ERR_FNF;
-                }
-                write(result, NOTEPAD);
-                return LAUNCH_SUCCESS;
+                writePath(wholeAddress(result), '', text);
+                return SE_ERR_FNF;
             }
-            const volume = readableVolume();
-            if (name === null || !host.resolve || !volume)
-            {
-                write(result, '');
-                return SE_ERR_NOASSOC;
-            }
-            // The file is found before its type is asked about: in the
-            // directory given, else where the shell looks for a program; a
-            // file: URL is no file's name here (Wine's test_fileurls).
-            const spelled = withoutTrailingDots(unquote(name.trim()));
-            const placed = inDirectory(spelled, (textOf(directory, wide) ?? '').trim());
-            const found = placed !== spelled ? placed : programOf(spelled);
-            if (found === null || volume.stat(found)?.isDirectory)
-            {
-                write(result, '');
-                return found === null ? SE_ERR_FNF : SE_ERR_NOASSOC;
-            }
-            const extension = extensionOf(found);
-            if (SELF_EXECUTABLE.has(extension))
-            {
-                write(result, host.resolve(found));
-                return LAUNCH_SUCCESS;
-            }
-            const named = extension === '' ? null : associations?.classOf(`.${extension}`);
-            const command = named ? associations?.commandOf(named, null) : null;
-            const image = command
-                ? imageOfCommand(argify(command.value, host.resolve(found), '').trim()) : null;
-            write(result, image ?? '');
-            return image === null ? SE_ERR_NOASSOC : LAUNCH_SUCCESS;
-        },
-    });
+            writePath(wholeAddress(result), NOTEPAD, text);
+            return LAUNCH_SUCCESS;
+        }
+        const volume = readableVolume();
+        if (name === null || !host.resolve || !volume)
+        {
+            writePath(wholeAddress(result), '', text);
+            return SE_ERR_NOASSOC;
+        }
+        // The file is found before its type is asked about: in the
+        // directory given, else where the shell looks for a program; a
+        // file: URL is no file's name here (Wine's test_fileurls).
+        const spelled = withoutTrailingDots(unquote(name.trim()));
+        const placed = inDirectory(spelled, (argumentText(directory, text) ?? '').trim());
+        const found = placed !== spelled ? placed : programOf(spelled);
+        if (found === null || volume.stat(found)?.isDirectory)
+        {
+            writePath(wholeAddress(result), '', text);
+            return found === null ? SE_ERR_FNF : SE_ERR_NOASSOC;
+        }
+        const extension = extensionOf(found);
+        if (SELF_EXECUTABLE.has(extension))
+        {
+            writePath(wholeAddress(result), host.resolve(found), text);
+            return LAUNCH_SUCCESS;
+        }
+        const named = extension === '' ? null : associations?.classOf(`.${extension}`);
+        const command = named ? associations?.commandOf(named, null) : null;
+        const image = command
+            ? imageOfCommand(argify(command.value, host.resolve(found), '').trim()) : null;
+        writePath(wholeAddress(result), image ?? '', text);
+        return image === null ? SE_ERR_NOASSOC : LAUNCH_SUCCESS;
+    };
 
     /**
      * ExtractIconEx, for either spelling of the file name: up to nIcons icons
@@ -1364,64 +1292,62 @@ export function createShellFunctions(host){
      * many icons were handed out, a pair of sizes counting once. An index
      * below -1 is a resource id and names one icon.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const extractIconEx = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [file, index, large, small, count])=>{
-            const name = (textOf(file, wide) ?? '').trim();
-            const volume = readableVolume();
-            const path = name === '' || !volume ? null : locate(volume, name);
-            if (path === null || !volume)
+    const extractIconEx = ([file, index, large, small, count], text)=>{
+        const name = (argumentText(file, text) ?? '').trim();
+        const volume = readableVolume();
+        const path = name === '' || !volume ? null : locate(volume, name);
+        if (path === null || !volume)
+        {
+            return 0;
+        }
+        const first = index | 0;
+        if (first === -1 && (large >>> 0) === 0 && (small >>> 0) === 0)
+        {
+            return after(readFileIcons(volume, path, -1), found=>found.count);
+        }
+        const wanted = first < -1 ? Math.min(1, count >>> 0)
+            : Math.min(count >>> 0, MAX_EXTRACTED);
+        const arrays = /** @type {[number, number][]} */ ([[wholeAddress(large), LARGE_ICON],
+            [wholeAddress(small), SMALL_ICON]]).filter(([array])=>array !== 0);
+        if (!host.icon)
+        {
+            host.divergence?.('ExtractIconEx',
+                'no icon can be made here: the icons in the file are not handed out');
+            return 0;
+        }
+        const make = /** @type {NonNullable<ShellHost['icon']>} */ (host.icon);
+        /**
+         * @param {number} n @param {number} made
+         * @returns {number | Promise<number>}
+         */
+        const extract = (n, made)=>{
+            if (n >= wanted)
             {
-                return 0;
+                return made;
             }
-            if (index === -1 && large === 0 && small === 0)
-            {
-                return after(readFileIcons(volume, path, -1), found=>found.count);
-            }
-            const wanted = index < -1 ? Math.min(1, count)
-                : Math.min(count, MAX_EXTRACTED);
-            const arrays = /** @type {[number, number][]} */ ([[large, LARGE_ICON],
-                [small, SMALL_ICON]]).filter(([array])=>array !== 0);
-            if (!host.icon)
-            {
-                host.divergence?.('ExtractIconEx',
-                    'no icon can be made here: the icons in the file are not handed out');
-                return 0;
-            }
-            const make = /** @type {NonNullable<ShellHost['icon']>} */ (host.icon);
             /**
-             * @param {number} n @param {number} made
-             * @returns {number | Promise<number>}
+             * @param {number} which
+             * @returns {boolean | Promise<boolean>} whether either size was made
              */
-            const extract = (n, made)=>{
-                if (n >= wanted)
+            const sizes = which=>{
+                if (which >= arrays.length)
                 {
-                    return made;
+                    return false;
                 }
-                /**
-                 * @param {number} which
-                 * @returns {boolean | Promise<boolean>} whether either size was made
-                 */
-                const sizes = which=>{
-                    if (which >= arrays.length)
-                    {
-                        return false;
-                    }
-                    const [array, side] = arrays[which];
-                    return after(readFileIcons(volume, path, index < -1 ? index : index + n,
-                        side), found=>{
-                        const handle = found.picture ? make(found.picture) : 0;
-                        guest.setPtr(array + n * guest.pointerSize, handle);
-                        return after(sizes(which + 1), rest=>handle !== 0 || rest);
-                    });
-                };
-                return after(sizes(0), got=>(got ? extract(n + 1, made + 1) : made));
+                const [array, side] = arrays[which];
+                return after(readFileIcons(volume, path, first < -1 ? first : first + n,
+                    side), found=>{
+                    const handle = found.picture ? make(found.picture) : 0;
+                    guest.setPtr(array + n * guest.pointerSize, handle);
+                    return after(sizes(which + 1), rest=>handle !== 0 || rest);
+                });
             };
-            return extract(0, 0);
-        },
-    });
+            return after(sizes(0), got=>(got ? extract(n + 1, made + 1) : made));
+        };
+        return extract(0, 0);
+    };
 
     /**
      * ExtractAssociatedIconEx, for either spelling of the path: the icon the
@@ -1430,36 +1356,33 @@ export function createShellFunctions(host){
      * handler's, or a stock icon of the shell's, and neither the association
      * registry nor the shell's own icons are here: NULL, the call's failure.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const extractAssociatedIconEx = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [, file, indexAt, idAt])=>{
-            const name = (textOf(file, wide) ?? '').trim();
-            const volume = readableVolume();
-            const path = name === '' || !volume ? null : locate(volume, name);
-            if (path === null || !volume || indexAt === 0)
+    const extractAssociatedIconEx = ([, file, indexAt, idAt], text)=>{
+        const name = (argumentText(file, text) ?? '').trim();
+        const volume = readableVolume();
+        const path = name === '' || !volume ? null : locate(volume, name);
+        if (path === null || !volume || (indexAt >>> 0) === 0)
+        {
+            return 0;
+        }
+        const index = guest.u16(indexAt);
+        return after(readFileIcons(volume, path, index), found=>{
+            if (!found.picture || !host.icon)
             {
+                host.divergence?.('ExtractAssociatedIconEx',
+                    `${path} has no icon ${index} of its own, and no handler's or stock `
+                    + 'icon is here to give: NULL');
                 return 0;
             }
-            const index = guest.u16(indexAt);
-            return after(readFileIcons(volume, path, index), found=>{
-                if (!found.picture || !host.icon)
-                {
-                    host.divergence?.('ExtractAssociatedIconEx',
-                        `${path} has no icon ${index} of its own, and no handler's or stock `
-                        + 'icon is here to give: NULL');
-                    return 0;
-                }
-                if (idAt !== 0)
-                {
-                    const id = found.id ?? 0;
-                    guest.setBytes(idAt, Uint8Array.of(id & 0xff, id >>> 8 & 0xff));
-                }
-                return host.icon(found.picture);
-            });
-        },
-    });
+            if ((idAt >>> 0) !== 0)
+            {
+                const id = found.id ?? 0;
+                guest.setBytes(idAt, Uint8Array.of(id & 0xff, id >>> 8 & 0xff));
+            }
+            return host.icon(found.picture);
+        });
+    };
 
     /**
      * SHGetDataFromIDList, for either spelling of WIN32_FIND_DATA: what a
@@ -1471,60 +1394,36 @@ export function createShellFunctions(host){
      * network item, are E_INVALIDARG, as is a buffer smaller than the
      * structure; an item no longer on the volume is E_FAIL.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const dataFromList = wide=>({
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [, list, format, out, size])=>{
-            const path = pathOf(list);
-            const needed = format === SHGDFIL_FINDDATA
-                ? wide ? WIN32_FIND_DATAW_SIZE : WIN32_FIND_DATAA.SIZE
-                : format === SHGDFIL_DESCRIPTIONID ? SHDESCRIPTIONID_SIZE : 0;
-            if (path === null || needed === 0 || out === 0 || size < needed)
-            {
-                return E_INVALIDARG;
-            }
-            const entry = /** @type {any} */ (host.volume)?.stat(path) ?? null;
-            if (!entry)
-            {
-                return E_FAIL;
-            }
+    const dataFromList = ([, list, format, out, size], text)=>{
+        const path = pathOf(wholeAddress(list));
+        const needed = (format | 0) === SHGDFIL_FINDDATA
+            ? WIN32_FIND_DATA.sizeOf(4, text.unit)
+            : (format | 0) === SHGDFIL_DESCRIPTIONID ? SHDESCRIPTIONID_SIZE : 0;
+        if (path === null || needed === 0 || (out >>> 0) === 0 || (size | 0) < needed)
+        {
+            return E_INVALIDARG;
+        }
+        const entry = /** @type {any} */ (host.volume)?.stat(path) ?? null;
+        if (!entry)
+        {
+            return E_FAIL;
+        }
+        if ((format | 0) === SHGDFIL_DESCRIPTIONID)
+        {
             const bytes = new Uint8Array(needed);
-            const view = new DataView(bytes.buffer);
-            if (format === SHGDFIL_DESCRIPTIONID)
-            {
-                view.setUint32(0, /^[A-Za-z]:\\$/.test(path) ? SHDID_COMPUTER_FIXED
-                    : entry.isDirectory ? SHDID_FS_DIRECTORY : SHDID_FS_FILE, true);
-                guest.setBytes(out, bytes);
-                return S_OK;
-            }
-            view.setUint32(WIN32_FIND_DATAA.dwFileAttributes, fileAttributes(entry), true);
-            const time = msToFileTime(entry.modified ?? 0);
-            view.setBigUint64(WIN32_FIND_DATAA.ftCreationTime, time, true);
-            view.setBigUint64(WIN32_FIND_DATAA.ftLastAccessTime, time, true);
-            view.setBigUint64(WIN32_FIND_DATAA.ftLastWriteTime, time, true);
-            const length = entry.size ?? 0;
-            view.setUint32(WIN32_FIND_DATAA.nFileSizeHigh, Math.floor(length / 0x100000000), true);
-            view.setUint32(WIN32_FIND_DATAA.nFileSizeLow, length >>> 0, true);
-            const name = (path.replace(/\\+$/, '').split('\\').pop() ?? '')
-                .slice(0, MAX_PATH - 1);
-            if (wide)
-            {
-                for (let at = 0; at < name.length; at++)
-                {
-                    view.setUint16(WIN32_FIND_DATAA.cFileName + at * 2, name.charCodeAt(at), true);
-                }
-            }
-            else
-            {
-                bytes.set(encodeAnsi(name), WIN32_FIND_DATAA.cFileName);
-            }
+            new DataView(bytes.buffer).setUint32(0, /^[A-Za-z]:\\$/.test(path)
+                ? SHDID_COMPUTER_FIXED
+                : entry.isDirectory ? SHDID_FS_DIRECTORY : SHDID_FS_FILE, true);
             guest.setBytes(out, bytes);
             return S_OK;
-        },
-    });
+        }
+        guest.setBytes(out, findDataBytes(path, entry, text));
+        return S_OK;
+    };
 
-    const table = {
+    const table = paired(guest, {
         /**
          * An executable is started, through the same machinery CreateProcess
          * uses: the file is its own handler, so the launch needs none of the
@@ -1537,15 +1436,12 @@ export function createShellFunctions(host){
          * how a program first shows its window is its own business once it runs,
          * which is what kernel32's WinExec does with the same argument.
          */
-        ShellExecuteA: {
-            sig: 'HINSTANCE ShellExecuteA(HWND, LPCSTR lpOperation, LPCSTR lpFile, '
-                + 'LPCSTR lpParameters, LPCSTR lpDirectory, INT nShowCmd)',
-            ...shellExecute(false),
+        ShellExecute: {
+            text: true,
+            sig: 'HINSTANCE ShellExecute(HWND, LPCTSTR lpOperation, LPCTSTR lpFile, '
+                + 'LPCTSTR lpParameters, LPCTSTR lpDirectory, INT nShowCmd)',
+            handler: shellExecute,
         },
-        ShellExecuteW: signed(
-            'HINSTANCE ShellExecuteW(HWND, LPCWSTR, LPCWSTR, LPCWSTR, '
-                + 'LPCWSTR, INT)',
-            shellExecute(true)),
 
         /**
          * An executable is associated with itself -- the shell runs it directly
@@ -1557,15 +1453,10 @@ export function createShellFunctions(host){
          * caller reads it whatever the return says and its own stack left there
          * would be read as a path.
          */
-        FindExecutableA: {
-            sig: 'HINSTANCE FindExecutableA(LPCSTR lpFile, LPCSTR lpDirectory, '
-                + 'LPSTR lpResult)',
-            ...findExecutable(false),
-        },
-        FindExecutableW: {
-            sig: 'HINSTANCE FindExecutableW(LPCWSTR lpFile, LPCWSTR lpDirectory, '
-                + 'LPWSTR lpResult)',
-            ...findExecutable(true),
+        FindExecutable: {
+            text: true,
+            sig: 'HINSTANCE FindExecutable(LPCTSTR lpFile, LPCTSTR lpDirectory, LPTSTR lpResult)',
+            handler: findExecutable,
         },
 
         /**
@@ -1582,13 +1473,10 @@ export function createShellFunctions(host){
                 {
                     return 0;
                 }
-                const wanted = accept !== 0 ? style | WS_EX_ACCEPTFILES
+                const wanted = (accept | 0) !== 0 ? style | WS_EX_ACCEPTFILES
                     : style & ~WS_EX_ACCEPTFILES;
-                if (wanted !== style)
-                {
-                    user32?.SetWindowLongA?.handler([window, GWL_EXSTYLE, wanted]);
-                }
-                return 0;
+                return wanted === style ? 0
+                    : after(user32?.SetWindowLongA?.handler([window, GWL_EXSTYLE, wanted]), ()=>0);
             },
         },
 
@@ -1596,12 +1484,10 @@ export function createShellFunctions(host){
          * Needs a person to choose a folder. Null is what a caller checks for
          * and means the browse was cancelled, which is true.
          */
-        SHBrowseForFolderA: {
-            sig: 'PIDLIST_ABSOLUTE SHBrowseForFolderA(LPBROWSEINFOA lpbi)',
-            handler: ()=>0,
-        },
-        SHBrowseForFolderW: {
-            sig: 'PIDLIST_ABSOLUTE SHBrowseForFolderW(LPBROWSEINFOW lpbi)',
+        SHBrowseForFolder: {
+            text: true,
+            bare: 'A',
+            sig: 'PIDLIST_ABSOLUTE SHBrowseForFolder(LPBROWSEINFOA/W lpbi)',
             handler: ()=>0,
         },
 
@@ -1612,14 +1498,12 @@ export function createShellFunctions(host){
          * and the buffer is cleared so a caller that reads it regardless reads
          * an empty path.
          */
-        SHGetPathFromIDListA: signed(
-            'BOOL SHGetPathFromIDListA(PCIDLIST_ABSOLUTE pidl, '
-                + 'LPSTR pszPath)',
-            pathFromList(false)),
-        SHGetPathFromIDListW: signed(
-            'BOOL SHGetPathFromIDListW(PCIDLIST_ABSOLUTE pidl, '
-                + 'LPWSTR pszPath)',
-            pathFromList(true)),
+        SHGetPathFromIDList: {
+            text: true,
+            bare: 'A',
+            sig: 'BOOL SHGetPathFromIDList(PCIDLIST_ABSOLUTE pidl, LPTSTR pszPath)',
+            handler: pathFromList,
+        },
 
         /**
          * The shell of Windows XP Service Pack 3, 6.0.2900.5512, on the NT
@@ -1632,7 +1516,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (info === 0)
+                if (wholeAddress(info) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1660,49 +1544,22 @@ export function createShellFunctions(host){
          * The folder is not made on the volume: a program that asks to create
          * it goes on to write into it, and the write makes it then.
          */
-        SHGetSpecialFolderPathA: {
-            sig: 'BOOL SHGetSpecialFolderPathA(HWND, LPSTR pszPath, int csidl, BOOL fCreate)',
-            /** @param {number[]} args */
-            handler: ([, path, csidl])=>{
-                const folder = folderOf(csidl);
-                writePath(path, folder ?? '');
-                return folder === null ? 0 : 1;
-            },
-        },
-
-        SHGetSpecialFolderPathW: {
-            sig: 'BOOL SHGetSpecialFolderPathW(HWND, LPWSTR pszPath, int csidl, BOOL fCreate)',
-            /** @param {number[]} args */
-            handler: ([, path, csidl])=>{
-                const folder = folderOf(csidl);
-                writeWidePath(path, folder ?? '');
-                return folder === null ? 0 : 1;
-            },
+        SHGetSpecialFolderPath: {
+            text: true,
+            sig: 'BOOL SHGetSpecialFolderPath(HWND, LPTSTR pszPath, int csidl, BOOL fCreate)',
+            handler: ([, path, csidl], text)=>(writeFolder(csidl, path, text) ? 1 : 0),
         },
 
         /**
          * The later spelling of the same question; the token is the caller's
          * own, which is the only one there is.
          */
-        SHGetFolderPathA: {
-            sig: 'HRESULT SHGetFolderPathA(HWND, int csidl, HANDLE hToken, DWORD dwFlags, '
-                + 'LPSTR pszPath)',
-            /** @param {number[]} args */
-            handler: ([, csidl, , , path])=>{
-                const folder = folderOf(csidl);
-                writePath(path, folder ?? '');
-                return folder === null ? E_INVALIDARG : S_OK;
-            },
-        },
-
-        SHGetFolderPathW: {
-            sig: 'HRESULT SHGetFolderPathW(HWND, int csidl, HANDLE, DWORD, LPWSTR)',
-            /** @param {number[]} args */
-            handler: ([, csidl, , , path])=>{
-                const folder = folderOf(csidl);
-                writeWidePath(path, folder ?? '');
-                return folder === null ? E_INVALIDARG : S_OK;
-            },
+        SHGetFolderPath: {
+            text: true,
+            sig: 'HRESULT SHGetFolderPath(HWND, int csidl, HANDLE hToken, DWORD dwFlags, '
+                + 'LPTSTR pszPath)',
+            handler: ([, csidl, , , path], text)=>
+                (writeFolder(csidl, path, text) ? S_OK : E_INVALIDARG),
         },
 
         /** Shell32's ordinal 680. The one user is the administrator. */
@@ -1723,7 +1580,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetMalloc(IMalloc **ppMalloc)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1744,12 +1601,12 @@ export function createShellFunctions(host){
          * rather than read as one. A record that cannot be read at all names no
          * file, which is the access refusal a caller of this one already reads.
          */
-        ShellExecuteExA: signed(
-            'BOOL ShellExecuteExA(SHELLEXECUTEINFOA *pExecInfo)',
-            shellExecuteEx(false)),
-        ShellExecuteExW: signed(
-            'BOOL ShellExecuteExW(SHELLEXECUTEINFOW *pExecInfo)',
-            shellExecuteEx(true)),
+        ShellExecuteEx: {
+            text: true,
+            bare: 'A',
+            sig: 'BOOL ShellExecuteEx(SHELLEXECUTEINFOA/W *pExecInfo)',
+            handler: shellExecuteEx,
+        },
 
         /**
          * A copy, move, rename or delete of a list of files, on the volume.
@@ -1757,33 +1614,30 @@ export function createShellFunctions(host){
          * says nothing it asked for was done. The undecorated name is the
          * ANSI one, as shell32.dll exports it.
          */
-        SHFileOperation: signed(
-            'int SHFileOperationA(LPSHFILEOPSTRUCTA lpFileOp)',
-            fileOperation(false)),
-        SHFileOperationA: signed(
-            'int SHFileOperationA(LPSHFILEOPSTRUCTA lpFileOp)',
-            fileOperation(false)),
-        SHFileOperationW: signed(
-            'int SHFileOperationW(LPSHFILEOPSTRUCTW lpFileOp)',
-            fileOperation(true)),
+        SHFileOperation: {
+            text: true,
+            bare: 'A',
+            sig: 'int SHFileOperation(LPSHFILEOPSTRUCTA/W lpFileOp)',
+            handler: fileOperation,
+        },
 
         /** Every directory of a full path that is not there yet. */
-        SHCreateDirectoryExA: signed(
-            'int SHCreateDirectoryExA(HWND hwnd, LPCSTR pszPath, '
+        SHCreateDirectoryEx: {
+            text: true,
+            sig: 'int SHCreateDirectoryEx(HWND hwnd, LPCTSTR pszPath, '
                 + 'const SECURITY_ATTRIBUTES *psa)',
-            createDirectory(false)),
-        SHCreateDirectoryExW: signed(
-            'int SHCreateDirectoryExW(HWND, LPCWSTR, '
-                + 'const SECURITY_ATTRIBUTES *)',
-            createDirectory(true)),
+            handler: createDirectory,
+        },
 
         /**
          * The same, with no security attributes, and exported by number
          * alone (SHELL32_ORDINALS).
          */
-        SHCreateDirectory: signed(
-            'int SHCreateDirectory(HWND hwnd, LPCWSTR pszPath)',
-            createDirectory(true)),
+        SHCreateDirectory: {
+            sig: 'int SHCreateDirectory(HWND hwnd, LPCWSTR pszPath)',
+            /** @param {number[]} args */
+            handler: args=>createDirectory(args, guest.W),
+        },
 
         /**
          * Tells the shell a file or a folder changed so its windows repaint.
@@ -1803,14 +1657,11 @@ export function createShellFunctions(host){
          * that is not fails with E_FAIL as the last error. Nothing draws them:
          * there is no taskbar to show them on.
          */
-        Shell_NotifyIconA: signed(
-            'BOOL Shell_NotifyIconA(DWORD dwMessage, '
-                + 'NOTIFYICONDATAA *lpData)',
-            notifyIcon),
-        Shell_NotifyIconW: signed(
-            'BOOL Shell_NotifyIconW(DWORD dwMessage, '
-                + 'NOTIFYICONDATAW *lpData)',
-            notifyIcon),
+        Shell_NotifyIcon: {
+            text: true,
+            sig: 'BOOL Shell_NotifyIcon(DWORD dwMessage, NOTIFYICONDATAA/W *lpData)',
+            ...notifyIcon,
+        },
 
         /**
          * Icons, type names and display names come from the shell's namespace,
@@ -1819,15 +1670,10 @@ export function createShellFunctions(host){
          * layouts, whose names are twice as wide in the second, are not
          * written at all.
          */
-        SHGetFileInfoA: {
-            sig: 'DWORD_PTR SHGetFileInfoA(LPCSTR pszPath, DWORD dwFileAttributes, '
-                + 'SHFILEINFOA *psfi, UINT cbFileInfo, UINT uFlags)',
-            returns: 'pointer',
-            handler: ()=>0,
-        },
-        SHGetFileInfoW: {
-            sig: 'DWORD_PTR SHGetFileInfoW(LPCWSTR pszPath, DWORD dwFileAttributes, '
-                + 'SHFILEINFOW *psfi, UINT cbFileInfo, UINT uFlags)',
+        SHGetFileInfo: {
+            text: true,
+            sig: 'DWORD_PTR SHGetFileInfo(LPCTSTR pszPath, DWORD dwFileAttributes, SHFILEINFOA/W '
+                + '*psfi, UINT cbFileInfo, UINT uFlags)',
             returns: 'pointer',
             handler: ()=>0,
         },
@@ -1841,14 +1687,11 @@ export function createShellFunctions(host){
          * them -- the 1 the documentation promises for a file that is not an
          * image is not what Windows returns.
          */
-        ExtractIconA: signed(
-            'HICON ExtractIconA(HINSTANCE hInst, LPCSTR pszExeFileName, '
-                + 'UINT nIconIndex)',
-            extractIcon(false)),
-        ExtractIconW: signed(
-            'HICON ExtractIconW(HINSTANCE hInst, LPCWSTR pszExeFileName, '
-                + 'UINT nIconIndex)',
-            extractIcon(true)),
+        ExtractIcon: {
+            text: true,
+            sig: 'HICON ExtractIcon(HINSTANCE hInst, LPCTSTR pszExeFileName, UINT nIconIndex)',
+            handler: extractIcon,
+        },
 
         CommandLineToArgvW: signed(
             'LPWSTR * CommandLineToArgvW(LPCWSTR lpCmdLine, '
@@ -1862,14 +1705,12 @@ export function createShellFunctions(host){
          * There is no removable medium to ask for, so the window and the
          * object whose modelessness a prompt would switch play no part.
          */
-        SHPathPrepareForWriteA: signed(
-            'HRESULT SHPathPrepareForWriteA(HWND hwnd, '
-                + 'IUnknown *punkEnableModless, LPCSTR pszPath, DWORD dwFlags)',
-            prepareForWrite(false)),
-        SHPathPrepareForWriteW: signed(
-            'HRESULT SHPathPrepareForWriteW(HWND, IUnknown *, '
-                + 'LPCWSTR, DWORD)',
-            prepareForWrite(true)),
+        SHPathPrepareForWrite: {
+            text: true,
+            sig: 'HRESULT SHPathPrepareForWrite(HWND hwnd, IUnknown *punkEnableModless, LPCTSTR '
+                + 'pszPath, DWORD dwFlags)',
+            handler: prepareForWrite,
+        },
 
         /**
          * The folders this machine has, as the registry's Shell Folders key
@@ -1883,9 +1724,9 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *ppidl)',
             /** @param {number[]} args */
             handler: ([, csidl, out])=>{
-                const virtual = (csidl & ~CSIDL_FLAG_MASK);
+                const virtual = ((csidl | 0) & ~CSIDL_FLAG_MASK);
                 const folder = virtual === CSIDL_DRIVES ? MY_COMPUTER
-                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl);
+                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl | 0);
                 if (folder === null)
                 {
                     guest.setPtr(out, 0);
@@ -1909,13 +1750,13 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetDesktopFolder(IShellFolder **ppshf)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 if (namespace)
                 {
-                    return namespace.desktop(out);
+                    return namespace.desktop(wholeAddress(out));
                 }
                 guest.setPtr(out, 0);
                 host.divergence?.('SHGetDesktopFolder',
@@ -1924,64 +1765,43 @@ export function createShellFunctions(host){
             },
         },
 
-        ExtractIconExA: signed(
-            'UINT ExtractIconExA(LPCSTR lpszFile, int nIconIndex, '
-                + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIcons)',
-            extractIconEx(false)),
-        ExtractIconExW: signed(
-            'UINT ExtractIconExW(LPCWSTR, int, HICON *, HICON *, UINT)',
-            extractIconEx(true)),
+        ExtractIconEx: {
+            text: true,
+            bare: 'A',
+            sig: 'UINT ExtractIconEx(LPCTSTR lpszFile, int nIconIndex, HICON *phiconLarge, HICON '
+                + '*phiconSmall, UINT nIcons)',
+            handler: extractIconEx,
+        },
 
-        ExtractAssociatedIconExA: signed(
-            'HICON ExtractAssociatedIconExA(HINSTANCE hInst, '
-                + 'LPSTR pszIconPath, LPWORD piIconIndex, LPWORD piIconId)',
-            extractAssociatedIconEx(false)),
-        ExtractAssociatedIconExW: signed(
-            'HICON ExtractAssociatedIconExW(HINSTANCE, LPWSTR, '
-                + 'LPWORD, LPWORD)',
-            extractAssociatedIconEx(true)),
+        ExtractAssociatedIconEx: {
+            text: true,
+            sig: 'HICON ExtractAssociatedIconEx(HINSTANCE hInst, LPTSTR pszIconPath, LPWORD '
+                + 'piIconIndex, LPWORD piIconId)',
+            handler: extractAssociatedIconEx,
+        },
 
         /** ExtractAssociatedIconEx without the resource id. */
-        ExtractAssociatedIconA: {
-            sig: 'HICON ExtractAssociatedIconA(HINSTANCE hInst, LPSTR pszIconPath, LPWORD piIcon)',
-            /** @param {number[]} args */
-            handler: ([instance, path, index])=>
-                extractAssociatedIconEx(false).handler([instance, path, index, 0]),
-        },
-        ExtractAssociatedIconW: {
-            sig: 'HICON ExtractAssociatedIconW(HINSTANCE hInst, LPSTR pszIconPath, LPWORD piIcon)',
-            /** @param {number[]} args */
-            handler: ([instance, path, index])=>
-                extractAssociatedIconEx(true).handler([instance, path, index, 0]),
+        ExtractAssociatedIcon: {
+            text: true,
+            sig: 'HICON ExtractAssociatedIcon(HINSTANCE hInst, LPTSTR pszIconPath, LPWORD piIcon)',
+            handler: ([instance, path, index], text)=>
+                extractAssociatedIconEx([instance, path, index, 0], text),
         },
 
         /**
          * ExtractIconEx's icon at the index: S_OK when there is one, S_FALSE
          * when the file has none there; nowhere to put one asks for nothing.
          */
-        SHDefExtractIconA: {
-            sig: 'HRESULT SHDefExtractIconA(LPCSTR pszIconFile, int iIndex, UINT uFlags, '
-                + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)',
-            /** @param {number[]} args */
-            handler: ([file, index, , large, small])=>{
-                if (large === 0 && small === 0)
+        SHDefExtractIcon: {
+            text: true,
+            sig: 'HRESULT SHDefExtractIcon(LPCTSTR pszIconFile, int iIndex, UINT uFlags, HICON '
+                + '*phiconLarge, HICON *phiconSmall, UINT nIconSize)',
+            handler: ([file, index, , large, small], text)=>{
+                if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
                 {
                     return S_OK;
                 }
-                return after(extractIconEx(false).handler([file, index, large, small, 1]),
-                    (/** @type {number} */ count)=>((count | 0) > 0 ? S_OK : S_FALSE));
-            },
-        },
-        SHDefExtractIconW: {
-            sig: 'HRESULT SHDefExtractIconW(LPCSTR pszIconFile, int iIndex, UINT uFlags, '
-                + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)',
-            /** @param {number[]} args */
-            handler: ([file, index, , large, small])=>{
-                if (large === 0 && small === 0)
-                {
-                    return S_OK;
-                }
-                return after(extractIconEx(true).handler([file, index, large, small, 1]),
+                return after(extractIconEx([file, index, large, small, 1], text),
                     (/** @type {number} */ count)=>((count | 0) > 0 ? S_OK : S_FALSE));
             },
         },
@@ -1995,11 +1815,11 @@ export function createShellFunctions(host){
                 + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([folder, list, , riid, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (folder === 0)
+                if (wholeAddress(folder) === 0)
                 {
                     return namespace ? namespace.bind(list, riid, out) : E_FAIL;
                 }
@@ -2012,8 +1832,8 @@ export function createShellFunctions(host){
                 const entry = guest.method(folder, 5);
                 return host.drive((function* (){
                     return yield { entry,
-                        args: [folder, list, 0, riid,
-                            out] };
+                        args: [wholeAddress(folder), wholeAddress(list), 0, wholeAddress(riid),
+                            wholeAddress(out)] };
                 })());
             },
         },
@@ -2031,16 +1851,16 @@ export function createShellFunctions(host){
                 + 'PCUITEMID_CHILD *ppidlLast)',
             /** @param {number[]} args */
             handler: ([list, riid, out, last])=>{
-                if (last !== 0)
+                if (wholeAddress(last) !== 0)
                 {
                     guest.setPtr(last, 0);
                 }
-                if (out === 0 || riid === 0)
+                if (wholeAddress(out) === 0 || (riid >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (list === 0)
+                if (wholeAddress(list) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2049,9 +1869,9 @@ export function createShellFunctions(host){
                     host.divergence?.('SHBindToParent', 'no shell namespace: E_FAIL');
                     return E_FAIL;
                 }
-                const bound = namespace.parent(list, riid,
-                    out);
-                if (bound.hr === S_OK && last !== 0)
+                const bound = namespace.parent(wholeAddress(list), wholeAddress(riid),
+                    wholeAddress(out));
+                if (bound.hr === S_OK && wholeAddress(last) !== 0)
                 {
                     guest.setPtr(last, bound.last);
                 }
@@ -2063,14 +1883,12 @@ export function createShellFunctions(host){
          * A list made here carries its whole path, so the folder it is
          * relative to plays no part.
          */
-        SHGetDataFromIDListA: signed(
-            'HRESULT SHGetDataFromIDListA(IShellFolder *psf, '
-                + 'PCUITEMID_CHILD pidl, int nFormat, void *pv, int cb)',
-            dataFromList(false)),
-        SHGetDataFromIDListW: signed(
-            'HRESULT SHGetDataFromIDListW(IShellFolder *, '
-                + 'PCUITEMID_CHILD, int, void *, int)',
-            dataFromList(true)),
+        SHGetDataFromIDList: {
+            text: true,
+            sig: 'HRESULT SHGetDataFromIDList(IShellFolder *psf, PCUITEMID_CHILD pidl, int '
+                + 'nFormat, void *pv, int cb)',
+            handler: dataFromList,
+        },
 
         /**
          * SHGetSpecialFolderLocation's answer under the later name; the token
@@ -2082,11 +1900,11 @@ export function createShellFunctions(host){
                 + 'DWORD dwReserved, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([window, csidl, , reserved, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (reserved !== 0)
+                if ((reserved >>> 0) !== 0)
                 {
                     guest.setPtr(out, 0);
                     return E_INVALIDARG;
@@ -2103,12 +1921,10 @@ export function createShellFunctions(host){
         }, namespace) : {}),
 
         ...createIdListFunctions({ guest, allocate: host.allocate, free: host.free }),
-        ...createDropFunctions({ guest, library: host.library,
-            callExport: host.callExport }, decodeAnsi,
-        text=>encodeAnsi(text)),
+        ...createDropFunctions({ guest, library: host.library }),
         ...createShellExtras({
             guest, allocate: host.allocate, free: host.free, library: host.library,
-            callExport: host.callExport, publish: host.publish, divergence: host.divergence,
+            publish: host.publish, divergence: host.divergence,
         }, {
             /** @returns {Record<string, { handler: (args: number[]) => any }>} */
             get table(){
@@ -2118,16 +1934,6 @@ export function createShellFunctions(host){
             exists: path=>namespace?.parse(path) !== null && namespace !== null,
             parse: name=>namespace?.parse(name) ?? null,
         }),
-    };
-    // The real library exports the ANSI form of several calls under their
-    // bare names as well, and a program that looks one up by hand may ask
-    // for the bare one.
-    return {
-        ...table,
-        SHBrowseForFolder: table.SHBrowseForFolderA,
-        SHGetPathFromIDList: table.SHGetPathFromIDListA,
-        DragQueryFile: table.DragQueryFileA,
-        ExtractIconEx: table.ExtractIconExA,
-        ShellExecuteEx: table.ShellExecuteExA,
-    };
+    });
+    return table;
 }

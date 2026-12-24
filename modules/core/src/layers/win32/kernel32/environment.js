@@ -26,6 +26,8 @@ import { STARTF_USESTDHANDLES, startupInfoLayout, writeStartupInfo } from './sta
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
+import { COMPUTER_NAME } from './drives.js';
+import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
 
 /** Error codes this file can produce. */
@@ -74,7 +76,10 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  * processor, as every Windows defines it: how many, the architecture, and the
  * identifier, level and revision the registry and GetSystemInfo give, in the
  * forms Windows writes them -- the identifier with the vendor after it, the
- * revision four hex digits. In the order Windows keeps the block, sorted
+ * revision four hex digits. And what a logon adds: the machine's name and the
+ * user's, the system's drive and the home's (Wine's userenv test has a program
+ * find each of the machine's); ComSpec is where Windows keeps its interpreter,
+ * which this volume has none of. In the order Windows keeps the block, sorted
  * without regard to case.
  *
  * @param {import('./versions.js').WindowsVersion} windows
@@ -87,10 +92,24 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  */
 export function defaultEnvironment(windows, folders, processors = 1, process = {}){
     const { allUsers, public: shared } = windows.profiles;
+    // A profile's folder is its user's name.
+    const user = folders.Profile.slice(folders.Profile.lastIndexOf('\\') + 1);
     return sortedBlock({
         ALLUSERSPROFILE: allUsers,
         APPDATA: folders.AppData,
+        ComSpec: `${SYSTEM_DIRECTORY}\\cmd.exe`,
+        COMPUTERNAME: COMPUTER_NAME,
+        HOMEDRIVE: folders.Profile.slice(0, 2),
+        HOMEPATH: folders.Profile.slice(2),
         ...shared === null ? {} : { LOCALAPPDATA: folders['Local AppData'] },
+        LOGONSERVER: `\\\\${COMPUTER_NAME}`,
+        OS: 'Windows_NT',
+        PATHEXT: `.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH${
+            shared === null ? '' : ';.MSC'}`,
+        SESSIONNAME: 'Console',
+        SystemDrive: WINDOWS_DIRECTORY.slice(0, 2),
+        USERDOMAIN: COMPUTER_NAME,
+        USERNAME: user,
         NUMBER_OF_PROCESSORS: String(processors),
         // The system directories, the Windows directory and its Wbem, as a
         // fresh install sets it; a program puts its own in front.
@@ -297,11 +316,11 @@ export function createEnvironmentFunctions(host){
      * @param {string} path @param {number} buffer @param {number} size
      */
     const reportPath = (path, buffer, size)=>{
-        if (size < path.length + 1)
+        if ((size >>> 0) < path.length + 1)
         {
             return path.length + 1;
         }
-        guest.setText(buffer, path, false);
+        guest.setText(wholeAddress(buffer), path, false);
         return path.length;
     };
 
@@ -405,11 +424,11 @@ export function createEnvironmentFunctions(host){
      * @param {string} path @param {number} buffer @param {number} size
      */
     const reportWidePath = (path, buffer, size)=>{
-        if (size < path.length + 1)
+        if ((size >>> 0) < path.length + 1)
         {
             return path.length + 1;
         }
-        guest.setText(buffer, path, true);
+        guest.setText(wholeAddress(buffer), path, true);
         return path.length;
     };
 
@@ -434,8 +453,9 @@ export function createEnvironmentFunctions(host){
                     desktop: record?.desktop == null ? 0 : place(record.desktop, wide),
                     title: record?.title == null ? 0 : place(record.title, wide),
                 };
+                const at = wholeAddress(info);
                 const S = startupInfoLayout.at(guest.pointerSize);
-                writeStartupInfo(guest, info, record, strings);
+                writeStartupInfo(guest, at, record, strings);
                 // No standard handles were handed: the ANSI form answers
                 // INVALID_HANDLE_VALUE for each, the wide form leaves the
                 // caller's fields as they were (Wine's process.c
@@ -445,9 +465,9 @@ export function createEnvironmentFunctions(host){
                 {
                     return 0;
                 }
-                guest.setIptr(info + S.STD_INPUT, handed ? record.stdInput | 0 : -1);
-                guest.setIptr(info + S.STD_OUTPUT, handed ? record.stdOutput | 0 : -1);
-                guest.setIptr(info + S.STD_ERROR, handed ? record.stdError | 0 : -1);
+                guest.setIptr(at + S.STD_INPUT, handed ? record.stdInput | 0 : -1);
+                guest.setIptr(at + S.STD_OUTPUT, handed ? record.stdOutput | 0 : -1);
+                guest.setIptr(at + S.STD_ERROR, handed ? record.stdError | 0 : -1);
                 return 0;
             },
         };
@@ -500,13 +520,13 @@ export function createEnvironmentFunctions(host){
         FreeEnvironmentStringsA: {
             sig: 'BOOL FreeEnvironmentStringsA(LPCH penv)',
             /** @param {number[]} args */
-            handler: ([block])=>blocks.get('ansi') === block ? 1 : 0,
+            handler: ([block])=>blocks.get('ansi') === wholeAddress(block) ? 1 : 0,
         },
 
         FreeEnvironmentStringsW: {
             sig: 'BOOL FreeEnvironmentStringsW(LPWCH penv)',
             /** @param {number[]} args */
-            handler: ([block])=>blocks.get('wide') === block ? 1 : 0,
+            handler: ([block])=>blocks.get('wide') === wholeAddress(block) ? 1 : 0,
         },
 
         GetEnvironmentVariableA: {
@@ -514,8 +534,8 @@ export function createEnvironmentFunctions(host){
             /** @param {number[]} args */
             handler: ([name, buffer, size])=>{
                 // A NULL name names no variable.
-                const value = name === 0 ? undefined
-                    : variables.get(guest.cstr(name, 0x400));
+                const value = wholeAddress(name) === 0 ? undefined
+                    : variables.get(guest.cstr(wholeAddress(name), 0x400));
                 if (value === undefined)
                 {
                     host.setLastError(ERROR_ENVVAR_NOT_FOUND);
@@ -529,8 +549,8 @@ export function createEnvironmentFunctions(host){
             sig: 'DWORD GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([name, buffer, size])=>{
-                const value = name === 0 ? undefined
-                    : variables.get(guest.wstr(name, 0x400 * 2));
+                const value = wholeAddress(name) === 0 ? undefined
+                    : variables.get(guest.wstr(wholeAddress(name), 0x400 * 2));
                 if (value === undefined)
                 {
                     host.setLastError(ERROR_ENVVAR_NOT_FOUND);
@@ -544,19 +564,19 @@ export function createEnvironmentFunctions(host){
             sig: 'BOOL SetEnvironmentVariableA(LPCSTR lpName, LPCSTR lpValue)',
             /** @param {number[]} args */
             handler: ([name, value])=>{
-                if (name === 0)
+                if (wholeAddress(name) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const wanted = guest.cstr(name, 0x400);
-                if (value === 0)
+                const wanted = guest.cstr(wholeAddress(name), 0x400);
+                if (wholeAddress(value) === 0)
                 {
                     variables.delete(wanted);
                 }
                 else
                 {
-                    variables.set(wanted, guest.cstr(value, 0x2000));
+                    variables.set(wanted, guest.cstr(wholeAddress(value), 0x2000));
                 }
                 // The cached blocks describe an environment that no longer
                 // exists. Dropping them means the next reader builds a fresh
@@ -580,17 +600,17 @@ export function createEnvironmentFunctions(host){
             sig: 'DWORD ExpandEnvironmentStringsA(LPCSTR lpSrc, LPSTR lpDst, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([source, destination, size])=>{
-                const expanded = encodeAnsi(source === 0 ? ''
-                    : expand(guest.cstr(source, 0x8000)));
-                if (size >= expanded.length + 2 && destination !== 0)
+                const expanded = encodeAnsi(wholeAddress(source) === 0 ? ''
+                    : expand(guest.cstr(wholeAddress(source), 0x8000)));
+                if ((size >>> 0) >= expanded.length + 2 && wholeAddress(destination) !== 0)
                 {
-                    guest.setBytes(destination, expanded);
-                    guest.set8(destination + expanded.length, 0);
+                    guest.setBytes(wholeAddress(destination), expanded);
+                    guest.set8(wholeAddress(destination) + expanded.length, 0);
                     return expanded.length + 1;
                 }
-                if (destination !== 0)
+                if (wholeAddress(destination) !== 0)
                 {
-                    guest.set8(destination, 0);
+                    guest.set8(wholeAddress(destination), 0);
                 }
                 return expanded.length + 2;
             },
@@ -607,16 +627,16 @@ export function createEnvironmentFunctions(host){
             sig: 'DWORD ExpandEnvironmentStringsW(LPCWSTR lpSrc, LPWSTR lpDst, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([source, destination, size])=>{
-                const pieces = source === 0 ? []
-                    : expandPieces(guest.wstr(source, 0x8000));
+                const pieces = wholeAddress(source) === 0 ? []
+                    : expandPieces(guest.wstr(wholeAddress(source), 0x8000));
                 const length = pieces.reduce((sum, piece)=>sum + piece.text.length, 0);
-                if (destination !== 0)
+                if (wholeAddress(destination) !== 0)
                 {
-                    for (const { at, units } of placeExpansion(pieces, size))
+                    for (const { at, units } of placeExpansion(pieces, size >>> 0))
                     {
                         for (let unit = 0; unit < units.length; unit++)
                         {
-                            guest.set16(destination + (at + unit) * 2,
+                            guest.set16(wholeAddress(destination) + (at + unit) * 2,
                                 units.charCodeAt(unit));
                         }
                     }
@@ -641,19 +661,19 @@ export function createEnvironmentFunctions(host){
             sig: 'BOOL SetEnvironmentVariableW(LPCWSTR lpName, LPCWSTR lpValue)',
             /** @param {number[]} args */
             handler: ([name, value])=>{
-                if (name === 0)
+                if (wholeAddress(name) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const wanted = guest.wstr(name, 0x400 * 2);
-                if (value === 0)
+                const wanted = guest.wstr(wholeAddress(name), 0x400 * 2);
+                if (wholeAddress(value) === 0)
                 {
                     variables.delete(wanted);
                 }
                 else
                 {
-                    variables.set(wanted, guest.wstr(value, 0x2000));
+                    variables.set(wanted, guest.wstr(wholeAddress(value), 0x2000));
                 }
                 blocks.clear();
                 return 1;
@@ -725,13 +745,13 @@ export function createUserenvFunctions(host){
             sig: 'BOOL CreateEnvironmentBlock(LPVOID *lpEnvironment, HANDLE hToken, BOOL bInherit)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     host.setLastError(87);
                     return 0;
                 }
                 const block = host.block() >>> 0;
-                guest.setPtr(out, block);
+                guest.setPtr(wholeAddress(out), block);
                 return block === 0 ? 0 : 1;
             },
         },
@@ -751,13 +771,13 @@ export function createUserenvFunctions(host){
                 + 'LPWSTR lpDest, DWORD dwSize)',
             /** @param {number[]} args */
             handler: ([, source, target, size])=>{
-                if (source === 0 || target === 0 || !host.expand)
+                if (wholeAddress(source) === 0 || wholeAddress(target) === 0 || !host.expand)
                 {
                     host.setLastError(87);
                     return 0;
                 }
                 const needed = host.expand(source, target, size) >>> 0;
-                if (needed === 0 || needed > size)
+                if (needed === 0 || needed > (size >>> 0))
                 {
                     host.setLastError(122);
                     return 0;

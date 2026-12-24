@@ -38,6 +38,7 @@ import { readText as readString } from './strings.js';
 import { notifyWindow, sendNotify } from './notify.js';
 import { NMMOUSE, fieldsIn } from './structs.js';
 import { RECT } from '../../../system/layout.js';
+import { messageAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /** The class name a program creates the control by. */
@@ -296,7 +297,7 @@ export function createStatusBarProcedure(host, tk){
     return (record, message, thread)=>{
         const held = state(record);
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         switch (message.message >>> 0){
             case WM_CREATE:
                 return after(place(record), ()=>tk.common(record, message, thread));

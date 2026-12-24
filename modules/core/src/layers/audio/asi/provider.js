@@ -25,6 +25,7 @@
 
 import { id3Length, parseFrameHeader, scanFrames } from './mp3.js';
 import { decodeLayer3Frame, resetLayer3, LAYER3_STATE_BYTES } from './layer3.js';
+import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
 /** The provider's file name, which is how the library finds it. */
@@ -509,7 +510,7 @@ export function createMp3Provider(host){
     };
 
     /** @param {number} handle */
-    const streamOf = handle=>streams.get(handle) ?? null;
+    const streamOf = handle=>streams.get(handle >>> 0) ?? null;
 
     /**
      * The stream offset of the frame last decoded - before the first, of the
@@ -629,7 +630,7 @@ export function createMp3Provider(host){
                     const stream = {
                         handle: nextHandle++,
                         user: user >>> 0,
-                        fetch: fetch,
+                        fetch: fetch >>> 0,
                         totalSize: totalSize >>> 0,
                         // Aligned to its size, so it lies whole in one of the
                         // guest's 64 KiB frames and its views are the bytes themselves.
@@ -807,10 +808,11 @@ export function createMp3Provider(host){
                     // 22050 as 0x5622 -- where a later one passes its address. The low
                     // 64 KiB are never mapped in a Win32 process, so an argument there
                     // is a value and not a pointer.
-                    let chosen = value;
-                    if (value >= 0x10000)
+                    const address = wholeAddress(value);
+                    let chosen = address;
+                    if (address >= 0x10000)
                     {
-                        const bytes = window(value, 4);
+                        const bytes = window(address, 4);
                         chosen = (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24);
                     }
                     stream.preferences.set(which | 0, chosen);

@@ -170,9 +170,9 @@ function fakeDrawing(){
         getStretchBltMode(){
             return this.stretchMode;
         },
-        /** @param {number} hdc @param {number} x @param {number} y */
-        lineTo(hdc, x, y){
-            calls.push(['lineTo', hdc, x, y]);
+        /** Each line of a stroke. @param {number} hdc @param {{ x: number, y: number }[]} points */
+        strokeTo(hdc, points){
+            calls.push(...points.map(({ x, y })=>['lineTo', hdc, x, y]));
         },
         /** @param {number} hdc @param {any[]} points */
         polygon(hdc, points){
@@ -192,8 +192,9 @@ function fakeDrawing(){
         /** @param {number} hdc @param {number} x @param {number} y @param {number} color */
         setPixel(hdc, x, y, color){
             calls.push(['setPixel', hdc, x, y, color]);
+            return 0x00112233;
         },
-        getPixel: ()=>0x00112233,
+        getPixel: ()=>0x00445566,
         /** @param {number} hdc @param {number} x @param {number} y @param {string} text */
         /**
          * @param {number} hdc @param {number} x @param {number} y @param {number} options
@@ -301,7 +302,7 @@ test('with one, the calls reach it with the arguments they were given', ()=>{
     assert.equal(fns.BitBlt.handler([hdc, 1, 2, 3, 4, 0, 5, 6, SRCCOPY]), 1);
     assert.equal(fns.LineTo.handler([hdc, 7, 8]), 1);
     assert.equal(fns.SetPixel.handler([hdc, 9, 10, 0x00abcdef]), 0x00112233,
-        'the colour actually set is reported, not the one asked for');
+        'the colour as the bitmap has it, whatever the pixel became');
 
     assert.deepEqual(graphics.calls.filter(call=>call[0] === 'lineTo'), [['lineTo', hdc, 7, 8]]);
     assert.deepEqual(graphics.calls.filter(call=>call[0] === 'setPixel'),
@@ -438,6 +439,40 @@ test('StretchDIBits reads a DIB\'s bits and colours only when the drawing asks f
     assert.equal(bitsRead, 1);
     assert.equal(asked[0].colors.length, 256);
     assert.equal(asked[0].bits, asked[0].bits, 'once');
+});
+
+test('a DIB drawn is read by rows where it lies, known to be there whole before the first', ()=>{
+    /** @type {any[]} */
+    const asked = [];
+    const graphics = fakeDrawing();
+    /** @param {number} _hdc @param {any} request */
+    const setDIBitsToDevice = (_hdc, request)=>asked.push(request.image) && 2;
+    /** @type {any} */ (graphics.drawing).setDIBitsToDevice = setDIBitsToDevice;
+    const { fns, hdc, memory } = setup(graphics.services);
+    // Two rows of two pixels, 24 bits deep: eight bytes a row.
+    memory.putU32s(0x800, [40, 2, 2, 0x00180001]);
+    memory.bytes.set([1, 2, 3, 4, 5, 6, 0, 0, 11, 12, 13, 14, 15, 16], 0x2000);
+    /** @type {any[]} */
+    const checked = [];
+    memory.guest.assertRange = (address, length)=>void checked.push([address, length]);
+    const draw = (/** @type {number} */ dc)=>fns.SetDIBitsToDevice.handler(
+        [dc, 0, 0, 2, 2, 0, 0, 0, 2, 0x2000, 0x800, DIB_RGB_COLORS]);
+    assert.equal(draw(hdc), 2);
+    checked.length = 0;
+    const row = new Uint8Array(4);
+    asked[0].rows(1, 3, 3, row, 1);
+    asked[0].rows(0, 0, 1, row, 0);
+    assert.deepEqual([...row], [1, 14, 15, 16]);
+    assert.deepEqual(checked, [[0x2000, 16]], 'asked once, for the whole of it');
+
+    // Into a DIB section the bits may be the section's own: read before any is written.
+    const memoryDc = fns.CreateCompatibleDC.handler([hdc]);
+    const section = fns.CreateDIBSection.handler([hdc, 0x800, DIB_RGB_COLORS, 0x900, 0, 0]);
+    assert.notEqual(section, 0);
+    fns.SelectObject.handler([memoryDc, section]);
+    assert.equal(draw(memoryDc), 2);
+    assert.equal(asked[1].rows, undefined);
+    assert.equal(asked[1].bits.length, 16);
 });
 
 test('a draw on a window\'s own context shows the desktop; one on a memory context does not', ()=>{
@@ -1541,10 +1576,13 @@ function positionedDrawing(){
         graphics.calls.push(['bind', hdc]);
         states.set(hdc, state);
     };
-    /** @param {number} hdc @param {number} x @param {number} y */
-    drawing.lineTo = (hdc, x, y)=>{
-        graphics.calls.push(['lineTo', hdc, x, y]);
-        states.get(hdc).position = { x, y };
+    /** @param {number} hdc @param {{ x: number, y: number }[]} points */
+    drawing.strokeTo = (hdc, points)=>{
+        for (const { x, y } of points)
+        {
+            graphics.calls.push(['lineTo', hdc, x, y]);
+            states.get(hdc).position = { x, y };
+        }
     };
     /** @param {number} hdc @param {number} x @param {number} y */
     drawing.moveToEx = (hdc, x, y)=>{

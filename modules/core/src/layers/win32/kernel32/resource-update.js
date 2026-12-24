@@ -34,6 +34,7 @@
 
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { listResources } from '../../loader/internal/resources.js';
+import { wholeAddress } from '../common/pointers.js';
 import { ERROR_DISK_FULL, NO_ROOM, fileRange, withFile } from './vfs.js';
 import { saveFile } from '../common/save-file.js';
 
@@ -515,12 +516,14 @@ export function createResourceUpdates(host){
      * into the heap and let go after; 0 with the last error set where it
      * cannot be read. A promise when its bytes are not here yet.
      *
-     * @param {string} path @param {(file: Uint8Array) => number} use
-     * @returns {number | Promise<number>}
+     * @template T
+     * @param {string} path @param {(file: Uint8Array) => T} use
+     * @returns {T | number | Promise<T | number>}
      */
     const withImage = (path, use)=>{
-        /** @param {number | typeof NO_ROOM} answer */
-        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : answer);
+        /** @param {T | typeof NO_ROOM} answer */
+        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY)
+            : /** @type {T} */ (answer));
         const used = withFile(host.files, host, path, use);
         if (used === null)
         {
@@ -556,12 +559,12 @@ export function createResourceUpdates(host){
      * @returns {ResourceKey}
      */
     const keyOf = (pointer, wide)=>{
-        if (pointer < 0x10000)
+        if ((pointer >>> 0) < 0x10000)
         {
             return pointer & 0xffff;
         }
-        const text = wide ? guest.wstr(pointer, 0x10000)
-            : guest.cstr(pointer, 0x8000);
+        const text = wide ? guest.wstr(wholeAddress(pointer), 0x10000)
+            : guest.cstr(wholeAddress(pointer), 0x8000);
         return /^#\d+$/.test(text) ? Number(text.slice(1)) & 0xffff : text.toUpperCase();
     };
 
@@ -570,12 +573,12 @@ export function createResourceUpdates(host){
         sig: 'HANDLE BeginUpdateResource(LPCSTR pFileName, BOOL bDeleteExistingResources)',
         /** @param {number[]} args */
         handler: ([name, dropExisting])=>{
-            if (name === 0)
+            if ((name >>> 0) === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const path = host.fullPath(wide ? guest.wstr(name, 0x10000)
-                : guest.cstr(name, 0x8000));
+            const path = host.fullPath(wide ? guest.wstr(wholeAddress(name), 0x10000)
+                : guest.cstr(wholeAddress(name), 0x8000));
             /** @param {Uint8Array} file */
             const open = file=>{
                 if (file.length === 0)
@@ -624,7 +627,7 @@ export function createResourceUpdates(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if (data === 0 && size !== 0)
+            if ((data >>> 0) === 0 && (size >>> 0) !== 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -636,24 +639,24 @@ export function createResourceUpdates(host){
             /** @type {HeldResource[]} */
             const kept = state.resources.filter((/** @type {HeldResource} */ resource)=>
                 !replaced(resource));
-            if (data !== 0)
+            if ((data >>> 0) !== 0)
             {
                 // A copy in the heap: kept until EndUpdateResource, the
                 // guest's buffer free to change.
-                const address = host.heap.allocate(size);
+                const address = host.heap.allocate(size >>> 0);
                 if (address === 0)
                 {
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
                 try
                 {
-                    guest.copy(address, data, size, true);
+                    guest.copy(address, wholeAddress(data), size >>> 0, true);
                 }
                 catch (e){
                     host.heap.free(address);
                     throw e;
                 }
-                kept.push({ ...wanted, address, size, own: true });
+                kept.push({ ...wanted, address, size: size >>> 0, own: true });
             }
             for (const resource of state.resources)
             {
@@ -671,7 +674,7 @@ export function createResourceUpdates(host){
     const resolve = handle=>{
         try
         {
-            return host.handles.resolve(handle, UPDATE) ?? null;
+            return host.handles.resolve(handle >>> 0, UPDATE) ?? null;
         }
         catch (e){
             void e;
@@ -688,52 +691,57 @@ export function createResourceUpdates(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            host.handles.close(handle);
+            host.handles.close(handle >>> 0);
             if ((discard >>> 0) !== 0)
             {
                 release(state);
                 return 1;
             }
-            /** @param {Uint8Array} file */
-            const write = file=>{
-                /** @type {{ range?: import('./vfs.js').FileRange | null }} */
-                const out = {};
+            /** The new file, in the program's heap. @type {import('./vfs.js').FileRange | null} */
+            let range = null;
+            /** @param {Uint8Array} file @returns {Uint8Array | number} */
+            const rebuilt = file=>{
                 try
                 {
-                    let rewritten;
-                    try
-                    {
-                        rewritten = rewriteResources(file, state.resources, length=>{
-                            out.range = fileRange(host, length);
-                            return out.range?.bytes ?? null;
-                        }, guest);
-                    }
-                    catch (e){
-                        void e;
-                        return fail(ERROR_BAD_EXE_FORMAT);
-                    }
-                    if (typeof rewritten === 'number')
-                    {
-                        return fail(rewritten);
-                    }
-                    const saved = saveFile(host.files, state.path, rewritten);
-                    return saved ? 1
-                        : fail(saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL);
+                    return rewriteResources(file, state.resources, length=>{
+                        range = fileRange(host, length);
+                        return range?.bytes ?? null;
+                    }, guest);
                 }
-                finally
-                {
-                    out.range?.dispose();
+                catch (e){
+                    void e;
+                    return ERROR_BAD_EXE_FORMAT;
                 }
             };
+            /** @param {Uint8Array | number} built  0: the file could not be read, said already. */
+            const save = built=>{
+                if (typeof built === 'number')
+                {
+                    return built === 0 ? 0 : fail(built);
+                }
+                const saved = saveFile(host.files, state.path, built);
+                return saved ? 1 : fail(saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL);
+            };
+            const done = ()=>{
+                range?.dispose();
+                release(state);
+            };
             // Read again rather than kept from Begin: the file is the
-            // program's between the two calls, as it is on Windows.
-            const written = withImage(state.path, write);
-            if (written instanceof Promise)
+            // program's between the two calls, as it is on Windows. Written
+            // once that read is closed: its own open would refuse the write.
+            const built = withImage(state.path, rebuilt);
+            if (built instanceof Promise)
             {
-                return written.finally(()=>release(state));
+                return built.then(save).finally(done);
             }
-            release(state);
-            return written;
+            try
+            {
+                return save(built);
+            }
+            finally
+            {
+                done();
+            }
         },
     };
 
@@ -826,11 +834,11 @@ export function createResourceUpdates(host){
             + 'PFILEMUIINFO pFileMUIInfo, DWORD *pcbFileMUIInfo)',
         /** @param {number[]} args */
         handler: ([flags, name, info, sizeAt])=>{
-            if (name === 0 || sizeAt === 0)
+            if ((name >>> 0) === 0 || (sizeAt >>> 0) === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const path = host.fullPath(guest.wstr(name, 0x10000));
+            const path = host.fullPath(guest.wstr(wholeAddress(name), 0x10000));
             /** @param {Uint8Array} file */
             const answer = file=>{
                 /** @type {Uint8Array | null} */
@@ -845,25 +853,25 @@ export function createResourceUpdates(host){
                     void e;
                     return fail(ERROR_BAD_EXE_FORMAT);
                 }
-                const known = muiInfoOf(resource, flags);
+                const known = muiInfoOf(resource, flags >>> 0);
                 if (known === 'bad format')
                 {
                     return fail(ERROR_BAD_EXE_FORMAT);
                 }
                 const needed = Math.max(FILEMUIINFO_SIZE, FILEMUIINFO_DATA + known.data.length);
-                if (info === 0)
+                if ((info >>> 0) === 0)
                 {
-                    guest.set32(sizeAt, needed);
+                    guest.set32(wholeAddress(sizeAt), needed);
                     return known.data.length === 0 ? 1 : fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                if (guest.u32(info + 4) !== MUI_FILEINFO_VERSION)
+                if (guest.u32(wholeAddress(info) + 4) !== MUI_FILEINFO_VERSION)
                 {
-                    guest.set32(sizeAt, 0);
+                    guest.set32(wholeAddress(sizeAt), 0);
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (guest.u32(sizeAt) < needed)
+                if (guest.u32(wholeAddress(sizeAt)) < needed)
                 {
-                    guest.set32(sizeAt, needed);
+                    guest.set32(wholeAddress(sizeAt), needed);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
                 const out = new Uint8Array(needed - 8);
@@ -875,8 +883,8 @@ export function createResourceUpdates(host){
                 }
                 known.fields.forEach((value, index)=>view.setUint32(36 + index * 4, value, true));
                 out.set(known.data, FILEMUIINFO_DATA - 8);
-                guest.setBytes(info + 8, out);
-                guest.set32(sizeAt, needed);
+                guest.setBytes(wholeAddress(info) + 8, out);
+                guest.set32(wholeAddress(sizeAt), needed);
                 return 1;
             };
             return withImage(path, answer);

@@ -33,11 +33,11 @@ const WIDE = 0x140000000;
  * return, at 0xc030, is zero: the walk's end.
  *
  * @param {{ callFunclet?: (call: any, read: (at: number) => bigint) => bigint,
- *     interpreter?: any, vectored?: any }} [options]
+ *     interpreter?: any, vectored?: any, host?: any }} [options]
  *     What each funclet answers in RAX; a C++-like handler for the stub
  *     instead of the C one.
  */
-function wideMachine({ callFunclet = ()=>0n, interpreter, vectored } = {}){
+function wideMachine({ callFunclet = ()=>0n, interpreter, vectored, host = {} } = {}){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     /** @param {number} at @param {number} [length] */
@@ -82,6 +82,7 @@ function wideMachine({ callFunclet = ()=>0n, interpreter, vectored } = {}){
             return Promise.resolve(callFunclet(call, read));
         },
         continueAt: (/** @type {any} */ where)=>({ continued: where }),
+        ...host,
     }));
     return { seh, view, read, funclets, stack };
 }
@@ -150,8 +151,9 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
     // What each declares, or its signature does where it declares nothing.
     /**
      * A call as the bridge's `readLongCall` makes it from a 64-bit caller's
-     * slots, one value each: a declared quadword two dwords of the 32-bit
-     * signature, any other the value its type says (`typedArguments`).
+     * slots, one value each: a slot its dword with its high half beside it in
+     * `args.high`, a declared quadword two dwords of the 32-bit signature, and
+     * the declared addresses joined again (`typedArguments`).
      *
      * @param {any} spec @param {number[]} slots
      */
@@ -174,7 +176,7 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
         }
         assert.equal(args.length, argBytesOf(spec) / 4, 'the slots fill the signature\'s dwords');
         typedArguments(argumentPlan(args.length, shapeOf(spec)), args, high);
-        return spec.handler(args);
+        return spec.handler(Object.assign(args, { high }));
     };
     const out = WIDE + 0xe000;
     assert.equal(await call(seh.table.RtlLookupFunctionEntry, [WIDE + 0x1020, out, 0]),
@@ -293,6 +295,21 @@ test('a 64-bit vectored handler that fixes an exception goes on from its context
     assert.deepEqual(funclets.map(call=>call.entry), [0x61000, 0x63000, 0x64000]);
     assert.deepEqual(told, new Array(2).fill(BigInt(WIDE + 0x1033)), 'where it goes on');
     assert.equal(answer.continued.rip, WIDE + 0x1033);
+});
+
+test('the 64-bit last-chance filter is asked while there is stack left for it', async()=>{
+    for (const room of [true, false])
+    {
+        /** @type {any[]} */
+        const ended = [];
+        const { seh, funclets } = wideMachine({ host: { isMapped: ()=>room,
+            stackOverflowed: ()=>ended.push('overflowed'),
+            terminate: (/** @type {any} */ what)=>ended.push(what.code) } });
+        seh.table.SetUnhandledExceptionFilter.handler([0x71000]);
+        await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+        assert.deepEqual(funclets.map(call=>call.entry), room ? [WIDE + 0x1050, 0x71000] : []);
+        assert.deepEqual(ended, room ? [0xe0001234] : ['overflowed', 0xe0001234]);
+    }
 });
 
 test('a 64-bit frame that continues an exception tells the continue handlers too', async()=>{

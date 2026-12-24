@@ -74,7 +74,7 @@ const XUSER_INDEX_ANY = 0xff;
 const XINPUT_FLAG_GAMEPAD = 0x00000001;
 
 /**
- * @typedef {{ sig: string, handler: (args: number[]) => number }} Export
+ * @typedef {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} Export
  */
 
 /**
@@ -98,13 +98,13 @@ export function createXInput(){
      */
     const slot = (index, valid)=>{
         asked++;
-        return index < XUSER_MAX_COUNT && valid
+        return (index >>> 0) < XUSER_MAX_COUNT && valid
             ? ERROR_DEVICE_NOT_CONNECTED
             : ERROR_BAD_ARGUMENTS;
     };
 
     /** @param {number} pointer */
-    const given = pointer=>pointer !== 0;
+    const given = pointer=>(pointer >>> 0) !== 0;
 
     /** DWORD XInputGetState(DWORD, XINPUT_STATE*) */
     const XInputGetState = {
@@ -127,7 +127,7 @@ export function createXInput(){
         sig: 'DWORD XInputGetCapabilities(DWORD, DWORD flags, XINPUT_CAPABILITIES*)',
         /** @param {number[]} args */
         handler: ([index, flags, capabilities])=>slot(index,
-            (flags & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
+            ((flags >>> 0) & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
     };
 
     /** DWORD XInputGetDSoundAudioDeviceGuids(DWORD, GUID* render, GUID* capture) */
@@ -139,7 +139,7 @@ export function createXInput(){
     };
     /** void XInputEnable(BOOL) */
     const XInputEnable = {
-        sig: 'void XInputEnable(BOOL enable)',
+        argBytes: 4,
         /** @param {number[]} args */
         handler: ([enable])=>{
             enabled = enable !== 0;
@@ -162,7 +162,7 @@ export function createXInput(){
         sig: 'DWORD XInputGetKeystroke(DWORD, DWORD reserved, XINPUT_KEYSTROKE*)',
         /** @param {number[]} args */
         handler: ([index, , keystroke])=>slot(
-            index === XUSER_INDEX_ANY ? 0 : index, given(keystroke)),
+            (index >>> 0) === XUSER_INDEX_ANY ? 0 : index, given(keystroke)),
     };
 
     return {
@@ -199,7 +199,7 @@ export function createXInput(){
                         + 'XINPUT_CAPABILITIES_EX*)',
                     /** @param {number[]} args */
                     handler: ([, index, flags, capabilities])=>slot(index,
-                        (flags & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
+                        ((flags >>> 0) & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
                 },
                 /**
                  * A headset is found through the pad it is plugged into, and

@@ -40,7 +40,7 @@
 import { guestFields } from '../../../system/port.js';
 import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
-import { TEB } from './teb.js';
+import { createStackGuard } from './stack-guard.js';
 import {
     CONTEXT_EXTENDED_REGISTERS, CONTEXT_FLOATING_POINT, floatGroupsOf, writeFloatGroups,
 } from './fpu-context.js';
@@ -206,7 +206,6 @@ const SILENT_SERVICES = new Set([1, 3, 4]);
  */
 const SCRATCH = RECORD.SIZE + CONTEXT.SIZE + 0x20;
 
-const PAGE_SIZE = 0x1000;
 
 /** How much of the stack above esp the last-chance trace shows, in bytes. */
 const STACK_TRACED = 0x1000;
@@ -288,37 +287,8 @@ export function createSeh(host){
     /** The last top-level filter a program installed. */
     let topLevelFilter = 0;
 
-    /**
-     * A refused touch of a guard page, as Windows answers it before any
-     * handler sees it: the page loses its guard; one inside the running
-     * thread's stack reservation (DeallocationStack to StackBase) becomes the
-     * stack's committed limit and the page below it the next guard page, and
-     * the touch runs again ('grown'), unless no page would be left between
-     * that guard and the reservation's bottom ('overflow',
-     * STATUS_STACK_OVERFLOW); anywhere else the touch is
-     * STATUS_GUARD_PAGE_VIOLATION ('guard'). Null for a page with no guard.
-     *
-     * @param {number} address
-     * @returns {'grown' | 'overflow' | 'guard' | null}
-     */
-    const guardTouched = address=>{
-        if (!host.guardPages?.touch(address))
-        {
-            return null;
-        }
-        const teb = host.teb() >>> 0;
-        const top = teb === 0 ? 0 : guest.u32(teb + TEB.STACK_BASE);
-        const bottom = teb === 0 ? 0 : guest.u32(teb + TEB.DEALLOCATION_STACK);
-        if (address < bottom || address >= top)
-        {
-            return 'guard';
-        }
-        const page = (address & ~(PAGE_SIZE - 1)) >>> 0;
-        guest.set32(teb + TEB.STACK_LIMIT, page);
-        const next = page - PAGE_SIZE;
-        return next >= bottom + PAGE_SIZE && host.guardPages.commitGuard(next)
-            ? 'grown' : 'overflow';
-    };
+    const stackGuard = createStackGuard({ guest, teb: ()=>host.teb() >>> 0,
+        guardPages: host.guardPages });
 
     /**
      * Writes an exception record where a handler will look for it.
@@ -625,13 +595,13 @@ export function createSeh(host){
         add: {
             /** @param {number[]} args */
             handler: ([first, entry])=>{
-                if (entry === 0)
+                if ((entry >>> 0) === 0)
                 {
                     return 0;
                 }
                 const handle = nextVectored;
                 nextVectored = (nextVectored + VECTORED_HANDLE_STRIDE) >>> 0;
-                const record = { handle, entry: entry };
+                const record = { handle, entry: wholeAddress(entry) };
                 if (first !== 0)
                 {
                     list.unshift(record);
@@ -646,7 +616,7 @@ export function createSeh(host){
         remove: {
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const at = list.findIndex(one=>one.handle === handle);
+                const at = list.findIndex(one=>one.handle === wholeAddress(handle));
                 if (at < 0)
                 {
                     return 0;
@@ -764,7 +734,8 @@ export function createSeh(host){
         // No memory under the stack pointer for the record and the context: the thread
         // ran off its stack, and nothing can be dispatched - the overflow, as Windows
         // ends a process whose exception has no stack left.
-        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1))
+        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1)
+            || !stackGuard.roomFor(at.record, registers.esp >>> 0))
         {
             host.stackOverflowed?.(registers.esp >>> 0);
             return { handled: false };
@@ -1069,10 +1040,12 @@ export function createSeh(host){
      * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
      */
     const lastChance = async(what, at)=>{
+        // No record: the thread had no stack left for one, nor for the filter.
+        const laid = at.record !== 0;
         // A debuggee's unhandled exception is its debugger's second chance,
         // and the program's own filter is not asked, as Windows'
         // UnhandledExceptionFilter declines when a debugger is attached.
-        if (debugging())
+        if (laid && debugging())
         {
             if (await toDebugger(what, at.asked, at.context, false) === DBG_CONTINUE)
             {
@@ -1080,7 +1053,7 @@ export function createSeh(host){
                     registers: continuation(at.context, at.flags, at.asked, at.images) };
             }
         }
-        else if (topLevelFilter !== 0)
+        else if (laid && topLevelFilter !== 0)
         {
             const pointers = (at.top - 8) >>> 0;
             guest.set32(pointers, at.record);
@@ -1229,7 +1202,7 @@ export function createSeh(host){
                 return { handled: true, registers: { ...registers, eip: registers.eip + 1 >>> 0 } };
             }
             const guarded = fault.vector === 14 && fault.address !== undefined
-                ? guardTouched(fault.address >>> 0) : null;
+                ? stackGuard.touched(fault.address >>> 0) : null;
             if (guarded === 'grown')
             {
                 return { handled: true, registers };
@@ -1308,12 +1281,13 @@ export function createSeh(host){
                     + 'DWORD nNumberOfArguments, const ULONG_PTR *lpArguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, args])=>{
-                    const total = args === 0 ? 0 : Math.min(count, 15);
+                    const from = wholeAddress(args);
+                    const total = from === 0 ? 0 : Math.min(count >>> 0, 15);
                     /** @type {number[]} */
                     const parameters = [];
                     for (let at = 0; at < total; at++)
                     {
-                        parameters.push(guest.u32(args + at * 4));
+                        parameters.push(guest.u32(from + at * 4));
                     }
                     // The context handlers are shown is the caller's as it
                     // stands once the call has returned - its return address,
@@ -1331,8 +1305,8 @@ export function createSeh(host){
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp), esp: esp + 4 + 16 >>> 0 };
                     return raise({
-                        code: code,
-                        flags: flags & EXCEPTION_NONCONTINUABLE,
+                        code: code >>> 0,
+                        flags: flags >>> 0 & EXCEPTION_NONCONTINUABLE,
                         address: registers.eip,
                         parameters,
                         raisedFrom: caller.eip,
@@ -1358,9 +1332,9 @@ export function createSeh(host){
                     const registers = host.registers();
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp),
-                        esp: esp + 4 + 16 >>> 0, eax: returnValue };
-                    return unwind(targetFrame, caller.eip,
-                        { record, registers, shown: caller })
+                        esp: esp + 4 + 16 >>> 0, eax: wholeAddress(returnValue) };
+                    return unwind(wholeAddress(targetFrame), caller.eip,
+                        { record: wholeAddress(record), registers, shown: caller })
                         .then(({ context })=>guest.u32(context + CONTEXT.EAX));
                 },
             },
@@ -1372,7 +1346,7 @@ export function createSeh(host){
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
-                    topLevelFilter = filter;
+                    topLevelFilter = wholeAddress(filter);
                     return previous;
                 },
             },
@@ -1397,7 +1371,7 @@ export function createSeh(host){
                     // program's call goes on as if it had not looked.
                     try
                     {
-                        traceLastChance(pointers);
+                        traceLastChance(wholeAddress(pointers));
                     }
                     catch (e){
                         host.trace?.(`last chance: not traced (${String(e)})`);
@@ -1412,7 +1386,7 @@ export function createSeh(host){
                     }
                     return host.callGuest({
                         entry: topLevelFilter,
-                        args: [pointers],
+                        args: [wholeAddress(pointers)],
                     }).then(answer=>answer | 0);
                 },
             },

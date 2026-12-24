@@ -31,7 +31,6 @@
   the GPU device's own limits (texels a side, array layers: from 8192 and 256 on WebGPU, 16384
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
-- Vulkan serves 32-bit programs: its structures are read as a 32-bit process lays them out.
 - Vulkan draws on the engine thread; Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
 - Direct3D 10's command ring, which Direct3D 11's immediate context shares, is i386 code: a
   64-bit process traps every device and context call. A deferred context's calls trap.

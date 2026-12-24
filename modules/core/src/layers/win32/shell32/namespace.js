@@ -22,8 +22,8 @@
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { utf16z } from '../common/utf16.js';
 import { wholeAddress } from '../common/pointers.js';
-import { STRRET, STRRET_CAPACITY } from '../common/strret.js';
 
 export const IID_ISHELLFOLDER = '{000214E6-0000-0000-C000-000000000046}';
 export const IID_IENUMIDLIST = '{000214F2-0000-0000-C000-000000000046}';
@@ -62,28 +62,29 @@ const SFGAO_HASSUBFOLDER = 0x80000000;
 const SHGDN_FORPARSING = 0x8000;
 const SHGDN_FORADDRESSBAR = 0x4000;
 
-/** STRRET's type for the text in place. */
+/** STRRET: the type word, then the text in place. */
 const STRRET_CSTR = 2;
+const STRRET_TEXT = 4;
+const STRRET_CAPACITY = 260;
 
 const MAX_PATH = 260;
 
 /**
- * Text in the ANSI page, with its terminator: how an item keeps its text, and
- * how a STRRET_CSTR hands it back, so a path a program gave comes back whole.
+ * Text in the ANSI page, with its terminator: how a STRRET_CSTR hands it back.
  *
  * @param {string} text @returns {Uint8Array}
  */
 const sz = text=>encodeAnsi(`${text}\0`);
 
 /**
- * The bytes of a list of one item whose data is the text, then the empty item
- * that ends every list: `cb` is a WORD counting itself.
+ * The bytes of a list of one item whose data is the text in UTF-16, which a path of any letters
+ * comes back whole from, then the empty item that ends every list: `cb` is a WORD counting itself.
  *
  * @param {string} text
  * @returns {Uint8Array}
  */
 export function listBytes(text){
-    const data = sz(text);
+    const data = utf16z(text);
     const item = 2 + data.length;
     const bytes = new Uint8Array(item + 2);
     bytes[0] = item & 0xff;
@@ -114,7 +115,7 @@ export function itemsOf(guest, list){
         {
             break;
         }
-        texts.push(guest.text(at + 2, false, item - 2));
+        texts.push(guest.W.read(at + 2, (item - 2) >> 1));
         at += item;
     }
     return texts;
@@ -451,7 +452,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
         { sig: 'HRESULT EnumObjects(HWND hwnd, SHCONTF grfFlags, IEnumIDList **ppenumIDList)',
             name: 'EnumObjects',
             invoke: (object, [, flags, out])=>handOut(
-                enumeratorObject(childrenOf(object.state.folder, flags), 0),
+                enumeratorObject(childrenOf(object.state.folder, flags >>> 0), 0),
                 IID_IENUMIDLIST, out) },
         /*
                  * HRESULT BindToObject(PCUIDLIST_RELATIVE pidl, LPBC, REFIID, void **ppv)
@@ -513,7 +514,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
         invoke: (object, [count, lists, inOut])=>{
             let mask = guest.u32(inOut);
             let shared = 0xffffffff;
-            for (let n = 0; n < count; n++)
+            for (let n = 0; n < (count >>> 0); n++)
             {
                 const list = guest.ptr(lists + n * guest.pointerSize);
                 const item = itemFor(itemsOf(guest, list).at(-1) ?? '');
@@ -552,7 +553,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                     && !(((flags >>> 0) & SHGDN_FORADDRESSBAR) !== 0 && item.text.startsWith('::'));
                 const text = parsing ? item.text : item.name;
                 guest.set32(out, STRRET_CSTR);
-                guest.setBytes(out + STRRET.at(guest.pointerSize).cStr,
+                guest.setBytes(out + STRRET_TEXT,
                     sz(text.slice(0, STRRET_CAPACITY - 1)));
                 return S_OK;
             } },
@@ -575,7 +576,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
             name: 'Next',
             invoke: (object, [count, out, fetched])=>{
                 let n = 0;
-                while (n < count && object.state.at < object.state.items.length)
+                while (n < (count >>> 0) && object.state.at < object.state.items.length)
                 {
                     const list = listFor(object.state.items[object.state.at].text);
                     if (list === 0)
@@ -590,13 +591,13 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                 {
                     guest.set32(fetched, n);
                 }
-                return n === count ? S_OK : S_FALSE;
+                return n === (count >>> 0) ? S_OK : S_FALSE;
             } },
         { sig: 'HRESULT Skip(ULONG celt)',
             name: 'Skip',
             invoke: (object, [count])=>{
                 object.state.at = Math.min(object.state.items.length,
-                    object.state.at + count);
+                    object.state.at + (count >>> 0));
                 return object.state.at < object.state.items.length ? S_OK : S_FALSE;
             } },
         { sig: 'HRESULT Reset(void)',

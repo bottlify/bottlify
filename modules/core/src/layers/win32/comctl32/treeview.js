@@ -45,7 +45,9 @@ import {
     NMTREEVIEW, NMTVDISPINFO, NMTVITEMCHANGE, TVHITTESTINFO, TVINSERTSTRUCT, TVITEM, TVSORTCB,
     fieldsIn,
 } from './structs.js';
+import { messageAddress } from '../common/pointers.js';
 import { stableSort } from './stable-sort.js';
+import { createLabelEditing } from './label-edit.js';
 
 /** The class name a program creates the control by. */
 export const TREEVIEW_CLASS = 'SysTreeView32';
@@ -74,14 +76,18 @@ export const TVM_GETNEXTITEM = TVM_FIRST + 10;
 export const TVM_SELECTITEM = TVM_FIRST + 11;
 export const TVM_GETITEMA = TVM_FIRST + 12;
 export const TVM_SETITEMA = TVM_FIRST + 13;
+export const TVM_EDITLABELA = TVM_FIRST + 14;
+export const TVM_GETEDITCONTROL = TVM_FIRST + 15;
 export const TVM_GETVISIBLECOUNT = TVM_FIRST + 16;
 export const TVM_HITTEST = TVM_FIRST + 17;
 export const TVM_SORTCHILDREN = TVM_FIRST + 19;
 export const TVM_ENSUREVISIBLE = TVM_FIRST + 20;
 const TVM_SORTCHILDRENCB = TVM_FIRST + 21;
+export const TVM_ENDEDITLABELNOW = TVM_FIRST + 22;
 export const TVM_INSERTITEMW = TVM_FIRST + 50;
 export const TVM_GETITEMW = TVM_FIRST + 62;
 export const TVM_SETITEMW = TVM_FIRST + 63;
+export const TVM_EDITLABELW = TVM_FIRST + 65;
 export const TVM_SETBKCOLOR = TVM_FIRST + 29;
 export const TVM_SETTEXTCOLOR = TVM_FIRST + 30;
 export const TVM_GETBKCOLOR = TVM_FIRST + 31;
@@ -118,6 +124,7 @@ const TVIF_HANDLE = 0x0010;
 /** The window message a tree hands its items to the parent for the last time on. */
 const WM_CREATE = 0x0001;
 const WM_DESTROY = 0x0002;
+const WM_COMMAND = 0x0111;
 const TVI_FIRST = 0xffff0001;
 const TVI_LAST = 0xffff0002;
 const TVI_SORT = 0xffff0003;
@@ -155,11 +162,14 @@ export const TVN_GETDISPINFOA = TVN_FIRST - 3;
 export const TVN_ITEMEXPANDINGA = TVN_FIRST - 5;
 export const TVN_ITEMEXPANDEDA = TVN_FIRST - 6;
 export const TVN_DELETEITEMA = TVN_FIRST - 9;
+export const TVN_BEGINLABELEDITA = TVN_FIRST - 10;
+export const TVN_ENDLABELEDITA = TVN_FIRST - 11;
 
 /** The Unicode spelling of each notification that has two. @type {Map<number, number>} */
 const WIDE_CODES = new Map([[TVN_SELCHANGINGA, TVN_FIRST - 50], [TVN_SELCHANGEDA, TVN_FIRST - 51],
     [TVN_GETDISPINFOA, TVN_FIRST - 52], [TVN_ITEMEXPANDINGA, TVN_FIRST - 54],
-    [TVN_ITEMEXPANDEDA, TVN_FIRST - 55], [TVN_DELETEITEMA, TVN_FIRST - 58]]);
+    [TVN_ITEMEXPANDEDA, TVN_FIRST - 55], [TVN_DELETEITEMA, TVN_FIRST - 58],
+    [TVN_BEGINLABELEDITA, TVN_FIRST - 59], [TVN_ENDLABELEDITA, TVN_FIRST - 60]]);
 
 /** The structure each message that points at one takes (`struct-messages.test.js`). */
 export const TREEVIEW_STRUCTURES = new Map([
@@ -209,10 +219,13 @@ const TVHT_TOLEFT = 0x0800;
  *
  * @param {ControlHost} host
  * @param {any} tk  The drawing helpers the system classes share.
+ * @param {import('./updown.js').Subclassing} [subclassing]  comctl32's
+ *     SetWindowSubclass, which a label's edit is hooked with.
  * @returns {(record: any, message: ControlMessage, thread?: unknown)
  *     => number | Promise<number>}
  */
-export function createTreeViewProcedure(host, tk){
+export function createTreeViewProcedure(host, tk, subclassing){
+    const labels = createLabelEditing(host, tk, subclassing);
     const { guest } = host;
     const { get, put, getPoint } = fieldsIn(guest);
     const [ITEM, INSERT, HIT, SORT, HEADER, CHANGE, DISPLAY, ITEM_CHANGE] = [TVITEM,
@@ -414,36 +427,53 @@ export function createTreeViewProcedure(host, tk){
     const tellPlain = (record, code, thread)=>notify(record, code, HEADER.SIZE, ()=>{}, thread);
 
     /**
-     * Asks the parent for an item's text, TVN_GETDISPINFO: the structure holds
-     * a buffer the parent writes the text into, or the parent replaces the
-     * pointer in item.pszText with one of its own; either way the text is read
-     * back out of guest memory once the parent has answered, and cached, so a
+     * Tells the parent something of an item's text with an NMTVDISPINFO, whose
+     * buffer holds `text` (null for no text at all) and which the parent may write
+     * into or point at a text of its own: that text is read back once it answered.
+     * Null where nobody is there to tell or no memory.
+     *
+     * @param {any} record @param {number} code @param {TreeNode} item
+     * @param {string | null} text @param {unknown} [thread]
+     * @returns {Promise<{ answer: number, text: string } | null>}
+     */
+    const tellText = async(record, code, item, text, thread)=>{
+        const wide = state(record).unicode;
+        const size = DISPLAY.SIZE + CALLBACK_ROOM * (wide ? 2 : 1);
+        const address = notifyWindow(record) ? host.allocate?.(size) ?? 0 : 0;
+        if (address === 0)
+        {
+            return null;
+        }
+        guest.fill(address, 0, size);
+        const asked = address + DISPLAY.item;
+        writeItem(asked, item);
+        if (text !== null)
+        {
+            // The text buffer sits just past the structure, in the same block.
+            put(asked, ITEM, 'mask', get(asked, ITEM, 'mask') | TVIF_TEXT);
+            put(asked, ITEM, 'pszText', address + DISPLAY.SIZE);
+            put(asked, ITEM, 'cchTextMax', CALLBACK_ROOM);
+            writeText(host, address + DISPLAY.SIZE, text, wide, CALLBACK_ROOM);
+        }
+        const answer = await tell(record, code, address, thread);
+        const pointer = textPointer(get(asked, ITEM, 'pszText'));
+        const given = pointer === 0 || pointer === LPSTR_TEXTCALLBACK ? ''
+            : readText(host, pointer, wide, CALLBACK_ROOM);
+        host.release?.(address);
+        return { answer, text: given };
+    };
+
+    /**
+     * Asks the parent for an item's text, TVN_GETDISPINFO, and keeps it, so a
      * paint never has to wait on it.
      *
      * @param {any} record @param {TreeNode} item @param {unknown} [thread]
      * @returns {Promise<string>}
      */
-    const askDispInfo = (record, item, thread)=>{
-        const wide = state(record).unicode;
-        const address = notifyWindow(record)
-            ? host.allocate?.(DISPLAY.SIZE + CALLBACK_ROOM * (wide ? 2 : 1)) ?? 0 : 0;
-        if (address === 0)
-        {
-            return Promise.resolve(item.text);
-        }
-        guest.fill(address, 0, DISPLAY.SIZE + CALLBACK_ROOM * (wide ? 2 : 1));
-        const asked = address + DISPLAY.item;
-        writeItem(asked, item);
-        // The text buffer sits just past the structure, in the same block.
-        put(asked, ITEM, 'pszText', address + DISPLAY.SIZE);
-        put(asked, ITEM, 'cchTextMax', CALLBACK_ROOM);
-        return Promise.resolve(tell(record, TVN_GETDISPINFOA, address, thread)).then(()=>{
-            const pointer = textPointer(get(asked, ITEM, 'pszText'));
-            item.text = pointer === 0 || pointer === LPSTR_TEXTCALLBACK ? ''
-                : readText(host, pointer, wide, CALLBACK_ROOM);
-            host.release?.(address);
-            return item.text;
-        });
+    const askDispInfo = async(record, item, thread)=>{
+        const told = await tellText(record, TVN_GETDISPINFOA, item, '', thread);
+        item.text = told?.text ?? item.text;
+        return item.text;
     };
 
     /**
@@ -825,6 +855,11 @@ export function createTreeViewProcedure(host, tk){
         return x;
     };
 
+    /** The x its label starts at, after any check box. @param {any} record
+     * @param {{ x: number }} at @param {TreeNode} item */
+    const labelX = (record, at, item)=>checkX(record, at, item)
+        + ((record.style & TVS_CHECKBOXES) !== 0 ? CHECK + GAP : 0);
+
     /** @param {TreeNode} item */
     const hasChildren = item=>item.children.length > 0 || item.childrenCount > 0;
 
@@ -961,6 +996,80 @@ export function createTreeViewProcedure(host, tk){
             return null;
         }
         return { index, ...listed[index] };
+    };
+
+    /**
+     * Opens what an item is under and scrolls to it; whether anything moved.
+     *
+     * @param {any} record @param {TreeNode} item
+     */
+    const ensureVisible = (record, item)=>{
+        const held = state(record);
+        let changed = 0;
+        for (let ancestor = item.parent; ancestor !== 0;
+            ancestor = node(record, ancestor)?.parent ?? 0)
+        {
+            const parent = node(record, ancestor);
+            if (parent && !parent.expanded)
+            {
+                parent.expanded = true;
+                parent.state |= TVIS_EXPANDED;
+                changed = 1;
+            }
+        }
+        const listed = rows(record);
+        const at = listed.findIndex(each=>each.item.handle === item.handle);
+        const fit = fitting(record);
+        if (at < held.top)
+        {
+            held.top = at;
+            changed = 1;
+        }
+        else if (at >= held.top + fit)
+        {
+            held.top = at - fit + 1;
+            changed = 1;
+        }
+        if (changed)
+        {
+            host.invalidate(record);
+        }
+        return changed;
+    };
+
+    /**
+     * TVM_EDITLABEL: an edit over the item's label, which is not selected by it. The
+     * text it ends with is the item's where the parent answers TVN_ENDLABELEDIT
+     * nonzero, as the parent left it in pszText.
+     *
+     * @param {any} record @param {TreeNode} item @param {unknown} [thread]
+     * @returns {number | Promise<number>} the edit, or 0
+     */
+    const editLabel = (record, item, thread)=>{
+        ensureVisible(record, item);
+        const height = measureHeight(record);
+        const listed = rows(record);
+        const index = listed.findIndex(row=>row.item === item);
+        const at = clientRow(record, index, listed[index].depth, height);
+        const x = labelX(record, at, item);
+        return labels.begin(record, {
+            text: item.text,
+            rect: { x, y: at.y, height,
+                width: Math.max(1, host.clientSize(record).width - x) },
+            begin: async()=>(await tellText(record, TVN_BEGINLABELEDITA, item, item.text,
+                thread))?.answer ?? 0,
+            end: async text=>{
+                const told = await tellText(record, TVN_ENDLABELEDITA, item, text, thread);
+                if (told && told.answer !== 0 && text !== null
+                    && node(record, item.handle) === item)
+                {
+                    item.text = told.text;
+                    item.textCallback = false;
+                    host.invalidate(record);
+                }
+                return 0;
+            },
+        }, thread);
     };
 
     /**
@@ -1109,7 +1218,7 @@ export function createTreeViewProcedure(host, tk){
                 return held.unicode ? 1 : 0;
             case TVM_INSERTITEMA:
             case TVM_INSERTITEMW: {
-                const at = message.lParam;
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1144,7 +1253,7 @@ export function createTreeViewProcedure(host, tk){
             case TVM_SORTCHILDRENCB: {
                 // TVSORTCB: the parent, the program's comparison and its word;
                 // the comparison is handed the two items' lParams.
-                const at = message.lParam;
+                const at = messageAddress(message);
                 const compare = at === 0 ? 0 : get(at, SORT, 'lpfnCompare');
                 if (compare === 0 || !host.call)
                 {
@@ -1177,7 +1286,8 @@ export function createTreeViewProcedure(host, tk){
             }
             case WM_DESTROY:
                 // A tree that goes away gives its items back the same way.
-                return after(deleteAll(record, thread), ()=>tk.common(record, message, thread));
+                return after(labels.finish(record, false, thread), ()=>after(
+                    deleteAll(record, thread), ()=>tk.common(record, message, thread)));
             case TVM_EXPAND: {
                 const item = node(record, message.lParam);
                 if (!item)
@@ -1257,7 +1367,7 @@ export function createTreeViewProcedure(host, tk){
                     ? select(record, message.lParam, thread) : 0;
             case TVM_GETITEMA:
             case TVM_GETITEMW: {
-                const at = message.lParam;
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1303,7 +1413,7 @@ export function createTreeViewProcedure(host, tk){
             }
             case TVM_SETITEMA:
             case TVM_SETITEMW: {
-                const at = message.lParam;
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1320,7 +1430,7 @@ export function createTreeViewProcedure(host, tk){
             case TVM_GETVISIBLECOUNT:
                 return fitting(record);
             case TVM_HITTEST: {
-                const at = message.lParam;
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1343,7 +1453,7 @@ export function createTreeViewProcedure(host, tk){
                 // right of it.
                 const row = clientRow(record, hit.index, hit.depth, height);
                 const check = checkX(record, row, hit.item);
-                const label = check + ((record.style & TVS_CHECKBOXES) !== 0 ? CHECK + GAP : 0);
+                const label = labelX(record, row, hit.item);
                 const flags = x < row.x ? TVHT_ONITEMINDENT
                     : x < check ? ((record.style & TVS_HASBUTTONS) !== 0 && x < row.x + BUTTON
                         ? TVHT_ONITEMBUTTON : TVHT_ONITEMINDENT)
@@ -1387,41 +1497,21 @@ export function createTreeViewProcedure(host, tk){
             }
             case TVM_ENSUREVISIBLE: {
                 const item = node(record, message.lParam);
-                if (!item)
-                {
-                    return 0;
-                }
-                let changed = 0;
-                for (let ancestor = item.parent; ancestor !== 0;
-                    ancestor = node(record, ancestor)?.parent ?? 0)
-                {
-                    const parent = node(record, ancestor);
-                    if (parent && !parent.expanded)
-                    {
-                        parent.expanded = true;
-                        parent.state |= TVIS_EXPANDED;
-                        changed = 1;
-                    }
-                }
-                const listed = rows(record);
-                const at = listed.findIndex(each=>each.item.handle === item.handle);
-                const fit = fitting(record);
-                if (at < held.top)
-                {
-                    held.top = at;
-                    changed = 1;
-                }
-                else if (at >= held.top + fit)
-                {
-                    held.top = at - fit + 1;
-                    changed = 1;
-                }
-                if (changed)
-                {
-                    host.invalidate(record);
-                }
-                return changed;
+                return item ? ensureVisible(record, item) : 0;
             }
+            case TVM_EDITLABELA:
+            case TVM_EDITLABELW: {
+                const item = node(record, message.lParam);
+                return item ? editLabel(record, item, thread) : 0;
+            }
+            case TVM_GETEDITCONTROL:
+                return labels.editOf(record);
+            case TVM_ENDEDITLABELNOW:
+                // wParam: whether the edit is cancelled.
+                return after(labels.finish(record, message.wParam === 0, thread), ()=>1);
+            case WM_COMMAND:
+                return labels.losesFocus(record, message) ? labels.finish(record, true, thread)
+                    : tk.common(record, message, thread);
             default:
                 return tk.common(record, message, thread);
         }

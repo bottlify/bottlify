@@ -16,7 +16,9 @@
  * time is system time less its bias.
  */
 
+import { CLOCK_TICK } from './query.js';
 import { STATUS } from './status.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const STATUS_PRIVILEGE_NOT_HELD = 0xc0000061;
 const STATUS_TIMER_RESOLUTION_NOT_SET = 0xc0000245;
@@ -28,11 +30,9 @@ const DAY = 86_400n * SECOND;
 const EPOCH_1970 = 116_444_736_000_000_000n;
 const EPOCH_1980 = 119_600_064_000_000_000n;
 /**
- * The timer's resolutions in 100-nanosecond units: the coarsest the system
- * ticks at (15.625 ms) and the finest a program may ask for (0.5 ms), as
- * NtQueryTimerResolution reports them on a PC.
+ * The finest timer resolution a program may ask for (0.5 ms), in 100-nanosecond
+ * units, as NtQueryTimerResolution reports it on a PC; the coarsest is CLOCK_TICK.
  */
-const COARSEST = 156_250;
 const FINEST = 5_000;
 
 /** @param {number} year */
@@ -85,7 +85,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         free(scratch);
         return value;
     };
-    let resolution = COARSEST;
+    let resolution = CLOCK_TICK;
     let resolutionSet = false;
     /**
      * What a kernel32 call writes into a buffer of `size` bytes it is handed.
@@ -128,7 +128,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'VOID RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS TimeFields)',
             /** @param {number[]} args */
             handler: ([time, fields])=>{
-                const value = guest.u64(time);
+                const value = guest.u64(wholeAddress(time));
                 let days = Number(value / DAY);
                 const rest = Number(value % DAY / 10_000n);
                 const weekday = (days + 1) % 7;
@@ -148,14 +148,15 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                     days -= daysIn(year, month);
                     month++;
                 }
-                guest.set16(fields, year);
-                guest.set16(fields + 2, month);
-                guest.set16(fields + 4, days + 1);
-                guest.set16(fields + 6, Math.floor(rest / 3_600_000));
-                guest.set16(fields + 8, Math.floor(rest / 60_000) % 60);
-                guest.set16(fields + 10, Math.floor(rest / 1000) % 60);
-                guest.set16(fields + 12, rest % 1000);
-                guest.set16(fields + 14, weekday);
+                const at = wholeAddress(fields);
+                guest.set16(at, year);
+                guest.set16(at + 2, month);
+                guest.set16(at + 4, days + 1);
+                guest.set16(at + 6, Math.floor(rest / 3_600_000));
+                guest.set16(at + 8, Math.floor(rest / 60_000) % 60);
+                guest.set16(at + 10, Math.floor(rest / 1000) % 60);
+                guest.set16(at + 12, rest % 1000);
+                guest.set16(at + 14, weekday);
                 return 0;
             },
         },
@@ -168,8 +169,9 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time)',
             /** @param {number[]} args */
             handler: ([fields, time])=>{
+                const at = wholeAddress(fields);
                 const [year, month, day, hour, minute, second, millisecond] = [0, 1, 2, 3, 4, 5, 6]
-                    .map(index=>guest.i16(fields + index * 2));
+                    .map(index=>guest.i16(at + index * 2));
                 if (year < 1601 || month < 1 || month > 12 || day < 1 || day > daysIn(year, month)
                     || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0
                     || second > 59 || millisecond < 0 || millisecond > 999)
@@ -182,7 +184,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                     days += daysIn(year, m);
                 }
                 const milliseconds = ((hour * 60 + minute) * 60 + second) * 1000 + millisecond;
-                guest.set64(time,
+                guest.set64(wholeAddress(time),
                     BigInt(days) * DAY + BigInt(milliseconds) * 10_000n);
                 return 1;
             },
@@ -202,8 +204,8 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 + 'PLARGE_INTEGER LocalTime)',
             /** @param {number[]} args */
             handler: ([system, local])=>{
-                guest.set64(local,
-                    guest.i64(system) - BigInt(bias()) * 60n * SECOND);
+                guest.set64(wholeAddress(local),
+                    guest.i64(wholeAddress(system)) - BigInt(bias()) * 60n * SECOND);
                 return STATUS.SUCCESS;
             },
         },
@@ -212,8 +214,8 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 + 'PLARGE_INTEGER SystemTime)',
             /** @param {number[]} args */
             handler: ([local, system])=>{
-                guest.set64(system,
-                    guest.i64(local) + BigInt(bias()) * 60n * SECOND);
+                guest.set64(wholeAddress(system),
+                    guest.i64(wholeAddress(local)) + BigInt(bias()) * 60n * SECOND);
                 return STATUS.SUCCESS;
             },
         },
@@ -226,14 +228,14 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'NTSTATUS NtQueryTimerResolution(PULONG Minimum, PULONG Maximum, PULONG Current)',
             /** @param {number[]} args */
             handler: ([minimum, maximum, current])=>{
-                if (minimum === 0 || maximum === 0
-                    || current === 0)
+                if (wholeAddress(minimum) === 0 || wholeAddress(maximum) === 0
+                    || wholeAddress(current) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(minimum, COARSEST);
-                guest.set32(maximum, FINEST);
-                guest.set32(current, resolution);
+                guest.set32(wholeAddress(minimum), CLOCK_TICK);
+                guest.set32(wholeAddress(maximum), FINEST);
+                guest.set32(wholeAddress(current), resolution);
                 return STATUS.SUCCESS;
             },
         },
@@ -248,7 +250,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'NTSTATUS NtSetTimerResolution(ULONG Desired, BOOLEAN Set, PULONG Current)',
             /** @param {number[]} args */
             handler: ([desired, set, current])=>{
-                if (current === 0)
+                if (wholeAddress(current) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -256,19 +258,19 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 let status = STATUS.SUCCESS;
                 if ((set & 0xff) !== 0)
                 {
-                    resolution = Math.min(COARSEST, Math.max(FINEST, desired));
+                    resolution = Math.min(CLOCK_TICK, Math.max(FINEST, desired >>> 0));
                     resolutionSet = true;
                 }
                 else if (resolutionSet)
                 {
-                    resolution = COARSEST;
+                    resolution = CLOCK_TICK;
                     resolutionSet = false;
                 }
                 else
                 {
                     status = STATUS_TIMER_RESOLUTION_NOT_SET;
                 }
-                guest.set32(current, resolution);
+                guest.set32(wholeAddress(current), resolution);
                 return status;
             },
         },
@@ -300,14 +302,14 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 + 'PLARGE_INTEGER Frequency)',
             /** @param {number[]} args */
             handler: ([counter, frequency])=>{
-                if (counter === 0)
+                if ((counter >>> 0) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                kernel32.QueryPerformanceCounter.handler([counter]);
-                if (frequency !== 0)
+                kernel32.QueryPerformanceCounter.handler([wholeAddress(counter)]);
+                if ((frequency >>> 0) !== 0)
                 {
-                    kernel32.QueryPerformanceFrequency.handler([frequency]);
+                    kernel32.QueryPerformanceFrequency.handler([wholeAddress(frequency)]);
                 }
                 return STATUS.SUCCESS;
             },
@@ -317,13 +319,13 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'BOOLEAN RtlQueryPerformanceCounter(PLARGE_INTEGER)',
             /** @param {number[]} args */
             handler: ([counter])=>(kernel32.QueryPerformanceCounter.handler(
-                [counter]) !== 0 ? 1 : 0),
+                [wholeAddress(counter)]) !== 0 ? 1 : 0),
         };
         table.RtlQueryPerformanceFrequency = {
             sig: 'BOOLEAN RtlQueryPerformanceFrequency(PLARGE_INTEGER)',
             /** @param {number[]} args */
             handler: ([frequency])=>(kernel32.QueryPerformanceFrequency.handler(
-                [frequency]) !== 0 ? 1 : 0),
+                [wholeAddress(frequency)]) !== 0 ? 1 : 0),
         };
     }
     if (kernel32.QueryUnbiasedInterruptTime)
@@ -332,7 +334,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
         table.RtlQueryUnbiasedInterruptTime = {
             sig: 'BOOL RtlQueryUnbiasedInterruptTime(PULONGLONG)',
             /** @param {number[]} args */
-            handler: ([out])=>kernel32.QueryUnbiasedInterruptTime.handler([out]),
+            handler: ([out])=>kernel32.QueryUnbiasedInterruptTime.handler([wholeAddress(out)]),
         };
     }
     if (kernel32.GetTimeZoneInformation)
@@ -342,11 +344,11 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'NTSTATUS RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
             handler: ([information])=>{
-                if (information === 0)
+                if ((information >>> 0) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                kernel32.GetTimeZoneInformation.handler([information]);
+                kernel32.GetTimeZoneInformation.handler([wholeAddress(information)]);
                 return STATUS.SUCCESS;
             },
         };
@@ -357,11 +359,11 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig: 'NTSTATUS RtlQueryDynamicTimeZoneInformation(PRTL_DYNAMIC_TIME_ZONE_INFORMATION)',
             /** @param {number[]} args */
             handler: ([information])=>{
-                if (information === 0)
+                if ((information >>> 0) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                kernel32.GetDynamicTimeZoneInformation.handler([information]);
+                kernel32.GetDynamicTimeZoneInformation.handler([wholeAddress(information)]);
                 return STATUS.SUCCESS;
             },
         };
@@ -414,12 +416,12 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [time, seconds])=>{
-                const value = guest.i64(time) - epoch;
+                const value = guest.i64(wholeAddress(time)) - epoch;
                 if (value < 0n || value / SECOND > 0xffffffffn)
                 {
                     return 0;
                 }
-                guest.set32(seconds, Number(value / SECOND));
+                guest.set32(wholeAddress(seconds), Number(value / SECOND));
                 return 1;
             },
         };
@@ -431,7 +433,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
             sig,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [seconds, time])=>{
-                guest.set64(time, epoch + BigInt(seconds) * SECOND);
+                guest.set64(wholeAddress(time), epoch + BigInt(seconds >>> 0) * SECOND);
                 return 0;
             },
         };

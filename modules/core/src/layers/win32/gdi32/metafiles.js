@@ -43,6 +43,9 @@ import { logFontBytes, readPoints } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -310,7 +313,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         }
         else if (object.type === 'font')
         {
-            const font = logFontBytes(attributes, true);
+            const font = logFontBytes(attributes, guest.W);
             const record = emfRecord(EMR.EXTCREATEFONTINDIRECTW, 12 + font.length);
             record.view.setUint32(8, index, true);
             record.bytes.set(font, 12);
@@ -337,12 +340,13 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
      * A record of points, in sixteen bits when every one fits, as Windows
      * writes them: the bounds, the count, and the points.
      *
-     * @param {any} dc @param {number} wide @param {number} narrow  The two record types.
+     * @param {any} dc @param {number} full @param {number} packed
+     *     The record types, of LONG points and of SHORT.
      * @param {{ x: number, y: number }[]} points
      * @param {number[]} [counts]  For the poly-poly records, each figure's length.
      * @param {number} [types]  Address of the point types for PolyDraw.
      */
-    const putPoints = (dc, wide, narrow, points, counts, types)=>{
+    const putPoints = (dc, full, packed, points, counts, types)=>{
         if (types)
         {
             verifyGuestRange(guest, types, points.length);
@@ -351,7 +355,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             && point.y === (point.y << 16 >> 16));
         const box = include(dc, points);
         const head = counts ? 32 + counts.length * 4 : 28;
-        const record = emfRecord(short ? narrow : wide, head + points.length * (short ? 4 : 8)
+        const record = emfRecord(short ? packed : full, head + points.length * (short ? 4 : 8)
             + (types ? points.length : 0));
         const { view } = record;
         rectFields(box).forEach((value, index)=>view.setInt32(8 + index * 4, value, true));
@@ -562,12 +566,11 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
     /**
      * ExtTextOut's arguments as text, read once for the record.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} form
      */
-    const textOf = ([, , , , , string, count, dx], wide)=>{
+    const textOf = ([, , , , , string, count, dx], form)=>{
         const length = count >>> 0;
-        const text = (string >>> 0) === 0 ? ''
-            : guest.text(wholeAddress(string), wide, wide ? length * 2 : length, true);
+        const text = (string >>> 0) === 0 ? '' : form.counted(wholeAddress(string), length);
         const advances = (dx >>> 0) === 0 || length === 0 ? null
             : Array.from({ length }, (_, index)=>guest.i32(wholeAddress(dx) + index * 4));
         return { text, advances };
@@ -575,6 +578,15 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
 
     /** @param {number} address */
     const rectAt = address=>readRect(guest, wholeAddress(address));
+    /** ExtTextOut recorded, TextOut the same with no options. @param {Text} form */
+    const extTextOut = form=>(/** @type {any} */ dc, /** @type {number[]} */ args)=>{
+        const { text, advances } = textOf(args, form);
+        putText(dc, args[1] | 0, args[2] | 0, args[3] >>> 0,
+            (args[4] >>> 0) === 0 ? null : rectAt(args[4]), text, advances);
+    };
+    /** @param {Text} form */
+    const textOut = form=>(/** @type {any} */ dc, /** @type {number[]} */ [hdc, x, y, string,
+        count])=>extTextOut(form)(dc, [hdc, x, y, 0, 0, string, count, 0]);
     /** An XFORM's six floats, as the record carries them: their bits. @param {number} address */
     const xformAt = address=>[0, 4, 8, 12, 16, 20].map(at=>guest.u32(wholeAddress(address) + at));
 
@@ -589,16 +601,16 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         include(dc, boxCorners(l | 0, t | 0, r | 0, b | 0));
         put(dc, type, [l, t, r, b, ...rest]);
     };
-    /** @param {number} wide @param {number} narrow */
-    const poly = (wide, narrow)=>(/** @type {any} */ dc, /** @type {number[]} */ args)=>{
+    /** @param {number} full @param {number} packed */
+    const poly = (full, packed)=>(/** @type {any} */ dc, /** @type {number[]} */ args)=>{
         const [, points, count] = args;
         if ((points >>> 0) !== 0 && (count | 0) > 0)
         {
-            putPoints(dc, wide, narrow, pointsAt(points, count | 0));
+            putPoints(dc, full, packed, pointsAt(points, count | 0));
         }
     };
-    /** @param {number} wide @param {number} narrow */
-    const polyPoly = (wide, narrow)=>(/** @type {any} */ dc, /** @type {number[]} */ args)=>{
+    /** @param {number} full @param {number} packed */
+    const polyPoly = (full, packed)=>(/** @type {any} */ dc, /** @type {number[]} */ args)=>{
         const [, points, counts, many] = args;
         if ((points >>> 0) === 0 || (counts >>> 0) === 0 || (many >>> 0) === 0
             || (many >>> 0) > 0x10000)
@@ -607,7 +619,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         }
         const sizes = Array.from({ length: many >>> 0 },
             (_, index)=>guest.u32(wholeAddress(counts) + index * 4));
-        putPoints(dc, wide, narrow, pointsAt(points, sizes.reduce((sum, size)=>sum + size, 0)),
+        putPoints(dc, full, packed, pointsAt(points, sizes.reduce((sum, size)=>sum + size, 0)),
             sizes);
     };
     /** @param {number} type */
@@ -788,24 +800,10 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             guest.snapshot(source, length, record.bytes.subarray(12));
             dc.recorder.records.push(record.bytes);
         },
-        TextOutA: (dc, [, x, y, string, count])=>{
-            const { text } = textOf([0, 0, 0, 0, 0, string, count, 0], false);
-            putText(dc, x | 0, y | 0, 0, null, text, null);
-        },
-        TextOutW: (dc, [, x, y, string, count])=>{
-            const { text } = textOf([0, 0, 0, 0, 0, string, count, 0], true);
-            putText(dc, x | 0, y | 0, 0, null, text, null);
-        },
-        ExtTextOutA: (dc, args)=>{
-            const { text, advances } = textOf(args, false);
-            putText(dc, args[1] | 0, args[2] | 0, args[3] >>> 0,
-                (args[4] >>> 0) === 0 ? null : rectAt(args[4]), text, advances);
-        },
-        ExtTextOutW: (dc, args)=>{
-            const { text, advances } = textOf(args, true);
-            putText(dc, args[1] | 0, args[2] | 0, args[3] >>> 0,
-                (args[4] >>> 0) === 0 ? null : rectAt(args[4]), text, advances);
-        },
+        TextOutA: textOut(guest.A),
+        TextOutW: textOut(guest.W),
+        ExtTextOutA: extTextOut(guest.A),
+        ExtTextOutW: extTextOut(guest.W),
         PatBlt: (dc, [, x, y, width, height, rop])=>{
             const bounds = include(dc, [{ x: x | 0, y: y | 0 },
                 { x: (x | 0) + (width | 0) - 1, y: (y | 0) + (height | 0) - 1 }]);
@@ -1782,12 +1780,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
      * @param {Uint8Array} bytes @param {number} room @param {number} out
      */
     const handOut = (bytes, room, out)=>{
-        if (out === 0)
+        if ((out >>> 0) === 0)
         {
             return bytes.length;
         }
-        const copied = bytes.subarray(0, Math.min(bytes.length, room));
-        guest.setBytes(out, copied);
+        const copied = bytes.subarray(0, Math.min(bytes.length, room >>> 0));
+        guest.setBytes(wholeAddress(out), copied);
         return copied.length;
     };
 
@@ -1827,7 +1825,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         {
             return refuse(ERROR_INVALID_HANDLE);
         }
-        if (file !== 0)
+        if ((file >>> 0) !== 0)
         {
             diverge(api, 'a metafile on disk is not written; refused');
             return refuse(ERROR_NOT_SUPPORTED);
@@ -1877,7 +1875,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         });
     };
 
-    const functions = {
+    const functions = paired(guest, {
         /**
          * Handing each record to the program's procedure needs the records
          * in its memory and PlayEnhMetaFileRecord behind them; neither is
@@ -1910,7 +1908,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                if (rect === 0)
+                if (wholeAddress(rect) === 0)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
@@ -1918,15 +1916,10 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             },
         },
 
-        CopyEnhMetaFileA: {
-            sig: 'HENHMETAFILE CopyEnhMetaFileA(HENHMETAFILE hEnh, LPCSTR lpFileName)',
-            /** @param {number[]} args */
-            handler: args=>copyEnhMetaFile(args, 'CopyEnhMetaFileA'),
-        },
-        CopyEnhMetaFileW: {
-            sig: 'HENHMETAFILE CopyEnhMetaFileW(HENHMETAFILE hEnh, LPCWSTR lpFileName)',
-            /** @param {number[]} args */
-            handler: args=>copyEnhMetaFile(args, 'CopyEnhMetaFileW'),
+        CopyEnhMetaFile: {
+            text: true,
+            sig: 'HENHMETAFILE CopyEnhMetaFile(HENHMETAFILE hEnh, LPCTSTR lpFileName)',
+            handler: args=>copyEnhMetaFile(args, 'CopyEnhMetaFile'),
         },
 
         /**
@@ -1951,19 +1944,20 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             sig: 'HENHMETAFILE SetEnhMetaFileBits(UINT nSize, const BYTE *pb)',
             /** @param {number[]} args */
             handler: ([size, data])=>{
-                if (data === 0 || size === 0)
+                if (wholeAddress(data) === 0 || (size >>> 0) === 0)
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // Checked in place; the metafile keeps its own copy of what it is.
-                const view = guestFields(guest, data, Math.min(size, 0x10000000));
+                const at = wholeAddress(data);
+                const view = guestFields(guest, at, Math.min(size >>> 0, 0x10000000));
                 const refusal = emfRefusal(view);
                 if (refusal)
                 {
                     return refusal === 'invalid-data' ? refuse(ERROR_INVALID_DATA) : 0;
                 }
                 const held = heldBytes('gdi enhanced metafile', view.getUint32(48, true));
-                return held ? openEnhanced(new HeldEmf(held), data) : 0;
+                return held ? openEnhanced(new HeldEmf(held), at) : 0;
             },
         },
 
@@ -2002,12 +1996,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                     return GDI_ERROR;
                 }
                 const entries = emfPalette(bits);
-                if (out === 0 || entries.length === 0)
+                if (wholeAddress(out) === 0 || entries.length === 0)
                 {
                     return entries.length;
                 }
-                const copied = entries.slice(0, count);
-                guest.setBytes(out, new Uint8Array(new Uint32Array(copied).buffer));
+                const copied = entries.slice(0, count >>> 0);
+                guest.setBytes(wholeAddress(out), new Uint8Array(new Uint32Array(copied).buffer));
                 return copied.length;
             },
         },
@@ -2027,14 +2021,14 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                if (mapMode < MM_TEXT_MODE || mapMode > MM_ANISOTROPIC)
+                if ((mapMode | 0) < MM_TEXT_MODE || (mapMode | 0) > MM_ANISOTROPIC)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 // The window is laid out on the reference device: the display
                 // every DC here answers for.
-                const wmf = emfToWmf(bits, mapMode, encodeAnsi, reference());
-                if (out !== 0 && size < wmf.length)
+                const wmf = emfToWmf(bits, mapMode | 0, encodeAnsi, reference());
+                if (wholeAddress(out) !== 0 && (size >>> 0) < wmf.length)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
@@ -2053,12 +2047,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 + 'HDC hdcRef, const METAFILEPICT *lpMFP)',
             /** @param {number[]} args */
             handler: ([size, data, referenceDc, picture])=>{
-                if (data === 0 || size === 0)
+                if (wholeAddress(data) === 0 || (size >>> 0) === 0)
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // A copy: an embedded EMF is kept as a view of it, and playing it calls on.
-                const wmf = guest.snapshot(data, Math.min(size, 0x10000000));
+                const wmf = guest.snapshot(wholeAddress(data), Math.min(size >>> 0, 0x10000000));
                 if (!isWmf(wmf))
                 {
                     return refuse(ERROR_INVALID_DATA);
@@ -2068,14 +2062,11 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return objects.create('enhmetafile', { bits: inner });
                 }
-                const pict = picture === 0 ? null : (()=>{
-                    return {
-                        mm: guest.i32(picture),
-                        xExt: guest.i32(picture + 4),
-                        yExt: guest.i32(picture + 8),
-                    };
+                const pict = wholeAddress(picture) === 0 ? null : (()=>{
+                    const at = wholeAddress(picture);
+                    return { mm: guest.i32(at), xExt: guest.i32(at + 4), yExt: guest.i32(at + 8) };
                 })();
-                return recordWmf(wmf, dcOf(referenceDc) ? referenceDc : 0, pict);
+                return recordWmf(wmf, dcOf(referenceDc) ? referenceDc >>> 0 : 0, pict);
             },
         },
 
@@ -2109,12 +2100,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             handler: ([size, data])=>{
                 const MEMORY_METAFILE = 1;
                 const VERSION_3 = 0x300;
-                if (data === 0 || size < 18 || (size & 1) !== 0)
+                if (wholeAddress(data) === 0 || (size >>> 0) < 18 || (size & 1) !== 0)
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // A copy: the metafile keeps these bits, its header changed.
-                const bits = guest.snapshot(data, Math.min(size,
+                const bits = guest.snapshot(wholeAddress(data), Math.min(size >>> 0,
                     0x10000000));
                 const header = viewOf(bits);
                 if (!isWmf(bits) || header.getUint16(0, true) !== MEMORY_METAFILE
@@ -2140,7 +2131,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 return playWmf(hdc, record.attributes.bits ?? blankWmf());
             },
         },
-    };
+    });
 
     return { functions, install, drawn, startRecording, finishRecording, blankWmf };
 }

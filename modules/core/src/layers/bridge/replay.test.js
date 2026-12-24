@@ -61,8 +61,8 @@ test('a session that calls the guest back without naming a thread is caught', as
     // one arrives -- out of a run, not out of a keyboard.
     const played = await replaySession({
         threads: [
-            { name: 'main', stackTop: 0x00300000, stackLimit: 0x00200000 },
-            { name: 'thread-3', stackTop: 0x00700000, stackLimit: 0x00600000 },
+            { name: 'main', stackBase: 0x00300000, stackLimit: 0x00200000 },
+            { name: 'thread-3', stackBase: 0x00700000, stackLimit: 0x00600000 },
         ],
         events: [
             { t: 'call', name: 'WINMM.dll!waveOutWrite', thread: 'main', freeStack: 0x002ff000 },
@@ -80,8 +80,8 @@ test('a session that calls the guest back without naming a thread is caught', as
 test('the same session with the thread named replays cleanly', async()=>{
     const played = await replaySession({
         threads: [
-            { name: 'main', stackTop: 0x00300000, stackLimit: 0x00200000 },
-            { name: 'thread-3', stackTop: 0x00700000, stackLimit: 0x00600000 },
+            { name: 'main', stackBase: 0x00300000, stackLimit: 0x00200000 },
+            { name: 'thread-3', stackBase: 0x00700000, stackLimit: 0x00600000 },
         ],
         events: [
             { t: 'call', name: 'WINMM.dll!waveOutWrite', thread: 'main', freeStack: 0x002ff000 },
@@ -98,7 +98,7 @@ test('the same session with the thread named replays cleanly', async()=>{
 
 test('a session that sends the guest to address zero names who sent it', async()=>{
     const played = await replaySession({
-        threads: [{ name: 'main', stackTop: 0x00300000, stackLimit: 0x00200000 }],
+        threads: [{ name: 'main', stackBase: 0x00300000, stackLimit: 0x00200000 }],
         events: [
             { t: 'call', name: 'USER32.dll!DispatchMessageA', thread: 'main',
                 freeStack: 0x002ff000 },

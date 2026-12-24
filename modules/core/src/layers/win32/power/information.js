@@ -40,7 +40,7 @@ export function powerInformation(host){
                 return STATUS_NOT_IMPLEMENTED;
             }
             const size = host.processors * PROCESSOR_POWER_INFORMATION_SIZE;
-            if (!output || outputLength < size)
+            if (!output || (outputLength >>> 0) < size)
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }

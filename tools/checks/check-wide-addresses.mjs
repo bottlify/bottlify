@@ -70,14 +70,15 @@
 
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { isMain } from '../lib/common.mjs';
 import { testCache } from '../../modules/core/src/layers/cache/testing.fixture.js';
 import { testPageFile } from '../../modules/core/src/process/page-file.fixture.js';
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 import { standIn } from './check-guest-pointers.mjs';
+import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
 import {
-    argBytesOf, partsOf, resultOf, shapeOf, signatureIn,
+    argBytesOf, partsOf, pointersOf, resultOf, shapeOf, signatureIn,
 } from '../../modules/core/src/system/signature.js';
 import {
     argumentPlan, longAnswer, typedArguments, zeroExtendsOf,
@@ -108,12 +109,12 @@ const PROBES = [16, 0x8000];
 export const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
 
 /**
- * What differs today, by `library!function`, and why: the list only shrinks.
+ * What differs today, by `library!function`: the list only shrinks.
  *
- * @returns {Map<string, string>}
+ * @returns {Set<string>}
  */
 export function known(file = KNOWN_FILE){
-    return new Map(Object.entries(JSON.parse(readFileSync(file, 'utf8')).known));
+    return new Set(Object.keys(JSON.parse(readFileSync(file, 'utf8')).known));
 }
 
 /**
@@ -153,8 +154,6 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
     // A handler that places its routine reads the code of the process's width.
     await import(pathToFileURL(join(root, 'modules/core/scripts/guest-code/loaded.mjs')).href);
     const { createBrought } = await load('win32/brought.fixture.js');
-    // An older checkout (diff-handlers.mjs) has none, and asks for none.
-    const { callExport } = await load('bridge/internal/host-call.js').catch(()=>({}));
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
     const slice = (at, length)=>{
@@ -233,7 +232,6 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
             callGuest: ()=>new Promise(()=>{}),
             /** @param {unknown} _ @param {() => unknown} fn */
             answering: (_, fn)=>fn(),
-            callExport,
         }),
     };
     const host = {
@@ -253,14 +251,6 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
         base,
         window,
         libraries: api.libraries(),
-        /** What another layer of the engine, made over this one, publishes. */
-        above: async(/** @type {string} */ path, /** @type {string} */ name)=>{
-            const { [name]: module } = await load(path);
-            const made = await module.create({ pointerSize: bits / 8, bits }, { ...host,
-                /** @param {string} wanted */
-                requireApi: wanted=>(wanted === 'win32' ? api : host.requireApi(wanted)) });
-            return made.libraries();
-        },
         dispose: async()=>{
             await win32Module.dispose();
             await filesystemModule.dispose();
@@ -277,84 +267,6 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
  * @type {Map<string, string>}
  */
 export const KNOWN_CUTS = new Map([]);
-
-/**
- * Where a handler, by its own source (`spec.handler.toString()`, or the text
- * after `handler:`), cuts one of the dwords `named` back to a dword: each read
- * by its parameter's name where it destructures its arguments
- * (`([type, proc])=>`), as `args[n]` where it takes them whole. A cut that only
- * asks whether the argument is null - `(name >>> 0) === 0`, `!== 0`,
- * `!(name >>> 0)`, `if (name >>> 0)`, `(name >>> 0) ? ...` - keeps the answer
- * and is let be. What the handler hands a helper of its own is not read here.
- *
- * @param {string} source @param {readonly number[]} named
- * @returns {string[]}  each cut as written
- */
-export function cutsIn(source, named){
-    const text = source.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1 ');
-    const head = text.trimStart().replace(/^async\b\s*/, '').replace(/^function\b\s*\w*\s*/, '')
-        .replace(/^\w+\s*(?=\()/, '');
-    const listed = /^\(\s*\[([^\]]*)\]/.exec(head);
-    const whole = listed ? null
-        : /^\(?\s*(?:\.\.\.)?(\w+)\s*(?:=\s*\[\s*\])?\s*\)?\s*(?:=>|\{)/.exec(head);
-    /** @type {string[]} */
-    const names = [];
-    for (const word of named)
-    {
-        const name = listed?.[1].split(',')[word]?.trim().replace(/\s*=[\s\S]*$/, '');
-        if (name && /^[\w$]+$/.test(name))
-        {
-            names.push(name.replace(/[$]/g, '\\$&'));
-        }
-        if (whole)
-        {
-            names.push(`${whole[1]}\\[${word}\\]`);
-            // Named in the body: `const [callback] = args`.
-            const inside = new RegExp(String.raw`\bconst \[([^\]]*)\] = ${whole[1]};`, 'g');
-            for (const [, list] of text.matchAll(inside))
-            {
-                const one = list.split(',')[word]?.trim().replace(/\s*=[\s\S]*$/, '');
-                if (one && /^[\w$]+$/.test(one))
-                {
-                    names.push(one.replace(/[$]/g, '\\$&'));
-                }
-            }
-        }
-    }
-    /** @type {string[]} */
-    const cuts = [];
-    for (const name of names)
-    {
-        const cut = new RegExp(String.raw`(?<![\w.$])${name}\s*(?:>>>|\|)\s*0\b`, 'g');
-        for (const one of text.matchAll(cut))
-        {
-            const before = text.slice(0, one.index).trimEnd();
-            const after = text.slice((one.index ?? 0) + one[0].length).trimStart();
-            const asked = /^[!=]==?\s*0\b/.test(after)
-                || (before.endsWith('(') && (/^\)\s*(?:[!=]==?\s*0\b|\?|&&|\|\|)/.test(after)
-                    || (/^\)/.test(after) && /(?:\bif\s*|!\s*)\($/.test(before))));
-            if (!asked)
-            {
-                cuts.push(one[0].replace(/\s+/g, ' '));
-            }
-        }
-    }
-    // Every argument at once: `args.map(value=>value >>> 0)` hands the body the
-    // low dword of each, the addresses among them too.
-    const items = listed?.[1].split(',').map(each=>each.trim()) ?? [];
-    const rest = items.findIndex(each=>each.startsWith('...'));
-    const spread = whole?.[1] ?? (rest < 0 ? undefined : items[rest].slice(3));
-    if (spread && named.some(word=>word >= Math.max(rest, 0)))
-    {
-        const all = new RegExp(String.raw`(?<![\w.$])${spread}\s*\.map\(\s*\(?(\w+)\)?\s*=>\s*\1`
-            + String.raw`\s*(?:>>>|\|)\s*0\s*\)`, 'g');
-        for (const one of text.matchAll(all))
-        {
-            cuts.push(one[0].replace(/\s+/g, ' '));
-        }
-    }
-    return cuts;
-}
 
 /**
  * The handlers that cut an argument the bridge hands them whole (`addresses`
@@ -446,6 +358,8 @@ export async function mixedNumbers(layer, only = null){
                 const args = Array.from({ length: words }, (_, at)=>(places.includes(at)
                     ? passed(at) : pointers && declared.addresses?.includes(at)
                         ? layer.base + DATA + at * 0x100 : small));
+                args.high = args.map((/** @type {number | bigint} */ value)=>
+                    Number(BigInt.asUintN(32, BigInt(value) >> 32n)));
                 const said = await thrownBy(spec.handler, args);
                 if (said instanceof TypeError && /BigInt/.test(said.message))
                 {
@@ -495,6 +409,99 @@ export function raxOf(answer, spec = {}, name = undefined){
 }
 
 /**
+ * The functions whose signature comment types their result as no address
+ * (`checkReturns` over the layers' sources), by name: an `int` or a `DWORD`
+ * the bridge sign-extends by its type, whose value may be anything a call
+ * makes of an address it was handed. A name typed both ways somewhere is left
+ * out, and so is one with no comment the check can read.
+ *
+ * @returns {Set<string>}
+ */
+export function valueResults(){
+    return signatures().values;
+}
+
+/**
+ * What the layers' signature comments say of each function, by name: the
+ * results typed as no address (`valueResults`), and the dwords of its
+ * parameters that hold an address (`pointersOf`), where every comment of that
+ * name agrees.
+ *
+ * @returns {{ values: Set<string>, pointers: Map<string, number[]> }}
+ */
+export function signatures(){
+    /** @type {Map<string, boolean>} */
+    const typed = new Map();
+    /** @type {Map<string, string | null>} */
+    const places = new Map();
+    /**
+     * The other spelling of a name a comment gives one of (`PathIsUNCA` over a
+     * maker of both, `CreateFile` over CreateFileA and CreateFileW, a comment
+     * over the spec `BuildTrusteeWithObjectsAndSidA/W` both are): taken where no
+     * comment of its own names it.
+     *
+     * @type {Map<string, string | null>}
+     */
+    const spelled = new Map();
+    /** @param {Map<string, string | null>} into @param {string} name @param {string | null} list */
+    const agree = (into, name, list)=>into.set(name,
+        into.has(name) && into.get(name) !== list ? null : list);
+    /** @param {string} name @param {string} text  the comment's file @returns {string[]} */
+    const otherSpelling = (name, text)=>(/^\w{3,}[AW]$/.test(name)
+        ? [`${name.slice(0, -1)}${name.endsWith('A') ? 'W' : 'A'}`]
+        : [`${name}A`, `${name}W`].filter(spelling=>
+            new RegExp(String.raw`^\s*${spelling}\s*:`, 'm').test(text)));
+    /** @param {string} dir */
+    const walk = dir=>{
+        for (const name of readdirSync(dir))
+        {
+            const path = join(dir, name);
+            if (statSync(path).isDirectory())
+            {
+                walk(path);
+            }
+            else if (name.endsWith('.js') && !/\.(i?test|fixture|x86|x64)\.js$/.test(name))
+            {
+                const text = readFileSync(path, 'utf8');
+                for (const one of checkReturns(text, { exported: true }))
+                {
+                    const list = one.params == null ? null
+                        : pointersOf(one.params, { addresses: true }).join(',');
+                    const named = one.key ? [one.name, one.key] : [one.name];
+                    for (const each of named)
+                    {
+                        typed.set(each, (typed.get(each) ?? false) || one.pointer);
+                        agree(places, each, list);
+                        for (const other of otherSpelling(each, text))
+                        {
+                            agree(spelled, other, list);
+                        }
+                    }
+                    if (one.key && one.key.startsWith(one.name)
+                        && /^[AW]$/.test(one.key.slice(one.name.length)))
+                    {
+                        agree(spelled, `${one.name}${one.key.endsWith('A') ? 'W' : 'A'}`, list);
+                    }
+                }
+            }
+        }
+    };
+    walk(join(ROOT, 'modules', 'core', 'src', 'layers'));
+    for (const [name, list] of spelled)
+    {
+        if (!places.has(name))
+        {
+            places.set(name, list);
+        }
+    }
+    return {
+        values: new Set([...typed].filter(([, pointer])=>!pointer).map(([name])=>name)),
+        pointers: new Map([...places].filter(([, list])=>list !== null)
+            .map(([name, list])=>[name, list ? String(list).split(',').map(Number) : []])),
+    };
+}
+
+/**
  * Whether two answers are the same call's at two bases. Either equal, or each
  * pointing at the same offset of its own window; and by the result's type:
  * an address (`'address'`, zero-extended) is right wherever it points in its
@@ -530,6 +537,9 @@ export function sameAnswer(low, high, lowBase, highBase, kind){
     return inLow && high - low === BigInt(highBase - lowBase);
 }
 
+/** The bytes compared whole before a window's dwords are read: a call writes few of them. */
+const BLOCK = 4096;
+
 /**
  * The offsets of the dwords one call wrote that differ between the two
  * windows other than by a pointer moved by the bases' distance: a dword at a
@@ -551,8 +561,16 @@ export function writeDifferences(lowBefore, low, highBefore, high, lowBase, high
     const view = (/** @type {Uint8Array} */ b)=>new DataView(b.buffer, b.byteOffset, b.length);
     const [lb, la, hb, ha] = [lowBefore, low, highBefore, high].map(view);
     const distance = (highBase - lowBase) >>> 0;
+    /** @param {Uint8Array} before @param {Uint8Array} now @param {number} at */
+    const untouched = (before, now, at)=>Buffer.compare(before.subarray(at, at + BLOCK),
+        now.subarray(at, at + BLOCK)) === 0;
     for (let at = 0; at + 4 <= low.length && found.length < 4; at += 4)
     {
+        if (at % BLOCK === 0 && untouched(lowBefore, low, at) && untouched(highBefore, high, at))
+        {
+            at += BLOCK - 4;
+            continue;
+        }
         if (at % 8 === 0 && at + 8 <= low.length)
         {
             const a = la.getUint32(at, true) + la.getUint32(at + 4, true) * 2 ** 32;
@@ -711,6 +729,10 @@ export async function compare(low, high, only = null, rebuild = null){
     let handlers = 0;
     let calls = 0;
     let pristine = Uint8Array.from(low.window);
+    // Each window as a call finds it, in one buffer for all of them.
+    const lowBefore = new Uint8Array(WINDOW);
+    const highBefore = new Uint8Array(WINDOW);
+    const { values, pointers } = signatures();
     for (const [library, table] of Object.entries(low.libraries))
     {
         for (const [name, entry] of Object.entries(table ?? {}))
@@ -726,17 +748,17 @@ export async function compare(low, high, only = null, rebuild = null){
             }
             seen.add(handler);
             handlers++;
+            const count = Math.max(1, (argBytesOf(entry?.[ORIGINAL_EXPORT] ?? entry) ?? 16) >>> 2);
             // One argument a pointer at a time, every other a small count. Where
             // the signature says which are pointers only those are: a count or a
             // flag handed an address differs by the base as its own value, a
             // length of 0x90100000 is negative as an int - no width's doing.
             const own = entry?.[ORIGINAL_EXPORT] ?? entry;
+            // The spec's own signature or its decorated name's, else the comment the name is
+            // read from.
             const form = { thiscall: own.convention === 'thiscall', name };
-            const { list } = shapeOf(own, form);
-            const count = Math.max(1, ((argBytesOf(own) ?? 16) >>> 2) + (list ? 1 : 0));
-            const typed = signatureIn(own, form) === undefined ? undefined
-                : [...shapeOf(own, form).addresses ?? [], ...list ? [count - 1] : []]
-                    .filter(place=>place < count);
+            const typed = (signatureIn(own, form) !== undefined ? shapeOf(own, form).addresses
+                : pointers.get(name))?.filter(place=>place < count);
             // Without one, a place the spec itself lays out as a float or a
             // quadword's dword holds no address of its own and is not tried.
             const declared = shapeOf(own, { thiscall: own.convention === 'thiscall' });
@@ -779,8 +801,8 @@ export async function compare(low, high, only = null, rebuild = null){
                     // Each window as it was: a handler writes through what it is handed.
                     lo.window.set(pristine.subarray(0, ARENA.offset));
                     hi.window.set(pristine.subarray(0, ARENA.offset));
-                    const lowBefore = Uint8Array.from(lo.window);
-                    const highBefore = Uint8Array.from(hi.window);
+                    lowBefore.set(lo.window);
+                    highBefore.set(hi.window);
                     const mine = lo.libraries[library]?.[name];
                     const theirs = hi.libraries[library]?.[name];
                     // The arguments as the bridge hands them: each the function
@@ -789,8 +811,7 @@ export async function compare(low, high, only = null, rebuild = null){
                     const handed = owned ? shapeOf(owned,
                         { thiscall: owned.convention === 'thiscall', name }) : null;
                     const bridged = (/** @type {any[]} */ args)=>{
-                        typedArguments(argumentPlan(args.length - (handed?.list ? 1 : 0),
-                            handed ?? {}), args, args.high);
+                        typedArguments(argumentPlan(args.length, handed ?? {}), args, args.high);
                         return args;
                     };
                     const a = await outcome((mine?.[ORIGINAL_EXPORT] ?? mine).handler,
@@ -828,8 +849,8 @@ export async function compare(low, high, only = null, rebuild = null){
                     const lowRax = raxOf(a.answer, spec, name);
                     const highRax = raxOf(b.answer, spec, name);
                     const kind = zeroExtendsOf(shapeOf(spec, { name })) ? 'address'
-                        : spec.sig !== undefined
-                            && resultOf(partsOf(spec.sig).result) === 'value' ? 'value' : undefined;
+                        : (spec.sig !== undefined ? resultOf(partsOf(spec.sig).result) === 'value'
+                            : values.has(name)) ? 'value' : undefined;
                     if (!sameAnswer(lowRax, highRax, lo.base, hi.base, kind))
                     {
                         // Two values outside both windows - a handle, a count - that
@@ -911,13 +932,11 @@ async function main(){
     const { handlers, calls, differences, unmeasured, parted, drifted } = found;
     if (process.argv.includes('--write-known'))
     {
-        // A reason written by hand for one left stays.
-        const reasons = known(knownFile);
         /** @type {Record<string, string>} */
         const entries = {};
         for (const d of differences)
         {
-            entries[d.key] ??= reasons.get(d.key) ?? `${d.label}: ${d.detail}`.slice(0, 160);
+            entries[d.key] ??= `${d.label}: ${d.detail}`.slice(0, 160);
         }
         writeFileSync(knownFile, `${JSON.stringify({
             about: `What differs today between a 64-bit process's handlers at 0x${
@@ -937,7 +956,7 @@ async function main(){
         }
     }
     const fresh = differences.filter(d=>!list.has(d.key));
-    const stale = [...list.keys()].filter(key=>!differing.has(key) && (!only || only.test(key)));
+    const stale = [...list].filter(key=>!differing.has(key) && (!only || only.test(key)));
     for (const d of fresh)
     {
         console.error(`${d.key} with ${d.label}: ${d.detail}`);

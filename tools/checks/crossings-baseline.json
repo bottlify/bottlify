@@ -307,9 +307,9 @@
   },
   "core/src/layers/win32/d3dx9/compile-cache.js": {
    "JSON.stringify": {
-    "count": 1,
+    "count": 2,
     "repeating": 0,
-    "reason": "cache entry header once per shader compile"
+    "reason": "cache entry header once per shader compile; the compile's key, once per compile asked for"
    },
    "JSON.parse": {
     "count": 1,
@@ -334,13 +334,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "effect container loaded once per effect creation"
-   }
-  },
-  "core/src/layers/win32/d3dx9/functions.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "compile cache key once per D3DXCompileShader"
    }
   },
   "core/src/layers/win32/d3dx9/hlsl-check.js": {
@@ -655,6 +648,18 @@
     "count": 1,
     "repeating": 1,
     "reason": "per guest name resolve request: decoder made each call"
+   }
+  },
+  "core/src/process/figures.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
+   },
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
    }
   }
  }

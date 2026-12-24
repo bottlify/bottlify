@@ -37,7 +37,7 @@
 
 /**
  * @typedef {'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'f32' | 'u64' | 'i64' | 'f64'
- *     | 'ptr' | 'handle' | 'iptr' | 'uptr'} Scalar
+ *     | 'ptr' | 'handle' | 'iptr' | 'tchar'} Scalar
  * @typedef {readonly [string | null, Scalar | Layout]
  *     | readonly [string | null, Scalar | Layout, number]} Declared
  * @typedef {Readonly<Record<string, number>> & { readonly SIZE: number }} Table
@@ -48,16 +48,21 @@
  * @typedef {import('./port.js').Port} Port
  */
 
-/** The bytes of each scalar kind; `ptr`, `handle`, `iptr` and `uptr` are the width's. */
+/**
+ * The bytes of each scalar kind; `ptr`, `handle` and `iptr` are the width's,
+ * `tchar` the text's.
+ */
 const BYTES = Object.freeze({ u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, f32: 4,
-    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0, uptr: 0 });
+    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0, tchar: 0 });
 
-/** @param {Scalar | Layout} kind @param {4 | 8} width */
-const sizeOfKind = (kind, width)=>(typeof kind === 'string'
-    ? BYTES[kind] || width : kind.sizeOf(width));
-/** @param {Scalar | Layout} kind @param {4 | 8} width */
-const alignOfKind = (kind, width)=>(typeof kind === 'string'
-    ? BYTES[kind] || width : kind.alignOf(width));
+/** @param {Scalar} kind @param {4 | 8} width @param {1 | 2} unit */
+const scalarSize = (kind, width, unit)=>(kind === 'tchar' ? unit : BYTES[kind] || width);
+/** @param {Scalar | Layout} kind @param {4 | 8} width @param {1 | 2} unit */
+const sizeOfKind = (kind, width, unit)=>(typeof kind === 'string'
+    ? scalarSize(kind, width, unit) : kind.sizeOf(width, unit));
+/** @param {Scalar | Layout} kind @param {4 | 8} width @param {1 | 2} unit */
+const alignOfKind = (kind, width, unit)=>(typeof kind === 'string'
+    ? scalarSize(kind, width, unit) : kind.alignOf(width, unit));
 
 /**
  * Each table a layout made, to what it holds at its width.
@@ -69,12 +74,13 @@ const made = new WeakMap();
 
 /**
  * @typedef {Object} Layout
- * @property {(width?: number) => Table} at  4 or 8; 4 by default
- * @property {(width?: number) => number} sizeOf
- * @property {(width?: number) => number} alignOf
- * @property {(name: string, width?: number) => number} offsetOf
+ * @property {(width?: number, unit?: number) => Table} at  4 or 8 (4); the text's unit, 1 or 2 (1)
+ * @property {(width?: number, unit?: number) => number} sizeOf
+ * @property {(width?: number, unit?: number) => number} alignOf
+ * @property {(name: string, width?: number, unit?: number) => number} offsetOf
  *     A named field's offset; a field it does not have is a RangeError.
- * @property {(width: 4 | 8) => readonly Field[]} fields  its named fields at a width, by offset
+ * @property {boolean} text  whether a `tchar` is in it
+ * @property {(width: 4 | 8, unit?: number) => readonly Field[]} fields  the named, by offset
  */
 
 /**
@@ -85,10 +91,13 @@ const made = new WeakMap();
 function define(declared, { union = false, pack = 8 }){
     /** @type {Map<number, { table: Table, fields: Field[], align: number }>} */
     const widths = new Map();
-    /** @param {number} [requested] */
-    const laid = (requested = 4)=>{
+    const text = declared.some(([, kind])=>(typeof kind === 'string' ? kind === 'tchar'
+        : kind.text));
+    /** @param {number} [requested] @param {number} [requestedUnit] */
+    const laid = (requested = 4, requestedUnit = 1)=>{
         const width = requested === 8 ? 8 : 4;
-        const known = widths.get(width);
+        const unit = text && requestedUnit === 2 ? 2 : 1;
+        const known = widths.get(width * unit + unit);
         if (known)
         {
             return known;
@@ -110,8 +119,8 @@ function define(declared, { union = false, pack = 8 }){
         let align = 1;
         for (const [field, kind, count = 1] of declared)
         {
-            const fieldAlign = Math.min(alignOfKind(kind, width), pack);
-            const size = sizeOfKind(kind, width);
+            const fieldAlign = Math.min(alignOfKind(kind, width, unit), pack);
+            const size = sizeOfKind(kind, width, unit);
             const offset = union ? 0 : Math.ceil(end / fieldAlign) * fieldAlign;
             align = Math.max(align, fieldAlign);
             end = Math.max(end, offset + size * count);
@@ -122,7 +131,7 @@ function define(declared, { union = false, pack = 8 }){
             }
             else if (typeof kind !== 'string')
             {
-                for (const inner of kind.fields(width))
+                for (const inner of kind.fields(width, unit))
                 {
                     name(inner.name, offset + inner.offset, inner);
                 }
@@ -133,27 +142,28 @@ function define(declared, { union = false, pack = 8 }){
         const entry = { table: /** @type {Table} */ (Object.freeze(table)), fields, align };
         made.set(entry.table, { fields, byName: new Map(fields.map(f=>[f.name, f])), width,
             layout });
-        widths.set(width, entry);
+        widths.set(width * unit + unit, entry);
         return entry;
     };
     const layout = {
-        /** @param {number} [width] */
-        at: width=>laid(width).table,
-        /** @param {number} [width] */
-        sizeOf: width=>laid(width).table.SIZE,
-        /** @param {number} [width] */
-        alignOf: width=>laid(width).align,
-        /** @param {string} field @param {number} [width] */
-        offsetOf: (field, width)=>{
-            const { table } = laid(width);
+        text,
+        /** @param {number} [width] @param {number} [unit] */
+        at: (width, unit)=>laid(width, unit).table,
+        /** @param {number} [width] @param {number} [unit] */
+        sizeOf: (width, unit)=>laid(width, unit).table.SIZE,
+        /** @param {number} [width] @param {number} [unit] */
+        alignOf: (width, unit)=>laid(width, unit).align,
+        /** @param {string} field @param {number} [width] @param {number} [unit] */
+        offsetOf: (field, width, unit)=>{
+            const { table } = laid(width, unit);
             if (!Object.hasOwn(table, field) || field === 'SIZE')
             {
                 throw new RangeError(`the layout has no field ${field}`);
             }
             return table[field];
         },
-        /** @param {4 | 8} width */
-        fields: width=>laid(width).fields,
+        /** @param {4 | 8} width @param {number} [unit] */
+        fields: (width, unit)=>laid(width, unit).fields,
     };
     return Object.freeze(layout);
 }
@@ -240,6 +250,7 @@ export function read(port, address, table, name){
         case 'u8': return port.u8(at);
         case 'i8': return port.i8(at);
         case 'u16': return port.u16(at);
+        case 'tchar': return size === 2 ? port.u16(at) : port.u8(at);
         case 'i16': return port.i16(at);
         case 'u32': case 'handle': return port.u32(at);
         case 'i32': return port.i32(at);
@@ -249,10 +260,6 @@ export function read(port, address, table, name){
             const value = size === 8
                 ? port.u32(at) + port.i32(at + 4) * 2 ** 32 : port.i32(at);
             return Number.isSafeInteger(value) ? value : port.i64(at);
-        }
-        case 'uptr': {
-            const value = port.u32(at) + (size === 8 ? port.u32(at + 4) * 2 ** 32 : 0);
-            return Number.isSafeInteger(value) ? value : port.u64(at);
         }
         case 'f32': return port.f32(at);
         case 'f64': return port.f64(at);
@@ -288,6 +295,14 @@ export function write(port, address, table, name, value){
         case 'u8': case 'i8': port.set8(at, Number(value)); return;
         case 'u16': case 'i16': port.set16(at, Number(value)); return;
         case 'u32': case 'i32': port.set32(at, Number(value)); return;
+        case 'tchar':
+            if (size === 2)
+            {
+                port.set16(at, Number(value));
+                return;
+            }
+            port.set8(at, Number(value));
+            return;
         case 'ptr': case 'handle': {
             // A carried parameter can have all 64 bits set independently.
             if (typeof value === 'bigint')
@@ -311,7 +326,7 @@ export function write(port, address, table, name, value){
             }
             return;
         }
-        case 'iptr': case 'uptr': {
+        case 'iptr': {
             if (typeof value === 'bigint' && size === 8)
             {
                 port.set64(at, value);

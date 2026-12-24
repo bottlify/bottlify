@@ -5,16 +5,22 @@
  */
 
 /**
- * Every command `vulkan-1.dll` exports, as vulkan_core.h declares it, and the level
- * `vkGetInstanceProcAddr` sorts it under.
+ * Every command `vulkan-1.dll` exports, with the size of its argument list on
+ * the 32-bit ABI and the level `vkGetInstanceProcAddr` sorts it under.
  *
  * **Every export is declared, whether or not it does anything.** `VKAPI_CALL`
  * is `__stdcall` on 32-bit Windows, so the callee pops its own arguments; a
  * name bound to a stub that pops the wrong number of bytes does not fail at
- * the call, it fails wherever the caller's stack happens to land next.
+ * the call, it fails wherever the caller's stack happens to land next. The
+ * size is therefore written down per command rather than derived from a
+ * JavaScript signature, and two things make deriving it wrong:
  *
- * A non-dispatchable handle (`VkFence`, `VkBuffer`) is eight bytes on every platform; a
- * dispatchable one (`VkDevice`, `VkQueue`, `VkCommandBuffer`) is a pointer.
+ * - **A non-dispatchable handle is two words.** `VkSwapchainKHR`, `VkFence`,
+ *   `VkSemaphore`, `VkBuffer` -- all of them -- are 64-bit on every platform.
+ *   `vkAcquireNextImageKHR` takes a device, a swapchain, a timeout, a
+ *   semaphore, a fence and a pointer: 4 + 8 + 8 + 8 + 8 + 4 = 40 bytes.
+ * - **A dispatchable handle is one.** `VkDevice`, `VkQueue`, `VkCommandBuffer`
+ *   are pointers.
  *
  * The level is what `vkGetInstanceProcAddr` and `vkGetDeviceProcAddr` answer
  * from: a global command is reachable with no instance, an instance-level one
@@ -24,368 +30,194 @@
  * is not handed the pointer.
  */
 
-import { partsOf } from '../../../system/signature.js';
-
 /**
  * @typedef {'global' | 'instance' | 'device'} CommandLevel
  */
 
 /**
  * @typedef {Object} CommandAbi
- * @property {string} sig
+ * @property {number} argBytes
  * @property {CommandLevel} level
  * @property {string} [extension]
  */
 
 /**
  * @param {CommandLevel} level
- * @param {string[]} signatures
+ * @param {Record<string, number>} sizes  command name -> argument bytes
  * @param {string} [extension]
  * @returns {Record<string, CommandAbi>}
  */
-const group = (level, signatures, extension)=>Object.fromEntries(signatures
-    .map(sig=>[partsOf(sig).name, { sig, level, ...extension ? { extension } : {} }]));
+const group = (level, sizes, extension)=>Object.fromEntries(Object.entries(sizes)
+    .map(([name, argBytes])=>[name, extension
+        ? { argBytes, level, extension }
+        : { argBytes, level }]));
 
 /** @type {Readonly<Record<string, CommandAbi>>} */
 export const COMMANDS = Object.freeze({
-    ...group('global', [
-        'VkResult vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkInstance *pInstance)',
-        'VkResult vkEnumerateInstanceExtensionProperties(const char *pLayerName, '
-            + 'uint32_t *pPropertyCount, VkExtensionProperties *pProperties)',
-        'VkResult vkEnumerateInstanceLayerProperties(uint32_t *pPropertyCount, '
-            + 'VkLayerProperties *pProperties)',
-        'PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance instance, const char *pName)',
-    ]),
+    ...group('global', {
+        vkCreateInstance: 12,
+        vkEnumerateInstanceExtensionProperties: 12,
+        vkEnumerateInstanceLayerProperties: 8,
+        vkGetInstanceProcAddr: 8,
+    }),
 
-    ...group('instance', [
-        'void vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkEnumeratePhysicalDevices(VkInstance instance, uint32_t *pPhysicalDeviceCount, '
-            + 'VkPhysicalDevice *pPhysicalDevices)',
-        'void vkGetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice, '
-            + 'VkPhysicalDeviceFeatures *pFeatures)',
-        'void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, '
-            + 'VkFormat format, VkFormatProperties *pFormatProperties)',
-        'VkResult vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice, '
-            + 'VkFormat format, VkImageType type, VkImageTiling tiling, VkImageUsageFlags usage, '
-            + 'VkImageCreateFlags flags, VkImageFormatProperties *pImageFormatProperties)',
-        'void vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice, '
-            + 'VkPhysicalDeviceProperties *pProperties)',
-        'void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice physicalDevice, '
-            + 'uint32_t *pQueueFamilyPropertyCount, '
-            + 'VkQueueFamilyProperties *pQueueFamilyProperties)',
-        'void vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice physicalDevice, '
-            + 'VkPhysicalDeviceMemoryProperties *pMemoryProperties)',
-        'PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice device, const char *pName)',
-        'VkResult vkCreateDevice(VkPhysicalDevice physicalDevice, '
-            + 'const VkDeviceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, '
-            + 'VkDevice *pDevice)',
-        'VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice, '
-            + 'const char *pLayerName, uint32_t *pPropertyCount, '
-            + 'VkExtensionProperties *pProperties)',
-        'VkResult vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, '
-            + 'uint32_t *pPropertyCount, VkLayerProperties *pProperties)',
-        'void vkGetPhysicalDeviceSparseImageFormatProperties(VkPhysicalDevice physicalDevice, '
-            + 'VkFormat format, VkImageType type, VkSampleCountFlagBits samples, '
-            + 'VkImageUsageFlags usage, VkImageTiling tiling, uint32_t *pPropertyCount, '
-            + 'VkSparseImageFormatProperties *pProperties)',
-    ]),
+    ...group('instance', {
+        vkDestroyInstance: 8,
+        vkEnumeratePhysicalDevices: 12,
+        vkGetPhysicalDeviceFeatures: 8,
+        vkGetPhysicalDeviceFormatProperties: 12,
+        vkGetPhysicalDeviceImageFormatProperties: 28,
+        vkGetPhysicalDeviceProperties: 8,
+        vkGetPhysicalDeviceQueueFamilyProperties: 12,
+        vkGetPhysicalDeviceMemoryProperties: 8,
+        vkGetDeviceProcAddr: 8,
+        vkCreateDevice: 16,
+        vkEnumerateDeviceExtensionProperties: 16,
+        vkEnumerateDeviceLayerProperties: 12,
+        vkGetPhysicalDeviceSparseImageFormatProperties: 32,
+    }),
 
-    ...group('device', [
-        'void vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *pAllocator)',
-        'void vkGetDeviceQueue(VkDevice device, uint32_t queueFamilyIndex, uint32_t queueIndex, '
-            + 'VkQueue *pQueue)',
-        'VkResult vkQueueSubmit(VkQueue queue, uint32_t submitCount, '
-            + 'const VkSubmitInfo *pSubmits, VkFence fence)',
-        'VkResult vkQueueWaitIdle(VkQueue queue)',
-        'VkResult vkDeviceWaitIdle(VkDevice device)',
-        'VkResult vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkDeviceMemory *pMemory)',
-        'void vkFreeMemory(VkDevice device, VkDeviceMemory memory, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset, '
-            + 'VkDeviceSize size, VkMemoryMapFlags flags, void **ppData)',
-        'void vkUnmapMemory(VkDevice device, VkDeviceMemory memory)',
-        'VkResult vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCount, '
-            + 'const VkMappedMemoryRange *pMemoryRanges)',
-        'VkResult vkInvalidateMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCount, '
-            + 'const VkMappedMemoryRange *pMemoryRanges)',
-        'void vkGetDeviceMemoryCommitment(VkDevice device, VkDeviceMemory memory, '
-            + 'VkDeviceSize *pCommittedMemoryInBytes)',
-        'VkResult vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, '
-            + 'VkDeviceSize memoryOffset)',
-        'VkResult vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, '
-            + 'VkDeviceSize memoryOffset)',
-        'void vkGetBufferMemoryRequirements(VkDevice device, VkBuffer buffer, '
-            + 'VkMemoryRequirements *pMemoryRequirements)',
-        'void vkGetImageMemoryRequirements(VkDevice device, VkImage image, '
-            + 'VkMemoryRequirements *pMemoryRequirements)',
-        'void vkGetImageSparseMemoryRequirements(VkDevice device, VkImage image, '
-            + 'uint32_t *pSparseMemoryRequirementCount, '
-            + 'VkSparseImageMemoryRequirements *pSparseMemoryRequirements)',
-        'VkResult vkQueueBindSparse(VkQueue queue, uint32_t bindInfoCount, '
-            + 'const VkBindSparseInfo *pBindInfo, VkFence fence)',
-        'VkResult vkCreateFence(VkDevice device, const VkFenceCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkFence *pFence)',
-        'void vkDestroyFence(VkDevice device, VkFence fence, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence *pFences)',
-        'VkResult vkGetFenceStatus(VkDevice device, VkFence fence)',
-        'VkResult vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence *pFences, '
-            + 'VkBool32 waitAll, uint64_t timeout)',
-        'VkResult vkCreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkSemaphore *pSemaphore)',
-        'void vkDestroySemaphore(VkDevice device, VkSemaphore semaphore, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateEvent(VkDevice device, const VkEventCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkEvent *pEvent)',
-        'void vkDestroyEvent(VkDevice device, VkEvent event, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkGetEventStatus(VkDevice device, VkEvent event)',
-        'VkResult vkSetEvent(VkDevice device, VkEvent event)',
-        'VkResult vkResetEvent(VkDevice device, VkEvent event)',
-        'VkResult vkCreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkQueryPool *pQueryPool)',
-        'void vkDestroyQueryPool(VkDevice device, VkQueryPool queryPool, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkGetQueryPoolResults(VkDevice device, VkQueryPool queryPool, '
-            + 'uint32_t firstQuery, uint32_t queryCount, size_t dataSize, void *pData, '
-            + 'VkDeviceSize stride, VkQueryResultFlags flags)',
-        'VkResult vkCreateBuffer(VkDevice device, const VkBufferCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkBuffer *pBuffer)',
-        'void vkDestroyBuffer(VkDevice device, VkBuffer buffer, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateBufferView(VkDevice device, const VkBufferViewCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkBufferView *pView)',
-        'void vkDestroyBufferView(VkDevice device, VkBufferView bufferView, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateImage(VkDevice device, const VkImageCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkImage *pImage)',
-        'void vkDestroyImage(VkDevice device, VkImage image, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'void vkGetImageSubresourceLayout(VkDevice device, VkImage image, '
-            + 'const VkImageSubresource *pSubresource, VkSubresourceLayout *pLayout)',
-        'VkResult vkCreateImageView(VkDevice device, const VkImageViewCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkImageView *pView)',
-        'void vkDestroyImageView(VkDevice device, VkImageView imageView, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateShaderModule(VkDevice device, '
-            + 'const VkShaderModuleCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkShaderModule *pShaderModule)',
-        'void vkDestroyShaderModule(VkDevice device, VkShaderModule shaderModule, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreatePipelineCache(VkDevice device, '
-            + 'const VkPipelineCacheCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkPipelineCache *pPipelineCache)',
-        'void vkDestroyPipelineCache(VkDevice device, VkPipelineCache pipelineCache, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkGetPipelineCacheData(VkDevice device, VkPipelineCache pipelineCache, '
-            + 'size_t *pDataSize, void *pData)',
-        'VkResult vkMergePipelineCaches(VkDevice device, VkPipelineCache dstCache, '
-            + 'uint32_t srcCacheCount, const VkPipelineCache *pSrcCaches)',
-        'VkResult vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache pipelineCache, '
-            + 'uint32_t createInfoCount, const VkGraphicsPipelineCreateInfo *pCreateInfos, '
-            + 'const VkAllocationCallbacks *pAllocator, VkPipeline *pPipelines)',
-        'VkResult vkCreateComputePipelines(VkDevice device, VkPipelineCache pipelineCache, '
-            + 'uint32_t createInfoCount, const VkComputePipelineCreateInfo *pCreateInfos, '
-            + 'const VkAllocationCallbacks *pAllocator, VkPipeline *pPipelines)',
-        'void vkDestroyPipeline(VkDevice device, VkPipeline pipeline, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreatePipelineLayout(VkDevice device, '
-            + 'const VkPipelineLayoutCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkPipelineLayout *pPipelineLayout)',
-        'void vkDestroyPipelineLayout(VkDevice device, VkPipelineLayout pipelineLayout, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateSampler(VkDevice device, const VkSamplerCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkSampler *pSampler)',
-        'void vkDestroySampler(VkDevice device, VkSampler sampler, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateDescriptorSetLayout(VkDevice device, '
-            + 'const VkDescriptorSetLayoutCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkDescriptorSetLayout *pSetLayout)',
-        'void vkDestroyDescriptorSetLayout(VkDevice device, '
-            + 'VkDescriptorSetLayout descriptorSetLayout, const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateDescriptorPool(VkDevice device, '
-            + 'const VkDescriptorPoolCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkDescriptorPool *pDescriptorPool)',
-        'void vkDestroyDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkResetDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool, '
-            + 'VkDescriptorPoolResetFlags flags)',
-        'VkResult vkAllocateDescriptorSets(VkDevice device, '
-            + 'const VkDescriptorSetAllocateInfo *pAllocateInfo, VkDescriptorSet *pDescriptorSets)',
-        'VkResult vkFreeDescriptorSets(VkDevice device, VkDescriptorPool descriptorPool, '
-            + 'uint32_t descriptorSetCount, const VkDescriptorSet *pDescriptorSets)',
-        'void vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount, '
-            + 'const VkWriteDescriptorSet *pDescriptorWrites, uint32_t descriptorCopyCount, '
-            + 'const VkCopyDescriptorSet *pDescriptorCopies)',
-        'VkResult vkCreateFramebuffer(VkDevice device, '
-            + 'const VkFramebufferCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, '
-            + 'VkFramebuffer *pFramebuffer)',
-        'void vkDestroyFramebuffer(VkDevice device, VkFramebuffer framebuffer, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkRenderPass *pRenderPass)',
-        'void vkDestroyRenderPass(VkDevice device, VkRenderPass renderPass, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'void vkGetRenderAreaGranularity(VkDevice device, VkRenderPass renderPass, '
-            + 'VkExtent2D *pGranularity)',
-        'VkResult vkCreateCommandPool(VkDevice device, '
-            + 'const VkCommandPoolCreateInfo *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, '
-            + 'VkCommandPool *pCommandPool)',
-        'void vkDestroyCommandPool(VkDevice device, VkCommandPool commandPool, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkResetCommandPool(VkDevice device, VkCommandPool commandPool, '
-            + 'VkCommandPoolResetFlags flags)',
-        'VkResult vkAllocateCommandBuffers(VkDevice device, '
-            + 'const VkCommandBufferAllocateInfo *pAllocateInfo, VkCommandBuffer *pCommandBuffers)',
-        'void vkFreeCommandBuffers(VkDevice device, VkCommandPool commandPool, '
-            + 'uint32_t commandBufferCount, const VkCommandBuffer *pCommandBuffers)',
-        'VkResult vkBeginCommandBuffer(VkCommandBuffer commandBuffer, '
-            + 'const VkCommandBufferBeginInfo *pBeginInfo)',
-        'VkResult vkEndCommandBuffer(VkCommandBuffer commandBuffer)',
-        'VkResult vkResetCommandBuffer(VkCommandBuffer commandBuffer, '
-            + 'VkCommandBufferResetFlags flags)',
-        'void vkCmdBindPipeline(VkCommandBuffer commandBuffer, '
-            + 'VkPipelineBindPoint pipelineBindPoint, VkPipeline pipeline)',
-        'void vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport, '
-            + 'uint32_t viewportCount, const VkViewport *pViewports)',
-        'void vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32_t firstScissor, '
-            + 'uint32_t scissorCount, const VkRect2D *pScissors)',
-        'void vkCmdSetLineWidth(VkCommandBuffer commandBuffer, float lineWidth)',
-        'void vkCmdSetDepthBias(VkCommandBuffer commandBuffer, float depthBiasConstantFactor, '
-            + 'float depthBiasClamp, float depthBiasSlopeFactor)',
-        'void vkCmdSetBlendConstants(VkCommandBuffer commandBuffer, '
-            + 'const float blendConstants[4])',
-        'void vkCmdSetDepthBounds(VkCommandBuffer commandBuffer, float minDepthBounds, '
-            + 'float maxDepthBounds)',
-        'void vkCmdSetStencilCompareMask(VkCommandBuffer commandBuffer, '
-            + 'VkStencilFaceFlags faceMask, uint32_t compareMask)',
-        'void vkCmdSetStencilWriteMask(VkCommandBuffer commandBuffer, '
-            + 'VkStencilFaceFlags faceMask, uint32_t writeMask)',
-        'void vkCmdSetStencilReference(VkCommandBuffer commandBuffer, '
-            + 'VkStencilFaceFlags faceMask, uint32_t reference)',
-        'void vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, '
-            + 'VkPipelineBindPoint pipelineBindPoint, VkPipelineLayout layout, uint32_t firstSet, '
-            + 'uint32_t descriptorSetCount, const VkDescriptorSet *pDescriptorSets, '
-            + 'uint32_t dynamicOffsetCount, const uint32_t *pDynamicOffsets)',
-        'void vkCmdBindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer buffer, '
-            + 'VkDeviceSize offset, VkIndexType indexType)',
-        'void vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding, '
-            + 'uint32_t bindingCount, const VkBuffer *pBuffers, const VkDeviceSize *pOffsets)',
-        'void vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, '
-            + 'uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)',
-        'void vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount, '
-            + 'uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, '
-            + 'uint32_t firstInstance)',
-        'void vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, '
-            + 'VkDeviceSize offset, uint32_t drawCount, uint32_t stride)',
-        'void vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, '
-            + 'VkDeviceSize offset, uint32_t drawCount, uint32_t stride)',
-        'void vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, '
-            + 'uint32_t groupCountY, uint32_t groupCountZ)',
-        'void vkCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, '
-            + 'VkDeviceSize offset)',
-        'void vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, '
-            + 'VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy *pRegions)',
-        'void vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, '
-            + 'VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, '
-            + 'uint32_t regionCount, const VkImageCopy *pRegions)',
-        'void vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, '
-            + 'VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, '
-            + 'uint32_t regionCount, const VkImageBlit *pRegions, VkFilter filter)',
-        'void vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, '
-            + 'VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, '
-            + 'const VkBufferImageCopy *pRegions)',
-        'void vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcImage, '
-            + 'VkImageLayout srcImageLayout, VkBuffer dstBuffer, uint32_t regionCount, '
-            + 'const VkBufferImageCopy *pRegions)',
-        'void vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, '
-            + 'VkDeviceSize dstOffset, VkDeviceSize dataSize, const void *pData)',
-        'void vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, '
-            + 'VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data)',
-        'void vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, '
-            + 'VkImageLayout imageLayout, const VkClearColorValue *pColor, uint32_t rangeCount, '
-            + 'const VkImageSubresourceRange *pRanges)',
-        'void vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage image, '
-            + 'VkImageLayout imageLayout, const VkClearDepthStencilValue *pDepthStencil, '
-            + 'uint32_t rangeCount, const VkImageSubresourceRange *pRanges)',
-        'void vkCmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount, '
-            + 'const VkClearAttachment *pAttachments, uint32_t rectCount, '
-            + 'const VkClearRect *pRects)',
-        'void vkCmdResolveImage(VkCommandBuffer commandBuffer, VkImage srcImage, '
-            + 'VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, '
-            + 'uint32_t regionCount, const VkImageResolve *pRegions)',
-        'void vkCmdSetEvent(VkCommandBuffer commandBuffer, VkEvent event, '
-            + 'VkPipelineStageFlags stageMask)',
-        'void vkCmdResetEvent(VkCommandBuffer commandBuffer, VkEvent event, '
-            + 'VkPipelineStageFlags stageMask)',
-        'void vkCmdWaitEvents(VkCommandBuffer commandBuffer, uint32_t eventCount, '
-            + 'const VkEvent *pEvents, VkPipelineStageFlags srcStageMask, '
-            + 'VkPipelineStageFlags dstStageMask, uint32_t memoryBarrierCount, '
-            + 'const VkMemoryBarrier *pMemoryBarriers, uint32_t bufferMemoryBarrierCount, '
-            + 'const VkBufferMemoryBarrier *pBufferMemoryBarriers, '
-            + 'uint32_t imageMemoryBarrierCount, const VkImageMemoryBarrier *pImageMemoryBarriers)',
-        'void vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, '
-            + 'VkPipelineStageFlags srcStageMask, VkPipelineStageFlags dstStageMask, '
-            + 'VkDependencyFlags dependencyFlags, uint32_t memoryBarrierCount, '
-            + 'const VkMemoryBarrier *pMemoryBarriers, uint32_t bufferMemoryBarrierCount, '
-            + 'const VkBufferMemoryBarrier *pBufferMemoryBarriers, '
-            + 'uint32_t imageMemoryBarrierCount, const VkImageMemoryBarrier *pImageMemoryBarriers)',
-        'void vkCmdBeginQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, '
-            + 'uint32_t query, VkQueryControlFlags flags)',
-        'void vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t query)',
-        'void vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, '
-            + 'uint32_t firstQuery, uint32_t queryCount)',
-        'void vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, '
-            + 'VkPipelineStageFlagBits pipelineStage, VkQueryPool queryPool, uint32_t query)',
-        'void vkCmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool, '
-            + 'uint32_t firstQuery, uint32_t queryCount, VkBuffer dstBuffer, '
-            + 'VkDeviceSize dstOffset, VkDeviceSize stride, VkQueryResultFlags flags)',
-        'void vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout, '
-            + 'VkShaderStageFlags stageFlags, uint32_t offset, uint32_t size, const void *pValues)',
-        'void vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, '
-            + 'const VkRenderPassBeginInfo *pRenderPassBegin, VkSubpassContents contents)',
-        'void vkCmdNextSubpass(VkCommandBuffer commandBuffer, VkSubpassContents contents)',
-        'void vkCmdEndRenderPass(VkCommandBuffer commandBuffer)',
-        'void vkCmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferCount, '
-            + 'const VkCommandBuffer *pCommandBuffers)',
-    ]),
+    ...group('device', {
+        vkDestroyDevice: 8,
+        vkGetDeviceQueue: 16,
+        vkQueueSubmit: 20,
+        vkQueueWaitIdle: 4,
+        vkDeviceWaitIdle: 4,
+        vkAllocateMemory: 16,
+        vkFreeMemory: 16,
+        vkMapMemory: 36,
+        vkUnmapMemory: 12,
+        vkFlushMappedMemoryRanges: 12,
+        vkInvalidateMappedMemoryRanges: 12,
+        vkGetDeviceMemoryCommitment: 16,
+        vkBindBufferMemory: 28,
+        vkBindImageMemory: 28,
+        vkGetBufferMemoryRequirements: 16,
+        vkGetImageMemoryRequirements: 16,
+        vkGetImageSparseMemoryRequirements: 20,
+        vkQueueBindSparse: 20,
+        vkCreateFence: 16,
+        vkDestroyFence: 16,
+        vkResetFences: 12,
+        vkGetFenceStatus: 12,
+        vkWaitForFences: 24,
+        vkCreateSemaphore: 16,
+        vkDestroySemaphore: 16,
+        vkCreateEvent: 16,
+        vkDestroyEvent: 16,
+        vkGetEventStatus: 12,
+        vkSetEvent: 12,
+        vkResetEvent: 12,
+        vkCreateQueryPool: 16,
+        vkDestroyQueryPool: 16,
+        vkGetQueryPoolResults: 40,
+        vkCreateBuffer: 16,
+        vkDestroyBuffer: 16,
+        vkCreateBufferView: 16,
+        vkDestroyBufferView: 16,
+        vkCreateImage: 16,
+        vkDestroyImage: 16,
+        vkGetImageSubresourceLayout: 20,
+        vkCreateImageView: 16,
+        vkDestroyImageView: 16,
+        vkCreateShaderModule: 16,
+        vkDestroyShaderModule: 16,
+        vkCreatePipelineCache: 16,
+        vkDestroyPipelineCache: 16,
+        vkGetPipelineCacheData: 20,
+        vkMergePipelineCaches: 20,
+        vkCreateGraphicsPipelines: 28,
+        vkCreateComputePipelines: 28,
+        vkDestroyPipeline: 16,
+        vkCreatePipelineLayout: 16,
+        vkDestroyPipelineLayout: 16,
+        vkCreateSampler: 16,
+        vkDestroySampler: 16,
+        vkCreateDescriptorSetLayout: 16,
+        vkDestroyDescriptorSetLayout: 16,
+        vkCreateDescriptorPool: 16,
+        vkDestroyDescriptorPool: 16,
+        vkResetDescriptorPool: 16,
+        vkAllocateDescriptorSets: 12,
+        vkFreeDescriptorSets: 20,
+        vkUpdateDescriptorSets: 20,
+        vkCreateFramebuffer: 16,
+        vkDestroyFramebuffer: 16,
+        vkCreateRenderPass: 16,
+        vkDestroyRenderPass: 16,
+        vkGetRenderAreaGranularity: 16,
+        vkCreateCommandPool: 16,
+        vkDestroyCommandPool: 16,
+        vkResetCommandPool: 16,
+        vkAllocateCommandBuffers: 12,
+        vkFreeCommandBuffers: 20,
+        vkBeginCommandBuffer: 8,
+        vkEndCommandBuffer: 4,
+        vkResetCommandBuffer: 8,
+        vkCmdBindPipeline: 16,
+        vkCmdSetViewport: 16,
+        vkCmdSetScissor: 16,
+        vkCmdSetLineWidth: 8,
+        vkCmdSetDepthBias: 16,
+        vkCmdSetBlendConstants: 8,
+        vkCmdSetDepthBounds: 12,
+        vkCmdSetStencilCompareMask: 12,
+        vkCmdSetStencilWriteMask: 12,
+        vkCmdSetStencilReference: 12,
+        vkCmdBindDescriptorSets: 36,
+        vkCmdBindIndexBuffer: 24,
+        vkCmdBindVertexBuffers: 20,
+        vkCmdDraw: 20,
+        vkCmdDrawIndexed: 24,
+        vkCmdDrawIndirect: 28,
+        vkCmdDrawIndexedIndirect: 28,
+        vkCmdDispatch: 16,
+        vkCmdDispatchIndirect: 20,
+        vkCmdCopyBuffer: 28,
+        vkCmdCopyImage: 36,
+        vkCmdBlitImage: 40,
+        vkCmdCopyBufferToImage: 32,
+        vkCmdCopyImageToBuffer: 32,
+        vkCmdUpdateBuffer: 32,
+        vkCmdFillBuffer: 32,
+        vkCmdClearColorImage: 28,
+        vkCmdClearDepthStencilImage: 28,
+        vkCmdClearAttachments: 20,
+        vkCmdResolveImage: 36,
+        vkCmdSetEvent: 16,
+        vkCmdResetEvent: 16,
+        vkCmdWaitEvents: 44,
+        vkCmdPipelineBarrier: 40,
+        vkCmdBeginQuery: 20,
+        vkCmdEndQuery: 16,
+        vkCmdResetQueryPool: 20,
+        vkCmdWriteTimestamp: 20,
+        vkCmdCopyQueryPoolResults: 48,
+        vkCmdPushConstants: 28,
+        vkCmdBeginRenderPass: 12,
+        vkCmdNextSubpass: 8,
+        vkCmdEndRenderPass: 4,
+        vkCmdExecuteCommands: 12,
+    }),
 
-    ...group('instance', [
-        'void vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice, '
-            + 'uint32_t queueFamilyIndex, VkSurfaceKHR surface, VkBool32 *pSupported)',
-        'VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physicalDevice, '
-            + 'VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR *pSurfaceCapabilities)',
-        'VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevice, '
-            + 'VkSurfaceKHR surface, uint32_t *pSurfaceFormatCount, '
-            + 'VkSurfaceFormatKHR *pSurfaceFormats)',
-        'VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice physicalDevice, '
-            + 'VkSurfaceKHR surface, uint32_t *pPresentModeCount, VkPresentModeKHR *pPresentModes)',
-    ], 'VK_KHR_surface'),
+    ...group('instance', {
+        vkDestroySurfaceKHR: 16,
+        vkGetPhysicalDeviceSurfaceSupportKHR: 20,
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR: 16,
+        vkGetPhysicalDeviceSurfaceFormatsKHR: 20,
+        vkGetPhysicalDeviceSurfacePresentModesKHR: 20,
+    }, 'VK_KHR_surface'),
 
-    ...group('instance', [
-        'VkResult vkCreateWin32SurfaceKHR(VkInstance instance, '
-            + 'const VkWin32SurfaceCreateInfoKHR *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface)',
-        'VkBool32 vkGetPhysicalDeviceWin32PresentationSupportKHR(VkPhysicalDevice physicalDevice, '
-            + 'uint32_t queueFamilyIndex)',
-    ], 'VK_KHR_win32_surface'),
+    ...group('instance', {
+        vkCreateWin32SurfaceKHR: 16,
+        vkGetPhysicalDeviceWin32PresentationSupportKHR: 8,
+    }, 'VK_KHR_win32_surface'),
 
-    ...group('device', [
-        'VkResult vkCreateSwapchainKHR(VkDevice device, '
-            + 'const VkSwapchainCreateInfoKHR *pCreateInfo, '
-            + 'const VkAllocationCallbacks *pAllocator, VkSwapchainKHR *pSwapchain)',
-        'void vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, '
-            + 'const VkAllocationCallbacks *pAllocator)',
-        'VkResult vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, '
-            + 'uint32_t *pSwapchainImageCount, VkImage *pSwapchainImages)',
-        'VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, '
-            + 'uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t *pImageIndex)',
-        'VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)',
-    ], 'VK_KHR_swapchain'),
+    ...group('device', {
+        vkCreateSwapchainKHR: 16,
+        vkDestroySwapchainKHR: 16,
+        vkGetSwapchainImagesKHR: 20,
+        vkAcquireNextImageKHR: 40,
+        vkQueuePresentKHR: 8,
+    }, 'VK_KHR_swapchain'),
 });

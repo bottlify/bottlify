@@ -10,7 +10,7 @@
  * Every drawing API in this layer is unreachable without these: a program does
  * not construct a Direct3D object, it calls `Direct3DCreate8` in `d3d8.dll` and
  * is handed one. So these tables are shaped exactly like a win32 library's --
- * `{ Name: { sig, handler } }` -- and the caller assembling the process
+ * `{ Name: { argBytes, handler } }` -- and the caller assembling the process
  * binds them the same way, with no special case for graphics.
  *
  * The COM entry points are thin by design. Each makes one object and publishes
@@ -23,7 +23,7 @@
  * `opengl/exports.js` keeps rather than written out here.
  */
 
-import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
+import { ARGUMENT_WORDS, argumentShape } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { createComObject } from '../../win32/ole32/objects.js';
 import { createCountCells, createPublisher } from './com.js';
@@ -43,6 +43,8 @@ import { commandCode } from './routines/command.js';
 import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
+import { wholeAddress } from '../../../system/address.js';
+import { argBytesOf } from '../../../system/signature.js';
 import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
@@ -289,18 +291,18 @@ export function createGraphicsLibraries(
      * @returns {string | null}
      */
     const shaderFault = (code, caps, declaration, kind)=>{
-        if (code === 0)
+        if ((code >>> 0) === 0)
         {
             return 'No shader was given.';
         }
-        const version = fields.readU32(code) >>> 0;
+        const version = fields.readU32(wholeAddress(code)) >>> 0;
         if (!kind.versions.includes(version))
         {
             return `Shader version ${version.toString(16)} is not valid.`;
         }
-        if (caps !== 0
+        if ((caps >>> 0) !== 0
             && (version & 0xffff)
-                > (fields.readU32(caps + kind.capsVersion) & 0xffff))
+                > (fields.readU32(wholeAddress(caps) + kind.capsVersion) & 0xffff))
         {
             return 'The shader version is higher than the device supports.';
         }
@@ -309,7 +311,7 @@ export function createGraphicsLibraries(
         let highestConstant = -1;
         /** @type {Set<number>} */
         const inputs = new Set();
-        for (let at = code + 4, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
+        for (let at = (code >>> 0) + 4, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
         {
             const token = fields.readU32(at) >>> 0;
             if (token === SHADER_END)
@@ -335,16 +337,16 @@ export function createGraphicsLibraries(
                 highestConstant = Math.max(highestConstant, token & 0x7ff);
             }
         }
-        if (caps !== 0 && kind.capsConstants !== undefined
-            && highestConstant >= fields.readU32(caps + kind.capsConstants))
+        if ((caps >>> 0) !== 0 && kind.capsConstants !== undefined
+            && highestConstant >= fields.readU32(wholeAddress(caps) + kind.capsConstants))
         {
             return 'The shader uses more constants than the device has.';
         }
-        if (declaration !== 0)
+        if ((declaration >>> 0) !== 0)
         {
             /** @type {Set<number>} */
             const declared = new Set();
-            for (let at = declaration, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
+            for (let at = declaration >>> 0, count = 0; count < SHADER_TOKEN_CAP; at += 4, count++)
             {
                 const token = fields.readU32(at) >>> 0;
                 if (token === DECLARATION_END)
@@ -373,7 +375,7 @@ export function createGraphicsLibraries(
      * @param {string | null} fault @param {number} errorReturn @param {number} errors
      */
     const validated = (fault, errorReturn, errors)=>{
-        if (errors !== 0)
+        if ((errors >>> 0) !== 0)
         {
             const text = fault !== null && errorReturn !== 0 ? fault : '';
             const block = processHeapAllocate?.(text.length + 1) ?? 0;
@@ -382,7 +384,7 @@ export function createGraphicsLibraries(
                 memory.writeMemory(block,
                     Uint8Array.from([...text].map(c=>c.charCodeAt(0)).concat(0)));
             }
-            memory.guest.setPtr(errors, block);
+            memory.guest.setPtr(wholeAddress(errors), block);
         }
         return fault === null ? S_OK : E_FAIL;
     };
@@ -533,15 +535,15 @@ export function createGraphicsLibraries(
             return DDERR_INVALIDPARAMS;
         }
         const object = graphics.create('ddraw',
-            ddraw().rootOptions(version, guid === DDCREATE_EMULATIONONLY,
-                guid === DDCREATE_HARDWAREONLY));
+            ddraw().rootOptions(version, (guid >>> 0) === DDCREATE_EMULATIONONLY,
+                (guid >>> 0) === DDCREATE_HARDWAREONLY));
         if (!object)
         {
-            memory.guest.setPtr(out, 0);
+            memory.guest.setPtr(wholeAddress(out), 0);
             return E_OUTOFMEMORY;
         }
         created.push('ddraw');
-        memory.guest.setPtr(out, ddraw().publishRoot(object, version));
+        memory.guest.setPtr(wholeAddress(out), ddraw().publishRoot(object, version));
         return DD_OK;
     };
 
@@ -552,7 +554,8 @@ export function createGraphicsLibraries(
      * Every export is bound, including the ones nothing implements yet: these
      * are stdcall, so an unbound name gets a stub that cleans the wrong number
      * of bytes off the caller's stack and the program dies far from the call.
-     * `ARGUMENT_WORDS` is the list of them.
+     * The sizes come from `ARGUMENT_WORDS`, which is the one place they are
+     * written down.
      */
     /** @type {any} */
     let opengl = null;
@@ -568,7 +571,7 @@ export function createGraphicsLibraries(
     const openglTable = ()=>{
     /** @type {Record<string, any>} */
         const openglEntries = {};
-        for (const names of Object.values(ARGUMENT_WORDS))
+        for (const [words, names] of Object.entries(ARGUMENT_WORDS))
         {
             for (const name of names)
             {
@@ -577,7 +580,9 @@ export function createGraphicsLibraries(
             /** @type {((args: number[]) => number) | null} */
                 let resolved = null;
                 openglEntries[name] = {
-                    sig: declarationOf(name),
+                    argBytes: Number(words) * 4,
+                    // Where a 64-bit caller's arguments are, and which are addresses.
+                    ...argumentShape(name),
                     // GL reports through glGetError and touches nothing of
                     // Win32's; only the wgl half of this library is a Windows
                     // API and may set the thread's last error.
@@ -598,8 +603,9 @@ export function createGraphicsLibraries(
                 unbroken: true,
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ ...entry, code: undefined,
-                        convention: 'stdcall', lastError: false });
+                    const trap = builder.register({ convention: 'stdcall',
+                        argBytes: argBytesOf(entry),
+                        lastError: false, handler: entry.handler });
                     const code = commandCode(0, 0,
                         { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
                     builder.jump(code.length - 4, trap);
@@ -703,7 +709,7 @@ export function createGraphicsLibraries(
                 sig: 'HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps, '
                     + 'BOOL errorReturn, char **errors)',
                 /** @param {number[]} args */
-                handler: ([code, caps, errorReturn, errors])=>(code === 0
+                handler: ([code, caps, errorReturn, errors])=>((code >>> 0) === 0
                     ? E_FAIL
                     : validated(
                         shaderFault(code, caps, 0, {
@@ -728,8 +734,7 @@ export function createGraphicsLibraries(
                 // naming the copy of one (`vtableDecoy`).
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ convention: 'stdcall',
-                        sig: 'IDirect3D9* Direct3DCreate9(UINT SDKVersion)',
+                    const trap = builder.register({ convention: 'stdcall', argBytes: 4,
                         lastError: false, handler: d3d9Create });
                     builder.jump(1, trap);
                     return Uint8Array.of(0xe9, 0, 0, 0, 0, ...VTABLE_STORE);
@@ -923,12 +928,12 @@ export function createGraphicsLibraries(
                         return DDERR_INVALIDPARAMS;
                     }
                     const object = graphics.create('ddraw', ddraw().rootOptions(7));
-                    const made = object.createClipper(flags, { outer });
+                    const made = object.createClipper(flags >>> 0, { outer: wholeAddress(outer) });
                     if (made.hr !== DD_OK)
                     {
                         return made.hr;
                     }
-                    memory.guest.setPtr(out, publisher.publish(
+                    memory.guest.setPtr(wholeAddress(out), publisher.publish(
                         made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                     return DD_OK;
                 },

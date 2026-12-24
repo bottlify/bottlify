@@ -148,6 +148,12 @@ const WALK_LIMIT = 4096;
  * vcruntime140 take them from here.
  */
 export const UNIVERSAL_EH = Symbol('universal exception state');
+/**
+ * The key the table carries `(thread) => number` under, the translator
+ * `_set_se_translator` installed for a thread or zero: the 64-bit frame
+ * handlers (`eh64.js`) read what this one setter keeps.
+ */
+export const TRANSLATOR_OF = Symbol('structured exception translator');
 
 /**
  * A thread's exception state, as vcruntime's per-thread block keeps it: the
@@ -226,6 +232,11 @@ export function createCxxExceptions(host){
             threadless = at;
         }
         return at;
+    };
+    /** @param {any} thread @returns {number} its translator, zero for none */
+    const translatorOf = thread=>{
+        const at = blocks.get(thread);
+        return at === undefined ? 0 : ptr(at + THREAD.TRANSLATOR);
     };
     /** Exceptions thrown on the thread and not yet caught. @param {any} thread */
     const inFlight = thread=>guest.u32(threadData(thread) + THREAD.PROCESSING_THROW);
@@ -598,7 +609,7 @@ export function createCxxExceptions(host){
             && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
         const state = stateOf(at);
 
-        const translator = ptr(threadData(thread) + THREAD.TRANSLATOR);
+        const translator = translatorOf(thread);
         if (!isCxx && translator !== 0)
         {
             // The program's translator turns a structured exception into a C++
@@ -695,10 +706,11 @@ export function createCxxExceptions(host){
         sig: 'void __CxxLongjmpUnwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
+            const at = wholeAddress(buffer);
             const entry = host.registers();
-            const frame = guest.u32(buffer + 24);
-            const info = funcInfo(guest.u32(buffer + 40));
-            return unwindTo(frame, info, guest.i32(buffer + 28), {
+            const frame = guest.u32(at + 24);
+            const info = funcInfo(guest.u32(at + 40));
+            return unwindTo(frame, info, guest.i32(at + 28), {
                 thread: host.currentThread(),
                 stackAtRest: (entry.esp - 0x10 & ~0xf) >>> 0,
             }).then(()=>0);
@@ -713,7 +725,7 @@ export function createCxxExceptions(host){
         handler: ([handler])=>{
             const slot = threadData(host.currentThread()) + THREAD.TRANSLATOR;
             const previous = ptr(slot);
-            setPtr(slot, handler);
+            setPtr(slot, wholeAddress(handler));
             return previous;
         },
     };
@@ -740,6 +752,7 @@ export function createCxxExceptions(host){
                 // The C name the universal runtime gave the translator's setter.
                 _set_se_translator: setTranslator,
             },
+            [TRANSLATOR_OF]: translatorOf,
 
             /**
              * Reached from the compiler's stub for the frame, with the
@@ -762,8 +775,8 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([object, throwInfo])=>{
                     const thread = host.currentThread();
-                    let thrown = object;
-                    let info = throwInfo;
+                    let thrown = wholeAddress(object);
+                    let info = wholeAddress(throwInfo);
                     if (info === 0)
                     {
                         const list = caught(thread);
@@ -799,15 +812,15 @@ export function createCxxExceptions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([record])=>{
-                    if (record === 0 || guest.u32(record + RECORD.CODE) !== EH_EXCEPTION_NUMBER
-                        || guest.u32(record + RECORD.PARAMETER_COUNT) !== 3
-                        || !knownMagic(guest.u32(record + RECORD.INFORMATION)))
+                    const at = wholeAddress(record);
+                    if (at === 0 || guest.u32(at + RECORD.CODE) !== EH_EXCEPTION_NUMBER
+                        || guest.u32(at + RECORD.PARAMETER_COUNT) !== 3
+                        || !knownMagic(guest.u32(at + RECORD.INFORMATION)))
                     {
                         return 0;
                     }
-                    return destroy(guest.u32(record + RECORD.INFORMATION + 4),
-                        guest.u32(record + RECORD.INFORMATION + 8),
-                        { thread: host.currentThread() })
+                    return destroy(guest.u32(at + RECORD.INFORMATION + 4),
+                        guest.u32(at + RECORD.INFORMATION + 8), { thread: host.currentThread() })
                         .then(()=>0);
                 },
             },
@@ -825,7 +838,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
-                    terminateHandler = handler;
+                    terminateHandler = handler >>> 0;
                     return previous;
                 },
             },
@@ -836,16 +849,20 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
-                    unexpectedHandler = handler;
+                    unexpectedHandler = handler >>> 0;
                     return previous;
                 },
             },
 
             /**
              * msvcrt.dll exports this one under its C++ name only; the C name
-             * is a later runtime's, and an import by it never binds here.
+             * is a later runtime's, and an import by it never binds here. A
+             * 64-bit build decorates its pointer with an E.
              */
-            '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z': setTranslator,
+            [guest.pointerSize === 8
+                ? '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z'
+                : '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z']:
+                setTranslator,
 
             /**
              * The process ends with exit code 3, the runtime's own, and the
@@ -871,7 +888,7 @@ export function createCxxExceptions(host){
                 handler: ([message, file, line])=>{
                     const text = guest.cstr(message, 1024);
                     host.abort(`Assertion failed: ${text}, file ${
-                        guest.cstr(file, 260)}, line ${line}`);
+                        guest.cstr(file, 260)}, line ${line >>> 0}`);
                     return host.park();
                 },
             },

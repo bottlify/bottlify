@@ -187,6 +187,37 @@ export function describeStoreModules(figures){
         + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
 }
 
+/**
+ * Which instruments of a run changed what its memory dump measured, or null where none did
+ * (`tools/run/README.md` has the figures).
+ *
+ * @param {{ memoryDumps: number[], cpuProfile: number, heapSnapshots: number[] }} options
+ * @returns {string | null}
+ */
+export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
+    const last = Math.max(...memoryDumps);
+    const by = [...cpuProfile > 0 ? ['--cpu-profile'] : [],
+        ...heapSnapshots.some(at=>at <= last) ? ['--heap-snapshot'] : []];
+    return memoryDumps.length === 0 || by.length === 0 ? null
+        : `the memory dump is not the run's own: ${by.join(' and ')} beside it put tens to hundreds`
+            + ' of MB on the renderer\'s malloc; take each in a run of its own';
+}
+
+/**
+ * The tab's account in one line. It is no measurement: the browser's own part is one
+ * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
+ * and names what measures the tab.
+ *
+ * @param {any} figures  the cpu layer's `tabMemory`, or null
+ * @returns {string}
+ */
+export function describeTabMemory(figures){
+    return 'tab memory, the engine\'s own estimate (a constant for the browser, a factor for'
+        + ' translated modules; what the tab really holds: --memory-dump S, or on Linux the'
+        + ` renderer's Pss in /proc/PID/smaps_rollup): ${
+            figures ? JSON.stringify(figures) : 'not measured'}`;
+}
+
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');

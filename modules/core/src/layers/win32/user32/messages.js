@@ -23,7 +23,7 @@
  * and the flag only becomes a message once the queue has nothing else to give,
  * which is what lets a program finish the work it already had before it exits.
  */
-import { messageParams } from '../common/message.js';
+import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 
 /** The message that ends a message loop. */
@@ -62,14 +62,16 @@ export const threadIdOf = thread=>{
  * @typedef {Object} PostedMessage
  * @property {number} hwnd        Zero for a message that belongs to the thread.
  * @property {number} message
- * @property {number | bigint} wParam
- * @property {number | bigint} lParam
+ * @property {number} wParam
+ * @property {number} lParam
  * @property {number} [time]      Tick count at the moment it was posted.
  * @property {number} [x]         Cursor position, for messages that carry one.
  * @property {number} [y]
  * @property {boolean} [unicode]  Posted by a wide caller, so a character is a UTF-16 unit.
  * @property {number} [side]     The input layer's left or right key of a shift, control
  *     or alt, which the wParam names as one.
+ * @property {import('../common/pointers.js').WideParams} [wide]  The WPARAM and LPARAM a
+ *     64-bit poster passed, where the dwords do not say them.
  * @property {number | null} [thread]  The thread whose queue it goes to, for a
  *     message with no window; null for whichever thread looks first. Left out,
  *     a window's message goes to the thread that created the window.
@@ -237,7 +239,6 @@ function inputChange(message, wParam){
 
 /**
  * @param {Object} [options]
- * @param {number} [options.pointerSize]  8 in a 64-bit process
  * @param {() => number} [options.timeNow]  `now` brought up to the host's clock: what a
  *        timer's due time is counted from.
  * @param {() => number} [options.now]
@@ -255,8 +256,7 @@ function inputChange(message, wParam){
  *        thread is gone the timer is too.
  */
 export function createMessageQueue(options = {}){
-    const { now = ()=>0, timeNow = now, keyState = ()=>0, currentThread = ()=>null,
-        pointerSize = 4 } = options;
+    const { now = ()=>0, timeNow = now, keyState = ()=>0, currentThread = ()=>null } = options;
     /** @type {(import('./structs.js').MessageFields & { unicode?: boolean })[]} */
     const pending = [];
     /**
@@ -490,7 +490,7 @@ export function createMessageQueue(options = {}){
      * Each is found by its name (`timerKey`) and by its due time, kept in
      * `timerDeadlines` under its `slot`.
      *
-     * @typedef {{ key: string, slot: number, hwnd: number, id: number | bigint,
+     * @typedef {{ key: string, slot: number, hwnd: number, id: number, whole?: bigint,
      *     elapse: number, proc: number, thread: any }} Timer
      * @type {Map<string, Timer>}
      */
@@ -512,7 +512,18 @@ export function createMessageQueue(options = {}){
      *
      * @param {number} hwnd @param {number | bigint} id
      */
-    const timerKey = (hwnd, id)=>`${hwnd}:${id}`;
+    const timerKey = (hwnd, id)=>`${hwnd >>> 0}:${typeof id === 'bigint' ? id : id >>> 0}`;
+
+    /**
+     * What a tick carries beside its dwords: an id or a TIMERPROC past 4 GiB.
+     *
+     * @param {{ whole?: bigint, proc: number }} timer
+     * @returns {{ wide?: import('../common/pointers.js').WideParams }}
+     */
+    const timerWide = timer=>(timer.whole === undefined && timer.proc < 2 ** 32 ? {} : { wide: {
+        ...timer.whole === undefined ? {} : { w: timer.whole },
+        ...timer.proc < 2 ** 32 ? {} : { l: BigInt(timer.proc) },
+    } });
 
     // No queue state may pass to another thread reusing the number.
     // Messages addressed to any pump still belong to the process.
@@ -777,10 +788,12 @@ export function createMessageQueue(options = {}){
         const message = {
             hwnd: timer.hwnd,
             message: WM_TIMER,
+            wParam: timer.id,
             // A TIMERPROC travels in lParam, and DispatchMessage calls it
             // instead of the window procedure. That is the contract, not a
             // convenience: a timer with no window has nowhere else to go.
-            ...messageParams(timer.id, timer.proc, pointerSize),
+            lParam: timer.proc >>> 0,
+            ...timerWide(timer),
             time: at >>> 0,
             x: 0,
             y: 0,
@@ -908,7 +921,7 @@ export function createMessageQueue(options = {}){
         {
             return null;
         }
-        const vk = message.wParam;
+        const vk = message.wParam >>> 0;
         const held = heldModifiers();
         for (const entry of hotKeys.values())
         {
@@ -954,6 +967,9 @@ export function createMessageQueue(options = {}){
      */
     const paintProbe = { hwnd: ANY_WINDOW, first: 0, last: 0, remove: false, thread: null };
 
+    /** Written out at a call, `-Infinity` is a sum: a number made at each. */
+    const EVER = -Infinity;
+
     /**
      * Every class waiting to be retrieved now, the synthesised ones included.
      *
@@ -963,8 +979,10 @@ export function createMessageQueue(options = {}){
         const asking = whose(thread);
         releaseLater();
         let inQueue = 0;
-        for (const entry of pending)
+        // By index: an iterator is garbage wherever the engine has not optimised it away.
+        for (let at = 0; at < pending.length; at++)
         {
+            const entry = pending[at];
             if (belongs(entry, asking))
             {
                 inQueue |= classOf(entry.message);
@@ -983,7 +1001,7 @@ export function createMessageQueue(options = {}){
         {
             inQueue |= QS_PAINT;
         }
-        if (timerDue(asking, -Infinity))
+        if (timerDue(asking, EVER))
         {
             inQueue |= QS_TIMER;
         }
@@ -1005,7 +1023,7 @@ export function createMessageQueue(options = {}){
             // the system, not to the window that would have had it -- but a
             // registration that asked for no repeats keeps silent while the
             // keyboard repeats the press on its own.
-            const repeated = (Number(incoming.lParam) & PREVIOUS_KEY_STATE) !== 0;
+            const repeated = (incoming.lParam & PREVIOUS_KEY_STATE) !== 0;
             if (!repeated || (claimed.modifiers & MOD_NOREPEAT) === 0)
             {
                 postLocal({
@@ -1034,7 +1052,6 @@ export function createMessageQueue(options = {}){
             : hwnd !== 0 ? ownerOf?.(hwnd) ?? null
                 : message.x !== undefined ? null : running();
         arrived(thread, classOf(message.message >>> 0));
-        const params = messageParams(message.wParam, message.lParam, pointerSize);
         if ((message.message >>> 0) === WM_MOUSEMOVE)
         {
             // Replaced in place rather than dropped and re-appended: a move
@@ -1044,7 +1061,8 @@ export function createMessageQueue(options = {}){
                 && entry.hwnd === hwnd && (threadOf.get(entry) ?? null) === thread);
             if (held)
             {
-                Object.assign(held, params);
+                held.wParam = message.wParam >>> 0;
+                held.lParam = message.lParam >>> 0;
                 held.time = (message.time ?? 0) >>> 0;
                 held.x = (message.x ?? 0) | 0;
                 held.y = (message.y ?? 0) | 0;
@@ -1059,7 +1077,8 @@ export function createMessageQueue(options = {}){
         const entry = {
             hwnd,
             message: message.message >>> 0,
-            ...params,
+            wParam: message.wParam >>> 0,
+            lParam: message.lParam >>> 0,
             time: (message.time ?? 0) >>> 0,
             x: (message.x ?? 0) | 0,
             y: (message.y ?? 0) | 0,
@@ -1067,6 +1086,8 @@ export function createMessageQueue(options = {}){
             ...message.unicode ? { unicode: true } : {},
             // The input layer's left or right modifier key, for the key state.
             ...message.side !== undefined ? { side: message.side } : {},
+            // What a 64-bit poster passed that the dwords do not say.
+            ...message.wide ? { wide: message.wide } : {},
         };
         if (message.x !== undefined)
         {
@@ -1351,7 +1372,9 @@ export function createMessageQueue(options = {}){
             /** @type {Timer} */
             const timer = {
                 key, slot: was ? was.slot : timerDeadlines.claim(),
-                hwnd: hwnd >>> 0, id, elapse: period, proc,
+                hwnd: hwnd >>> 0, id: Number(BigInt(id) & 0xffffffffn), elapse: period,
+                proc: wholeAddress(proc),
+                ...typeof id === 'bigint' ? { whole: id } : {},
                 thread: (hwnd >>> 0) === 0 ? currentThread() : null,
             };
             timers.set(key, timer);
@@ -1388,7 +1411,7 @@ export function createMessageQueue(options = {}){
          */
         isTimerProc(hwnd, id, proc){
             const timer = timers.get(timerKey(hwnd, id));
-            return timer !== undefined && timer.proc !== 0 && timer.proc === proc;
+            return timer !== undefined && timer.proc !== 0 && timer.proc === wholeAddress(proc);
         },
 
         /** @param {number} hwnd @param {number | bigint} id */

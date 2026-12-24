@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { WINDOW_PROCEDURE } from '../win32/common/message.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
@@ -975,6 +974,7 @@ export function createGraphicsModule(){
                     skipTexture: knobs?.skipTexture,
                     probeTexture: knobs?.probeTexture,
                     keepImages: knobs?.keepImages,
+                    digestTexels: knobs?.digestTexels === true,
                     // Which window a DC belongs to is GDI's knowledge, and the
                     // pixel format belongs to the window: without this every DC
                     // would be a drawable of its own and a format set on one
@@ -1446,7 +1446,7 @@ export function createGraphicsModule(){
                 cover: (/** @type {number} */ hwnd)=>win32.coverWindow(hwnd),
                 procedure: (/** @type {string} */ name,
                     /** @type {(args: number[]) => unknown} */ handler)=>
-                    bridge.register(`<${name}>`, { sig: WINDOW_PROCEDURE, handler }),
+                    bridge.register(`<${name}>`, { argBytes: 16, handler }),
                 answering: (/** @type {unknown} */ thread, /** @type {() => any} */ fn)=>
                     bridge.answering(thread, fn),
                 free: config?.free,

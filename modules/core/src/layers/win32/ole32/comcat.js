@@ -149,10 +149,10 @@ export function registerComponentCategories(env){
      * @returns {{ lcid: number, text: string } | null}
      */
     const describe = (key, lcid)=>{
-        const own = env.hive?.getValue(key, lcid.toString(16));
+        const own = env.hive?.getValue(key, (lcid >>> 0).toString(16));
         if (own)
         {
-            return { lcid, text: text(own.data) };
+            return { lcid: lcid >>> 0, text: text(own.data) };
         }
         const first = (env.hive?.values?.(key) ?? []).find(value=>/^[0-9a-f]+$/i.test(value.name));
         return first ? { lcid: Number.parseInt(first.name, 16), text: text(first.data) } : null;
@@ -172,11 +172,11 @@ export function registerComponentCategories(env){
     const REGISTER_METHODS = [
         { sig: 'HRESULT RegisterCategories(ULONG cCategories, CATEGORYINFO *rgCategoryInfo)',
             name: 'RegisterCategories', invoke: (_object, [count, infos])=>{
-                if (count !== 0 && infos === 0)
+                if ((count >>> 0) !== 0 && infos === 0)
                 {
                     return E_POINTER;
                 }
-                for (let index = 0; index < Math.min(count, MAX_COUNT); index++)
+                for (let index = 0; index < Math.min(count >>> 0, MAX_COUNT); index++)
                 {
                     const at = infos + index * CATEGORYINFO_BYTES;
                     const key = create(`${CATEGORIES}\\${guest.guid(at)}`);
@@ -192,7 +192,7 @@ export function registerComponentCategories(env){
             } },
         { sig: 'HRESULT UnRegisterCategories(ULONG cCategories, CATID *rgcatid)',
             name: 'UnRegisterCategories', invoke: (_object, [count, list])=>{
-                if (count !== 0 && list === 0)
+                if ((count >>> 0) !== 0 && list === 0)
                 {
                     return E_POINTER;
                 }
@@ -239,7 +239,7 @@ export function registerComponentCategories(env){
                     write: (at, item)=>{
                         const record = new Uint8Array(CATEGORYINFO_BYTES);
                         record.set(/** @type {Uint8Array} */ (parseGuid(item.catid)), 0);
-                        new DataView(record.buffer).setUint32(16, item.about?.lcid ?? lcid,
+                        new DataView(record.buffer).setUint32(16, item.about?.lcid ?? lcid >>> 0,
                             true);
                         record.set(utf16z((item.about?.text ?? '').slice(0, DESCRIPTION_UNITS - 1)),
                             20);
