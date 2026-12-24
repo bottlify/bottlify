@@ -19,6 +19,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { dwordBytes } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
+import { DISPPARAMS, VARIANT } from '../common/variant.js';
 import { utf16z } from '../common/utf16.js';
 import { variadic } from '../msvcrt/cdecl.js';
 import { slotWordsOf } from '../msvcrt/format.js';
@@ -124,6 +125,9 @@ const VT_EMPTY = 0;
 const VT_I4 = 3;
 const WIDE_VARIANTS = new Set([5, 6, 7, 20, 21]);
 const VARIANT_SIZE = 16;
+/** Those whose value is a dword at either width: the integers to 32 bits, a float, a BOOL, an
+ * error, and the empty type, packed as an integer. */
+const DWORD_VARIANTS = new Set([0, 1, 2, 3, 4, 10, 11, 16, 17, 18, 19, 22, 23]);
 /** The most varargs SHPackDispParams reads: pairs of type and value, each two words wide. */
 const PACK_MOST = 16;
 
@@ -1154,25 +1158,27 @@ export function createOrdinalFunctions(host){
                 const words = slotWordsOf(slots);
                 const total = Math.min(count >>> 0, PACK_MOST);
                 let next = 0;
+                const variant = VARIANT.at(guest.pointerSize);
+                const base = wholeAddress(variants);
                 for (let at = 0; at < total; at++)
                 {
                     const type = slots[next] & 0xffff;
                     next += words;
-                    const variant = new Uint8Array(VARIANT_SIZE);
-                    variant.set(wordBytes(type === VT_EMPTY ? VT_I4 : type), 0);
-                    variant.set(dwordBytes(slots[next] ?? 0), 8);
-                    if (WIDE_VARIANTS.has(type))
+                    const to = base + (total - 1 - at) * variant.SIZE;
+                    guest.set64(to, type === VT_EMPTY ? VT_I4 : type);
+                    guest.set32(to + variant.value, slots[next] ?? 0);
+                    // Eight bytes: a double, or in a 64-bit process an address.
+                    if (WIDE_VARIANTS.has(type) || (words === 2 && !DWORD_VARIANTS.has(type)))
                     {
-                        variant.set(dwordBytes(slots[next + 1] ?? 0), 12);
+                        guest.set32(to + variant.value + 4, slots[next + 1] ?? 0);
                     }
                     next += WIDE_VARIANTS.has(type) ? 2 : words;
-                    guest.setBytes(variants + (total - 1 - at) * VARIANT_SIZE,
-                        variant.subarray(0, WIDE_VARIANTS.has(type) ? 16 : 12));
                 }
-                const head = new Uint8Array(16);
-                head.set(dwordBytes(total ? variants : 0), 0);
-                head.set(dwordBytes(total), 8);
-                guest.setBytes(params, head);
+                const head = DISPPARAMS.at(guest.pointerSize);
+                const to = wholeAddress(params);
+                guest.fill(to, 0, head.SIZE);
+                guest.setPtr(to + head.rgvarg, total ? base : 0);
+                guest.set32(to + head.cArgs, total);
                 return S_OK;
             }, PACK_MOST * 3),
 
