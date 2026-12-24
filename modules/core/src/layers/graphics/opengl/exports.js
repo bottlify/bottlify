@@ -70,7 +70,9 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK, GL_PROOFS } from '../seam/block.js';
+import { createDoubts } from './doubts.js';
+import { ASKS, PROOF_BYTES } from './proofs.js';
 import { labelAt } from '../internal/guest-text.js';
 import { toBase64 } from '../../../system/base64.js';
 import { sourceAt } from '../internal/guest-span.js';
@@ -772,10 +774,12 @@ export function createOpengl(services){
      * where there is no guest memory to make one in. `since` is `keptLooks` when the
      * ring was last read: what the reader finds next was written after it (`playRing`).
      *
-     * @type {WeakMap<any, { span: number, block: number, since: number,
+     * @type {WeakMap<any, import('./doubts.js').Doubted & { span: number, since: number,
      *     reader: ReturnType<typeof createCommandReader> }>}
      */
     const rings = new WeakMap();
+    /** What the routines say of errors, settled here (`doubts.js`). */
+    const doubts = createDoubts({ guest, divergence: services.divergence });
     /** Calls the rings carried past the bridge, every context's. */
     let ringCalls = 0;
     /**
@@ -792,15 +796,15 @@ export function createOpengl(services){
         {
             return made ?? null;
         }
-        const span = services.scratch.allocate(DEVICE_RING_BYTES + 3 * RING_PAGE);
+        const span = services.scratch.allocate(DEVICE_RING_BYTES + PROOF_BYTES + 3 * RING_PAGE);
         if (span === 0)
         {
             return null;
         }
         // Pages of their own: the routines write them on every call.
         const block = (span + RING_PAGE - 1) & ~(RING_PAGE - 1);
-        const ring = block + RING_PAGE;
-        services.guest.fill(block, 0, RING_PAGE);
+        const ring = block + GL_PROOFS + PROOF_BYTES;
+        services.guest.fill(block, 0, GL_PROOFS + PROOF_BYTES);
         placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
         const reader = createCommandReader({
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
@@ -812,7 +816,7 @@ export function createOpengl(services){
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
-        const entry = { span, block, reader, since: 0 };
+        const entry = { span, block, reader, since: 0, proved: false, unsure: false };
         rings.set(context, entry);
         return entry;
     };
@@ -849,7 +853,41 @@ export function createOpengl(services){
                 }
             }
         }
-        readRing(rings.get(context));
+        const own = rings.get(context);
+        const before = own ? context.errorFlag : 0;
+        const calls = ringCalls;
+        readRing(own);
+        if (own && context === current())
+        {
+            doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
+        }
+    };
+    /**
+     * Empties what the routines proved for the calling thread's context and those that share
+     * its objects, after a call of the host's (`HARMLESS`).
+     *
+     * @param {string} why
+     */
+    const unprove = why=>{
+        const context = current();
+        const own = context && rings.get(context);
+        if (own)
+        {
+            doubts.empty(own, why);
+        }
+        if (context && tebsOf.size > 1)
+        {
+            for (const other of tebsOf.keys())
+            {
+                const ring = rings.get(other);
+                if (ring && ring !== own && other.shareGroup === context.shareGroup)
+                {
+                    // Its thread may be keeping more just now.
+                    ring.proved = true;
+                    doubts.empty(ring, why);
+                }
+            }
+        }
     };
     /** @param {{ since: number, reader: { take: () => void } } | undefined} ring */
     const readRing = ring=>{
@@ -1855,7 +1893,15 @@ export function createOpengl(services){
         // With no context current there is nothing to have no error: Windows
         // answers GL_INVALID_OPERATION (Wine's opengl32 test, before its first
         // context).
-        glGetError: ()=>current()?.glGetError() ?? GL.INVALID_OPERATION,
+        glGetError: ()=>{
+            const context = current();
+            const ring = context && rings.get(context);
+            if (ring)
+            {
+                doubts.errorAsked(ring);
+            }
+            return context?.glGetError() ?? GL.INVALID_OPERATION;
+        },
 
         glGetString: ([name])=>guestString(current()?.glGetString(name >>> 0)),
         glGetStringi: ([name, index])=>guestString(
@@ -2611,13 +2657,35 @@ export function createOpengl(services){
     // many calls -- the split the bridge's own sample of a crossing lacks.
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
+    /**
+     * Counts a question once it is answered. Apart from the handler, which would make a scope
+     * for the closure at every question.
+     *
+     * @param {Promise<any>} coming @param {string} name @param {number} first
+     * @param {number} began
+     */
+    const askedLater = (coming, name, first, began)=>{
+        const said = ()=>doubts.asked(name, first, performance.now() - began);
+        coming.then(said, said);
+    };
     /** The handlers that answer at once, for a caller on this side that cannot wait.
      * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const atOnce = {};
     for (const [name, entry] of Object.entries(table))
     {
-        const handler = entry.handler;
-        const made = atOnce[name] = args=>{
+        const own = entry.handler;
+        const asks = ASKS.test(name);
+        const handler = doubts.harmless(name) ? own : (/** @type {number[]} */ args)=>{
+            try
+            {
+                return own(args);
+            }
+            finally
+            {
+                unprove(name);
+            }
+        };
+        const taken = (/** @type {number[]} */ args)=>{
             if (--untilTimed > 0)
             {
                 drain();
@@ -2644,6 +2712,19 @@ export function createOpengl(services){
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
+        };
+        const made = atOnce[name] = !asks ? taken : args=>{
+            const began = performance.now();
+            const answered = taken(args);
+            if (answered instanceof Promise)
+            {
+                askedLater(answered, name, args[0], began);
+            }
+            else
+            {
+                doubts.asked(name, args[0], performance.now() - began);
+            }
+            return answered;
         };
         // A call that filled its context's recording answers once that is on the queue: the
         // thread waits, where its turn could go on recording.
@@ -2681,6 +2762,7 @@ export function createOpengl(services){
             }
             finally
             {
+                unprove('withContext');
                 publishSources();
             }
         },
@@ -2776,6 +2858,7 @@ export function createOpengl(services){
             contexts: contexts.size,
             commandCalls: ringCalls,
             ringIndices: { ...ringIndices },
+            doubts: doubts.report(),
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.
             ringMs: Math.round(timed.ringMs),

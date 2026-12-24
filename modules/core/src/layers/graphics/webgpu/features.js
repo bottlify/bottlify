@@ -104,6 +104,25 @@ export const RAISED_GPU_LIMITS = Object.freeze(['maxTextureDimension1D', 'maxTex
     'maxComputeWorkgroupSizeZ', 'maxComputeWorkgroupsPerDimension']);
 
 /**
+ * The GPU that draws a run, as plain data: its adapter's name and the optional features its
+ * device was made with. Known once, where that device is, and handed to every process: which
+ * thread a program runs on is not to change the card it finds.
+ *
+ * @typedef {{ vendor: string, architecture: string, description: string,
+ *     features: string[] }} GpuFacts
+ */
+
+/**
+ * @param {{ vendor?: string, architecture?: string, description?: string } | null | undefined} info
+ *     the adapter's
+ * @param {{ features?: Iterable<string> } | null | undefined} device
+ * @returns {GpuFacts}
+ */
+export const gpuFacts = (info, device)=>({ vendor: info?.vendor ?? '',
+    architecture: info?.architecture ?? '', description: info?.description ?? '',
+    features: [...device?.features ?? []] });
+
+/**
  * Those limits at what the adapter has, for `requestDevice`'s requiredLimits;
  * a limit the adapter does not name is left at its default.
  *

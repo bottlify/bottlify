@@ -58,7 +58,8 @@ async function carried(factory, options = {}){
         writeBack: nothingWrittenBack, borrower: shared.borrower });
     const { sender, pump } = carriedTo(options.wrap ? options.wrap(played) : played,
         { lending: shared.lent, held: options.held });
-    const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, ...options.services,
+    const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, watchWrites: null,
+        ...options.services,
         holdPages: shared.holdPages }, sender);
     return { d3d, sender, shared, ram: shared.ram, pump };
 }
@@ -245,7 +246,7 @@ async function toyLoop(){
     const sides = [];
     const shared = await sharedGuest({ ramBytes: 1 << 16 });
     let next = 0x100;
-    const root = loopbackDirect3D(toy(sides), { ...deviceRooms(), backend: {},
+    const root = loopbackDirect3D(toy(sides), { ...deviceRooms(), backend: {}, watchWrites: null,
         allocate: (/** @type {number} */ bytes)=>{
             const at = next;
             next += bytes;
@@ -295,7 +296,7 @@ async function toyAcross(){
         lending: shared.lent,
         on: { failed: message=>said.push({ type: 'failed', message }) } });
     let views = 0;
-    const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services,
+    const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services, watchWrites: null,
         guest: { ...services.guest,
             /** @param {number} address @param {number} length */
             view(address, length){
@@ -1334,7 +1335,7 @@ function acrossRings(services, shared){
     const sender = createSender({ rings, lending: shared.lent,
         on: { wrote: services.guest.setBytes } });
     const root = recordedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,
-        holdPages: shared.holdPages }, sender);
+        holdPages: shared.holdPages, watchWrites: null }, sender);
     return Object.assign(root, { close: ()=>{
         sender.close();
         receiver?.close();

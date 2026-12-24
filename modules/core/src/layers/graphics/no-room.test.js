@@ -291,7 +291,8 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
             backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
                 presentTo: ()=>{}, now: ()=>0 }) };
         const root = recordedDirect3D(create, { ...deviceRooms(), guest: shared.guest,
-            allocate: heap.allocate, free: heap.free, holdPages: shared.holdPages },
+            allocate: heap.allocate, free: heap.free, holdPages: shared.holdPages,
+            watchWrites: null },
         playedAtOnce(playedDirect3D(create, { ...deviceRooms(), ...drawing,
             borrower: shared.borrower, writeBack: shared.raw.setBytes }), shared));
         /** @type {any} */

@@ -158,6 +158,10 @@ const FILETIME_EPOCH_MS = 11644473600000;
  *           The same for a quadword, as `lock cmpxchg8b` takes one.
  * @property {() => any} currentThread
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
+ * @property {(thread: any) => { eip: number, esp: number, registers: any } | null} [goesOnAt]
+ *           Where a thread in a call the host has not answered yet goes on once it has.
+ * @property {(thread: any, where: { eip: number, esp: number | null, registers: any }) => void}
+ *           [sendOn]  Sends such a thread elsewhere, as its call answers.
  * @property {ReturnType<typeof import('./critical.js').createCriticalSections>} critical
  *           The queues behind contended sections, and the counters the fast
  *           paths keep.
@@ -377,45 +381,56 @@ export function createSyncFunctions(host){
     };
 
     /**
-     * What a stopped thread will run with, as GetThreadContext reads it: its
-     * saved registers, under what a SetThreadContext not yet run put in their
-     * place - a caller that sets a context and reads it back sees its own.
+     * Where a stopped thread goes on that is not where it was stopped: a wait's or a host
+     * call's return, or what a SetThreadContext not yet run put there. A thread in a call
+     * stands there, never inside our stub: a program that puts back the context it read would
+     * send it into the stub for good. Null for one stopped in its own code.
+     *
+     * @param {any} thread
+     * @returns {{ eip: number, esp: number | null, registers: Record<string, any> | null } | null}
+     */
+    const goesOnAt = thread=>(thread.parkedReturn !== null && thread.parkedReturn !== undefined
+        ? { eip: thread.parkedReturn, esp: thread.resumeStack ?? null,
+            registers: thread.resumeRegisters ?? null }
+        : host.goesOnAt?.(thread) ?? null);
+
+    /**
+     * What a stopped thread will run with, as GetThreadContext reads it: its saved registers,
+     * under those it goes on with - a caller that sets a context and reads it back sees its own.
      *
      * @param {any} thread
      */
     const stoppedRegisters = thread=>{
         const saved = savedRegisters(thread.context);
-        const pending = thread.resumeRegisters;
-        if (!pending)
+        const next = goesOnAt(thread);
+        if (next === null)
         {
             return saved;
         }
         // A 64-bit thread's registers whole are read by `writeLongContext`.
-        const registers = { ...pending };
+        const registers = { ...next.registers };
         delete registers.long;
-        return { ...saved, ...registers,
-            ...thread.parkedReturn !== null && thread.parkedReturn !== undefined
-                ? { eip: thread.parkedReturn >>> 0 } : {},
-            ...thread.resumeStack !== null && thread.resumeStack !== undefined
-                ? { esp: wholeAddress(thread.resumeStack) } : {} };
+        return { ...saved, ...registers, eip: next.eip >>> 0,
+            ...next.esp === null ? {} : { esp: wholeAddress(next.esp) } };
     };
 
     /**
      * Read the register that a stopped x64 thread would resume with. A pending
      * stack takes precedence over the saved stub's RSP. The low dwords of the
      * first eight saved registers live in reg32 even before the first run.
-     * @param {any} thread @param {DataView} saved @param {number} index
+     * @param {any} thread @param {ReturnType<typeof goesOnAt>} next
+     * @param {DataView} saved @param {number} index
      * @returns {bigint}
      */
-    const registerAt = (thread, saved, index)=>{
-        const pending = thread.resumeRegisters?.long?.gpr?.[index];
+    const registerAt = (thread, next, saved, index)=>{
+        const pending = next?.registers?.long?.gpr?.[index];
         if (pending !== undefined)
         {
             return pending;
         }
-        if (index === RSP_INDEX && thread.resumeStack != null)
+        if (index === RSP_INDEX && next !== null && next.esp !== null)
         {
-            return BigInt(wholeAddress(thread.resumeStack));
+            return BigInt(wholeAddress(next.esp));
         }
         const { layout, reg32 } = thread.context;
         const value = saved.getBigUint64(layout.regs + index * 8, true);
@@ -434,10 +449,11 @@ export function createSyncFunctions(host){
         const flags = guest.u32(at + CONTEXT64.FLAGS);
         const { block, layout, eip } = thread.context;
         const saved = savedView(block);
-        const pending = thread.resumeRegisters;
+        const next = goesOnAt(thread);
+        const pending = next?.registers;
         /** @param {number} index */
         const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8,
-            registerAt(thread, saved, index));
+            registerAt(thread, next, saved, index));
         if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
         {
             for (let index = 0; index < 16; index++)
@@ -451,7 +467,7 @@ export function createSyncFunctions(host){
         if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
         {
             put(RSP_INDEX);
-            guest.set64(at + CONTEXT64.RIP, wholeAddress(thread.parkedReturn ?? eip));
+            guest.set64(at + CONTEXT64.RIP, wholeAddress(next?.eip ?? eip));
             guest.set32(at + CONTEXT64.EFLAGS, pending?.eflags
                 ?? saved.getUint32(layout.eflags, true));
         }
@@ -473,6 +489,7 @@ export function createSyncFunctions(host){
      */
     const replaceContext = (thread, at)=>{
         const parked = thread.parkedReturn !== null && thread.parkedReturn !== undefined;
+        const next = goesOnAt(thread);
         /** @type {Record<string, any>} */
         const values = {};
         if (handleSize === 4)
@@ -500,13 +517,13 @@ export function createSyncFunctions(host){
             const replaceXmm = (flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT;
             const { block, layout } = thread.context;
             const saved = savedView(block);
-            const pending = thread.resumeRegisters?.long;
+            const pending = next?.registers?.long;
             const integer = (flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER;
             const control = (flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL;
             const gpr = Array.from({ length: 16 }, (_, index)=>
                 (index === RSP_INDEX ? control : integer)
                     ? view.getBigUint64(CONTEXT64.RAX + index * 8, true)
-                    : registerAt(thread, saved, index));
+                    : registerAt(thread, next, saved, index));
             if (control)
             {
                 values.esp = Number(gpr[RSP_INDEX]);
@@ -531,7 +548,26 @@ export function createSyncFunctions(host){
             values.eax = Number(BigInt.asUintN(32, gpr[0]));
         }
         const { eip, esp, ...registers } = values;
-        const merged = { ...thread.resumeRegisters ?? {}, ...registers };
+        const merged = { ...next?.registers, ...registers };
+        // EAX is the call's answer to give, whatever the record holds: one read in the middle
+        // of a wait and put back would lose what the wait answers. Of a thread stopped in its
+        // own code it is said here, so that a second record finds it the thread's.
+        if (next !== null && next.registers?.eax === undefined)
+        {
+            delete merged.eax;
+            delete merged.long?.gpr[0];
+        }
+        else
+        {
+            merged.eax ??= thread.context.reg32[0] >>> 0;
+        }
+        if (next !== null && !parked)
+        {
+            // In a call the host has not answered: it goes there as the call answers.
+            host.sendOn?.(thread, { eip: eip ?? next.eip, esp: esp ?? next.esp,
+                registers: merged });
+            return;
+        }
         if (eip === undefined && parked)
         {
             thread.resumeRegisters = merged;

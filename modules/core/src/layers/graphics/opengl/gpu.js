@@ -51,13 +51,14 @@ import { createBufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
 import { writeNormalMatrix } from './lighting.js';
 import {
-    FACE_STRIDE, Level, attachedLevelKey, attachmentImage, attachmentLayers, baseLevelOf,
-    createTextureObject, isTextureComplete, levelKey, ownBytes, swizzleCode, unionRect,
+    FACE_STRIDE, Level, attachedLevelKey, attachmentImage, attachmentLayers,
+    createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureEdits, unionRect,
     widenWritten,
 } from './objects.js';
 import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot } from '../webgpu/internal/bindings.js';
+import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { SIZED_FORMATS, TEX, gpuStorageOf, sizedFormatOf } from './formats.js';
 import { blankStorage, depthSlice, deviceBytes } from './texture-levels.js';
 import { decodeS3tc } from './texture.js';
@@ -1144,6 +1145,7 @@ export function createGpuRenderer(services){
         // exactly as.
         merged: 0,
     };
+    const pipelineWaits = createPipelineWaits();
 
     /**
      * @typedef {Object} BindPlan
@@ -1419,7 +1421,7 @@ export function createGpuRenderer(services){
             return {
                 layout: layout.groups[0],
                 groups: layout.groups,
-                gpu: backend.createRenderPipeline({
+                gpu: await backend.createRenderPipelineAsync({
                     label: source.label,
                     layout: layout.pipeline,
                     vertex: { module, entryPoint: 'vertexMain', buffers: descriptor.vertexBuffers },
@@ -1501,6 +1503,8 @@ export function createGpuRenderer(services){
      * @property {'f' | 'u' | 'i'} [kind]  how a float shader may sample it: filtered, not
      *           filtered (a 32-bit float without float32-filterable, a depth), or not at
      *           all (an integer); a texture of RGBA bytes is 'f'
+     * @property {number} fitsAt  the count of texture edits this copy was last found to be
+     *           what its texture needs at
      * @property {any} [sampleView]  the view a sampler reads, where it is not the surface's
      * @property {Map<number, any>} [baseViews]  the views a draw samples through from a
      *           GL_TEXTURE_BASE_LEVEL above zero, by that level
@@ -2442,9 +2446,10 @@ export function createGpuRenderer(services){
      * @param {import('./objects.js').TextureObject} texture
      * @param {Recording} recording
      * @param {TextureShape} base @param {number} levels
+     * @param {number} asked  the count of texture edits those two were found at
      * @returns {TextureRecord}
      */
-    const sizedTextureFor = (texture, recording, base, levels)=>{
+    const sizedTextureFor = (texture, recording, base, levels, asked)=>{
         const sized = /** @type {import('./formats.js').SizedFormat} */ (base.sized);
         const target = texture.target;
         const cube = target === GL.TEXTURE_CUBE_MAP;
@@ -2488,7 +2493,8 @@ export function createGpuRenderer(services){
                     | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0),
             });
             record = {
-                gpu, users: 0, width: base.width, height: base.height, levels, cube, format,
+                gpu, users: 0, fitsAt: -1,
+                width: base.width, height: base.height, levels, cube, format,
                 views: new Map(), sized, depth: baseDepth, dimension, storage,
                 kind: storage.sampleType === 'float' ? 'f'
                     : storage.sampleType === 'unfilterable-float'
@@ -2505,6 +2511,7 @@ export function createGpuRenderer(services){
             carried = installCopy(texture, record, recording);
             byName.set(texture.name, new WeakRef(texture));
         }
+        record.fitsAt = asked;
         const ordered = carried
             || (record.usedIn !== undefined && isUnflushed(record.usedIn));
         const count = uploadsFor(texture);
@@ -2689,7 +2696,7 @@ export function createGpuRenderer(services){
      */
     const sampledView = (texture, copy)=>{
         const first = texture.view ? 0
-            : Math.min(texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0, copy.levels - 1);
+            : Math.min(knownOf(texture).baseLevel, copy.levels - 1);
         if (first <= 0)
         {
             return copy.sampleView ?? copy.gpu.view;
@@ -3050,6 +3057,13 @@ export function createGpuRenderer(services){
         {
             return viewRecordFor(texture, recording);
         }
+        const held = textures.get(texture);
+        if (held && held.fitsAt === textureEdits && texture.dirty.size === 0)
+        {
+            held.usedIn = recording.id;
+            return held;
+        }
+        const asked = textureEdits;
         const target = texture.target;
         const first = firstLevelOf(texture);
         const base = surfaceTopOf(texture, first);
@@ -3069,7 +3083,7 @@ export function createGpuRenderer(services){
         }
         if (base.sized)
         {
-            return sizedTextureFor(texture, recording, base, levels);
+            return sizedTextureFor(texture, recording, base, levels, asked);
         }
         const cube = target === GL.TEXTURE_CUBE_MAP;
         const bcFormat = bcFormatOf(texture, levels, cube);
@@ -3107,6 +3121,7 @@ export function createGpuRenderer(services){
                         | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0),
                 }),
                 users: 0,
+                fitsAt: -1,
                 width: base.width,
                 height: base.height,
                 levels,
@@ -3116,6 +3131,7 @@ export function createGpuRenderer(services){
             };
             carried = installCopy(texture, record, recording);
         }
+        record.fitsAt = asked;
         // The queue runs a direct write before every frame not yet flushed,
         // so one whose commands already use the texture would see texels
         // written after them; the upload then takes its place among the
@@ -3836,8 +3852,8 @@ export function createGpuRenderer(services){
         const count = executable.linked.samplers?.length ?? 0;
         for (let index = 0; index < count; index++)
         {
-            const code = swizzleCode(textureForSampler(scene, executable,
-                { sampler: index, cube: false }).parameters);
+            const code = knownOf(textureForSampler(scene, executable,
+                { sampler: index, cube: false })).swizzle;
             if (code)
             {
                 list += `${list ? ',' : ''}${index}:${code}`;
@@ -4977,7 +4993,7 @@ export function createGpuRenderer(services){
             ? textureForSampler(scene, executable, entry)
             : textureForBinding(scene, entry, plan.fragmentBlock);
         if (entry.sampler === undefined && (scene.programs.fragment || scene.programs.vertex)
-            && swizzleCode(texture.parameters))
+            && knownOf(texture).swizzle)
         {
             diverge('an assembly program sampled a swizzled texture, and read its'
                 + ' components unswizzled');
@@ -5000,7 +5016,7 @@ export function createGpuRenderer(services){
                 ? 'its depth attachment, which it writes' : 'a colour attachment'));
             texture = incompleteTexture(entry.cube);
         }
-        const sized = baseLevelOf(texture)?.sized;
+        const { baseSized: sized, compares } = knownOf(texture);
         // What the texture holds against what the shader declares: a
         // float sampler reads a float or depth texture, an isampler an
         // int one, a usampler a uint one, a shadow sampler a depth one.
@@ -5015,14 +5031,12 @@ export function createGpuRenderer(services){
                 + ' instead');
             texture = incompleteOf(entry);
         }
-        else if (wanted === 'float' && holds === 'depth' && entry.layout
-            && texture.parameters.get(TEX.TEXTURE_COMPARE_MODE) === TEX.COMPARE_REF_TO_TEXTURE)
+        else if (wanted === 'float' && holds === 'depth' && entry.layout && compares)
         {
             diverge('a draw sampled a depth texture with its comparison on through a sampler'
                 + ' that is not a shadow one: the depth is read as a value');
         }
-        else if (sized?.kind === 'depth' && !entry.layout
-            && texture.parameters.get(TEX.TEXTURE_COMPARE_MODE) === TEX.COMPARE_REF_TO_TEXTURE)
+        else if (sized?.kind === 'depth' && !entry.layout && compares)
         {
             diverge('a draw sampled a depth texture with its comparison on: the depth is'
                 + ' read as a value, not compared');
@@ -6157,7 +6171,7 @@ export function createGpuRenderer(services){
                     label: `gl-texture:${texture.name}:own:${key}`,
                     usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
                         | TextureUsage.COPY_SRC | TextureUsage.RENDER_ATTACHMENT }),
-                users: 0, standalone: true,
+                users: 0, fitsAt: -1, standalone: true,
                 width: image.width, height: rows, levels: 1, cube: false, format,
                 views: new Map(), storage: storage ?? undefined,
                 kind: storage && storage.sampleType !== 'float' ? 'u' : 'f',
@@ -7594,6 +7608,7 @@ export function createGpuRenderer(services){
      * @param {CommandList} listed @param {number} first
      */
     const waitForPipelines = async(listed, first)=>{
+        const from = performance.now();
         for (let k = first; k < listed.length; k++)
         {
             const pipeline = listed.items[k];
@@ -7608,6 +7623,7 @@ export function createGpuRenderer(services){
                 }
             }
         }
+        pipelineWaits.add(performance.now() - from);
     };
 
     /**
@@ -8928,6 +8944,7 @@ export function createGpuRenderer(services){
 
         diagnostics: ()=>({
             ...stats,
+            pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }
                 : 'no cache',

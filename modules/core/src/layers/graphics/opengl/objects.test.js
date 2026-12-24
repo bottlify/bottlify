@@ -6,8 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createShareGroup, createTextureObject, markDirty, unionRect } from './objects.js';
+import {
+    Level, createShareGroup, createTextureObject, knownOf, levelKey, markDirty, replaceBytes,
+    textureEdits, unionRect,
+} from './objects.js';
 import { GL } from './constants.js';
+import { TEX, sizedFormatOf } from './formats.js';
 
 test('unionRect covers both rectangles exactly', ()=>{
     assert.deepEqual(
@@ -122,4 +126,46 @@ test('names given by the thousand are found without a walk over those in use', (
     };
     textures.reserve(100);
     assert.ok(looks <= 300, `${looks} looks for 100 names`);
+});
+
+test('what is known of a texture follows every way its levels and parameters change', ()=>{
+    const texture = createTextureObject(1, GL.TEXTURE_2D);
+    const known = ()=>{
+        const { complete, baseLevel, baseSized, swizzle, compares } = knownOf(texture);
+        return [complete, baseLevel, baseSized?.name, swizzle, compares];
+    };
+    const level = (/** @type {number} */ side)=>new Level({ width: side, height: side,
+        internalFormat: TEX.RGBA8UI, baseFormat: GL.RGBA, sized: sizedFormatOf(TEX.RGBA8UI) });
+    assert.deepEqual(known(), [false, 0, undefined, '', false]);
+    texture.parameters.set(GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    texture.levels.set(levelKey(0), level(4));
+    assert.deepEqual(known(), [true, 0, 'RGBA8UI', '', false]);
+    texture.parameters.set(GL.TEXTURE_BASE_LEVEL, 1);
+    assert.deepEqual(known(), [false, 1, undefined, '', false]);
+    texture.levels.set(levelKey(1), level(2));
+    assert.deepEqual(known(), [true, 1, 'RGBA8UI', '', false]);
+    texture.levels.delete(levelKey(1));
+    assert.deepEqual(known(), [false, 1, undefined, '', false]);
+    texture.parameters.set(GL.TEXTURE_BASE_LEVEL, 0);
+    texture.parameters.set(GL.TEXTURE_SWIZZLE_R, GL.BLUE);
+    texture.parameters.set(TEX.TEXTURE_COMPARE_MODE, TEX.COMPARE_REF_TO_TEXTURE);
+    assert.deepEqual(known(), [true, 0, 'RGBA8UI', 'bgba', true]);
+    texture.parameters.set(GL.TEXTURE_SWIZZLE_R, GL.RED);
+    assert.deepEqual(known(), [true, 0, 'RGBA8UI', '', true]);
+    texture.levels.clear();
+    assert.deepEqual(known(), [false, 0, undefined, '', true]);
+});
+
+test('a level given blocks or rid of them is an edit, its texels are not', ()=>{
+    const level = new Level({ width: 4, height: 4,
+        internalFormat: GL.COMPRESSED_RGB_S3TC_DXT1_EXT, baseFormat: GL.RGB });
+    let edits = textureEdits;
+    level.compressed = { format: level.internalFormat, bytes: new Uint8Array(8) };
+    assert.ok(textureEdits > edits, 'given');
+    edits = textureEdits;
+    replaceBytes(level, 'compressed', null);
+    assert.ok(textureEdits > edits, 'rid of');
+    edits = textureEdits;
+    level.texels = new Uint8Array(64);
+    assert.equal(textureEdits, edits);
 });
