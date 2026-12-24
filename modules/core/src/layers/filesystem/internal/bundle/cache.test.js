@@ -14,6 +14,7 @@ import { bundleResidency, savedBlocks } from '../../../../bundle-saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
+import { STORE_SPACE } from '../../../cpu/internal/store-relay.js';
 import { buffersListed, watchBuffers } from '../../../../system/buffers.js';
 import { putBlock } from './cache.fixture.js';
 
@@ -105,6 +106,14 @@ test('a bound a run names for one space holds for it and leaves the others their
     assert.deepEqual(cache.run.reader.with('texels/1/0', (/** @type {Uint8Array} */ body)=>
         body.slice(), { wait: true }), blockOf(0), 'back from the disk as it was');
     cache.close();
+    const named = await open(fakeOpfs().root, { hotMost: { [STORE_SPACE]: BLOCK } });
+    assert.equal(named.run.figures().hotMost[`${STORE_SPACE}/`].most, BLOCK, 'by its real name');
+    named.close();
+    for (const [space, most] of /** @type {const} */ ([['records', BLOCK], ['texels', 0]]))
+    {
+        await assert.rejects(open(fakeOpfs().root, { hotMost: { [space]: most } }),
+            /cache\.hotMost/);
+    }
 });
 
 test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
