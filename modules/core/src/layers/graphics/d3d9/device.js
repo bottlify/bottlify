@@ -2037,14 +2037,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return D3D_OK;
     };
 
-    /**
-     * Whether the renderer can read the vertices a draw is about to hand it.
-     *
-     * A draw the renderer cannot read still succeeds -- the program has done
-     * nothing wrong -- and is reported once per cause, so a picture with
-     * something missing says what is missing. The renderer counts the draw
-     * as declined on its own.
-     */
     /** Whether a run is being made that leaves out what the device that draws alone needs. */
     let leaving = false;
     /** The state `leaveDraw` last asked for, and the buffers asked in the run, where they lay. */
@@ -2089,6 +2081,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         askWhole(indices);
         return D3D_OK;
     };
+    /**
+     * Whether the renderer can read the vertices a draw is about to hand it.
+     *
+     * A draw the renderer cannot read still succeeds -- the program has done
+     * nothing wrong -- and is reported once per cause, so a picture with
+     * something missing says what is missing. The renderer counts the draw
+     * as declined on its own.
+     */
     const noteUndrawable = ()=>{
         if (drawnVertexShader() || pixelShader)
         {

@@ -16,13 +16,18 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { leftBeforeMade } from '../d3d8/left-out.fixture.js';
+import { COMMANDS } from '../d3d9/commands.js';
 import { IDIRECT3DDEVICE9EX_SLOTS } from '../d3d9/interfaces.js';
+import { gpuReads, idle } from './frames-contract.itest.js';
 import { D3D9, D3DSBT_ALL, OUT, machine, random, workerRun } from './guest-machine.itest.js';
 
 /** @typedef {[method: string, args: any[], read?: number]} Step  `read`: bytes it answers */
 
 /** D3DRS_ALPHAREF, D3DRS_FILLMODE and D3DRS_FOGCOLOR; D3DTS_WORLD. */
 const [ALPHAREF, FILLMODE, FOGCOLOR, WORLD] = [24, 8, 34, 256];
+/** D3DRS_SHADEMODE, which the recording reads as D3DRS_FILLMODE. */
+const SHADEMODE = 9;
 // An Ex device's own methods follow the plain one's in its table.
 D3D9.slots.device = [...D3D9.slots.device, ...IDIRECT3DDEVICE9EX_SLOTS];
 const floats = (/** @type {number[]} */ ...values)=>
@@ -379,3 +384,165 @@ test('seeded programs of setters, getters, state blocks and Resets answer the sa
         }, `seed ${seed}`);
     }
 });
+
+/** A call on an object of the program's: what the machine is told of it (`Call`). */
+/** @typedef {{ step: Step, on?: string, kind?: string }} Made9 */
+
+/** The objects the ways below name, made in this order after the root and the device. */
+const [TEXTURE, OTHER_TEXTURE, VOLUME, VERTICES, DYNAMIC, INDICES, OTHER_INDICES, TARGET,
+    OTHER_TARGET, DEPTH, OTHER_DEPTH, DECLARATION, OTHER_DECLARATION, VERTEX_SHADER,
+    PIXEL_SHADER] = Array.from({ length: 15 }, (_, k)=>`#${k + 2}`);
+/** One element a position of three floats, and one a transformed position of four. */
+const declared = (/** @type {number} */ type, /** @type {number} */ usage)=>
+    ({ words: [0, type | usage << 16, 0xff, 17] });
+/** vs_2_0: dcl_position v0; mov oPos, v0. ps_2_0: mov oC0, c0. */
+const [VS, PS] = [[0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x02000001, 0xc00f0000,
+    0x90e40000, 0x0000ffff], [0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff]];
+/** @type {Step[]} */
+const OBJECTS = [
+    ...[1, 1].map(()=>/** @type {Step} */ (['CreateTexture', [16, 16, 1, 0, 21, 1, 'out', 0]])),
+    ['CreateVolumeTexture', [8, 8, 4, 1, 0, 21, 1, 'out', 0]],
+    ['CreateVertexBuffer', [256, 0, 0x42, 1, 'out', 0]],
+    // D3DUSAGE_DYNAMIC and D3DUSAGE_WRITEONLY in the default pool: renamed as it is discarded.
+    ['CreateVertexBuffer', [256, 0x208, 0x42, 0, 'out', 0]],
+    ...[1, 1].map(()=>/** @type {Step} */ (['CreateIndexBuffer', [64, 0, 101, 1, 'out', 0]])),
+    ...[1, 1].map(()=>/** @type {Step} */ (
+        ['CreateRenderTarget', [64, 64, 22, 0, 0, 0, 'out', 0]])),
+    ...[1, 1].map(()=>/** @type {Step} */ (
+        ['CreateDepthStencilSurface', [64, 64, 75, 0, 0, 0, 'out', 0]])),
+    ['CreateVertexDeclaration', [declared(2, 0), 'out']],
+    ['CreateVertexDeclaration', [declared(3, 9), 'out']],
+    ['CreateVertexShader', [{ words: VS }, 'out']],
+    ['CreatePixelShader', [{ words: PS }, 'out']],
+];
+
+/** A call made each of these ways. @param {string} name @param {any[][]} ways @returns {Made9[][]} */
+const each = (name, ...ways)=>ways.map(args=>[{ step: /** @type {Step} */ ([name, args]) }]);
+/** Drawn with something to draw, in a scene of its own. @param {Step[]} steps @returns {Made9[]} */
+const inScene = (...steps)=>/** @type {Step[]} */ ([['SetVertexShader', [0]],
+    ['SetPixelShader', [0]], ['SetFVF', [0x42]], ['SetRenderTarget', [0, TARGET]],
+    ['SetDepthStencilSurface', [DEPTH]], ['SetStreamSourceFreq', [0, 1]],
+    ['SetStreamSource', [0, VERTICES, 0, 16]], ['SetIndices', [INDICES]], ['BeginScene', []],
+    ...steps, ['EndScene', []]]).map(step=>({ step }));
+const corners = floats(0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1);
+const shorts = { words: [0x00010000, 0x00000002] };
+/** Every way of each call but the setters above, none of them an error. @type {Record<string, Made9[][]>} */
+const MADE = {
+    SetViewport: each('SetViewport', [{ words: [0, 0, 32, 32, 0, 0x3f800000] }],
+        [{ words: [8, 8, 16, 16, 0, 0x3f800000] }]),
+    BeginScene: [inScene(), inScene(['SetFVF', [0x142]])],
+    EndScene: [inScene(), inScene(['SetFVF', [0x142]])],
+    Clear: each('Clear', [0, 0, 1, 0xff102030, 0, 0],
+        [1, { words: [0, 0, 8, 8] }, 3, 0, 0x3f800000, 0]),
+    DrawPrimitive: [inScene(['DrawPrimitive', [4, 0, 1]]), inScene(['DrawPrimitive', [5, 1, 2]])],
+    DrawIndexedPrimitive: [inScene(['DrawIndexedPrimitive', [4, 0, 0, 3, 0, 1]]),
+        inScene(['DrawIndexedPrimitive', [4, 1, 0, 3, 3, 2]])],
+    DrawPrimitiveUP: [inScene(['DrawPrimitiveUP', [4, 1, corners, 16]]),
+        inScene(['DrawPrimitiveUP', [2, 1, corners, 16]])],
+    DrawIndexedPrimitiveUP: [
+        inScene(['DrawIndexedPrimitiveUP', [4, 0, 3, 1, shorts, 101, corners, 16]]),
+        inScene(['DrawIndexedPrimitiveUP', [2, 0, 3, 1, shorts, 101, corners, 16]])],
+    'Texture.AddDirtyRect': [[1, 2, 9, 10], [0, 0, 16, 16]].map(words=>[
+        { step: ['AddDirtyRect', [{ words }]], on: TEXTURE, kind: 'texture' }]),
+    'VolumeTexture.AddDirtyBox': [[1, 2, 5, 6, 1, 3], [0, 0, 8, 8, 0, 4]].map(words=>[
+        { step: ['AddDirtyBox', [{ words }]], on: VOLUME, kind: 'volumeTexture' }]),
+    // D3DLOCK_DISCARD, after a draw has read what it had.
+    'Buffer.Rename': [1, 2].map(count=>[
+        ...inScene(['SetStreamSource', [0, DYNAMIC, 0, 16]], ['DrawPrimitive', [4, 0, count]]),
+        { step: ['Lock', [0, 0, 'out', 0x2000]], on: DYNAMIC, kind: 'vertices' },
+        { step: ['Unlock', []], on: DYNAMIC, kind: 'vertices' }]),
+    SetTexture: each('SetTexture', [0, TEXTURE], [0, OTHER_TEXTURE], [3, TEXTURE], [0, 0]),
+    SetStreamSource: each('SetStreamSource', [0, VERTICES, 0, 16], [0, DYNAMIC, 16, 16],
+        [2, VERTICES, 32, 16]),
+    SetIndices: each('SetIndices', [INDICES], [OTHER_INDICES], [0]),
+    SetStreamSourceFreq: each('SetStreamSourceFreq', [0, 0x40000002], [1, 0x80000001]),
+    SetRenderTarget: each('SetRenderTarget', [0, TARGET], [0, OTHER_TARGET], [1, OTHER_TARGET],
+        [1, 0]),
+    SetDepthStencilSurface: each('SetDepthStencilSurface', [DEPTH], [OTHER_DEPTH], [0]),
+    StretchRect: each('StretchRect', [TARGET, 0, OTHER_TARGET, 0, 1],
+        [OTHER_TARGET, { words: [0, 0, 8, 8] }, TARGET, { words: [8, 8, 24, 24] }, 2]),
+    SetVertexDeclaration: each('SetVertexDeclaration', [DECLARATION], [OTHER_DECLARATION]),
+    SetVertexShader: each('SetVertexShader', [VERTEX_SHADER], [0]),
+    SetPixelShader: each('SetPixelShader', [PIXEL_SHADER], [0]),
+    SetFVF: each('SetFVF', [0x42], [0x142]),
+    SetScissorRect: each('SetScissorRect', [{ words: [0, 0, 32, 32] }],
+        [{ words: [4, 4, 60, 50] }]),
+    SetSoftwareVertexProcessing: each('SetSoftwareVertexProcessing', [0], [0]),
+};
+/** And of those, the render states played in their place with them. */
+const SET = SETTERS.map(set=>[1, 2, 3].map(n=>[{ step: set(n) }]))
+    .concat([[FILLMODE, 2], [SHADEMODE, 1], [FILLMODE, 1], [SHADEMODE, 2], [FILLMODE, 3]]
+        .map(args=>[[{ step: /** @type {Step} */ (['SetRenderState', args]) }]]))
+    .reduce((ways, one)=>{
+        const [name] = one[0][0].step;
+        return { ...ways, [name]: [...ways[name] ?? [], ...one] };
+    }, /** @type {Record<string, Made9[][]>} */ ({}));
+
+/** The table but for a state block's calls: one made has every ring played whole before it. */
+const RINGED = Object.fromEntries(Object.entries(COMMANDS)
+    .filter(([name])=>!name.startsWith('StateBlock.')));
+
+test('every call of the ring has ways it is made, and only those', ()=>{
+    assert.deepEqual(Object.keys({ ...SET, ...MADE }).sort(), Object.keys(RINGED).sort());
+});
+
+/** What the seam answers of the state no call left out has a part in. @type {Step[]} */
+const KEPT = [['GetViewport', ['out'], 24], ['GetScissorRect', ['out'], 16], ['GetFVF', ['out'], 4],
+    ['GetSoftwareVertexProcessing', []], ['GetVertexDeclaration', ['out']],
+    ['GetVertexShader', ['out']], ['GetPixelShader', ['out']], ['GetIndices', ['out']],
+    ['GetDepthStencilSurface', ['out']],
+    ...[0, 1].flatMap(k=>/** @type {Step[]} */ ([['GetRenderTarget', [k, 'out']],
+        ['GetStreamSourceFreq', [k, 'out'], 4]])),
+    ...[0, 2].map(k=>/** @type {Step} */ (['GetStreamSource', [k, 'out', 'out2', 'out3']])),
+    ...[0, 3].map(k=>/** @type {Step} */ (['GetTexture', [k, 'out']]))];
+/** And the recording device itself, the block not asked. @type {[string, ...number[]][]} */
+const HELD = [['GetViewport'], ['GetScissorRect'], ['GetFVF'], ['GetStreamSourceFreq', 0],
+    ['GetStreamSourceFreq', 1], ['GetRenderState', FILLMODE], ['GetRenderState', SHADEMODE]];
+
+// By the table, so that a call it comes to leave out is held to this too.
+for (const name of Object.keys(RINGED).filter(one=>RINGED[one].knownFrom))
+{
+    test(`${name}, left out before each call that is made, leaves the recording device and the`
+        + ' one that draws as a ring played whole does', async()=>{
+        const [part, whole] = [await recorded(true), await recorded(true)];
+        whole.devices.recording.playWhole();
+        for (const { run } of [part, whole])
+        {
+            OBJECTS.forEach((step, k)=>{
+                const { eax, out } = run(step);
+                assert.deepEqual([eax, out], [0, `#${k + 2}`], step[0]);
+            });
+        }
+        const reads = new Map([part, whole].map(r=>[r, gpuReads(r.m.gpu)]));
+        /** What one of the two holds after a round, and what the draws of it read. */
+        const after = async(/** @type {typeof part} */ r, /** @type {Made9[]} */ round)=>{
+            for (const { step, on, kind } of round)
+            {
+                assert.equal(r.run(step, on, kind).eax, 0, `${step}`);
+            }
+            r.run(['Present', [0, 0, 0, 0]]);
+            const drawn = r.drawn();
+            await idle(r.m.gpu);
+            return { drawn, read: reads.get(r)?.splice(0) ?? [], answered: KEPT.map(step=>{
+                const { eax, out, out2, out3 } = r.run(step);
+                return [step[0], eax, out, out2, out3, r.answers.at(-1)];
+            }), held: HELD.map(([method, ...args])=>{
+                const out = {};
+                return [method, r.devices.recording[method](...args, out), out];
+            }) };
+        };
+        let draws = 0;
+        for (const { left, made, rounds } of leftBeforeMade(RINGED, { ...SET, ...MADE }))
+        {
+            for (const [k, round] of (left === name ? rounds : []).entries())
+            {
+                const [one, other] = [await after(part, round), await after(whole, round)];
+                assert.deepEqual(one, other, `before ${made}, round ${k}`);
+                draws += one.read.filter(line=>line.startsWith('pipeline')).length;
+            }
+        }
+        assert.ok(draws > 0, 'the GPU drew');
+        assert.equal(part.devices.recording.valuesBehind(), true, 'left out to the end');
+        assert.equal(whole.devices.recording.valuesBehind(), false);
+    });
+}
