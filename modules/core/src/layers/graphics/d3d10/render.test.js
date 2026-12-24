@@ -44,6 +44,7 @@ import {
     quadHullShader, r, ret, s, sample, solidPixelShader, t, triangleGeometryShader, utof, v,
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
+import { QUIET_FRAMES } from '../webgpu/internal/shader-text.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -4030,3 +4031,36 @@ test('a draw whose vertices carry no SV_Position rasterizes nothing and loses no
     assert.equal(h.device.diagnostics().skipped.untranslatable, 0);
     assert.ok(!h.divergences.some(line=>line.includes('lost:')), h.divergences.join('\n'));
 });
+
+test('a shader\'s text goes when no pipeline was linked for long, and a new one links the same',
+    async()=>{
+        const h = harness();
+        bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+        const frames = async(/** @type {number} */ count)=>{
+            for (let frame = 0; frame < count; frame++)
+            {
+                h.device.Draw(3, 0);
+                await h.present();
+            }
+        };
+        await frames(1);
+        const texts = ()=>h.device.diagnostics().shaderTexts;
+        assert.deepEqual([texts().living, texts().held, texts().madeAnew], [2, 2, 0]);
+        await frames(QUIET_FRAMES + 60);
+        assert.deepEqual([texts().living, texts().held, texts().madeAnew], [2, 0, 0],
+            'drawn with in every frame, and nothing linked');
+        /** @type {{ state?: any }} */
+        const state = {};
+        assert.equal(h.device.CreateRasterizerState({ FillMode: 3, CullMode: 1,
+            FrontCounterClockwise: false, DepthBias: 0, DepthBiasClamp: 0,
+            SlopeScaledDepthBias: 0, DepthClipEnable: true, ScissorEnable: false,
+            MultisampleEnable: false, AntialiasedLineEnable: false }, state), S_OK);
+        h.device.RSSetState(state.state);
+        await frames(1);
+        assert.equal(h.gpu.count('createRenderPipeline'), 2);
+        assert.deepEqual([texts().held, texts().madeAnew], [2, 2]);
+        const codes = h.gpu.of('createShaderModule').map((/** @type {any} */ { descriptor })=>
+            descriptor.code);
+        assert.equal(new Set(codes).size, 2, 'the texts the first pipeline was linked of');
+        assert.deepEqual(h.divergences, []);
+    });

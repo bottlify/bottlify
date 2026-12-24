@@ -7385,9 +7385,7 @@ export function createRenderer(options){
         if (!made)
         {
             const { wgsl, ...rest } = make(shader);
-            // Held through its translation alone, the shader would outlive its release.
-            const from = new WeakRef(shader);
-            made = { ...rest, text: shaderTexts.of(wgsl, ()=>make(from.deref()).wgsl) };
+            made = { ...rest, text: shaderTexts.of(wgsl, shader, one=>make(one).wgsl) };
             held.set(tag, made);
         }
         return made;
