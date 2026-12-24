@@ -17,7 +17,8 @@ import { createComObject } from '../ole32/objects.js';
 import { AM_MEDIA_TYPE, mediaTypes } from '../common/media-type.js';
 import { describe, handlersOf } from '../common/com-interface.js';
 import {
-    CLSID_MEMORY_ALLOCATOR, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
+    CLSID_MEMORY_ALLOCATOR, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IFILTER_GRAPH,
+    IID_IMEDIA_FILTER,
     IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
     MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
@@ -89,6 +90,8 @@ const VFW_E_WRONG_STATE = 0x80040227 | 0;
 const VFW_E_NO_TRANSPORT = 0x80040266 | 0;
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
+export const IID_IENUM_FILTERS = '{56A86893-0AD4-11CE-B03A-0020AF0BA770}';
+const VFW_E_ENUM_OUT_OF_SYNC = 0x80040203 | 0;
 const IID_IENUM_PINS = '{56A86892-0AD4-11CE-B03A-0020AF0BA770}';
 const IID_IENUM_MEDIA_TYPES = '{89C31040-846B-11CE-97D3-00AA0055595A}';
 const IID_IQUALITY_CONTROL = '{56A868A5-0AD4-11CE-B03A-0020AF0BA770}';
@@ -102,7 +105,7 @@ const IMEM_INPUT_PIN_SLOTS = [
     'HRESULT ReceiveMultiple(IMediaSample **pSamples, long nSamples, long *nSamplesProcessed)',
     'HRESULT ReceiveCanBlock(void)',
 ];
-/** IEnumPins and IEnumMediaTypes share their shape. */
+/** Filter, pin and media type enumerators have the same slots. */
 const IENUM_SLOTS = [
     'HRESULT Next(ULONG celt, IUnknown **rgelt, ULONG *pceltFetched)',
     'HRESULT Skip(ULONG celt)',
@@ -767,25 +770,27 @@ export function createFilterBase(host){
     const pinAccepts = async(pin, type)=>(pin.spec.accepts ? pin.spec.accepts(pin, type)
         : (await pin.spec.types?.(pin) ?? []).some(offered=>fits(type, offered)));
 
+    /** @typedef {{ length: number, at: (index: number) => any, version?: number }} Items */
     /**
-     * IEnumPins or IEnumMediaTypes over a list taken when it is made, handing
-     * out each item with `give`.
+     * The owner keeps the list alive. A graph can change underneath it,
+     * so its enumerators must check the version before touching an entry.
      *
-     * @param {string} iid @param {() => any[] | Promise<any[]>} source
-     * @param {(item: any) => number} give @param {any[]} items
+     * @param {string} iid @param {() => Items | Promise<Items>} source
+     * @param {(item: any) => number | Promise<number>} give @param {Items} items
      * @param {number} [position]
-     * @param {Filter} [owner]  A filter whose pins are listed: the enumerator holds it.
+     * @param {import('../ole32/objects.js').ComObject | null} [owner]
      * @returns {number}
      */
     const enumerator = (iid, source, give, items, position = 0, owner)=>{
-        const state = { position, items };
-        if (owner)
-        {
-            void /** @type {any} */ (owner.object)?.addRef(IID_IBASE_FILTER);
-        }
+        const state = { position, items, version: items.version };
+        void owner?.addRef(iid === IID_IENUM_PINS ? IID_IBASE_FILTER : IID_IFILTER_GRAPH);
         /** @type {Record<string, (s: typeof state, args: number[]) => number | Promise<number>>} */
         const methods = {
-            Next: (s, [count, out, fetched])=>{
+            Next: async(s, [count, out, fetched])=>{
+                if (s.version !== s.items.version)
+                {
+                    return VFW_E_ENUM_OUT_OF_SYNC;
+                }
                 if (out === 0)
                 {
                     return E_POINTER;
@@ -798,7 +803,7 @@ export function createFilterBase(host){
                 let given = 0;
                 while (given < (count >>> 0) && s.position < s.items.length)
                 {
-                    const item = give(s.items[s.position]);
+                    const item = await give(s.items.at(s.position));
                     if (!item)
                     {
                         if (fetched)
@@ -818,6 +823,14 @@ export function createFilterBase(host){
                 return given === (count >>> 0) ? S_OK : S_FALSE;
             },
             Skip: (s, [count])=>{
+                if (s.version !== s.items.version)
+                {
+                    return VFW_E_ENUM_OUT_OF_SYNC;
+                }
+                if (iid === IID_IENUM_FILTERS && s.position === s.items.length)
+                {
+                    return E_INVALIDARG;
+                }
                 const next = s.position + (count >>> 0);
                 if (next > s.items.length)
                 {
@@ -833,6 +846,7 @@ export function createFilterBase(host){
             },
             Reset: async s=>{
                 s.items = await source();
+                s.version = s.items.version;
                 s.position = 0;
                 return S_OK;
             },
@@ -841,15 +855,17 @@ export function createFilterBase(host){
                 {
                     return E_POINTER;
                 }
+                if (s.version !== s.items.version)
+                {
+                    return VFW_E_ENUM_OUT_OF_SYNC;
+                }
                 guest.setPtr(out, enumerator(iid, source, give, s.items, s.position, owner));
                 return S_OK;
             },
         };
         return host.publish(createComObject(iid, {
             state, interfaces: [describe(iid, IENUM_SLOTS, methods)],
-            destroy: ()=>{
-                /** @type {any} */ (owner?.object)?.release();
-            },
+            destroy: ()=>{ owner?.release(); },
         }), iid);
     };
 
@@ -1461,7 +1477,8 @@ export function createFilterBase(host){
                 return E_POINTER;
             }
             const source = ()=>[...filter.pins];
-            guest.setPtr(out, enumerator(IID_IENUM_PINS, source, handPin, source(), 0, filter));
+            guest.setPtr(out, enumerator(IID_IENUM_PINS, source, handPin, source(), 0,
+                filter.object));
             return S_OK;
         },
         /** HRESULT FindPin(LPCWSTR Id, IPin **ppPin) */
@@ -1714,7 +1731,7 @@ export function createFilterBase(host){
     });
 
     return {
-        defineFilter, makePin, persistBag, mediaType, readMediaType, writeMediaType,
+        defineFilter, enumerator, makePin, persistBag, mediaType, readMediaType, writeMediaType,
         createMediaType,
         deleteMediaType, call, queryInterface, addRef, release, qualityControl,
         changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, checkType, acquire,

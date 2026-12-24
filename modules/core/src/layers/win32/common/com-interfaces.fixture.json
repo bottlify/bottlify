@@ -185,6 +185,7 @@
 "{55272A00-42CB-11CE-8135-00AA004BB851}": {"name":"IPropertyBag","methods":["Read:ppp Write:pp"]},
 "{56A86891-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IPin","methods":["Connect:pp ReceiveConnection:pp Disconnect: ConnectedTo:p ConnectionMediaType:p QueryPinInfo:p QueryDirection:p QueryId:p QueryAccept:p EnumMediaTypes:p QueryInternalConnections:pp EndOfStream: BeginFlush: EndFlush: NewSegment:qqd"]},
 "{56A86892-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IEnumPins","methods":["Next:wpp Skip:w Reset: Clone:p"]},
+"{56A86893-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IEnumFilters","methods":["Next:wpp Skip:w Reset: Clone:p"]},
 "{56A86895-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IBaseFilter","methods":["GetClassID:p Stop: Pause: Run:q GetState:wp SetSyncSource:p GetSyncSource:p EnumPins:p FindPin:pp QueryFilterInfo:p JoinFilterGraph:pp QueryVendorInfo:p"]},
 "{56A86897-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IReferenceClock","methods":["GetTime:p AdviseTime:qqnp AdvisePeriodic:qqnp Unadvise:n"]},
 "{56A86899-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IMediaFilter","methods":["GetClassID:p Stop: Pause: Run:q GetState:wp SetSyncSource:p GetSyncSource:p"]},
