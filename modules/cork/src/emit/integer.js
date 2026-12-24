@@ -2035,8 +2035,9 @@ export function prepare(e, operand, options){
             && operand.segment !== 4 && operand.segment !== 5
             && operand.addressSize !== (isLong(e) ? 32 : 16);
         e.fixedNext = fixedAddress(e, operand);
-        e.sharedNext = options?.through === true && sharesBase(e, operand);
-        if (e.sharedNext && addressUnasked(e, operand.size, options?.store === true))
+        const shared = options?.through === true && sharesBase(e, operand);
+        e.shared = shared ? operand : null;
+        if (shared && addressUnasked(e, operand.size, options?.store === true))
         {
             leftUnwritten(e, Local.addr);
             checkAccess(e, operand.size, options);
@@ -2087,7 +2088,7 @@ export function accessAddress(e, operand){
         e.b.localGet(registerLocal(e, 4));
         return e.layout.ramBase + disp;
     }
-    if (!e.sharedNext)
+    if (e.shared !== operand)
     {
         e.b.localGet(Local.addr);
         return e.layout.ramBase;
