@@ -924,7 +924,7 @@ export function createGraphicsFunctions(kit, deps){
                 {
                     return InvalidParameter;
                 }
-                return create(dcTarget(hdc >>> 0), out);
+                return create(dcTarget(hdc), out);
             }),
         GdipCreateFromHDC2: fn('Status GdipCreateFromHDC2(HDC hdc, HANDLE device, '
             + 'GpGraphics **graphics)', ([hdc, , out])=>functions.GdipCreateFromHDC.handler([hdc,
@@ -945,7 +945,7 @@ export function createGraphicsFunctions(kit, deps){
                 {
                     return OutOfMemory;
                 }
-                return create(dcTarget(hdc), out, 96, 96, hwnd >>> 0 || -1);
+                return create(dcTarget(hdc), out, 96, 96, hwnd || -1);
             }),
         GdipCreateFromHWNDICM: fn('Status GdipCreateFromHWNDICM(HWND hwnd, GpGraphics **graphics)',
             ([hwnd, out])=>functions.GdipCreateFromHWND.handler([hwnd,
@@ -968,11 +968,11 @@ export function createGraphicsFunctions(kit, deps){
         GdipCreateBitmapFromGraphics: fn('Status GdipCreateBitmapFromGraphics(INT width, '
             + 'INT height, GpGraphics *graphics, GpBitmap **bitmap)', ([width, height, at, out])=>{
             const g = get(at);
-            if (!g || !out || (width | 0) <= 0 || (height | 0) <= 0)
+            if (!g || !out || width <= 0 || height <= 0)
             {
                 return InvalidParameter;
             }
-            const made = images.create(width | 0, height | 0, 0xe200b, g.dpiX, g.dpiY);
+            const made = images.create(width, height, 0xe200b, g.dpiX, g.dpiY);
             if (made === 0)
             {
                 return OutOfMemory;
@@ -1054,7 +1054,7 @@ export function createGraphicsFunctions(kit, deps){
         })),
         GdipReleaseDC: fn('Status GdipReleaseDC(GpGraphics *graphics, HDC hdc)', ([at, hdc])=>{
             const g = get(at);
-            if (!g || g.heldDc === 0 || (hdc >>> 0) !== g.heldDc)
+            if (!g || g.heldDc === 0 || hdc !== g.heldDc)
             {
                 return InvalidParameter;
             }
