@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { convertFrame, createColorSpaceConverter, layoutOf, rgbType,
     writeConverted } from './colorspace.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, createFilterBase } from './filter.js';
+import { createMemoryAllocator } from './allocator.js';
+import { IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN } from './interfaces.js';
 import { createPassThru } from './passthru.js';
 import { createComObject } from '../ole32/objects.js';
 import { mediaTypes } from '../common/media-type.js';
@@ -350,3 +352,78 @@ testAtWidths('the converter offers six layouts and can produce each of them', as
         }
     }
 });
+
+testAtWidths('the input allocator reserves the output until the input sample returns',
+    async width=>{
+        const guest = guestOver(new Uint8Array(0x8000), width);
+        const [allocator, sample, props, result] = [0x100, 0x200, 0x300, 0x400];
+        let fail = true;
+        guest.setPtr(allocator, 0x500);
+        guest.setPtr(sample, 0x600);
+        guest.setPtr(0x500 + width * 7, 7);
+        guest.setPtr(0x600 + width * 13, 13);
+        guest.setPtr(0x600 + width * 2, 2);
+        let next = 0x1000;
+        /** @type {Map<number, any>} */
+        const objects = new Map();
+        /** @type {number[]} */
+        const calls = [];
+        /** @type {import('./filter.js').FilterHost} */
+        const host = {
+            guest, currentThread: ()=>null, free: ()=>{},
+            allocate: n=>{
+                const at = next;
+                next += n + 16;
+                return at;
+            },
+            publish: object=>{
+                const at = 0x800 + objects.size * 16;
+                objects.set(at, object);
+                return at;
+            },
+            createInstance: (clsid, iid)=>host.publish(
+                createComObject(clsid, createMemoryAllocator(host)()), iid),
+            callGuest: async(slot, args)=>{
+                calls.push(slot);
+                if (slot === 7)
+                {
+                    if (fail)
+                    {
+                        return 0x80004005;
+                    }
+                    guest.setPtr(args[1], sample);
+                }
+                return slot === 13 ? 1 : 0;
+            },
+        };
+        const base = createFilterBase(host);
+        const [[clsid, define]] = createColorSpaceConverter(base, host, createPassThru(base, host));
+        const filter = createComObject(clsid, /** @type {() => any} */ (define)()).state;
+        const [input, output] = filter.pins;
+        assert.equal(await input.spec.connected(input, video(RGB24, 2, 2, 24)), 0);
+        assert.equal(await output.spec.connected(output, video(ARGB32, 2, 2, 32)), 0);
+        Object.assign(output, { peer: 1, memInput: 2, allocator });
+        const methods = input.object.interfaceFor(IID_IMEM_INPUT_PIN).methods;
+        const get = methods.find((/** @type {any} */ m)=>m.name === 'GetAllocator');
+        assert.equal(await get.invoke(input.object, [result]), 0);
+        const pool = objects.get(guest.ptr(result));
+        /** @param {string} name @param {number[]} args */
+        const call = (name, ...args)=>pool.interfaceFor(IID_IMEM_ALLOCATOR).methods
+            .find((/** @type {any} */ m)=>m.name === name).invoke(pool, args);
+        guest.set32(props, 1);
+        guest.set32(props + 4, 16);
+        guest.set32(props + 8, 1);
+        assert.equal(await call('SetProperties', props, props + 16), 0);
+        assert.equal(await call('Commit'), 0);
+        assert.equal(await call('GetBuffer', result, 0, 0, 0) >>> 0, 0x80004005);
+        assert.equal(guest.ptr(result), 0);
+        fail = false;
+        calls.length = 0;
+        assert.equal(await call('GetBuffer', result, 0, 0, 1), 0);
+        assert.deepEqual(calls, [7, 13]);
+        const inputSample = objects.get(guest.ptr(result));
+        await inputSample.lastRelease();
+        assert.equal(inputSample.release(), 0);
+        assert.deepEqual(calls, [7, 13, 2]);
+        assert.equal(await call('Decommit'), 0);
+    });

@@ -245,7 +245,10 @@ sequenceDiagram
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors
-  with a six-level color cube.
+  with a six-level color cube. The converter's input allocator reserves a downstream
+  sample when it hands out an input buffer. It checks the format again on delivery
+  and releases an unused reservation on the input sample's last Release. A paired
+  input reports whether its downstream receiver can block.
   The AVI Decompressor checks the input subtype against the bitmap header. Its output pin
   proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
   decides which proposals it accepts. An output pin tries the receiver's preferred types
@@ -264,7 +267,8 @@ sequenceDiagram
   returns its error, decommits the previous outputs and stays stopped. If Pause or Run
   fails, the graph stops its filters and returns the first failure.
   Allocator calls stay on the thread that requested the state change, even when
-  Stop has to wait for a delivery on the streaming thread.
+  Stop has to wait for a delivery on the streaming thread. Disconnecting an
+  output decommits its allocator before dropping the reference.
   Each filter is registered as DllRegisterServer registers it, its moniker's
   property bag answering the FilterData a program reads (`devenum.js`); the devices devenum
   lists itself (the audio renderers, each installed video compressor) are `@device:cm:` monikers

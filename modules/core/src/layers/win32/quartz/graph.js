@@ -2206,7 +2206,7 @@ export function registerQuartzClasses(registry, host){
         registry.registerClass(CLSID_SEEKING_PASS_THRU, passThru.seekingPassThru);
         for (const [clsid, define] of [...createRenderers(base, host.filters, passThru),
             ...createParsers(base, host.filters),
-            ...createColorSpaceConverter(base, host.filters, passThru),
+            ...createColorSpaceConverter(base, host.filters, passThru, host.stream?.objectAt),
             ...host.filters.acm
                 ? createAcmWrapper(base, host.filters, host.filters.acm, passThru) : [],
             ...host.filters.icm
