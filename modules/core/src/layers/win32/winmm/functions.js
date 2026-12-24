@@ -529,7 +529,7 @@ export function createWinmmFunctions(host){
         sig: `MMRESULT ${name}(MMRESULT mmrError, LPTSTR pszText, UINT cchText)`,
         /** @type {import('../common/text.js').PairedHandler} */
         handler: ([error, buffer, room], text)=>{
-            const said = texts.get(error >>> 0);
+            const said = texts.get(error);
             if (said === undefined)
             {
                 return MMSYSERR_BADERRNUM;
@@ -540,7 +540,7 @@ export function createWinmmFunctions(host){
             }
             if (buffer)
             {
-                text.write(buffer, said, room >>> 0);
+                text.write(buffer, said, room);
             }
             return MMSYSERR_NOERROR;
         },
@@ -1110,7 +1110,7 @@ export function createWinmmFunctions(host){
                     {
                         return MMSYSERR_BADDEVICEID;
                     }
-                    if (wholeAddress(caps) < NEVER_MAPPED)
+                    if (caps < NEVER_MAPPED)
                     {
                         return MMSYSERR_INVALPARAM;
                     }
@@ -1122,13 +1122,13 @@ export function createWinmmFunctions(host){
                 text: true,
                 bare: 'A',
                 sig: 'BOOL PlaySound(LPCTSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-                handler: ([sound, module, flags], text)=>playSound(sound, module, flags >>> 0,
+                handler: ([sound, module, flags], text)=>playSound(sound, module, flags,
                     text),
             },
             sndPlaySound: {
                 text: true,
                 sig: 'BOOL sndPlaySound(LPCTSTR pszSound, UINT fuSound)',
-                handler: ([sound, flags], text)=>playSound(sound, 0, flags >>> 0, text),
+                handler: ([sound, flags], text)=>playSound(sound, 0, flags, text),
             },
         }),
 
@@ -1304,7 +1304,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if ((size >>> 0) < WAVEHDR.SIZE)
+                if (size < WAVEHDR.SIZE)
                 {
                     return MMSYSERR_INVALPARAM;
                 }

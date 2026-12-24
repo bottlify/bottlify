@@ -1096,16 +1096,16 @@ export function createQueryFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, infoClass, buffer, length, returnLength])=>{
                 const wanted = wholeAddress(infoClass);
-                const named = (handle >>> 0) === CURRENT_PROCESS ? null
-                    : host.processOf?.(handle >>> 0) ?? null;
+                const named = handle === CURRENT_PROCESS ? null
+                    : host.processOf?.(handle) ?? null;
                 // The run's record of this process is this process too.
                 const child = named && !named.current && named.id !== host.processId ? named : null;
                 const needed = LIMITED_PROCESS_CLASSES.has(wanted)
                     ? PROCESS_QUERY_LIMITED_INFORMATION : PROCESS_QUERY_INFORMATION;
-                const refused = (handle >>> 0) === CURRENT_PROCESS ? null
-                    : named === null ? host.handleType?.(handle >>> 0)
+                const refused = handle === CURRENT_PROCESS ? null
+                    : named === null ? host.handleType?.(handle)
                         ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE
-                        : allows(host.handleAccess?.(handle >>> 0) ?? null, needed) ? null
+                        : allows(host.handleAccess?.(handle) ?? null, needed) ? null
                             : STATUS.ACCESS_DENIED;
                 // Windows checks the class, then a fixed-size class's length, then
                 // the handle and its rights (Wine's info.c 1860, 2115,
@@ -1120,13 +1120,13 @@ export function createQueryFunctions(host){
                     {
                         return STATUS.INVALID_INFO_CLASS;
                     }
-                    return (length >>> 0) < (fixed.get(wanted) ?? 0)
+                    return (length) < (fixed.get(wanted) ?? 0)
                         ? STATUS.INFO_LENGTH_MISMATCH : refused;
                 }
                 if (DEBUG_CLASSES.has(wanted) && host.debugState)
                 {
                     return debugInformation(child, wanted,
-                        wholeAddress(buffer), length >>> 0, wholeAddress(returnLength));
+                        buffer, length, returnLength);
                 }
                 if (child)
                 {
@@ -1195,13 +1195,13 @@ export function createQueryFunctions(host){
                 }
                 if (IMAGE_NAME_CLASSES.has(wanted))
                 {
-                    return imageName(null, wanted, wholeAddress(buffer), length >>> 0,
-                        wholeAddress(returnLength));
+                    return imageName(null, wanted, buffer, length,
+                        returnLength);
                 }
                 if (wanted === PROCESS_PRIORITY_CLASS)
                 {
-                    return priorityClass(wholeAddress(buffer), length >>> 0,
-                        wholeAddress(returnLength));
+                    return priorityClass(buffer, length,
+                        returnLength);
                 }
                 return STATUS.INVALID_INFO_CLASS;
             },

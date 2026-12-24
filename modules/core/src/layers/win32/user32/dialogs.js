@@ -1543,7 +1543,7 @@ export function createDialogFunctions(options){
             handler: ([hwnd, id, string], text)=>{
                 const control = controlOf(hwnd, id);
                 return !control ? 0 : after(programSend(control.hwnd, WM_SETTEXT, 0,
-                    wholeAddress(string), text.wide), ()=>1);
+                    string, text.wide), ()=>1);
             },
         },
 
@@ -1555,8 +1555,8 @@ export function createDialogFunctions(options){
         GetDlgItemText: {
             text: true,
             sig: 'UINT GetDlgItemText(HWND hDlg, int nIDDlgItem, LPTSTR lpString, int cchMax)',
-            handler: ([hwnd, id, out, max], text)=>(wholeAddress(out) === 0 ? 0
-                : text.write(wholeAddress(out), controlOf(hwnd, id)?.title ?? '', max | 0)),
+            handler: ([hwnd, id, out, max], text)=>(out === 0 ? 0
+                : text.write(out, controlOf(hwnd, id)?.title ?? '', max)),
         },
 
         /**
@@ -1675,9 +1675,9 @@ export function createDialogFunctions(options){
         IsDialogMessage: {
             text: true,
             sig: 'BOOL IsDialogMessage(HWND hDlg, LPMSG lpMsg)',
-            handler: ([dialog, msg], text)=>isDialogMessage(dialog >>> 0,
-                readMessage(guest, wholeAddress(msg), userLayouts(host.pointerSize), text),
-                wholeAddress(msg)),
+            handler: ([dialog, msg], text)=>isDialogMessage(dialog,
+                readMessage(guest, msg, userLayouts(host.pointerSize), text),
+                msg),
         },
     });
 }

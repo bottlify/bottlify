@@ -1799,7 +1799,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHDefExtractIcon(LPCTSTR pszIconFile, int iIndex, UINT uFlags, HICON '
                 + '*phiconLarge, HICON *phiconSmall, UINT nIconSize)',
             handler: ([file, index, , large, small], text)=>{
-                if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
+                if (large === 0 && small === 0)
                 {
                     return S_OK;
                 }

@@ -988,7 +988,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_SUCCESS;
                 }
-                writeRandom(host.guest, buffer, count >>> 0);
+                writeRandom(host.guest, buffer, count);
                 return STATUS_SUCCESS;
             },
         },
@@ -1008,7 +1008,7 @@ export function createBcryptPrimitivesFunctions(host){
             sig: 'BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData)',
             /** @param {number[]} args */
             handler: ([buffer, count])=>{
-                writeRandom(host.guest, buffer, count >>> 0);
+                writeRandom(host.guest, buffer, count);
                 return 1;
             },
         },

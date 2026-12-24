@@ -2036,7 +2036,7 @@ export function createDrawingFunctions(
                     host.divergence?.('GdiGradientFill',
                         'at eight bits and fewer a gradient is not dithered');
                 }
-                return interfaces && interfaces.gradientFill(handle >>> 0, used, shapes, mode >>> 0)
+                return interfaces && interfaces.gradientFill(handle, used, shapes, mode)
                     ? 1 : 0;
             },
         },
@@ -2057,7 +2057,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest));
+                const image = readDib(info, bits, usage, dcOf(dest));
                 if (!image)
                 {
                     return 0;
@@ -2164,8 +2164,8 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const interfaces = bound(handle);
-                return interfaces ? (interfaces.strokeTo(handle >>> 0,
-                    [{ x: x | 0, y: y | 0 }]), 1) : 0;
+                return interfaces ? (interfaces.strokeTo(handle,
+                    [{ x: x, y: y }]), 1) : 0;
             },
         },
 
@@ -2181,7 +2181,7 @@ export function createDrawingFunctions(
             handler: ([handle, x, y, color])=>{
                 const interfaces = bound(handle);
                 return interfaces
-                    ? interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0) >>> 0
+                    ? interfaces.setPixel(handle, x, y, color) >>> 0
                     : 0xffffffff;
             },
         },
@@ -2256,8 +2256,8 @@ export function createDrawingFunctions(
                     return 1;
                 }
                 const points = directedArc(dcOf(handle), box);
-                const back = interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                interfaces.strokeTo(handle >>> 0, points.slice(1));
+                const back = interfaces.moveToEx(handle, points[0].x, points[0].y);
+                interfaces.strokeTo(handle, points.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle, back.x, back.y);
@@ -2304,9 +2304,9 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const through = pointsAt(wholeAddress(points), count | 0);
-                const back = interfaces.moveToEx(handle >>> 0, through[0].x, through[0].y);
-                interfaces.strokeTo(handle >>> 0, through.slice(1));
+                const through = pointsAt(points, count);
+                const back = interfaces.moveToEx(handle, through[0].x, through[0].y);
+                interfaces.strokeTo(handle, through.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle, back.x, back.y);
@@ -2325,7 +2325,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                interfaces.strokeTo(handle >>> 0, pointsAt(wholeAddress(points), count >>> 0));
+                interfaces.strokeTo(handle, pointsAt(points, count));
                 return 1;
             },
         },
@@ -2350,7 +2350,7 @@ export function createDrawingFunctions(
                     arcIntoPath(interfaces, handle, directedArcCurves(dcOf(handle), box), true);
                     return 1;
                 }
-                interfaces.strokeTo(handle >>> 0, directedArc(dcOf(handle), box));
+                interfaces.strokeTo(handle, directedArc(dcOf(handle), box));
                 return 1;
             },
         },
@@ -2373,7 +2373,7 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 curvesThrough(interfaces, handle, { ...dc.position },
-                    pointsAt(wholeAddress(points), count >>> 0));
+                    pointsAt(points, count));
                 return 1;
             },
         },
@@ -2416,7 +2416,7 @@ export function createDrawingFunctions(
                 /** @param {Place} to */
                 const moved = to=>{
                     drawn.end();
-                    interfaces.moveToEx(handle >>> 0, to.x, to.y);
+                    interfaces.moveToEx(handle, to.x, to.y);
                     drawn = stroke(interfaces, handle, to);
                 };
                 for (let at = 0; at < count; at++)
@@ -2528,8 +2528,8 @@ export function createDrawingFunctions(
                 const back = { ...dcOf(handle).position };
                 for (const run of runs)
                 {
-                    interfaces.moveToEx(handle >>> 0, run[0].x, run[0].y);
-                    interfaces.strokeTo(handle >>> 0, run.slice(1));
+                    interfaces.moveToEx(handle, run[0].x, run[0].y);
+                    interfaces.strokeTo(handle, run.slice(1));
                 }
                 interfaces.moveToEx(handle, back.x, back.y);
                 return 1;
@@ -2554,7 +2554,7 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const through = pointsAt(points, count);
-                const back = interfaces.moveToEx(handle >>> 0, through[0].x, through[0].y);
+                const back = interfaces.moveToEx(handle, through[0].x, through[0].y);
                 curvesThrough(interfaces, handle, through[0], through.slice(1));
                 if (back)
                 {
@@ -2599,7 +2599,7 @@ export function createDrawingFunctions(
                 // them for each turn a sweep asks for.
                 const steps = Math.min(Math.max(1, Math.ceil(Math.abs(turn) * r / 2)),
                     Math.ceil(Math.abs(turn) / (2 * Math.PI) + 1) * 4096);
-                interfaces.strokeTo(handle >>> 0, Array.from({ length: steps + 1 }, (_, index)=>{
+                interfaces.strokeTo(handle, Array.from({ length: steps + 1 }, (_, index)=>{
                     const angle = from + turn * index / steps;
                     return { x: Math.round(x + r * Math.cos(angle)),
                         y: Math.round(y - r * Math.sin(angle)) };
@@ -2962,8 +2962,8 @@ export function createDrawingFunctions(
                 {
                     host.divergence?.('Ellipse', 'a dashed pen outlines an ellipse whole');
                 }
-                return interfaces && interfaces.ellipse(handle >>> 0,
-                    left | 0, top | 0, right | 0, bottom | 0) ? 1 : 0;
+                return interfaces && interfaces.ellipse(handle,
+                    left, top, right, bottom) ? 1 : 0;
             },
         },
 

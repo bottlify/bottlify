@@ -7,7 +7,6 @@
 import { SLIST_LONG } from './slist-long.js';
 import { guestException } from '../common/raise.js';
 import { STATUS } from '../ntdll/status.js';
-import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 
 /**
@@ -185,11 +184,11 @@ export function createSListFunctions(host){
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>{
-                if (long && (wholeAddress(header) & 15) !== 0)
+                if (long && (header & 15) !== 0)
                 {
                     throw guestException(STATUS.DATATYPE_MISALIGNMENT);
                 }
-                guest.fill(wholeAddress(header), 0, long ? HEADER_64.SIZE : HEADER.SIZE);
+                guest.fill(header, 0, long ? HEADER_64.SIZE : HEADER.SIZE);
                 return 0;
             },
         },

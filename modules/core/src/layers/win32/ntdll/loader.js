@@ -284,15 +284,15 @@ export function createLoaderFunctions({
                 + 'PUNICODE_STRING DllName, PVOID *BaseAddress)',
             /** @param {number[]} args */
             handler: ([path, characteristics, name, out])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(name) === 0)
+                if (out === 0 || name === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const asIs = wholeAddress(characteristics) !== 0
-                    && (guest.u32(wholeAddress(characteristics)) & LDR_DONT_RESOLVE_REFS) !== 0;
-                const flags = ((path & 1) !== 0 ? wholeAddress(path) & ~1 : 0)
+                const asIs = characteristics !== 0
+                    && (guest.u32(characteristics) & LDR_DONT_RESOLVE_REFS) !== 0;
+                const flags = ((path & 1) !== 0 ? path & ~1 : 0)
                     | (asIs ? DONT_RESOLVE_DLL_REFERENCES : 0);
-                const counted = terminated(wholeAddress(name), 2);
+                const counted = terminated(name, 2);
                 const asked = guest.wstr(counted, MAX_PATH_BYTES);
                 free(counted);
                 const fixed = /^([A-Za-z]:|[\\/]|\.\.?[\\/])/.test(asked);

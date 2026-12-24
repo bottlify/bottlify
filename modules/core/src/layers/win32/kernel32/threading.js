@@ -1899,10 +1899,10 @@ export function createThreadingFunctions(host){
                 const listed = host.processes?.() ?? listProcesses(kernel, {
                     id: ownId(), parent: (host.parentProcessId ?? 0) >>> 0,
                     path: host.imagePath?.() ?? '' });
-                const id = (of >>> 0) || ownId();
+                const id = of || ownId();
                 /** @param {import('./cross-process.js').LoadedModule[]} modules */
                 const taken = modules=>kernel.handles.open('snapshot', {
-                    flags: flags >>> 0,
+                    flags: flags,
                     processes: listed.map(process=>({ id: process.id, parent: process.parent,
                         threads: Math.max(process.threads.length, 1), path: process.path })),
                     threads: listed.flatMap(process=>process.threads

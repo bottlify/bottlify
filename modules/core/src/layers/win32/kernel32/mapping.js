@@ -1430,8 +1430,8 @@ export function createMappingFunctions(host){
                 // A copy-on-write section's view is written in memory alone:
                 // its pages are the process's own copies, never the file's.
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
-                    && ((access >>> 0) & FILE_MAP_WRITE) !== 0;
-                const protection = viewProtection(access >>> 0);
+                    && (access & FILE_MAP_WRITE) !== 0;
+                const protection = viewProtection(access);
                 const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;
                 if (lies && !sourced && !host.back(address, address + room))

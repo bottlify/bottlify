@@ -8746,7 +8746,7 @@ export function createWindowFunctions(host){
         CallMsgFilter: {
             text: true,
             sig: 'BOOL CallMsgFilter(LPMSG lpMsg, int nCode)',
-            handler: ([msg, code])=>msgFilter(wholeAddress(msg), code | 0, host.callerThread?.()),
+            handler: ([msg, code])=>msgFilter(msg, code, host.callerThread?.()),
         },
 
         /**
@@ -8774,7 +8774,7 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'BOOL UnregisterClass(LPCTSTR lpClassName, HINSTANCE hInstance)',
             handler: ([className, instance], text)=>unregister(className, text,
-                wholeAddress(instance)),
+                instance),
         },
 
         /** The class's atom, which is what Windows answers for the BOOL. */
@@ -8814,8 +8814,8 @@ export function createWindowFunctions(host){
             sig: 'HWND FindWindowEx(HWND hWndParent, HWND hWndChildAfter, LPCTSTR lpszClass, '
                 + 'LPCTSTR lpszWindow)',
             handler: ([parent, after, className, windowName], text)=>
-                findWindow(parent >>> 0, after >>> 0, wholeAddress(className),
-                    wholeAddress(windowName), text),
+                findWindow(parent, after, className,
+                    windowName, text),
         },
 
         /**
@@ -8826,7 +8826,7 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'HWND FindWindow(LPCTSTR lpClassName, LPCTSTR lpWindowName)',
             handler: ([className, windowName], text)=>
-                findWindow(0, 0, wholeAddress(className), wholeAddress(windowName), text),
+                findWindow(0, 0, className, windowName, text),
         },
 
         /**
@@ -9101,11 +9101,11 @@ export function createWindowFunctions(host){
                 const readsWide = own
                     ? own === controlProcedures['#32770'] && record.unicode === true
                     : procReads(record);
-                if (readsWide !== text.wide && !host.allocate && wholeAddress(string) !== 0)
+                if (readsWide !== text.wide && !host.allocate && string !== 0)
                 {
                     return 0;
                 }
-                return andThen(sendAcross(record.hwnd, WM_SETTEXT, 0, wholeAddress(string),
+                return andThen(sendAcross(record.hwnd, WM_SETTEXT, 0, string,
                     host.callerThread?.(), text.wide), ()=>1);
             },
         },

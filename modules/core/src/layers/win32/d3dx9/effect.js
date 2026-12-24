@@ -3883,7 +3883,7 @@ export function createEffects(host, helpers, options = {}){
                 }
                 const origin = effect.origin;
                 return helpers.compile(origin.source, { entry: found.name,
-                    profile: cString(target), flags: flags >>> 0, defines: origin.defines,
+                    profile: cString(target), flags: flags, defines: origin.defines,
                     include: replay(origin.files) }).then(result=>{
                     if (errorsOut !== 0 && result.messages !== '')
                     {

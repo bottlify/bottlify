@@ -628,9 +628,9 @@ export function createMp3Provider(host){
                     /** @type {Stream} */
                     const stream = {
                         handle: nextHandle++,
-                        user: user >>> 0,
+                        user: user,
                         fetch: fetch,
-                        totalSize: totalSize >>> 0,
+                        totalSize: totalSize,
                         // Aligned to its size, so it lies whole in one of the
                         // guest's 64 KiB frames and its views are the bytes themselves.
                         region: allocate(REGION_BYTES, REGION_BYTES),
@@ -700,10 +700,10 @@ export function createMp3Provider(host){
                         return 0;
                     }
                     const thread = currentThread();
-                    const wanted = Math.max(0, Math.floor((request | 0) / 2));
+                    const wanted = Math.max(0, Math.floor(request / 2));
                     const progress = { given: 0 };
                     const answered = ()=>{
-                        note(`process #${stream.handle} asked=${request | 0}`
+                        note(`process #${stream.handle} asked=${request}`
                             + ` gave=${progress.given * 2} read=${stream.furthest}`
                             + ` frames=${stream.frames} done=${stream.done}`);
                         return progress.given * 2;
@@ -745,7 +745,7 @@ export function createMp3Provider(host){
                     }
                     resetLayer3(regionOf(stream).state);
                     // -1 asks for the decoder's state to be dropped and nothing else.
-                    if ((offset | 0) === -1)
+                    if (offset === -1)
                     {
                         note(`seek #${stream.handle} reset`);
                         return ASI_NOERR;

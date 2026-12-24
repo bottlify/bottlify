@@ -4039,7 +4039,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'BOOL EnumDisplayDevices(LPCTSTR lpDevice, DWORD iDevNum, '
                 + 'PDISPLAY_DEVICEA/W lpDisplayDevice, DWORD dwFlags)',
             handler: ([device, index, out], text)=>enumDisplayDevices(
-                text.optional(wholeAddress(device)), index >>> 0, wholeAddress(out), text),
+                text.optional(device), index, out, text),
         },
 
         /**
@@ -4052,7 +4052,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'LONG ChangeDisplaySettingsEx(LPCTSTR lpszDeviceName, DEVMODEA/W *lpDevMode, '
                 + 'HWND hwnd, DWORD dwflags, LPVOID lParam)',
             handler: ([, devMode, , flags], text)=>
-                changeDisplaySettings(wholeAddress(devMode), flags >>> 0, text),
+                changeDisplaySettings(devMode, flags, text),
         },
 
         /**
@@ -4067,7 +4067,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             text: true,
             sig: 'LONG ChangeDisplaySettings(DEVMODEA/W *lpDevMode, DWORD dwFlags)',
             handler: ([devMode, flags], text)=>
-                changeDisplaySettings(wholeAddress(devMode), flags >>> 0, text),
+                changeDisplaySettings(devMode, flags, text),
         },
 
         /**
@@ -4739,7 +4739,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         CharNext: {
             text: true,
             sig: 'LPTSTR CharNext(LPCTSTR lpsz)',
-            handler: ([string], text)=>characterAfter(wholeAddress(string), text),
+            handler: ([string], text)=>characterAfter(string, text),
         },
 
         /**
@@ -4752,13 +4752,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             text: true,
             sig: 'BOOL OemToCharBuff(LPCSTR lpszSrc, LPTSTR lpszDst, DWORD cchDstLength)',
             handler: ([source, target, count], text)=>
-                translate(source, target, count >>> 0, true, text),
+                translate(source, target, count, true, text),
         },
         CharToOemBuff: {
             text: true,
             sig: 'BOOL CharToOemBuff(LPCTSTR lpszSrc, LPSTR lpszDst, DWORD cchDstLength)',
             handler: ([source, target, count], text)=>
-                translate(source, target, count >>> 0, false, text),
+                translate(source, target, count, false, text),
         },
         OemToChar: {
             text: true,
@@ -4823,7 +4823,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             text: true,
             sig: 'LPTSTR CharPrev(LPCTSTR lpszStart, LPCTSTR lpszCurrent)',
             handler: ([start, current], text)=>
-                characterBefore(guest, text, wholeAddress(start), wholeAddress(current)),
+                characterBefore(guest, text, start, current),
         },
 
         /**
@@ -4837,8 +4837,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([codePage, start, current])=>
-                characterBefore(guest, inPage(codePage & 0xffff), wholeAddress(start),
-                    wholeAddress(current)),
+                characterBefore(guest, inPage(codePage & 0xffff), start,
+                    current),
         },
 
         /**
@@ -4851,7 +4851,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'LPSTR CharNextExA(WORD CodePage, LPCSTR lpCurrentChar, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([codePage, string])=>
-                characterAfter(wholeAddress(string), inPage(codePage & 0xffff)),
+                characterAfter(string, inPage(codePage & 0xffff)),
         },
 
         /** wvsprintf, its list the arguments the caller pushed. */
@@ -5058,8 +5058,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             text: true,
             sig: 'int GetClipboardFormatName(UINT format, LPTSTR lpszFormatName, int cchMaxCount)',
             handler: ([format, name, count], text)=>{
-                const found = clipboardFormatName(format >>> 0);
-                return found === null ? 0 : text.write(wholeAddress(name), found, count | 0);
+                const found = clipboardFormatName(format);
+                return found === null ? 0 : text.write(name, found, count);
             },
         },
 
@@ -5082,9 +5082,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             text: true,
             sig: 'int LoadString(HINSTANCE hInstance, UINT uID, LPTSTR lpBuffer, int cchBufferMax)',
             // The id is a 16-bit resource id: what lies above it is not read.
-            handler: ([instance, id, buffer, size], text)=>(wholeAddress(buffer) === 0 ? 0
-                : text.write(wholeAddress(buffer),
-                    host.loadString?.(wholeAddress(instance), id & 0xffff) ?? '', size | 0)),
+            handler: ([instance, id, buffer, size], text)=>(buffer === 0 ? 0
+                : text.write(buffer,
+                    host.loadString?.(instance, id & 0xffff) ?? '', size)),
         },
 
         /**
@@ -5233,7 +5233,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'HANDLE LoadImage(HINSTANCE hInst, LPCTSTR name, UINT type, int cx, int cy, UINT '
                 + 'fuLoad)',
             handler: ([instance, name, type, cx, cy, flags], text)=>
-                loadImage(instance, name, type, text, flags, cx | 0, cy | 0),
+                loadImage(instance, name, type, text, flags, cx, cy),
         },
 
         PrivateExtractIcons: {
@@ -5253,7 +5253,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         LoadCursorFromFile: {
             text: true,
             sig: 'HCURSOR LoadCursorFromFile(LPCTSTR lpFileName)',
-            handler: ([name], text)=>loadCursorFile(text.counted(wholeAddress(name), -1)),
+            handler: ([name], text)=>loadCursorFile(text.counted(name, -1)),
         },
 
         /**
@@ -5514,8 +5514,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             text: true,
             sig: 'HDEVNOTIFY RegisterDeviceNotification(HANDLE hRecipient, LPVOID '
                 + 'NotificationFilter, DWORD Flags)',
-            handler: ([recipient])=>((recipient >>> 0) === 0
-                ? 0 : host.handles.open('device-notification', { recipient: recipient >>> 0 })),
+            handler: ([recipient])=>(recipient === 0
+                ? 0 : host.handles.open('device-notification', { recipient: recipient })),
         },
 
         UnregisterDeviceNotification: {
@@ -5806,13 +5806,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         MapVirtualKey: {
             text: true,
             sig: 'UINT MapVirtualKey(UINT uCode, UINT uMapType)',
-            handler: ([code, mapType])=>mapVirtualKey(code >>> 0, mapType >>> 0),
+            handler: ([code, mapType])=>mapVirtualKey(code, mapType),
         },
 
         MapVirtualKeyEx: {
             text: true,
             sig: 'UINT MapVirtualKeyEx(UINT uCode, UINT uMapType, HKL dwhkl)',
-            handler: ([code, mapType])=>mapVirtualKey(code >>> 0, mapType >>> 0),
+            handler: ([code, mapType])=>mapVirtualKey(code, mapType),
         },
 
         /**
@@ -5824,8 +5824,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         GetKeyNameText: {
             text: true,
             sig: 'int GetKeyNameText(LONG lParam, LPTSTR lpString, int cchSize)',
-            handler: ([lParam, buffer, size], text)=>(wholeAddress(buffer) === 0 ? 0
-                : text.write(wholeAddress(buffer), keyNameOf(lParam >>> 0), size | 0)),
+            handler: ([lParam, buffer, size], text)=>(buffer === 0 ? 0
+                : text.write(buffer, keyNameOf(lParam >>> 0), size)),
         },
 
         /**
@@ -6063,7 +6063,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         SetCapture: {
             sig: 'HWND SetCapture(HWND hWnd)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>(host.menuTracked?.() ? 0 : host.setCapture(hwnd >>> 0)),
+            handler: ([hwnd])=>(host.menuTracked?.() ? 0 : host.setCapture(hwnd)),
         },
 
         GetCapture: {

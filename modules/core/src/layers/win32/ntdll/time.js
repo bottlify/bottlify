@@ -255,7 +255,7 @@ export function createTimeFunctions({ guest, kernel32, allocate, free }){
                 let status = STATUS.SUCCESS;
                 if ((set & 0xff) !== 0)
                 {
-                    resolution = Math.min(CLOCK_TICK, Math.max(FINEST, desired >>> 0));
+                    resolution = Math.min(CLOCK_TICK, Math.max(FINEST, desired));
                     resolutionSet = true;
                 }
                 else if (resolutionSet)

@@ -963,13 +963,13 @@ export function createProcessFunctions(host){
             const UNCHANGED_REFCOUNT = 2;
             const FROM_ADDRESS = 4;
             const both = PIN | UNCHANGED_REFCOUNT;
-            if ((out >>> 0) === 0 || (flags & both) === both
+            if (out === 0 || (flags & both) === both
                 || (flags & ~(both | FROM_ADDRESS)) !== 0)
             {
                 // Refused with somewhere to say it, it says no module.
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    guest.setPtr(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                 }
                 setError(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -1695,7 +1695,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow())) * 10_000n);
+                guest.set64(pointer, BigInt(Math.floor(timeNow())) * 10_000n);
                 return 1;
             },
         },

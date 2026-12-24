@@ -2781,9 +2781,9 @@ export function createTokenFunctions(host){
                     return ERROR_INVALID_PARAMETER;
                 }
                 const bytes = (type >>> 0) === SE_SERVICE
-                    ? host.serviceSecurity?.(handle >>> 0, wanted >>> 0) ?? null
-                    : isKeyType(type) ? host.keySecurity?.().describe(handle, wanted >>> 0) ?? null
-                        : kernelDescriptor(handle, wanted >>> 0);
+                    ? host.serviceSecurity?.(handle, wanted) ?? null
+                    : isKeyType(type) ? host.keySecurity?.().describe(handle, wanted) ?? null
+                        : kernelDescriptor(handle, wanted);
                 if (bytes === null)
                 {
                     return ERROR_INVALID_HANDLE;
@@ -2833,13 +2833,13 @@ export function createTokenFunctions(host){
                     : guest.snapshot(acl, aclLength(acl)));
                 const parts = { control: SE_DACL_PRESENT | SE_SACL_PRESENT,
                     owner: sidAt(owner) ?? undefined, group: sidAt(group) ?? undefined,
-                    dacl: aclOf(wholeAddress(dacl)), sacl: aclOf(wholeAddress(sacl)) };
+                    dacl: aclOf(dacl), sacl: aclOf(sacl) };
                 if (object === null)
                 {
-                    return host.keySecurity?.().keep(handle, wanted >>> 0, parts)
+                    return host.keySecurity?.().keep(handle, wanted, parts)
                         ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
                 }
-                storeParts(object, parts, wanted >>> 0);
+                storeParts(object, parts, wanted);
                 return ERROR_SUCCESS;
             },
         },
@@ -3167,9 +3167,9 @@ export function createTokenFunctions(host){
                         }
                     }
                 }
-                for (let at = 0; at < (deleteCount >>> 0); at++)
+                for (let at = 0; at < deleteCount; at++)
                 {
-                    restricted.privileges.delete(privilegeAt(wholeAddress(deleted), at).number);
+                    restricted.privileges.delete(privilegeAt(deleted, at).number);
                 }
                 guest.setPtr(out, host.handles.open('token', {
                     ...restricted, disabled: [...token.disabled ?? [], ...disabled],
@@ -3468,8 +3468,8 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_NOACCESS);
                 }
-                const count = guest.u32(wholeAddress(set));
-                const list = wholeAddress(set) + PRIVILEGE_SET_LIST;
+                const count = guest.u32(set);
+                const list = set + PRIVILEGE_SET_LIST;
                 const held = privilegesOf(object);
                 let found = 0;
                 for (let at = 0; at < count; at++)
@@ -3483,8 +3483,8 @@ export function createTokenFunctions(host){
                         attributes | SE_PRIVILEGE_USED_FOR_ACCESS);
                     }
                 }
-                const all = (guest.u32(wholeAddress(set) + 4) & PRIVILEGE_SET_ALL_NECESSARY) !== 0;
-                guest.set32(wholeAddress(result), (all ? found === count : found > 0) ? 1 : 0);
+                const all = (guest.u32(set + 4) & PRIVILEGE_SET_ALL_NECESSARY) !== 0;
+                guest.set32(result, (all ? found === count : found > 0) ? 1 : 0);
                 host.setLastError(ERROR_SUCCESS);
                 return 1;
             },

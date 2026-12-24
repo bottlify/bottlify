@@ -3381,8 +3381,8 @@ export function createGdiFunctions(host){
                         : brushStyle >>> 0,
                     hatch: hatch >>> 0,
                     ...ink ? { ink, free: ()=>objects.remove(ink) } : {},
-                    entries: user ? Array.from({ length: count >>> 0 },
-                        (_, index)=>guest.u32(wholeAddress(dashes) + index * 4)) : [],
+                    entries: user ? Array.from({ length: count },
+                        (_, index)=>guest.u32(dashes + index * 4)) : [],
                 });
             },
         },
@@ -3478,11 +3478,11 @@ export function createGdiFunctions(host){
                 + 'DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, '
                 + 'DWORD iPitchAndFamily, LPCTSTR pszFaceName)',
             handler: (args, text)=>objects.create('font', logFont({
-                height: args[0] | 0,
-                width: args[1] | 0,
-                escapement: args[2] | 0,
-                orientation: args[3] | 0,
-                weight: args[4] | 0,
+                height: args[0],
+                width: args[1],
+                escapement: args[2],
+                orientation: args[3],
+                weight: args[4],
                 italic: args[5] & 0xff,
                 underline: args[6] & 0xff,
                 strikeOut: args[7] & 0xff,
@@ -3491,7 +3491,7 @@ export function createGdiFunctions(host){
                 clipPrecision: args[10] & 0xff,
                 quality: args[11] & 0xff,
                 pitchAndFamily: args[12] & 0xff,
-                faceName: text.optional(wholeAddress(args[13]), MAX_FACE_NAME) ?? '',
+                faceName: text.optional(args[13], MAX_FACE_NAME) ?? '',
             })),
         },
 
@@ -3740,10 +3740,10 @@ export function createGdiFunctions(host){
                 const bitmap = dibSection(header, palette, {
                     paletteLink,
                     free: paletteLink ? unlinkPalette : undefined,
-                    usage: usage >>> 0,
+                    usage: usage,
                     bitfields: bitfieldsOf(header, info),
                 });
-                if (bitmap && wholeAddress(bitsOut) !== 0)
+                if (bitmap && bitsOut !== 0)
                 {
                     guest.setPtr(bitsOut, objects.get(bitmap)?.attributes.section);
                 }
@@ -4815,7 +4815,7 @@ export function createGdiFunctions(host){
         ResetDC: {
             text: true,
             sig: 'HDC ResetDC(HDC hdc, const DEVMODEA/W *lpInitData)',
-            handler: ([handle])=>(dcOf(handle) ? handle >>> 0 : 0),
+            handler: ([handle])=>(dcOf(handle) ? handle : 0),
         },
 
         /**
@@ -4836,7 +4836,7 @@ export function createGdiFunctions(host){
                 const metrics = currentMetrics(dc);
                 if (out !== 0)
                 {
-                    writeTextMetrics(guest, wholeAddress(out), metrics, guest.W);
+                    writeTextMetrics(guest, out, metrics, guest.W);
                 }
                 if (height !== 0)
                 {
@@ -5007,8 +5007,8 @@ export function createGdiFunctions(host){
         GetCharABCWidths: {
             text: true,
             sig: 'BOOL GetCharABCWidths(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, ABC_SIZE, width=>[0, width, 0], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, ABC_SIZE, width=>[0, width, 0], text),
         },
 
         /**
@@ -5034,15 +5034,15 @@ export function createGdiFunctions(host){
         GetCharABCWidthsFloat: {
             text: true,
             sig: 'BOOL GetCharABCWidthsFloat(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, ABC_SIZE, width=>[0, floatBits(width), 0], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, ABC_SIZE, width=>[0, floatBits(width), 0], text),
         },
 
         GetCharWidthFloat: {
             text: true,
             sig: 'BOOL GetCharWidthFloat(HDC, UINT iFirst, UINT iLast, PFLOAT)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, 4, width=>[floatBits(width / 16)], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, 4, width=>[floatBits(width / 16)], text),
         },
 
         /**
@@ -5074,7 +5074,7 @@ export function createGdiFunctions(host){
             sig: 'BOOL GetTextMetrics(HDC hdc, LPTEXTMETRICA/W lptm)',
             handler: ([handle, out], text)=>{
                 const dc = dcOf(handle);
-                if (!dc || (out >>> 0) === 0)
+                if (!dc || out === 0)
                 {
                     return 0;
                 }
@@ -5211,14 +5211,14 @@ export function createGdiFunctions(host){
         GetCharWidth32: {
             text: true,
             sig: 'BOOL GetCharWidth32(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, 4, width=>[width], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, 4, width=>[width], text),
         },
         GetCharWidth: {
             text: true,
             sig: 'BOOL GetCharWidth(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, 4, width=>[width], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, 4, width=>[width], text),
         },
     });
 

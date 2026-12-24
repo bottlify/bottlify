@@ -513,7 +513,7 @@ export function createNamedSecurityFunctions(host){
             {
                 return ERROR_NOT_ENOUGH_MEMORY;
             }
-            const { bytes, offsets } = descriptorOf(object, wanted >>> 0);
+            const { bytes, offsets } = descriptorOf(object, wanted);
             const block = host.allocate(bytes.length);
             guest.setBytes(block, bytes);
             for (const [out, offset] of [[owner, offsets.owner], [group, offsets.group],
@@ -583,7 +583,7 @@ export function createNamedSecurityFunctions(host){
             {
                 return ERROR_INVALID_ACL;
             }
-            const parts = partsGiven(given >>> 0, owner, group, dacl);
+            const parts = partsGiven(given, owner, group, dacl);
             if (object.kind === 'service')
             {
                 host.services?.()?.keep(object.name, parts);
@@ -613,8 +613,8 @@ export function createNamedSecurityFunctions(host){
             {
                 return setError(object);
             }
-            const { bytes } = descriptorOf(object, wanted >>> 0);
-            if ((needed >>> 0) !== 0)
+            const { bytes } = descriptorOf(object, wanted);
+            if (needed !== 0)
             {
                 guest.set32(needed, bytes.length);
             }
@@ -648,7 +648,7 @@ export function createNamedSecurityFunctions(host){
             {
                 return setError(ERROR_INVALID_SECURITY_DESCR);
             }
-            recordDescriptor(/** @type {{ at: string }} */ (object).at, given >>> 0, parts);
+            recordDescriptor(/** @type {{ at: string }} */ (object).at, given, parts);
             return 1;
         },
     });
@@ -693,7 +693,7 @@ export function createNamedSecurityFunctions(host){
             + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [key, wanted, descriptor, size])=>{
-            const bytes = keySecurity.describe(key, wanted >>> 0);
+            const bytes = keySecurity.describe(key, wanted);
             if (bytes === null)
             {
                 return ERROR_INVALID_HANDLE;
@@ -727,7 +727,7 @@ export function createNamedSecurityFunctions(host){
             {
                 return host.keyOf(key) === null ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER;
             }
-            return keySecurity.keep(key, given >>> 0, parts) ? ERROR_SUCCESS
+            return keySecurity.keep(key, given, parts) ? ERROR_SUCCESS
                 : ERROR_INVALID_HANDLE;
         },
     };

@@ -1860,7 +1860,7 @@ export function createObjectFunctions(options){
                 const record = live(hwnd);
                 if (record)
                 {
-                    propertiesOf(record).set(propertyKey(name, text), data >>> 0);
+                    propertiesOf(record).set(propertyKey(name, text), data);
                 }
                 return record ? 1 : 0;
             },
@@ -2351,7 +2351,7 @@ export function createObjectFunctions(options){
                     return 0;
                 }
                 const shown = openPopup?.(menu);
-                const placed = shown?.layout.rects[item >>> 0];
+                const placed = shown?.layout.rects[item];
                 if (placed)
                 {
                     guest.set32s(out, [placed.left + shown.x, placed.top + shown.y,
@@ -2361,7 +2361,7 @@ export function createObjectFunctions(options){
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
                 const bar = askedLayout(record, menu);
-                const rect = (bar ?? standing(menu, menu.popupLayout))?.rects[item >>> 0]
+                const rect = (bar ?? standing(menu, menu.popupLayout))?.rects[item]
                     ?? { left: 0, top: 0, right: 0, bottom: 0 };
                 const top = origin.y - (bar?.height ?? 0);
                 guest.set32s(out, [rect.left + origin.x, rect.top + top,
@@ -2430,10 +2430,10 @@ export function createObjectFunctions(options){
                 // The bar has the focus from WM_ENTERMENULOOP to WM_EXITMENULOOP, and of its
                 // items the one chosen, whose popup is named while it is open.
                 const tracked = record.barTracked;
-                const chosen = tracked && (item | 0) === tracked.selected() + 1;
-                BAR.put(wholeAddress(out), { hMenu: record.menu,
-                    hwndMenu: chosen && (item | 0) > 0 ? tracked.popup() : 0,
-                    focused: tracked ? BAR_FOCUSED | (chosen || (item | 0) === 0 ? FOCUSED : 0)
+                const chosen = tracked && item === tracked.selected() + 1;
+                BAR.put(out, { hMenu: record.menu,
+                    hwndMenu: chosen && item > 0 ? tracked.popup() : 0,
+                    focused: tracked ? BAR_FOCUSED | (chosen || item === 0 ? FOCUSED : 0)
                         : 0 });
                 return 1;
             },
@@ -2664,7 +2664,7 @@ export function createObjectFunctions(options){
         LoadMenuIndirect: {
             text: true,
             sig: 'HMENU LoadMenuIndirect(const MENUTEMPLATE *lpMenuTemplate)',
-            handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
+            handler: ([template])=>(template === 0 ? 0 : loadMenuIndirect(template)),
         },
 
         /**
@@ -3187,7 +3187,7 @@ export function createObjectFunctions(options){
                 };
                 // LoadIcon and LoadCursor make the same picture; either kind is taken.
                 const object = held(kind) ?? held(kind === 'icon' ? 'cursor' : 'icon')
-                    ?? standardImage(wholeAddress(handle));
+                    ?? standardImage(handle);
                 if (!object)
                 {
                     return 0;
