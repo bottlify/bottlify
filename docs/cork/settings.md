@@ -73,7 +73,6 @@ the reference arm of a differential gate.
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
-| `linkedCalls` | `true` | `false` sends every direct call through the transfer rather than calling the function its first hash slot holds. |
 | `callTargets` | `true` | `false` samples no indirect call and forms no predicted callee in. |
 | `wideFirst` | `true` | `false` tests the precision control at every x87 rounding operation. |
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
@@ -99,6 +98,7 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
@@ -123,6 +123,7 @@ default is the product's.
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
+| `absorb` | `true` | A region with every entry of a running one takes them, and that one goes. |
 | `checkedAfter` | 4 | Failed x87 shape tests before a region is formed again without one. |
 | `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each). |
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |

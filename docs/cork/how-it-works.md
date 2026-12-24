@@ -109,7 +109,7 @@ the entries, including any shortcut for an empty function, before the cell can b
 
 For a diagnostic run, pass `--cork-config '{"checkTransfers":true}'` to the game runner.
 Each executor reports counts by path under `transfer checks` and the first eight disagreements
-under `transfer mismatch`. A linked call, its top-specific slow helper, a tail call, an empty
+under `transfer mismatch`. A linked call, a tail call, an empty
 return and a predicted callee all check before taking the shortcut. This can be slow.
 With the setting off the emitter adds no import or instructions. Checked translations have
 separate cache keys. For a count before and after a run, read the number from

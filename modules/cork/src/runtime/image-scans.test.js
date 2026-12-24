@@ -1,0 +1,233 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of an image scanned by a translator behind its batches (`image-scans.js`,
+ * `scan-job.js`): the map it keeps is the one made here, whatever lay in the pages it was
+ * lent and however the file's blocks come; it is made once its code runs hot on any executor,
+ * once a process; and the code beside it is translated the same.
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { createMemory } from '@bottlify/cellar';
+import { cacheSpace } from '../../../core/src/layers/cache/module.js';
+import { createCacheTranslationStore }
+    from '../../../core/src/layers/cpu/internal/translation-store.js';
+import { openRunCache } from '../../../core/src/process/run-cache.js';
+import { finish, readerOf } from '../testing/images.js';
+import { machine, piece, translateUntil, untilTranslatorsLoaded }
+    from '../testing/seeded-pieces.js';
+import { codeMapSteps } from './code-map.js';
+import { SCAN_HOT, codeMapKey } from './code-maps.js';
+import * as recordFrames from './record-frame.js';
+import { openTranslationWorker } from './translator.js';
+import { translatorWorkerUrl } from './translators.js';
+
+const BLOCK = 0x4000;
+const STARTS = Array.from({ length: 24 }, (_, i)=>0x2000 + 0x1000 * i);
+const FILE = new Uint8Array(readFileSync(new URL('../../bench/bin/bench-x64.exe',
+    import.meta.url)));
+const MAP = /** @type {Uint8Array} */ (finish(codeMapSteps(readerOf(FILE))));
+
+/** A process of one image, its file in the run's cache, with a translator of its own or with
+ * those a pool lends it. @param {{ lent?: boolean }} [given] */
+async function process({ lent = false } = {}){
+    const memory = await createMemory({ memory: { hot: 64 << 20 } });
+    const cache = await openRunCache({ budget: 32 << 20 });
+    const place = { space: 'files', prefix: 'game/', firstBlock: 3, blockSize: BLOCK,
+        size: FILE.length };
+    const files = cacheSpace(cache.reader, 'files');
+    const block = (/** @type {number} */ n)=>files.put(`game/${3 + n}`,
+        FILE.subarray(n * BLOCK, (n + 1) * BLOCK));
+    for (let n = 0; n * BLOCK < FILE.length; n++)
+    {
+        assert.ok(block(n));
+    }
+    const maps = cacheSpace(cache.reader, 'code-maps', { disk: 'kept' });
+    const m = machine({ store: createCacheTranslationStore(cache, 'game', recordFrames),
+        worker: true, translators: lent ? 0 : 1, batchRegions: 4, maxBatchRegions: 4,
+        relinkAfter: 0, run: memory }, { now: ()=>performance.now() });
+    await untilTranslatorsLoaded(m, lent ? 0 : 1);
+    /** @type {string[]} */
+    const brought = [];
+    const words = new Int32Array(new SharedArrayBuffer(4));
+    const image = { from: 0, end: 0x100000, words, at: 0, changed: new Int32Array(8),
+        live: ()=>true, place, maps,
+        shared: cache.join().shared,
+        bring: async(/** @type {string} */ key)=>{
+            brought.push(key);
+            return block(Number(key.slice(5)) - 3);
+        } };
+    const scans = ()=>/** @type {any} */ (m.runtime.diagnostics()).imageScans;
+    return { memory, m, files, maps, place, words, image, brought, scans,
+        /** Runs the pieces at `starts` hot until each is translated. @param {number[]} starts */
+        async run(starts){
+            starts.forEach(at=>m.write(at, piece(at, 50, 3).code));
+            starts.forEach(at=>m.runtime.noteHot(at, 0, 2));
+            await translateUntil(m, ()=>starts.every(at=>m.runtime.entryOf(at) >= 0));
+        },
+        map: ()=>maps.with(codeMapKey(place), body=>body.slice()),
+        async close(){
+            await m.runtime.flush();
+            m.runtime.releaseModules?.();
+            await cache.close();
+        } };
+}
+
+/** @param {() => boolean} done */
+const until = async done=>{
+    while (!done())
+    {
+        await new Promise(resolve=>setTimeout(resolve, 5));
+    }
+};
+
+test('an image whose code runs hot is scanned by the translator, in pages it gives back', async()=>{
+    const p = await process();
+    try
+    {
+        // Pages come to it as others left them.
+        const dirty = /** @type {{ page: number }} */ (p.memory.pages.takeRun(64));
+        new Uint8Array(p.memory.memory.buffer, dirty.page * 65536, 64 * 65536).fill(0xa5);
+        for (let k = 0; k < 64; k++)
+        {
+            p.memory.pages.give(dirty.page + k);
+        }
+        p.files.drop('game/4');
+        p.files.drop('game/7');
+        p.m.runtime.imageMapped?.(p.image);
+        await p.run(STARTS.slice(0, 8));
+        assert.equal(Atomics.load(p.words, 0), 0, 'a few regions do not make it hot');
+        const free = p.memory.pages.free();
+        await p.run(STARTS);
+        assert.ok(Atomics.load(p.words, 0) & SCAN_HOT);
+        await until(()=>p.scans().made === 1 && !p.scans().underWay);
+        assert.deepEqual(p.map(), MAP);
+        assert.deepEqual(p.brought, ['game/4', 'game/7']);
+        assert.ok(p.scans().lentMost > 0);
+        // What the code beside it took is the only difference.
+        assert.ok(free - p.memory.pages.free() < p.scans().lentMost / 65536);
+        for (const at of STARTS)
+        {
+            p.m.setReg(3, 0);
+            p.m.runtime.run(p.m.runtime.entryOf(at), 1e6);
+            assert.equal(p.m.reg(0), at + 150, 'code translated beside the scan runs right');
+        }
+    }
+    finally
+    {
+        await p.close();
+    }
+});
+
+test('an image hot on another executor is scanned, and one whose map there is is not', async()=>{
+    const p = await process();
+    try
+    {
+        p.m.runtime.imageMapped?.(p.image);
+        Atomics.or(p.words, 0, SCAN_HOT);
+        await p.run(STARTS.slice(0, 4));
+        await until(()=>p.scans().made === 1);
+        // The same file mapped again, its word a new one.
+        const words = new Int32Array(new SharedArrayBuffer(4));
+        words[0] = SCAN_HOT;
+        p.m.runtime.imageMapped?.({ ...p.image, words });
+        await p.run(STARTS.slice(4, 12));
+        assert.notEqual(words[0], SCAN_HOT, 'looked at');
+        assert.equal(p.scans().made, 1);
+        assert.equal(p.scans().underWay, false);
+    }
+    finally
+    {
+        await p.close();
+    }
+});
+
+test('a scan whose block does not come leaves the image as it was, to be tried again',
+    async()=>{
+        const p = await process();
+        try
+        {
+            p.files.drop('game/5');
+            p.m.runtime.imageMapped?.({ ...p.image, bring: async()=>false });
+            Atomics.or(p.words, 0, SCAN_HOT);
+            await p.run(STARTS.slice(0, 4));
+            await until(()=>p.scans().failed === 1 && !p.scans().underWay);
+            assert.match(p.scans().why, /game\/5 did not come/);
+            assert.equal(p.map(), undefined);
+            assert.equal(Atomics.load(p.words, 0), SCAN_HOT, 'to be tried again');
+            await p.run(STARTS);
+        }
+        finally
+        {
+            await p.close();
+        }
+    });
+
+test('a run with no pages to spare has no scan, and its code is translated all the same',
+    async()=>{
+        const p = await process();
+        try
+        {
+            const { pages } = p.memory;
+            for (let run = pages.takeRun(16); run !== null; run = pages.takeRun(16))
+            {
+                // Until what is left is too little to lend.
+            }
+            p.m.runtime.imageMapped?.(p.image);
+            Atomics.or(p.words, 0, SCAN_HOT);
+            await p.run(STARTS);
+            await until(()=>p.scans().failed === 1 && !p.scans().underWay);
+            assert.match(p.scans().why, /bytes to spare/);
+            assert.equal(p.map(), undefined);
+        }
+        finally
+        {
+            await p.close();
+        }
+    });
+
+test('a translator called back in the middle of a scan ends it first, and gives its pages back',
+    async()=>{
+        const p = await process({ lent: true });
+        const adapter = await openTranslationWorker(String(translatorWorkerUrl()));
+        assert.ok(adapter);
+        let ended = false;
+        const lent = { ...adapter, terminate: ()=>{
+            ended = true;
+            return adapter.terminate();
+        } };
+        try
+        {
+            p.m.runtime.attachTranslator?.(lent);
+            await untilTranslatorsLoaded(p.m, 1);
+            /** @type {(came: boolean) => void} */
+            let come = ()=>{};
+            p.files.drop('game/5');
+            p.m.runtime.imageMapped?.({ ...p.image,
+                bring: ()=>new Promise(resolve=>{
+                    come = resolve;
+                }) });
+            await p.run(STARTS.slice(0, 4));
+            Atomics.or(p.words, 0, SCAN_HOT);
+            const free = p.memory.pages.free();
+            await p.run(STARTS.slice(4, 8));
+            await until(()=>p.scans().underWay && p.scans().lentMost > 0);
+            p.m.runtime.detachTranslator?.(lent);
+            assert.equal(ended, false, 'it may be writing still');
+            await until(()=>ended && !p.scans().underWay);
+            come(true);
+            assert.match(p.scans().why, /called back/);
+            assert.ok(free - p.memory.pages.free() < p.scans().lentMost / 65536);
+            assert.equal(Atomics.load(p.words, 0), SCAN_HOT);
+        }
+        finally
+        {
+            await p.close();
+        }
+    });

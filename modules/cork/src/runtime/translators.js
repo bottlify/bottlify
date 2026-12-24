@@ -12,7 +12,9 @@
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
 
@@ -62,9 +64,11 @@ export function createTranslators(state){
     /** Whether the translators are a pool's to lend, none opened here, until the first is. */
     let awaitingLend = workerUrl !== null && settings.translators === 0;
     let workerClosed = false;
-    /** One that can take a batch now. */
-    const freeTranslator = ()=>translators.find(one=>one.ready && !one.leaving
-        && one.pending === null) ?? null;
+    /** @param {Translator} one */
+    const isFree = one=>one.ready && !one.leaving && one.pending === null;
+    /** One that can take a batch now, one that scans no image first. */
+    const freeTranslator = ()=>translators.find(one=>isFree(one) && one.scanning !== true)
+        ?? translators.find(isFree) ?? null;
     /** Whether any translator takes batches, free or not. */
     const translatorReady = ()=>translators.some(one=>one.ready && !one.leaving);
     /**
@@ -199,6 +203,9 @@ export function createTranslators(state){
             return null;
         }
     };
+    /** The images' scans take a translator only while no batch is out. */
+    const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
+        ()=>(batchesOut() ? null : freeTranslator()));
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
     }, import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
@@ -213,9 +220,9 @@ export function createTranslators(state){
         place: table !== null && settings.dispatch === true,
         profileCalls: table !== null && settings.callTargets === true,
         callReturn: table !== null && settings.callReturn === true,
-        linkedCalls: settings.linkedCalls !== false,
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
+        firstCallBytes: settings.firstCallBytes,
         precise: settings.precise === true,
         atomic: settings.atomic === true,
         leaveOut,
@@ -243,6 +250,10 @@ export function createTranslators(state){
     const postBatch = (translator, pending, relink, transfer)=>{
         translator.pending = pending;
         const { id, store, first } = pending;
+        for (const { region } of pending.metas ?? [])
+        {
+            imageScans.formed(region.entry);
+        }
         const version = rt.storeVersionFor(store);
         const room = pending.room = borrows(store)
             ? batchRooms.forBatch(relink.jobs.length + (first?.request.jobs.length ?? 0))
@@ -260,9 +271,14 @@ export function createTranslators(state){
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
-     * @param {{ compiledAhead?: number, aheadError?: string }} said */
-    const noteAhead = ({ compiledAhead: compiled = 0, aheadError })=>{
+     * @param {{ compiledAhead?: number, aheadError?: string,
+     *     firstCalls?: import('./compiled-ahead.js').FirstCalls }} said */
+    const noteAhead = ({ compiledAhead: compiled = 0, aheadError, firstCalls })=>{
         counts.compiledAhead += compiled;
+        if (firstCalls !== undefined)
+        {
+            addFirstCalls(counts.firstCalls, firstCalls);
+        }
         if (aheadError !== undefined)
         {
             refused[`worker functions: ${aheadError}`] = 1;
@@ -275,6 +291,7 @@ export function createTranslators(state){
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
+     *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
      *     busyMs?: number, made?: { needed: number, own: number },
      *     compileMs?: number, packMs?: number, formed?: import('./first-batch.js').Formed }} data
      */
@@ -289,7 +306,7 @@ export function createTranslators(state){
             data.made);
         // The regions cover their blocks until they are published.
         const covers = pending.covers ?? [];
-        if (translator.leaving)
+        if (translator.leaving && translator.scanning !== true)
         {
             dropTranslator(translator);
         }
@@ -342,12 +359,12 @@ export function createTranslators(state){
         {
             uncoverKeys(covers);
             rt.applyRelink(pending.relink, data.batch, data.compiled ?? null, pending.store,
-                rt.holding());
+                rt.holding(), data.large);
         }
         else
         {
             rt.publishBatch(metas, batch, data.compiled ?? null, pending.store,
-                rt.holding(), covers);
+                rt.holding(), covers, data.large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
         if (coveredOut.size === 0 && !batchesOut())
@@ -360,6 +377,7 @@ export function createTranslators(state){
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
+        imageScans.lost(translator);
         translator.asked.forEach(answered=>answered(null));
         translator.asked.clear();
         if (pending)
@@ -403,11 +421,21 @@ export function createTranslators(state){
             ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
         if (!translator || translator.workspace === null)
         {
+            counts.leftToCall += ahead.length;
             resolve(module);
             return;
         }
         const id = ++rt.workerRequest;
-        translator.asked.set(id, ()=>resolve(module));
+        // One that goes silent keeps no code from running: its first call compiles it.
+        const silent = setTimeout(()=>{
+            counts.leftToCall += ahead.length;
+            translator.asked.delete(id);
+            resolve(module);
+        }, settings.inFlightMs);
+        translator.asked.set(id, ()=>{
+            clearTimeout(silent);
+            resolve(module);
+        });
         translator.adapter.post({ compile: id, module, ahead }, []);
     });
     /** A translator that reads `store` itself, or none. @param {any} store */
@@ -494,6 +522,15 @@ export function createTranslators(state){
                 rt.sendNext();
                 return;
             }
+            if (typeof data?.scan === 'number')
+            {
+                imageScans.answered(data);
+                if (translator.leaving && translator.pending === null)
+                {
+                    dropTranslator(translator);
+                }
+                return;
+            }
             if (typeof data?.compile === 'number')
             {
                 noteAhead(data);
@@ -517,6 +554,7 @@ export function createTranslators(state){
             // A translator free beside others still out takes the next batch
             // now rather than at the host's next ask.
             rt.sendNext();
+            imageScans.step();
         });
         adapter.onLost(reason=>{
             // A worker that cannot load or has died answers nothing again:
@@ -561,7 +599,8 @@ export function createTranslators(state){
             return;
         }
         translator.leaving = true;
-        if (translator.pending === null)
+        imageScans.leaving(translator);
+        if (translator.pending === null && translator.scanning !== true)
         {
             dropTranslator(translator);
         }
@@ -598,6 +637,7 @@ export function createTranslators(state){
         cameOf,
         coveredIn,
         batchRooms,
+        imageScans,
         emitOptions,
         postBatch,
         dropTranslator,

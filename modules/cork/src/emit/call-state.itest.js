@@ -13,8 +13,8 @@
  * where no store of the record follows a way that did not write it, and loads
  * the fields its code reads otherwise; a store after the block's own code wrote
  * the record takes the fields that code wrote (`recordTakes`); and a call tests
- * its target's slot for an entry compiled for any top first (`linkedCall` in
- * integer.js):
+ * its target's slot for an entry compiled for any top first (`addGuestCall` in
+ * calls.js):
  * seeded programs of functions that write the flags, read the ones their
  * caller left (`adc`, `setc`, `pushfd`, a branch), touch none at all, write
  * them on one way and not on another, write them before a loop that does not, set and

@@ -127,7 +127,7 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
     const inFlight = new Set();
     const state = { settings: { store: { get: async()=>bytes } }, found: {},
         emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
-        entries: { entryOf: ()=>-1 }, translatable: seen, inFlight,
+        entries: { entryOf: ()=>-1 }, recordOf: new Map(), translatable: seen, inFlight,
         loose: false, mapped: false, readsChecked: false, formHere: {} };
     const store = createStore(state);
     await Promise.resolve();
