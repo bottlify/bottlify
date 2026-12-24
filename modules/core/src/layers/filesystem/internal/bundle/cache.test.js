@@ -136,8 +136,8 @@ test('a block idle 30 s goes to the disk, its memory let go', async()=>{
 
 // Let go of for room with nothing kept, a block was fetched again each time it was read
 // again: three times its bundle, a start read in a cache a third its size.
-test('with no store a block leaves only for room, never for idling, to the run\'s own disk,'
-    + ' kept for no later run; fetched again only where the run has no disk', async()=>{
+test('with no store a block idle or pushed out goes to the run\'s own disk, kept for no later'
+    + ' run; with no disk it leaves only for room, and is fetched again', async()=>{
     const clock = { ms: 0 };
     const origin = fakeOpfs();
     const cache = await open(origin.root, { kept: false, budget: 4 * BLOCK,
@@ -148,10 +148,15 @@ test('with no store a block leaves only for room, never for idling, to the run\'
         assert.equal(cache.reason, 'no store');
         await putBlock(cache, 0, blockOf(0));
         await putBlock(cache, 1, blockOf(1));
-        clock.ms = 3_600_000;
-        await sleep(1200);
         const first = `${BLOCK_DIRECTORY}/${cache.prefix}0`;
-        assert.equal(cache.run.reader.look(first), 'hot', 'an hour idle and still in memory');
+        clock.ms = 11_000;
+        // The run's cache looks once a second.
+        for (let looks = 0; cache.diagnostics().hotBytes > 0 && looks < 200; looks++)
+        {
+            await sleep(50);
+        }
+        assert.equal(cache.run.reader.look(first), 'cold', 'idle, its memory let go');
+        assert.deepEqual(readOf(cache, 0), blockOf(0), 'read back, nothing fetched');
         for (let index = 2; index < 6; index++)
         {
             await putBlock(cache, index, blockOf(index));
@@ -166,10 +171,14 @@ test('with no store a block leaves only for room, never for idling, to the run\'
         cache.close();
     }
     const next = await open(origin.root, { kept: false });
-    const alone = await open(null, { kept: false, budget: 4 * BLOCK });
+    const alone = await open(null, { kept: false, budget: 4 * BLOCK, now: ()=>clock.ms });
     try
     {
         assert.equal(next.has(0), false, 'and nothing of it there for the next');
+        await putBlock(alone, 0, blockOf(0));
+        clock.ms += 3_600_000;
+        await sleep(1200);
+        assert.equal(alone.hot(0), true, 'with no disk, an hour idle and still in memory');
         for (let index = 0; index < 6; index++)
         {
             await putBlock(alone, index, blockOf(index));
