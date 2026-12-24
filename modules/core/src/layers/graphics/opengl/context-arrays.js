@@ -1292,6 +1292,21 @@ export function installArrayCalls(context, kernel){
         buffer.data = EMPTY_STORE;
     };
 
+    /**
+     * What a buffer object nothing refers to holds: its map, its copy on the device, its store.
+     *
+     * @param {import('./objects.js').BufferObject} buffer
+     */
+    const giveBackBuffer = buffer=>{
+        if (buffer.mapped !== 0)
+        {
+            unmap(buffer);
+        }
+        kernel.bufferDeleted?.(buffer);
+        letGoOfStore(buffer);
+    };
+    kernel.side.giveBackBuffer = giveBackBuffer;
+
     /** The map ended: its memory given back and its state the unmapped one. */
     /** @param {import('./objects.js').BufferObject} buffer */
     const unmap = buffer=>{
@@ -2517,12 +2532,7 @@ export function installArrayCalls(context, kernel){
                 {
                     continue;
                 }
-                if (object.mapped !== 0)
-                {
-                    unmap(object);
-                }
-                kernel.bufferDeleted?.(object);
-                letGoOfStore(object);
+                giveBackBuffer(object);
                 group.buffers.remove(name);
                 for (const query of BINDING_QUERIES.values())
                 {

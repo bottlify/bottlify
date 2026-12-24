@@ -11,7 +11,7 @@
 
 import { createGdiFunctions } from './functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
-import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
+import { createSurface, surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
 
@@ -42,6 +42,8 @@ export function painted(width, height, { answer = ()=>0, canWrite, bits, diverge
     const errors = [];
     const over = guestOver(bytes);
     // A new section's bits are cleared where they lie.
+    /** @type {ReturnType<typeof createGdiDrawing> | null} */
+    let drawing = null;
     const guest = bits ? { ...over, fill: (/** @type {number} */ address, /** @type {number} */ value,
         /** @type {number} */ length)=>void bits.window(address, length).fill(value) } : over;
     const gdi = createGdiFunctions({ hold: testHold,
@@ -61,9 +63,10 @@ export function painted(width, height, { answer = ()=>0, canWrite, bits, diverge
             free: ()=>undefined,
         },
         graphics: {
-            createDrawing: options=>createGdiDrawing(options),
-            surfaceFor: (dc, bitmap)=>(bitmap.pixels ? surfaceForDdb(bitmap)
-                : bits ? bits.surfaceFor(bitmap)
+            createDrawing: options=>(drawing = createGdiDrawing(options)),
+            surfaceFor: (dc, bitmap)=>(dc.kind === 'window'
+                ? createSurface({ width: dc.bounds.right, height: dc.bounds.bottom })
+                : bitmap.pixels ? surfaceForDdb(bitmap) : bits ? bits.surfaceFor(bitmap)
                     : surfaceForDibSection(bitmap, bytes, 0)),
         },
         call: async(entry, args)=>{
@@ -118,7 +121,9 @@ export function painted(width, height, { answer = ()=>0, canWrite, bits, diverge
             },
         };
     };
-    return { bytes, view, gdi, fns, called, errors, section, ...section(width, height) };
+    return { bytes, view, gdi, fns, called, errors, section, ...section(width, height),
+        /** How many contexts the drawing engine keeps pixels for. */
+        drawnInto: ()=>drawing?.count() ?? 0 };
 }
 
 /**

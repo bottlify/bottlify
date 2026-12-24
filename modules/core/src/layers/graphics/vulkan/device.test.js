@@ -432,6 +432,7 @@ test('the GPU is asked for one pass with a clear load op, and the acquired surfa
     assert.equal(written, VkResult.SUCCESS);
     assert.equal(b.f.gpu.count('submit'), 1);
     assert.equal(b.f.presented.length, 1);
+    assert.deepEqual(b.f.shownIn, [[0x10004, false]], 'the desktop knows whose picture it is');
 
     const [pass0] = b.f.gpu.of('beginRenderPass');
     const [attachment] = pass0.descriptor.colorAttachments;

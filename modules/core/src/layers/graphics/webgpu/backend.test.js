@@ -68,6 +68,24 @@ test('a refused frame names its slot and the latest frame to use it', ()=>{
     assert.equal(backend.describeRefusal('invalid frame#1'), 'invalid frame#1');
 });
 
+test('a texture destroyed before the frame its compressed texels wait for costs that frame nothing',
+    ()=>{
+        const { gpu, backend } = harness();
+        const [gone, kept] = [0, 1].map(()=>{
+            const texture = backend.createTexture({ size: { width: 4, height: 4 }, usage: 7,
+                format: 'bc1-rgba-unorm' });
+            backend.uploadTexture({ texture, format: 'bc1-rgba-unorm', width: 4, height: 4,
+                bytesPerRow: 8, data: new Uint8Array(8), staging: true });
+            return texture;
+        });
+        backend.destroyTexture(gone);
+        backend.beginFrame().end();
+        assert.deepEqual(gpu.of('copyBufferToTexture').map((/** @type {any} */ call)=>
+            call.destination.texture), [kept]);
+        assert.deepEqual(gpu.errors, []);
+        assert.equal(gpu.count('submit'), 1);
+    });
+
 test('a frame is one encoder and one submit, however many passes it has', ()=>{
     const { gpu, backend } = harness();
     const a = target(backend, 256);
