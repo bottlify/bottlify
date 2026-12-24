@@ -18,7 +18,7 @@
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { colourMaterialTargets, lightVertex, normalMatrix, normalise } from './lighting.js';
-import { baseLevelOf, swizzleCode } from './objects.js';
+import { baseLevelOf, knownOf } from './objects.js';
 import { compare, drawPrimitive } from './pipeline.js';
 import { TESS } from './context-tessellation.js';
 import { CONVENTIONAL_UNITS } from './state.js';
@@ -347,7 +347,7 @@ function fillUnit(record, entry, matrices, levels){
     parameters.minFilter = texture.parameters.get(GL.TEXTURE_MIN_FILTER);
     parameters.wrapS = texture.parameters.get(GL.TEXTURE_WRAP_S);
     parameters.wrapT = texture.parameters.get(GL.TEXTURE_WRAP_T);
-    record.swizzle = swizzleCode(texture.parameters);
+    record.swizzle = knownOf(texture).swizzle;
     record.env = unit.env;
     record.matrix = matrices.textureCurrents[index];
     let generated = false;
