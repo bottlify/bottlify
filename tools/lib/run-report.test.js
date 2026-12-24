@@ -10,7 +10,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeShare,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
-    describeMemoryRoad,
+    describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces,
     describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
@@ -438,4 +438,15 @@ test('a run on the slow road to its memory is said loudly, and one that does not
     assert.match(slow, /under 640 MB/);
     assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
     assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
+});
+
+test('a program that plays to a device that takes nothing is said loudly', ()=>{
+    const audio = { pumps: 90, idlePumps: 10, deviceBlocks: 700, starvedBlocks: 3 };
+    assert.equal(describeSoundTaken(audio),
+        'sound: the device took 700 blocks, 3 of them with too little there');
+    assert.match(describeSoundTaken({ ...audio, deviceBlocks: 0 }), /^!!! NO SOUND: /);
+    assert.equal(describeSoundTaken({ ...audio, idlePumps: 90, deviceBlocks: 0 }),
+        'sound: the program opened none');
+    assert.equal(describeSoundTaken({}), 'sound: what the device took is not measured');
+    assert.equal(describeSoundTaken(null), 'sound: what the device took is not measured');
 });

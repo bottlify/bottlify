@@ -83,7 +83,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
-    describeMemoryRoad,
+    describeMemoryRoad, describeSoundTaken,
     describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -2119,6 +2119,8 @@ function describe(result, context, calls, symbols){
     }
     // How the page read the sound: the shared table a worklet reads, or the ring.
     say(`  sound drained through: ${result.drain ?? '?'}`);
+    say(`  ${describeSoundTaken((result.layers ?? [])
+        .find(layer=>layer.name === 'audio')?.metrics)}`);
     if (result.steady)
     {
         const steady = result.steady;
