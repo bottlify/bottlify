@@ -275,8 +275,10 @@ sequenceDiagram
   the flush. Run reports S_FALSE if its initial pause is pending.
   EndOfStream closes the renderer to new samples until a stop or flush. An
   unconnected renderer reports completion each time the graph enters Run.
-  IBasicAudio and the graph's IBasicVideo publish their dispatch types through
-  oleaut32. Name lookup and Invoke use the same description as the returned
+  IMediaEvent and IMediaEventEx share one pointer and the IMediaEvent dispatch
+  type. Event handles and parameters follow the process width. The event code
+  stays 32 bits. IBasicAudio and the graph's IBasicVideo also publish dispatch
+  types through oleaut32. Name lookup and Invoke use the same description as the returned
   ITypeInfo, which holds a reference to its containing library until Release.
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.

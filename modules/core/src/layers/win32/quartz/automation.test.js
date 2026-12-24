@@ -10,7 +10,9 @@ import { createComRegistry } from '../ole32/objects.js';
 import { createTypeLibraryObjects } from '../oleaut32/objects.js';
 import { CLSID_DSOUND_RENDER } from './renderers.js';
 import { registerQuartzClasses } from './graph.js';
-import { CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO } from './interfaces.js';
+import {
+    CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO, IID_IMEDIA_EVENT, IID_IMEDIA_EVENT_EX,
+} from './interfaces.js';
 
 /**
  * @param {4 | 8} width
@@ -101,3 +103,29 @@ for (const [iid, property] of [[IID_IBASIC_AUDIO, 'bALance'], [IID_IBASIC_VIDEO,
         object.release();
     });
 }
+
+testAtWidths('both graph event interfaces publish the same IMediaEvent type', async width=>{
+    const { guest, call, objects, object, types } = automation(width, IID_IMEDIA_EVENT_EX);
+    const events = object.interfaceFor(IID_IMEDIA_EVENT);
+    assert.equal(events?.sharedWith, IID_IMEDIA_EVENT_EX);
+    assert.equal(await call('GetTypeInfoCount', [32]), 0);
+    assert.equal(guest.u32(32), 1);
+    assert.equal(await call('GetTypeInfo', [0, 0, 40]), 0);
+    const address = guest.ptr(40);
+    const type = types.typeInfoAt(address)?.description;
+    assert.ok(type);
+    assert.equal(type.guid, IID_IMEDIA_EVENT);
+    assert.equal(type.kind, 4);
+    const event = type.functions.find(entry=>entry.name === 'GetEvent');
+    assert.ok(event);
+    const wide = width === 8 ? 20 : 3;
+    assert.deepEqual(event.parameters.map(p=>p.type.element?.vt ?? p.type.vt),
+        [3, wide, wide, 3]);
+    guest.writeWide(128, 'GetEvent');
+    guest.setPtr(64, 128);
+    assert.equal(await call('GetIDsOfNames', [80, 64, 1, 0, 104]), 0);
+    assert.equal(guest.u32(104), event.memberId);
+    assert.equal(objects[address].release(), 0);
+    assert.equal(types.typeInfoAt(address), null);
+    assert.equal(object.release(), 0);
+});

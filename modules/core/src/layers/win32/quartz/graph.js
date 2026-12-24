@@ -17,7 +17,7 @@ import {
     IGRAPH_BUILDER_SLOTS, IID_IBASIC_VIDEO, IID_IFILTER_GRAPH,
     IID_IFILTER_MAPPER2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IVIDEO_WINDOW,
-    IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_EVENT_SLOTS, IMEDIA_POSITION_SLOTS,
+    IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_POSITION_SLOTS,
     IMEDIA_SEEKING_SLOTS, IVIDEO_WINDOW_SLOTS, IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS,
     IID_IBASE_FILTER, VTABLE,
     IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS, IID_IBASIC_VIDEO2, IBASIC_VIDEO2_SLOTS,
@@ -1366,8 +1366,9 @@ function createQuartz(host, base){
         get_RegFilterCollection: (graph, [out])=>refuse(out, E_NOTIMPL),
     };
 
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
+    /** @type {Record<string, import('../common/com-interface.js').Method<FilterGraphState>>} */
     const mediaEvent = {
+        ...dispatch(host.filters, IID_IMEDIA_EVENT),
         /**
          * HRESULT GetEventHandle(OAEVENT *hEvent)
          *
@@ -2072,9 +2073,8 @@ function createQuartz(host, base){
                     handlersOf(IFILTER_GRAPH_SLOTS, graphBuilder)),
                 describe(IID_IGRAPH_BUILDER, IGRAPH_BUILDER_SLOTS, graphBuilder),
                 describe(IID_IMEDIA_CONTROL, IMEDIA_CONTROL_SLOTS, mediaControl),
-                describe(IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS,
-                    handlersOf(IMEDIA_EVENT_SLOTS, mediaEvent)),
-                describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
+                { ...describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
+                    also: [IID_IMEDIA_EVENT] },
                 describe(IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, videoWindow),
                 describe(IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS, basicVideo),
                 basicAudio(guest, (/** @type {FilterGraphState} */ graph)=>graph.audio,

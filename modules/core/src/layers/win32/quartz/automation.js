@@ -8,6 +8,7 @@ import { parametersOf, partsOf } from '../../../system/signature.js';
 import { GUID_NULL } from './filter.js';
 import {
     IBASIC_AUDIO_SLOTS, IBASIC_VIDEO_SLOTS, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO,
+    IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS,
 } from './interfaces.js';
 
 const S_OK = 0;
@@ -18,6 +19,7 @@ const DISP_E_UNKNOWNINTERFACE = 0x80020001;
 const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
 const VT_HRESULT = 25;
 const VT_I4 = 3;
+const VT_I8 = 20;
 const VT_R8 = 5;
 const VT_PTR = 26;
 const METHOD = 1;
@@ -45,12 +47,13 @@ const IDISPATCH_SLOTS = 7;
 const TYPEINFO_BYTES = 0x64;
 
 /**
- * Both basic interfaces use long values except for the frame interval.
+ * Event handles and parameters widen with the caller. Event codes stay LONGs.
  * A property's two accessors share the first one's dispatch ID.
  * @param {number} index @param {string} name @param {string} guid @param {string[]} slots
+ * @param {number} [wordType]
  * @returns {import('../oleaut32/typelib.js').TypeInfoDescription}
  */
-function basic(index, name, guid, slots){
+function dual(index, name, guid, slots, wordType = VT_I4){
     const members = slots.slice(IDISPATCH_SLOTS - 3);
     return {
         index, hreftype: index * TYPEINFO_BYTES, name, guid, kind: TKIND_DISPATCH,
@@ -70,7 +73,9 @@ function basic(index, name, guid, slots){
                 callingConvention: CC_STDCALL, vtableOffset: (IDISPATCH_SLOTS + slot) * WORD,
                 flags: 0, helpString: null, returns: scalar(VT_HRESULT), optionalParameters: 0,
                 parameters: parametersOf(method.params).map(({ written })=>{
-                    const value = scalar(written.startsWith('REFTIME ') ? VT_R8 : VT_I4);
+                    const word = written.startsWith('LONG_PTR ') || written.startsWith('OAEVENT ');
+                    const value = scalar(word ? wordType
+                        : written.startsWith('REFTIME ') ? VT_R8 : VT_I4);
                     const pointer = written.includes('*');
                     const size = member === 'GetCurrentImage' && written.endsWith('pBufferSize');
                     return {
@@ -85,18 +90,24 @@ function basic(index, name, guid, slots){
     };
 }
 
-/** @type {import('../oleaut32/typelib.js').TypeLibrary} */
-const quartz = {
+/**
+ * @param {number} wordType
+ * @returns {import('../oleaut32/typelib.js').TypeLibrary}
+ */
+const library = wordType=>({
     name: 'QuartzTypeLib', guid: '{56A868B0-0AD4-11CE-B03A-0020AF0BA770}',
     lcid: 0, sysKind: 1, majorVersion: 1, minorVersion: 0, flags: 0,
     helpString: null, helpFile: null, typeInfos: [
-        basic(0, 'IBasicAudio', IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS),
-        basic(1, 'IBasicVideo', IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS),
+        dual(0, 'IBasicAudio', IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS),
+        dual(1, 'IBasicVideo', IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS),
+        dual(2, 'IMediaEvent', IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS, wordType),
     ],
     imports: [{ hreftype: 1, kind: 3, guid: IID_IDISPATCH, typeIndex: -1,
         library: { name: 'stdole2.tlb', guid: '{00020430-0000-0000-C000-000000000046}',
             lcid: 0, majorVersion: 2, minorVersion: 0 } }],
-};
+});
+const win32 = library(VT_I4);
+const win64 = library(VT_I8);
 
 /**
  * The interface and the type object must resolve names and invoke members alike.
@@ -105,6 +116,7 @@ const quartz = {
  * @returns {Record<string, import('../common/com-interface.js').Method<any>>}
  */
 export function dispatch(host, iid){
+    const quartz = host?.guest.pointerSize === 8 ? win64 : win32;
     const type = quartz.typeInfos.find(entry=>entry.guid === iid);
     if (!host?.automation || !type)
     {
