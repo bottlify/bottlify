@@ -72,7 +72,7 @@ import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS } from '../seam/block.js';
-import { markedNames, verifyWords } from './block-words.js';
+import { verifyWords } from './block-words.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { READS_STORES } from './context-arrays.js';
@@ -978,17 +978,6 @@ export function createOpengl(services){
             ring.wrong = context.errorFlag !== GL.NO_ERROR;
         }
     };
-    /** The blocks of the contexts of a sharing group current on a thread. @param {any} group */
-    const blocksOf = function* (group){
-        for (const context of tebsOf.keys())
-        {
-            const ring = context.shareGroup === group ? rings.get(context) : undefined;
-            if (ring)
-            {
-                yield ring.block;
-            }
-        }
-    };
     /**
      * Tells the calling thread's routines which block to write: the one of
      * the context now current on it, or none.
@@ -1013,8 +1002,6 @@ export function createOpengl(services){
         if (context && ring)
         {
             tebsOf.set(context, teb);
-            const group = context.shareGroup;
-            markedNames(guest, group, ()=>blocksOf(group));
             ring.wrong = true;
         }
     };
@@ -1063,28 +1050,34 @@ export function createOpengl(services){
         return answerDataView;
     };
 
-    /** Reused decode targets for the two fixed-count float vectors below. */
-    const floatScratch4 = new Float32Array(4);
-    const floatScratch16 = new Float32Array(16);
+    /** A reused run of floats and the words under them. @param {number} count */
+    const floatRoom = count=>{
+        const floats = new Float32Array(count);
+        return { floats, words: new Int32Array(floats.buffer) };
+    };
+    const parameterRoom = floatRoom(4);
+    const matrixRoom = floatRoom(16);
 
     /**
      * A fixed-count float vector -- a program parameter (4) or a matrix (16)
      * -- decoded into the scratch it is always asked for, reused on every
-     * call: no window, no copy, no per-call array, through the port's
-     * `f32s`. The context copies what it needs (`env.set`, the matrix
+     * call: no window, no copy, no per-call array. Read as words, so that a NaN
+     * keeps its bits on every engine. The context copies what it needs (`env.set`, the matrix
      * stack's `settle`) before the next call overwrites it; `enter`'s
      * display-list capture snapshots it too, for a call recorded rather than
      * run now.
      *
-     * @param {number} address
-     * @param {Float32Array} scratch
+     * @param {number} address @param {ReturnType<typeof floatRoom>} room
+     * @param {number} [count]
      * @returns {Float32Array}
      */
-    const readF32Vector = (address, scratch)=>guest.f32s(wholeAddress(address), scratch.length,
-        scratch);
+    const readF32Vector = (address, room, count = room.words.length)=>{
+        guest.i32s(wholeAddress(address), count, room.words);
+        return room.floats;
+    };
 
     /** Where the `*v` forms below decode their one to four components. */
-    const vectorFloats = new Float32Array(4);
+    const vectorRoom = floatRoom(4);
     const vectorValues = new Float64Array(4);
     /** @type {Record<string, (address: number) => number>} */
     const scalar = {
@@ -1097,7 +1090,7 @@ export function createOpengl(services){
      * chosen when the entry point is bound: up to four components decoded
      * into a scratch reused on every call, which the caller consumes before
      * it returns, handing the context scalars rather than the scratch. A
-     * float vector goes through the port's `f32s`. The rest are read
+     * float vector is read as its words. The rest are read
      * directly by the scalar accessor chosen once for each form.
      *
      * @param {string} type
@@ -1106,7 +1099,7 @@ export function createOpengl(services){
     const vectorReader = type=>{
         if (type === 'f')
         {
-            return (address, count)=>guest.f32s(wholeAddress(address), count, vectorFloats);
+            return (address, count)=>readF32Vector(address, vectorRoom, count);
         }
         const read = scalar[type];
         const stride = TYPES[type].bytes;
@@ -1156,6 +1149,13 @@ export function createOpengl(services){
                 bytes[index] = values[index] !== 0 ? 1 : 0;
             }
             guest.setBytes(wholeAddress(address), bytes);
+            return;
+        }
+        if (as === 'float' && values instanceof Float32Array)
+        {
+            // As the bits they are, a NaN's too.
+            guest.setBytes(wholeAddress(address),
+                new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
             return;
         }
         const wide = as === 'pointer' && guest.pointerSize === 8;
@@ -1898,7 +1898,6 @@ export function createOpengl(services){
             {
                 return 0;
             }
-            markedNames(guest, to.shareGroup, ()=>blocksOf(to.shareGroup));
             return 1;
         },
 
@@ -2119,10 +2118,10 @@ export function createOpengl(services){
         glPopMatrix: ()=>answer(current()?.glPopMatrix()),
         glLoadIdentity: ()=>answer(current()?.glLoadIdentity()),
         glLoadMatrixf: ([m])=>answer(
-            current()?.glLoadMatrixf(readF32Vector(m, floatScratch16))),
+            current()?.glLoadMatrixf(readF32Vector(m, matrixRoom))),
         glLoadMatrixd: ([m])=>answer(current()?.glLoadMatrixf(readTyped('d', m, 16))),
         glMultMatrixf: ([m])=>answer(
-            current()?.glMultMatrixf(readF32Vector(m, floatScratch16))),
+            current()?.glMultMatrixf(readF32Vector(m, matrixRoom))),
         glMultMatrixd: ([m])=>answer(current()?.glMultMatrixf(readTyped('d', m, 16))),
         glTranslatef: ([x, y, z])=>
             answer(current()?.glTranslatef(asFloat(x), asFloat(y), asFloat(z))),
@@ -2336,7 +2335,7 @@ export function createOpengl(services){
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
         glProgramEnvParameter4fvARB: ([target, index, address])=>answer(
             current()?.glProgramEnvParameter4fARB(target >>> 0, index >>> 0,
-                readF32Vector(address, floatScratch4))),
+                readF32Vector(address, parameterRoom))),
         glProgramEnvParameter4dARB: a=>answer(current()?.glProgramEnvParameter4fARB(
             a[0] >>> 0, a[1] >>> 0,
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),
@@ -2349,7 +2348,7 @@ export function createOpengl(services){
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
         glProgramLocalParameter4fvARB: ([target, index, address])=>answer(
             current()?.glProgramLocalParameter4fARB(target >>> 0, index >>> 0,
-                readF32Vector(address, floatScratch4))),
+                readF32Vector(address, parameterRoom))),
         glProgramLocalParameter4dARB: a=>answer(current()?.glProgramLocalParameter4fARB(
             a[0] >>> 0, a[1] >>> 0,
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),

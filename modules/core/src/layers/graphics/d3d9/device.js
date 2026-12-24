@@ -2037,14 +2037,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return D3D_OK;
     };
 
-    /**
-     * Whether the renderer can read the vertices a draw is about to hand it.
-     *
-     * A draw the renderer cannot read still succeeds -- the program has done
-     * nothing wrong -- and is reported once per cause, so a picture with
-     * something missing says what is missing. The renderer counts the draw
-     * as declined on its own.
-     */
     /** Whether a run is being made that leaves out what the device that draws alone needs. */
     let leaving = false;
     /** The state `leaveDraw` last asked for, and the buffers asked in the run, where they lay. */
@@ -2089,6 +2081,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         askWhole(indices);
         return D3D_OK;
     };
+    /**
+     * Whether the renderer can read the vertices a draw is about to hand it.
+     *
+     * A draw the renderer cannot read still succeeds -- the program has done
+     * nothing wrong -- and is reported once per cause, so a picture with
+     * something missing says what is missing. The renderer counts the draw
+     * as declined on its own.
+     */
     const noteUndrawable = ()=>{
         if (drawnVertexShader() || pixelShader)
         {
@@ -2604,8 +2604,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         stopWatchingLoss?.();
         releasePalettes();
         showGamma(true);
-        // What it kept bound goes with it, but its textures: one let go of while a graphics
-        // worker still reads its texels loses them, so their bytes stay (`device-rounds.itest.js`).
+        // What it kept bound goes with it.
+        textures.clear();
         streams.clear();
         indices = rebound(indices, null);
         rebound(renderTargets.get(0), null);
