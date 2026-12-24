@@ -1566,7 +1566,8 @@ test('a host mirror writes what it read as it was read, with no second copy', ()
     writes.forEach((bytes, i)=>assert.equal(bytes, reads[i], 'written as read'));
 });
 
-test('a ring started over where the memory fills is zeroed by the fill, no buffer of zeros', ()=>{
+test('what a take read is zeroed by the fill as soon as it is made, no buffer of zeros, and'
+    + ' nothing is left to zero where the ring starts over', ()=>{
     const memory = new Uint8Array(0x20000);
     const words = new DataView(memory.buffer);
     const block = 0x1000;
@@ -1597,11 +1598,16 @@ test('a ring started over where the memory fills is zeroed by the fill, no buffe
             words.setUint32(ring + at + COMMAND.SLOT, 1, true);
             words.setUint32(ring + at + COMMAND.BYTES, 8, true);
         }
-        words.setUint32(block + SHADOW.COMMAND_HEAD, head, true);
-        reader.take();
-        assert.ok(memory.subarray(ring, ring + head).every(byte=>byte === 0), 'zeroed');
+        // In two takes: the second's zeroing is its own part's.
+        for (const [from, to] of [[0, 4096], [4096, head]])
+        {
+            words.setUint32(block + SHADOW.COMMAND_HEAD, to, true);
+            reader.take();
+            assert.deepEqual(fills.splice(0), [[ring + from, 0, to - from]]);
+            assert.ok(memory.subarray(ring, ring + to).every(byte=>byte === 0), 'zeroed');
+        }
+        assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 0, 'started over');
     }
-    assert.deepEqual(fills, [[ring, 0, head], [ring, 0, head], [ring, 0, head]]);
     assert.equal(ringWrites, 0, 'no bytes written into the ring');
 });
 

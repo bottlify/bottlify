@@ -2085,6 +2085,21 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
+         * Whether a draw the command ring carried is a twin's alone. Its routine took it as
+         * reading no array of the program's memory, and its indices lie in the record or a
+         * bound buffer, so on a side that draws nothing it leaves only an error. One that
+         * may, or that finds a buffer the program writes through its map, is made here too.
+         *
+         * @param {number} mode @param {number} count
+         * @param {number} [type]  its indices', where it has them
+         */
+        passedOn(mode, count, type = GL.UNSIGNED_SHORT){
+            return kernel.twinDraws() && count >= 0 && PRIMITIVE_MODES.has(mode)
+                && INDEX_TYPES.has(type) && persistentMaps().size === 0 && takesMode(mode)
+                && kernel.side.drawComplete();
+        },
+
+        /**
          * A draw the command ring carried: its routine took it as reading no array
          * of the program's memory, by what the routines kept of the state. One that
          * reads one here is said: it reads the memory now, not when it was made.

@@ -172,6 +172,7 @@ export const VARYING_TEXCOORDS = 8;
  *     The varying set the assembler lays between the two stages.
  * @property {readonly number[]} texcoords  the coordinate sets with a varying
  * @property {boolean} fogCoord  the raw fog coordinate travels
+ * @property {boolean} [back]  the colours of a polygon seen from behind travel beside the front's
  */
 
 /**
@@ -635,7 +636,7 @@ function fragmentInputExpression(ctx, binding){
         case 'color-secondary':
             return 'input.secondary';
         case 'fogcoord':
-            return 'vec4f(input.fogCoord)';
+            return 'vec4f(input.fogCoord, 0.0, 0.0, 1.0)';
         default:
             return binding.index < VARYING_TEXCOORDS
                 ? `input.tc${binding.index}`
@@ -764,11 +765,16 @@ function destinationOf(ctx, operand){
         case 'position':
             return { text: 'out.position', position: true };
         case 'color':
+            if (binding.face === 'back')
+            {
+                return ctx.varyings.back ? { text: binding.colour === 'secondary'
+                    ? 'out.backSecondary' : 'out.backColor', position: false } : null;
+            }
             return binding.colour === 'secondary'
                 ? { text: 'out.secondary', position: false }
                 : { text: 'out.color', position: false };
         case 'fogcoord':
-            return { text: 'out.fogCoord', position: false };
+            return { text: 'resultFogCoord', position: false };
         case 'texcoord':
             return binding.index < VARYING_TEXCOORDS
                     && ctx.varyings.texcoords.includes(binding.index)
@@ -1050,16 +1056,64 @@ function createContext(ir, inputs, varyings, analysed, block, viewportHeight = 0
 }
 
 /**
- * The vertex stage of one program.
- *
- * @param {ParsedProgram} ir
- * @param {StageInput[]} inputs  the attributes the pipeline binds, in location order
- * @param {StageVaryings} varyings  the coordinate sets and the fog coordinate
- *        the assembler gives the pair of stages
- * @param {number} [group]  the bind group the block sits in
- * @returns {EmitResult}
+ * @typedef {Object} ClipState  what the user clip planes cut a draw by
+ * @property {number} count
+ * @property {boolean} distances  the device clips by them; otherwise a fragment is discarded
+ * @property {readonly number[]} [written]  the elements of gl_ClipDistance that are the
+ *     distances, where a shader writes them; otherwise they are taken to the planes
  */
-export function emitVertex(ir, inputs, varyings, group = VERTEX_PROGRAM_GROUP){
+
+/**
+ * The struct a vertex stage returns and the fragment stage reads: the position, `fields` each
+ * at the location of its place, and the user clip planes' distances. The device's are a vertex
+ * output only, never a fragment input: they lie in a struct of the vertex stage's own.
+ *
+ * @param {readonly string[]} fields @param {ClipState | null} [clip]
+ */
+export function stageStruct(fields, clip = null){
+    // Invariant, so that two modules computing one position from the same
+    // data agree to the bit: a depth-equal pass drawn through a different
+    // module than the pass before it would otherwise be free to fight it.
+    const lines = ['    @builtin(position) @invariant position: vec4f,',
+        ...[...fields, ...(clip && !clip.distances ? ['clipLow: vec4f', 'clipHigh: vec4f'] : [])]
+            .map((field, k)=>`    @location(${k}) ${field},`)].join('\n');
+    return `struct VertexOut {
+${lines}
+};${clip?.distances ? `
+struct VertexOutClipped {
+${lines}
+    @builtin(clip_distances) clipDistances: array<f32, ${clip.count}>,
+};` : ''}`;
+}
+
+/**
+ * The varying struct both stages share: a program stage and a fixed stage agree on it because
+ * both are generated against the same set.
+ *
+ * @param {StageVaryings} varyings @param {boolean} flat @param {ClipState | null} [clip]
+ */
+export function vertexOutStruct(varyings, flat, clip = null){
+    const interpolation = flat ? '@interpolate(flat) ' : '';
+    return stageStruct([`${interpolation}color: vec4f`, `${interpolation}secondary: vec4f`,
+        'fog: f32', ...varyings.texcoords.map(set=>`tc${set}: vec4f`),
+        ...(varyings.fogCoord ? ['fogCoord: f32'] : []),
+        // The colours of a polygon seen from behind, chosen where the fragment stage begins.
+        ...(varyings.back ? [`${interpolation}backColor: vec4f`,
+            `${interpolation}backSecondary: vec4f`] : [])], clip);
+}
+
+/**
+ * The vertex stage of one program, its `inputs` in location order. The fixed state adds the
+ * `frame`: `end` gives the lines every vertex stage ends with (`wgsl.js` vertexEnd).
+ *
+ * @param {ParsedProgram} ir @param {StageInput[]} inputs @param {StageVaryings} varyings
+ * @param {number} [group]  the bind group the block sits in
+ * @param {{ flat?: boolean, clip?: ClipState | null,
+ *     end?: (fogCoordinate: string | null) => string[] }} [frame] @returns {EmitResult}
+ */
+export function emitVertex(ir, inputs, varyings, group = VERTEX_PROGRAM_GROUP,
+    { flat = false, clip = null, end } = {})
+{
     const analysed = analyse(ir);
     const resolve = aliasResolver(ir);
     const needs = collectNeeds(ir, analysed, resolve);
@@ -1088,22 +1142,11 @@ export function emitVertex(ir, inputs, varyings, group = VERTEX_PROGRAM_GROUP){
             return `    @location(${location}) ${input.name}: ${type},`;
         })
         .join('\n');
-    // Invariant as the fixed stage's is: the position-invariant option's
-    // promise holds on the device only if both modules mark it.
-    const varyingFields = [
-        '    @builtin(position) @invariant position: vec4f,',
-        '    @location(0) color: vec4f,',
-        '    @location(1) secondary: vec4f,',
-        '    @location(2) fog: f32,',
-        ...varyings.texcoords.map((set, i)=>`    @location(${3 + i}) tc${set}: vec4f,`),
-        ...(varyings.fogCoord
-            ? [`    @location(${3 + varyings.texcoords.length}) fogCoord: f32,`]
-            : []),
-    ].join('\n');
 
     /** @type {string[]} */
     const body = [];
-    body.push('    var out: VertexOut;');
+    const output = clip?.distances ? 'VertexOutClipped' : 'VertexOut';
+    body.push(`    var out: ${output};`);
     body.push('    out.position = vec4f(0.0, 0.0, 0.0, 1.0);');
     body.push('    out.color = uniforms.color;');
     body.push('    out.secondary = uniforms.secondary;');
@@ -1118,6 +1161,15 @@ export function emitVertex(ir, inputs, varyings, group = VERTEX_PROGRAM_GROUP){
     if (varyings.fogCoord)
     {
         body.push('    out.fogCoord = uniforms.fogParams.w;');
+    }
+    if (varyings.back)
+    {
+        body.push('    out.backColor = uniforms.color;',
+            '    out.backSecondary = uniforms.secondary;');
+    }
+    if (needs.writesFogCoord)
+    {
+        body.push('    var resultFogCoord = vec4f(uniforms.fogParams.w, 0.0, 0.0, 1.0);');
     }
     for (const name of ir.temporaries)
     {
@@ -1149,6 +1201,13 @@ export function emitVertex(ir, inputs, varyings, group = VERTEX_PROGRAM_GROUP){
         body.push('    let clip = out.position;');
         body.push(`    out.position = ${CLIP_REMAP};`);
     }
+    if (ir.positionInvariant && clip)
+    {
+        const position = inputs.find(input=>input.name === 'position');
+        body.push(`    let eyePosition = uniforms.modelView * ${position
+            ? widen('vertex.position', position) : canonicalFallback('position')};`);
+    }
+    body.push(...end?.(needs.writesFogCoord ? 'resultFogCoord.x' : null) ?? []);
     body.push('    return out;');
 
     const paramCount = Math.max(1, analysed.params.length);
@@ -1167,12 +1226,10 @@ struct VertexIn {
 ${inputFields}
 };
 
-struct VertexOut {
-${varyingFields}
-};
+${vertexOutStruct(varyings, flat, clip)}
 
 @vertex
-fn vertexMain(vertex: VertexIn) -> VertexOut {
+fn vertexMain(vertex: VertexIn) -> ${output} {
 ${body.join('\n')}
 }
 `;
@@ -1185,9 +1242,12 @@ ${body.join('\n')}
  * @param {ParsedProgram} ir
  * @param {number} [group]  the bind group the block sits in
  * @param {number} [viewportHeight]  the render target's rows, for fragment.position
+ * @param {readonly string[]} [after]  what follows the program: tests of its `finalColor`
  * @returns {EmitResult}
  */
-export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight = 0){
+export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight = 0,
+    after = [])
+{
     const analysed = analyse(ir);
     const resolve = aliasResolver(ir);
     const needs = collectNeeds(ir, analysed, resolve);
@@ -1256,6 +1316,7 @@ export function emitFragment(ir, group = FRAGMENT_PROGRAM_GROUP, viewportHeight 
         body.push('    finalColor = vec4f(mix(uniforms.fogColor.rgb, finalColor.rgb, fogF),'
             + ' finalColor.a);');
     }
+    body.push(...after);
     const textureDeclarations = needs.textures.map(texture=>{
         const type = texture.target === 'CUBE' ? 'texture_cube<f32>' : 'texture_2d<f32>';
         const at = samplerBinding(texture.unit);

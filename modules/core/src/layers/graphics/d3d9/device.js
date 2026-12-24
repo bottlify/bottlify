@@ -5498,8 +5498,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         let building = false;
         /** Whether an END has closed a count this device kept without a GPU. */
         let ended = false;
+        let measurement = 0;
         return {
             type,
+            /** Which measurement it is on, another after each BEGIN and END (`remote/counted.js`). */
+            get measurement(){
+                return measurement;
+            },
             get refCount(){
                 return queryCount.value;
             },
@@ -5515,12 +5520,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
              * closes go (`QUERY`), and that measurement's number: written by
              * the side that draws once the GPU has them.
              *
-             * @param {number} block @param {number} measurement
+             * @param {number} block @param {number} number
              */
-            countInto(block, measurement){
+            countInto(block, number){
                 if (counted)
                 {
-                    counted.guest = { block: block >>> 0, measurement: measurement >>> 0 };
+                    counted.guest = { block: block >>> 0, measurement: number >>> 0 };
                 }
             },
             GetType: ()=>type,
@@ -5541,6 +5546,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                         return D3DERR_INVALIDCALL;
                     }
                     building = true;
+                    measurement++;
                     if (counted)
                     {
                         renderer.beginOcclusion(counted);
@@ -5549,6 +5555,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 }
                 building = false;
                 ended = true;
+                measurement++;
                 if (counted)
                 {
                     renderer.endOcclusion(counted);

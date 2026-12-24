@@ -838,6 +838,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         },
 
+        /** Takes what the played side has said by now, for a poll that finds nothing yet. */
+        heard(){
+            if (!ended && !failure)
+            {
+                back.drain();
+            }
+        },
+
         /** @param {(counts: import('./replay.js').OcclusionCount[]) => void} listener */
         hearCounts(listener){
             countListeners.push(listener);

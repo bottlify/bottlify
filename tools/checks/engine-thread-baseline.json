@@ -83,6 +83,7 @@
  "layers/graphics/remote/channel.js",
  "layers/graphics/remote/client-link.js",
  "layers/graphics/remote/connect.js",
+ "layers/graphics/remote/counted.js",
  "layers/graphics/remote/d3d10.js",
  "layers/graphics/remote/d3d7.js",
  "layers/graphics/remote/direct3d.js",

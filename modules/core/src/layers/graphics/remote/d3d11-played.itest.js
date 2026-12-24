@@ -19,7 +19,7 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP, D3D10_PRIMITIVE_TOPOLOGY, D3D10_USAGE,
-    D3D_FEATURE_LEVEL, DXGI_FORMAT, IID, S_OK,
+    D3D10_QUERY, D3D_FEATURE_LEVEL, DXGI_FORMAT, IID, S_OK,
 } from '../d3d10/constants.js';
 import { defaultSwapChainDesc } from '../d3d10/dxgi.js';
 import { colouredPixelShader, colouredVertexShader } from '../d3d10/shader-fixtures.js';
@@ -30,6 +30,7 @@ import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { constantPixelShader, guestMemory, random } from './played-fixtures.js';
 
+const S_FALSE = 1;
 const STRIDE = 32;
 const VERTICES = 128;
 const BUFFER_BYTES = VERTICES * STRIDE;
@@ -43,7 +44,7 @@ const floatBytes = floats=>new Uint8Array(Float32Array.from(floats).buffer);
  * @param {number} seed @param {number} steps @param {boolean} recorded
  */
 async function run(seed, steps, recorded){
-    const gpu = createFakeDevice();
+    const gpu = createFakeDevice({ occlusionSamples: (/** @type {number} */ slot)=>slot + 5 });
     const reads = gpuReads(gpu);
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -165,7 +166,75 @@ async function run(seed, steps, recorded){
         const count = 3 * (1 + pick.below(4));
         target.Draw(count, pick.below(VERTICES - count));
     };
+    const queries = [D3D10_QUERY.OCCLUSION, D3D10_QUERY.OCCLUSION,
+        D3D10_QUERY.OCCLUSION_PREDICATE].map(Query=>{
+        /** @type {{ query?: any }} */
+        const out = {};
+        assert.equal(device.CreateQuery({ Query, MiscFlags: 0 }, out), S_OK);
+        return out.query;
+    });
+    /** A query's answer once it is known, however many polls that takes. @param {any} query */
+    const poll = async query=>{
+        const size = query.GetDataSize();
+        for (let polls = 0; polls < 200; polls++)
+        {
+            /** @type {{ data?: Uint8Array | null }} */
+            const into = {};
+            const hr = query.GetData(true, size, 0, into);
+            if (hr !== S_FALSE)
+            {
+                answered('GetData', [hr, ...into.data ?? []]);
+                return;
+            }
+            await idle(gpu);
+        }
+        answered('GetData', 'never');
+    };
+    /** @param {(target: any) => void} record */
+    const inList = record=>{
+        setUp(deferred);
+        record(deferred);
+        /** @type {{ list?: any }} */
+        const list = {};
+        answered('Finish', deferred.FinishCommandList(false, list));
+        return list.list;
+    };
     const actions = {
+        // A measurement begun and ended on the immediate context, in a list, or in a list
+        // played from another, the one before it asked for or not.
+        measure: async()=>{
+            const query = pick.pick(queries);
+            const where = pick.below(4);
+            if (where === 0)
+            {
+                query.Begin();
+                draw(context);
+                query.End();
+            }
+            else
+            {
+                const list = inList(target=>{
+                    target.Begin(query);
+                    draw(target);
+                    if (where !== 1)
+                    {
+                        target.End(query);
+                    }
+                });
+                const outer = where === 3
+                    ? inList(target=>target.ExecuteCommandList(list, false)) : list;
+                context.ExecuteCommandList(outer, true);
+                if (where === 1)
+                {
+                    query.End();
+                }
+            }
+            if (pick.below(3) === 0)
+            {
+                await poll(query);
+            }
+        },
+        poll: async()=>poll(pick.pick(queries)),
         mapDynamic: async()=>{
             const out = await map(dynamic, pick.pick([D3D10_MAP.WRITE_DISCARD,
                 D3D10_MAP.WRITE_NO_OVERWRITE]));
@@ -241,6 +310,8 @@ for (const seed of [1, 2, 3, 4])
         assert.equal(own.level, D3D_FEATURE_LEVEL.LEVEL_11_0);
         assert.ok(own.reads.length > 0, 'the GPU drew something');
         assert.ok(own.answers.some(line=>line.startsWith('Finish')), 'a command list was played');
+        assert.ok(own.answers.filter(line=>/^GetData \[0,(?!0,0)/.test(line)).length > 5,
+            'queries were counted');
         assert.deepEqual(played.answers, own.answers, 'every answer');
         assert.deepEqual(played.reads, own.reads, 'what every draw read');
         assert.deepEqual(played.divergences, own.divergences);

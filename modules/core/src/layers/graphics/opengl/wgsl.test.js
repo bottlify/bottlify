@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createTextureEnvironment } from './texture.js';
 import { parseProgram } from './arb-program.js';
-import { VARYING_TEXCOORDS, emitVertex } from './arb-wgsl.js';
+import { emitVertex } from './arb-wgsl.js';
 import { CANONICAL_LAYOUT } from './gpu-layout.js';
 import {
-    CLIP_PLANES, LIGHTS, UNIFORM, clearDescriptor, clearKey, copyKey, drawDescriptor, drawKey,
+    UNIFORM, clearDescriptor, clearKey, copyKey, drawDescriptor, drawKey,
     generateClear,
     sameKeyInputs,
     generateCopy, generateDraw, generateShow, lightingStateOf, showDescriptor, stippled,
@@ -266,32 +266,69 @@ test('the alpha test discards, fog mixes, and the colour sum adds before it', ()
     assert.match(code, /if \(!\(current\.a >= uniforms\.misc\.x\)\)/);
 });
 
+test('the alpha test follows a fragment program as it does the fixed stage, before its depth', ()=>{
+    for (const depth of ['', 'MOV result.depth, fragment.position;\n'])
+    {
+        const stage = program(`!!ARBfp1.0\nMOV result.color, fragment.color;\n${depth}END\n`);
+        const off = generateDraw(state({ fragmentProgram: stage })).code;
+        assert.doesNotMatch(off, /discard/);
+        const { code } = generateDraw(state({ fragmentProgram: stage, alphaFunc: GL.GEQUAL }));
+        const cut = code.indexOf('if (!(finalColor.a >= uniforms.misc.x))');
+        assert.ok(cut > code.indexOf('var finalColor'), 'by the colour the program ended with');
+        assert.ok(code.indexOf('discard', cut) > cut);
+        assert.ok(cut < code.indexOf(depth ? 'output.color' : 'return finalColor'));
+    }
+});
+
 test('flat shading marks the colour varyings flat', ()=>{
     const { code } = generateDraw(state({ flat: true }));
     assert.match(code, /@location\(0\) @interpolate\(flat\) color: vec4f/);
 });
 
-test('the uniform block layout the shader declares is the one the renderer fills', ()=>{
-    // Each field's float offset, as WGSL lays the struct out: matrices are
-    // sixteen floats, vectors four, and nothing here needs padding.
-    assert.equal(UNIFORM.modelView, 16);
-    assert.equal(UNIFORM.textureMatrix, 48);
-    assert.equal(UNIFORM.planes, UNIFORM.textureMatrix + 4 * 16);
-    assert.equal(UNIFORM.color, UNIFORM.planes + 16 * 4);
-    assert.equal(UNIFORM.texCoord, UNIFORM.normal + 4);
-    assert.equal(UNIFORM.envColor, UNIFORM.texCoord + VARYING_TEXCOORDS * 4,
-        'the current values run to every coordinate set the varyings carry');
-    assert.equal(UNIFORM.fogColor, UNIFORM.envColor + 4 * 4);
-    assert.equal(UNIFORM.lightModelAmbient, UNIFORM.misc + 4);
-    assert.equal(UNIFORM.material, UNIFORM.lightModelAmbient + 4);
-    assert.equal(UNIFORM.lights, UNIFORM.material + 5 * 4);
-    assert.equal(UNIFORM.clipPlanes, UNIFORM.lights + LIGHTS * 24,
-        'a light is six vectors: three colours, position, spot, attenuation');
-    assert.equal(UNIFORM.clipControl, UNIFORM.clipPlanes + CLIP_PLANES * 4);
-    assert.equal(UNIFORM.route, UNIFORM.clipControl + 4);
-    assert.equal(UNIFORM.floats, UNIFORM.route + 4);
-    assert.equal(UNIFORM.floats % 4, 0);
-});
+test('a shader declares the uniform block as the renderer fills it, up to the last field it reads',
+    ()=>{
+        /** @type {Record<string, number>} */
+        const FLOATS = { mat4x4f: 16, vec4f: 4, GlLight: 24 };
+        const { floats: whole, ...fields } = UNIFORM;
+        const lighting = { lights: 1, localViewer: false, normalise: false,
+            separateSpecular: false, colourMaterial: 0 };
+        const stages = { vertexProgram: program(
+            '!!ARBvp1.0\nMOV result.position, vertex.position;\nEND\n'),
+        fragmentProgram: program('!!ARBfp1.0\nMOV result.color, fragment.color;\nEND\n') };
+        for (const [drawn, length] of /** @type {[any, number][]} */ ([
+            [stages, UNIFORM.modelView],
+            [{}, UNIFORM.textureMatrix],
+            [{ units: [unit()] }, UNIFORM.envColor],
+            [{ units: [unit()], attributes: CANONICAL_LAYOUT.attributes.filter(({ name })=>
+                !/texCoord/.test(name)) }, UNIFORM.route],
+            [{ clip: { count: 1, distances: false } }, UNIFORM.lightModelAmbient],
+            [{ lighting }, whole],
+        ]))
+        {
+            const { code, uniforms } = generateDraw(state(drawn));
+            assert.equal(uniforms.floats, length);
+            // Each field's offset by the struct's text: matrices, vectors and arrays of them,
+            // where nothing needs padding.
+            const body = /** @type {string} */ (/struct Uniforms \{([^}]*)\}/.exec(code)?.[1]);
+            /** @type {Record<string, number>} */
+            const declared = {};
+            let floats = 0;
+            for (const [, name, array, count, one] of body.matchAll(
+                /(\w+): (?:array<(\w+), (\d+)>|(\w+)),/g))
+            {
+                declared[name] = floats;
+                floats += array ? FLOATS[array] * Number(count) : FLOATS[one];
+            }
+            assert.equal(floats, length);
+            assert.deepEqual(declared, Object.fromEntries(Object.entries(fields)
+                .filter(([, at])=>at < length)));
+            for (const [, name] of code.matchAll(/\buniforms\.(\w+)/g))
+            {
+                assert.ok(name in declared, `${name} is read and declared`);
+            }
+            assert.equal(/GlLight/.test(code), length === whole);
+        }
+    });
 
 test('the descriptor maps GL state onto WebGPU\'s, with the stencil on both faces', ()=>{
     const descriptor = drawDescriptor(state({
@@ -554,7 +591,7 @@ test('a program stage replaces the fixed stage it is bound for', ()=>{
     // shared varyings, and the fixed fragment is the one the key already ran.
     const mixed = generateDraw(state({ vertexProgram: vertex }));
     assert.equal(mixed.programs?.fragment, null);
-    assert.match(mixed.code, /let primary = clamp\(input\.color/,
+    assert.match(mixed.code, /let primary = input\.color/,
         'the fixed fragment still runs');
     assert.match(mixed.code, /fn vertexMain\(vertex: VertexIn\) -> VertexOut/);
 

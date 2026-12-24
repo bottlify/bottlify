@@ -149,6 +149,7 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *     Told of every frame a swap chain's present queues; what it answers is
  *     what the present waits on before it answers the program.
+ * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
  * @property {ReturnType<typeof createSharing>} [sharing]  The shared resources of every
@@ -776,6 +777,7 @@ function createDevice(options = {}){
         backend: options.backend ?? null,
         createSampler: options.createSampler ?? (()=>null),
         divergence: options.divergence,
+        occlusionCounted: options.occlusionCounted,
         compressedTextures: textureOptions.compressed,
         depthClipControl: options.depthClipControl ?? false,
         formatsTier1: options.formatsTier1,

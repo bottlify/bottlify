@@ -341,13 +341,16 @@ flowchart TB
 - **OpenGL's command ring.** A context's state calls, buffer data up to 16 KiB and its draws
   go into a ring of a megabyte in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
-  way into any other GL call. A draw (`glDrawArrays`, `glDrawElements`,
+  way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
+  after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
   written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
-  entries (`drawSources`); a draw played under another state is said. A draw whose copied
+  entries (`drawSources`); a draw played under another state is said. With a graphics worker the
+  engine's own context makes no draw of the ring that could leave nothing there but an error it
+  can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
   them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
   that range, so a graphics worker is sent the copy once and the address after, until the
@@ -445,7 +448,14 @@ flowchart TB
   An occlusion query's count is asked of the renderer once its end is issued, and the program's
   polls are answered `S_FALSE`, as a driver answers them, until the count comes back; each answer
   brings every other count the renderer already holds, each marked with the `Issue(END)` it
-  belongs to.
+  belongs to, and the renderer sends each count unasked once it has it. Direct3D 10 and 11's
+  occlusion queries and OpenGL's queries go the same way (`graphics/remote/counted.js`): "is it
+  there" is answered on the program's side, and only `GL_QUERY_RESULT` waits. A query polled a
+  second time in vain has the recording it ended in drawn, if a swap did not send that already,
+  so a program that polls with no swap is answered. An answer into OpenGL's query buffer is such
+  a poll too, and a result asked for there is in the buffer once the call is over. "Is it there"
+  each side puts in its own copy of that buffer as it knows it, so for a moment the program may
+  read 0 where a draw reads 1: both are answers GL allows.
 - **Shaders.** Direct3D 8/9 shader bytecode is parsed and translated to WGSL
   (`graphics/d3d9/shader.js`, `wgsl.js`), as is Direct3D 10 and 11's shader model 4 and 5
   (`graphics/d3d10/wgsl.js`), whose doubles WGSL lacks: they are IEEE binary64 worked out in

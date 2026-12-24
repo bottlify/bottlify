@@ -266,9 +266,10 @@ const LENGTH_WORD = COMMAND.BYTES >>> 2;
  * The host's end of a command ring (`commandCode`): what the guest wrote into
  * it since the host last read it, handed to `take` in order -- every record
  * whose length is there, up to the first one a routine has taken the space
- * for and not yet finished. The head is the guest's; the host starts the ring
- * over -- zeroing what it read, so that a length is only ever a finished
- * record's -- once it has read everything up to a head near the end.
+ * for and not yet finished. The host zeroes what it read as soon as it is made,
+ * so that a length is only ever a finished record's, and starts the ring over
+ * once it has read everything up to a head near the end: a ring zeroed there,
+ * whole, held the program's thread a megabyte at a time. The head is the guest's.
  *
  * @param {Object} deps
  * @param {number} deps.block @param {number} deps.ring
@@ -420,6 +421,7 @@ export function createCommandReader(deps){
                     // re-enter memory, so pass addresses, never borrowed pages.
                     taken += takeSpan(whole * 4);
                 }
+                guest.fill(ring + tail, 0, whole * 4);
             }
             tail += whole * 4;
             if (tail === head && head > bytes - COMMAND_SLACK)
@@ -429,7 +431,6 @@ export function createCommandReader(deps){
                 // another executor may have taken space since the head was read
                 // here: the head goes back only from where it was read, as one
                 // compare-and-swap, and otherwise the next take starts it over.
-                guest.fill(ring, 0, head);
                 if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
                 {
                     tail = 0;
