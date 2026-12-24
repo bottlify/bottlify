@@ -211,7 +211,7 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0,
+        formedApart: 0, formedOther: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
@@ -856,6 +856,7 @@ export function createDiagnostics(state){
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
+            formedOther: counts.formedOther,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.

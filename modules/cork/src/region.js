@@ -125,9 +125,9 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {number[]} [stops]          the addresses forming was told not to take in
  *                                       (`stops`), and the code it left out for never having
  *                                       run (`ran`): what a region formed again is told
- * @property {true} [moved]  formed with a cap met, and code taken after it was left out
- *                                       (`ran`) or left out where the cap had cut a block
- *                                       before it: what these stops form may be another
+ * @property {true} [moved]  what its stops form may be another: code was taken after it was
+ *                                       left out (`ran`), and in the order they take it a cap
+ *                                       may be met; or left out where a cap had cut a block
  * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
  *                                       block's again (`recorded`)
  */
@@ -2403,6 +2403,12 @@ function newForming(){
     /** Whether one that waited was taken after all, and whether a cap left something out. */
     let late = false;
     let capped = false;
+    /** The blocks and bytes a callee's are judged by, the least of the caps. */
+    const leastRoom = { blocks: 0, bytes: 0 };
+    /** Whether a cap was met, or may be with the same code taken in another order: not where
+     * every start met has room at once. */
+    const pastCaps = ()=>capped || starts.end / STRIDE - 1 > leastRoom.blocks
+        || bytes >= leastRoom.bytes;
     /** Whether a callee is left out for never having run. @param {number} target */
     const unran = target=>{
         if (ran === undefined || open || target === first || ran(target)
@@ -2862,6 +2868,8 @@ function newForming(){
         waiting.length = shut.length = 0;
         judged = open = false;
         late = capped = false;
+        leastRoom.blocks = Math.min(maxBlocks, BLOCK_LIMIT);
+        leastRoom.bytes = maxBytes;
         first = entry;
         falls = false;
         touched = borrowed ? NO_PAGES : new Set();
@@ -3267,8 +3275,9 @@ function newForming(){
             sources: sourcesOf(),
             refused: refused ?? NO_REFUSED,
             ...stopsKept ? { stops: stopsKept } : {},
-            ...(capped || blocks.length >= BLOCK_LIMIT) && (late || blocks.some(({ exit, end })=>
-                exit.kind === 'cut' && stopsKept?.includes(end))) ? { moved: true } : {},
+            ...late && pastCaps() || (capped || blocks.length >= BLOCK_LIMIT)
+                && blocks.some(({ exit, end })=>exit.kind === 'cut' && stopsKept?.includes(end))
+                ? { moved: true } : {},
             ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
             ...records || mode === undefined ? {} : { mode },
         };
