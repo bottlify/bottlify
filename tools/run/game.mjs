@@ -1683,6 +1683,27 @@ function describe(result, context, calls, symbols){
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
             }
+            const long = lent?.longWaits;
+            if (lent)
+            {
+                say(`      waits for room or an answer over 20 ms: ${long?.long
+                    ?? 'not measured'}`);
+            }
+            for (const wait of [...long?.longest ?? []].sort((a, b)=>b.ms - a.ms).slice(0, 10))
+            {
+                const mb = (/** @type {any} */ size)=>(Number(size) / 2 ** 20).toFixed(1);
+                const stash = Object.entries(wait.stash)
+                    .sort((a, b)=>Number(b[1]) - Number(a[1]))
+                    .map(([kind, held])=>`${kind} ${mb(held)}`).join(', ');
+                say(`        ${wait.ms} ms for ${wait.for}${wait.bytes === 0 ? ''
+                    : `, a copy of ${wait.bytes} bytes; the stash held ${mb(wait.stashed)} MB:`
+                        + ` ${stash || 'nothing unread'}`}`);
+                for (const one of wait.worker)
+                {
+                    say(`          ${String(one.ms).padStart(5)} ms  ${one.did}${one.short > 0
+                        ? `, after ${one.short} under 1 ms` : ''}`);
+                }
+            }
             if (graphics.callsToWorker)
             {
                 const heaviest = graphics.callsToWorker.split(' | ').slice(0, 8);
