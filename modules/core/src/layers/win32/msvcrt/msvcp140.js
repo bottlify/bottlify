@@ -12,9 +12,10 @@
  * futures and the Concurrency classes are not here: an import of one is missing, and said.
  */
 
+import { borrowingFrom } from './borrowing.js';
 import { cdecl } from './cdecl.js';
 import { createCxxErrors, CPP_ERRORS, GENERIC, WINDOWS_ERRORS } from './cxx-errors.js';
-import { borrowingFrom, createCxxFileFunctions } from './cxx-files.js';
+import { createCxxFileFunctions } from './cxx-files.js';
 import { createCxxThreadFunctions } from './cxx-threads.js';
 
 /** What `_Throw_C_error` throws, by `_Thrd_result`; one that is none of these ends the process. */

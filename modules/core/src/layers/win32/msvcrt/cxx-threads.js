@@ -13,8 +13,8 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { borrowingFrom } from './borrowing.js';
 import { answeringQuad, cdecl } from './cdecl.js';
-import { borrowingFrom } from './cxx-files.js';
 import { codeWith, guestExport } from './guest-code.js';
 import { COMPILED } from './inguest-threads.calls.js';
 

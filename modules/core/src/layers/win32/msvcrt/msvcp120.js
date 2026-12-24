@@ -13,9 +13,10 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { borrowingFrom } from './borrowing.js';
 import { cdecl } from './cdecl.js';
 import { CPP_ERRORS, createCxxErrors, WINDOWS_ERRORS } from './cxx-errors.js';
-import { borrowingFrom, createCxxFileFunctions } from './cxx-files.js';
+import { createCxxFileFunctions } from './cxx-files.js';
 import { createCxxMathFunctions } from './cxx-math.js';
 import { createCxxThreadFunctions } from './cxx-threads.js';
 
