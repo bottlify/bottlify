@@ -855,6 +855,8 @@ export function createDiagnostics(state){
             imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
+            // Batches back and not yet published, regions whose large function is compiled now.
+            publishing: rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,

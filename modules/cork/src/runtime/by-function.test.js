@@ -187,7 +187,8 @@ async function formed(seed, rules, apart){
             // A block inside a loop of a region has no entry: nothing comes of it.
             let quiet = 0;
             await translateUntil(m, ()=>{
-                quiet = figures().batchesOut === 0 ? quiet + 1 : 0;
+                const { queued, batchesOut, publishing } = figures();
+                quiet = queued + batchesOut + publishing === 0 ? quiet + 1 : 0;
                 return m.runtime.entryOf(at) >= 0 || quiet > 3;
             });
             const index = m.runtime.entryOf(at);
