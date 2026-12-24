@@ -1910,16 +1910,18 @@ export function createCorkHost(config){
      *
      * @param {MappedFile} image
      */
-    const fileSource = image=>{
-        const named = image.place.space;
+    const fileSource = image=>laidSource(placedFile(image.place), image.layout);
+    /** @param {MappedFile['place']} place @returns {ReturnType<typeof bodiesFile>} */
+    const placedFile = place=>{
+        const named = place.space;
         const reader = spaces.get(named)
             ?? spaces.set(named, /** @type {NonNullable<typeof bodies>} */ (bodies)(named))
                 .get(named);
-        return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
-            image.place, config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
+        return bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader), place,
+            config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
             config.waitForBodies === true,
-            config.bringBody && (key=>config.bringBody?.(named, key) ?? null)),
-        image.layout);
+            config.bringBody && (key=>config.bringBody?.(named, key) ?? null),
+            place.under ? placedFile(place.under) : null);
     };
     const bodies = config.cacheSpace ?? null;
     /** The spaces of the run's cache images are read from, by name. @type {Map<string, any>} */
@@ -2139,6 +2141,20 @@ export function createCorkHost(config){
         machineBudget.give(slotBytes);
         stateAt = undefined;
         return true;
+    };
+    /**
+     * An executor past the first lets go of the space, which goes on without it: its opening
+     * of the frames and of the quiet closed on its own thread. Left open, the process's thread
+     * walked every frame of the space for what this one might have half done.
+     */
+    const leaveSpace = ()=>{
+        if (executor === 0)
+        {
+            throw new Error('cork-host: the process\'s own executor ends its space');
+        }
+        frames?.settle();
+        frames?.close();
+        section?.close();
     };
     /**
      * Unmaps every frame of the space the process holds, its executors gone so no one
@@ -2572,19 +2588,6 @@ export function createCorkHost(config){
             out.set(ram.subarray(at, at + size), offset);
         }
     };
-    /**
-     * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
-     * `holds` is, not to the view's length, which V8 13.6 can take for a negative number from
-     * 2 GiB on (`tools/lib/view-lengths.mjs`): hot code's bytes were kept as zeros.
-     * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
-     */
-    const codePiece = (out, offset, size, at)=>{
-        if (holds(at, size) || at < held)
-        {
-            out.set(ram.subarray(at, Math.min(at + size, held)), offset);
-        }
-    };
-
     // The boot state: the registers a thread starts with, and nothing run.
     block.fill(0);
     if (reg64 === null)
@@ -3122,11 +3125,6 @@ export function createCorkHost(config){
         read: (/** @type {number} */ address)=>{
             const at = placed(address);
             return holds(at, 1) ? ram[at] : 0;
-        },
-        readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
-            const bytes = new Uint8Array(end - start);
-            framePieces(start, end - start, codePiece, bytes);
-            return bytes;
         },
         imports: {
             trap: raiseTrap,
@@ -5013,6 +5011,8 @@ export function createCorkHost(config){
         noteStack: (base, size)=>{
             runtime.noteStack(base, size);
         },
+        /** Every store through esp tested from now on. @param {string} said  why */
+        testStacks: said=>runtime.checkStackStores?.('stackLeft', said),
         /**
          * @param {number} address @param {number} length
          * @param {number[]} written  filled from its start
@@ -5414,6 +5414,7 @@ export function createCorkHost(config){
         },
         /** Goes on with that range's give; false while the space has not ended. */
         endSpace: giveSlotBack,
+        leaveSpace,
         /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
         slotAt: ()=>stateAt ?? -1,
         /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */
@@ -5958,6 +5959,8 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
+        // The image's follow it (`onStackChecks`).
+        checkStackStores: low.checkStackStores,
         /** @param {(address: number) => boolean} seen
          * @param {{ at: number, mask: number } | null} [place] */
         seenWith: (seen, place)=>{

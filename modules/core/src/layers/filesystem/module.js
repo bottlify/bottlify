@@ -268,7 +268,7 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, volumes: Map<string, any>,
              *     writables: Map<string, any>,
-             *     watchers: Set<(key: string, change: any) => void>,
+             *     watchers: Set<(key: string, path: string, kind: string) => void>,
              *     sharing?: import('./internal/handles.js').Sharing,
              *     revisions?: Int32Array,
              *     pageFile?: import('./internal/page-file.js').PageFile | null } | null}
@@ -364,18 +364,19 @@ export function createFilesystemModule(){
                 return seen === null ? resolved : { ...resolved, components: seen };
             };
 
-            // What has changed since anyone last asked. Kept as a set of paths
-            // rather than a log: a program writes one save in hundreds of writes,
-            // and the useful answer is "this file is different now", once.
-            /** @type {Map<string, { path: string, kind: string }>} */
-            const changes = new Map();
-            // Every writable path that changed, with the generation of its last
-            // change: a copy of this volume kept elsewhere needs only what moved
-            // since it was last brought up to date, and reading the whole volume
-            // to find that out costs more than the program's own run. A change
-            // put in through a quiet `apply` is that copy's own, and not counted.
-            /** @type {Map<string, { key: string, path: string, generation: number }>} */
+            // Every writable path that changed, by drive, with the generation of its
+            // last change: a copy of this volume kept elsewhere needs only what moved
+            // since it was last brought up to date. 0 for one changed only through a
+            // quiet `apply`, which is that copy's own. `kind` is what is still to be
+            // announced of it, null for nothing.
+            /** @typedef {{ key: string, path: string, generation: number,
+             *     kind: string | null }} Touched */
+            /** @type {Map<string, Map<string, Touched>>} */
             const touched = new Map();
+            // Those to be announced. Paths and not a log: a program writes one save in
+            // hundreds of writes, and the useful answer is "this file is different now", once.
+            /** @type {Touched[]} */
+            const changes = [];
             let generation = 0;
             let quiet = false;
             // A batch `apply` puts in as what the session already holds:
@@ -396,8 +397,11 @@ export function createFilesystemModule(){
                 notifying = true;
                 queueMicrotask(()=>{
                     notifying = false;
-                    const batch = [...changes.values()];
-                    changes.clear();
+                    const batch = changes.splice(0).map(entry=>{
+                        const kind = /** @type {string} */ (entry.kind);
+                        entry.kind = null;
+                        return { path: formatPath(entry.key, splitComponents(entry.path)), kind };
+                    });
                     if (batch.length > 0 && !state.disposed)
                     {
                         listener?.(batch);
@@ -442,36 +446,51 @@ export function createFilesystemModule(){
                     revision,
                     now: config?.now,
                     onChanged: shared
-                        ? (/** @type {any} */ change)=>{
+                        ? (path, kind)=>{
                             for (const watcher of shared.watchers)
                             {
-                                watcher(key, change);
+                                watcher(key, path, kind);
                             }
                         }
-                        : (/** @type {any} */ change)=>changed(key, change),
+                        : (path, kind)=>changed(key, path, kind),
                 }));
             };
             /**
              * A write to a drive this process stands on, whichever process
              * made it.
              *
-             * @param {string} key @param {any} change
+             * @param {string} key @param {string} path @param {string} kind
              */
-            const changed = (key, change)=>{
+            const changed = (key, path, kind)=>{
                 // A record of the file changed, not its bytes: nothing to hand out.
-                if (!quiet && change.kind !== 'named')
+                const counted = !quiet && kind !== 'named';
+                if (!counted && saved)
                 {
-                    touched.set(`${key}:${change.path}`,
-                        { key, path: change.path, generation: ++generation });
+                    return;
+                }
+                let drive = touched.get(key);
+                if (!drive)
+                {
+                    touched.set(key, drive = new Map());
+                }
+                let entry = drive.get(path);
+                if (!entry)
+                {
+                    drive.set(path, entry = { key, path, generation: 0, kind: null });
+                }
+                if (counted)
+                {
+                    entry.generation = ++generation;
                 }
                 if (saved)
                 {
                     return;
                 }
-                changes.set(`${key}:${change.path}`, {
-                    path: formatPath(key, splitComponents(change.path)),
-                    kind: change.kind,
-                });
+                if (entry.kind === null)
+                {
+                    changes.push(entry);
+                }
+                entry.kind = kind;
                 notify();
             };
             shared?.watchers.add(changed);
@@ -703,7 +722,7 @@ export function createFilesystemModule(){
                     {
                         return out;
                     }
-                    for (const entry of touched.values())
+                    for (const entry of [...touched.values()].flatMap(drive=>[...drive.values()]))
                     {
                         if (entry.generation <= mark)
                         {

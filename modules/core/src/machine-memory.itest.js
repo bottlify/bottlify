@@ -241,10 +241,10 @@ test('an account of the caller\'s that promises more than the RAM and page file 
     });
 
 // The program, its process's range and the run's cache beside them, in 240 MiB: no room
-// for a 300 MiB library's span. An image's frames are its file's until written, charged
-// to the commit limit, not the RAM: a smaller one loads in a space.
+// for a 300 MiB library, refused as it is mapped and by its name. An image's frames are its
+// file's until written, charged to the commit limit, not the RAM: a smaller one loads.
 for (const { megabytes, refused } of [
-    { megabytes: 300, refused: /no room/ },
+    { megabytes: 300, refused: /cannot hold C:\\App\\big\.dll/ },
 ])
 {
     test(`a library of ${megabytes} MiB the machine's memory has no room for fails to load,`

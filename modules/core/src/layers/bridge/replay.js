@@ -117,6 +117,11 @@ export async function replaySession(session, log){
             writeReg32: (which, value)=>{
                 regs[which] = value >>> 0;
             },
+            stackPointer: ()=>regs.esp >>> 0,
+            /** @param {number} address */
+            setStackPointer: address=>{
+                regs.esp = address >>> 0;
+            },
             registerTrap: ()=>{
                 const id = nextTrap++;
                 return { id, address: 0x00900000 + id * 16 };

@@ -16,7 +16,7 @@ import { setTimeout } from 'node:timers/promises';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
 import { createApp } from './app.js';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const DRAWS = 5;
 const program = ()=>framesProgram({ frames: 1, draws: DRAWS, queries: 0 });

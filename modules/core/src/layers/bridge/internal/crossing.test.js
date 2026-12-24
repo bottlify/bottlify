@@ -21,6 +21,7 @@ import { createParking } from './parking.js';
 import { createDispatcher } from './dispatch.js';
 import { createVtables } from './vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 const ESP = 0x3000;
 const CALLS = 1_000_000;
@@ -32,6 +33,7 @@ function machine(){
     const registers = { esp: ESP, ecx: 0, eax: 0, edx: 0 };
     const cpu = {
         bits: ()=>32,
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>registers[name],
         /** @param {string} name @param {number} value */

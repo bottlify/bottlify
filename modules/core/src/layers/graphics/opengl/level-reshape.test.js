@@ -23,7 +23,7 @@ import { decodeS3tc } from './texture.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { deviceRooms, testHold, testScratch } from '../../cache/testing.fixture.js';
 import { deviceCopy } from './device-copy.fixture.js';
 import { glRun } from './run.fixture.js';

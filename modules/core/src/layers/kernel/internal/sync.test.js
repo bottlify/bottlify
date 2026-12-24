@@ -462,22 +462,26 @@ test('a wait on another process\'s object that ends while it is being asked for 
         // The link answers what it is asked while it waits for an answer of
         // its own, so the word that the wait ended can come in before the
         // wait's own answer -- that it was queued -- has been taken.
-        const scheduler = fakeScheduler();
+        const waiter = /** @type {any} */ ({ ...thread('child'), id: 2 });
+        const scheduler = { ...fakeScheduler(), liveThread: ()=>waiter };
         /** @type {ReturnType<typeof createSyncObjects>} */
         let sync;
-        /** @param {number} _id @param {number} _thread @param {number} token */
-        const wait = (_id, _thread, token)=>{
-            sync.wakeRemote(token, WaitResult.OBJECT_0);
-            return null;
-        };
+        /** @type {number | null} */
+        let result = null;
         const remote = /** @type {any} */ ({
-            wait,
-            cancel: ()=>null,
+            newWait: ()=>9,
+            endWait(){},
+            resultOf: ()=>result,
+            /** @param {number} _id @param {number} threadId @param {number} token */
+            wait(_id, threadId, token){
+                result = WaitResult.OBJECT_0;
+                sync.wakeRemote(threadId, token);
+            },
+            cancel: ()=>assert.fail('it had ended'),
         });
         sync = createSyncObjects({ scheduler, remote });
         const event = sync.createEvent({ manualReset: false, signalled: false, name: 'Go' });
         /** @type {any} */ (event).remote = 1;
-        const waiter = /** @type {any} */ ({ ...thread('child'), id: 2 });
         assert.equal(sync.wait(event, waiter), WaitResult.OBJECT_0,
             'answered at once: the object is the thread\'s');
         assert.deepEqual(scheduler.log, [], 'never blocked, so nothing to wake');
@@ -541,31 +545,6 @@ test('the host is told when an event is set or a thread ends, taking nothing', a
     assert.ok(sync.whenSignalled(ended) instanceof Promise, 'one over already settles at once');
     assert.equal(sync.whenSignalled({ kind: 'event', remote: 7 }), null,
         'another process\'s object is not watched here');
-});
-
-test('events without a mirror keep a plain value, mirrored events share accessors', ()=>{
-    const plain = setup().sync.createEvent({ signalled: true });
-    assert.equal(Object.getOwnPropertyDescriptor(plain, 'signalled')?.value, true);
-    /** @type {any[]} */
-    const changes = [];
-    const sync = createSyncObjects({ scheduler: fakeScheduler(),
-        eventChanged: event=>changes.push(event) });
-    const first = sync.createEvent();
-    const second = sync.createEvent({ signalled: true });
-    const a = Object.getOwnPropertyDescriptor(first, 'signalled');
-    const b = Object.getOwnPropertyDescriptor(second, 'signalled');
-    assert.ok(a?.get && a.set);
-    assert.equal(a.get, b?.get);
-    assert.equal(a.set, b?.set);
-    first.signalled = true;
-    second.signalled = false;
-    assert.deepEqual(changes, [first, second]);
-    assert.deepEqual([first.signalled, second.signalled], [true, false]);
-    sync.settleAll(()=>false, []);
-    assert.deepEqual(Object.keys(first).sort(), Object.keys(plain).sort());
-    second.signalled = true;
-    assert.equal(changes.length, 2);
-    assert.equal(second.signalled, true);
 });
 
 test('wait diagnostics count each kind once without mapping the caller list', ()=>{

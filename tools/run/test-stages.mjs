@@ -12,7 +12,8 @@
  * passed, failed and skipped, the files running now and for how long. It is rewritten in
  * `tools/run/reports/test-progress.txt` every few seconds, to be read while it runs. A failure is
  * said whole where it happens and by its place at the end, after the slowest files and every
- * test longer than 30 s.
+ * test longer than 30 s. The Cellar the tree stands with is said first, and at the end again
+ * where it is not the one needed (tools/lib/cellar-commit.mjs).
  *
  *     node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking]
  *         [installer] [tools] [--limit 180]
@@ -26,6 +27,7 @@ import { globSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { cellarStanding } from '../lib/cellar-commit.mjs';
 import { isMain } from '../lib/common.mjs';
 import { runTests } from '../lib/test-run.mjs';
 
@@ -91,8 +93,19 @@ export function filesOf(name, stage){
         .filter(file=>!file.includes('node_modules')).sort();
 }
 
+/**
+ * What a run says last: a Cellar that is not the one needed above the stages, since their
+ * passing says nothing of it. It fails no run: `check-cellar-commit.mjs` is the gate.
+ *
+ * @param {import('../lib/cellar-commit.mjs').Standing} cellar @param {string[]} report
+ */
+export const summaryOf = (cellar, report)=>
+    [...cellar.state === 'right' ? [] : [cellar.line], ...report].join('\n');
+
 function main(){
     const { stages, packages, limitMs } = asked(process.argv.slice(2));
+    const cellar = cellarStanding({ root: ROOT });
+    console.error(cellar.line);
     mkdirSync(REPORTS, { recursive: true });
     const statusFile = join(REPORTS, 'test-progress.txt');
     /** @type {string[]} */
@@ -130,7 +143,7 @@ function main(){
                 + ` ${skipped} skipped`, ...failures.map(line=>`  ${line}`));
         }
     }
-    const summary = report.join('\n');
+    const summary = summaryOf(cellar, report);
     writeFileSync(statusFile, `${summary}\n`);
     console.error(`\n${summary}`);
     process.exitCode = failed ? 1 : 0;

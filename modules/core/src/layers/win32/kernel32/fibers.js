@@ -9,9 +9,10 @@
  *
  * A fiber is a stack and the registers a call preserves. SwitchToFiber is a
  * call that returns on another stack: it keeps where the calling fiber will
- * resume -- the stack as the call's return leaves it, the return address, EBX,
- * ESI, EDI and EBP -- and takes up where the other one left off. Nothing is
- * scheduled; the thread stays the thread, its handle and id unchanged.
+ * resume -- the stack as the call's return leaves it, the return address and
+ * the registers a call preserves, which on x64 are eight general ones and XMM6
+ * to XMM15 -- and takes up where the other one left off. Nothing is scheduled;
+ * the thread stays the thread, its handle and id unchanged.
  *
  * What the thread block says follows the fiber, as on Windows: the head of
  * the exception handler chain, the stack's bounds, its fibre-local values
@@ -27,32 +28,38 @@
  *
  * A fiber made here gets a stack from the pool threads' stacks come from, so
  * the translator knows it for one. Its start routine is entered as a thread's
- * is, its parameter above the return address, and a routine that returns ends
+ * is, its parameter above the return address or in RCX, and a routine that returns ends
  * the thread, as Windows' does.
  */
 
-import { HAS_FIBER_DATA, TEB } from './teb.js';
+import { HAS_FIBER_DATA, blockLayouts } from './teb.js';
 import { wholeAddress } from '../common/pointers.js';
 
-/** Where each word of a fiber's record is. The first is the program's: GetFiberData reads it. */
-const FIBER = Object.freeze({
-    DATA: 0x00,
-    EXCEPTION_LIST: 0x04,
-    STACK_BASE: 0x08,
-    STACK_LIMIT: 0x0c,
-    EBX: 0x10,
-    ESI: 0x14,
-    EDI: 0x18,
-    EBP: 0x1c,
-    ESP: 0x20,
-    EIP: 0x24,
-    FLS: 0x28,
-    ACTIVATION_STACK: 0x2c,
-    SIZE: 0x30,
-});
+/**
+ * A fiber's record at a pointer's width: its words, a pointer each. The first
+ * is the program's: GetFiberData reads it. `registers` go by the names the
+ * processor has them by, the parameter's among them on x64, then its XMM ones.
+ */
+const layoutOf = (/** @type {4 | 8} */ pointer)=>{
+    const registers = pointer === 8
+        ? ['rbx', 'rbp', 'rsi', 'rdi', 'r12', 'r13', 'r14', 'r15', 'rcx']
+        : ['ebx', 'esi', 'edi', 'ebp'];
+    const REGISTERS = 8 * pointer;
+    const XMM = REGISTERS + registers.length * pointer;
+    const xmm = pointer === 8 ? [6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : [];
+    return Object.freeze({ DATA: 0, EXCEPTION_LIST: pointer, STACK_BASE: 2 * pointer,
+        STACK_LIMIT: 3 * pointer, STACK: 4 * pointer, NEXT: 5 * pointer, FLS: 6 * pointer,
+        ACTIVATION_STACK: 7 * pointer, REGISTERS, XMM, SIZE: XMM + xmm.length * 16,
+        registers, xmm, stack: pointer === 8 ? 'rsp' : 'esp',
+        next: pointer === 8 ? 'rip' : 'eip' });
+};
 
 /** A handler chain with nothing on it. */
 const CHAIN_END = 0xffffffff;
+/** What of the thread block goes with a fiber, by its name in the block and in the record. */
+const FOLLOWS = /** @type {const} */ ([['EXCEPTION_LIST', 'EXCEPTION_LIST'],
+    ['STACK_BASE', 'STACK_BASE'], ['STACK_LIMIT', 'STACK_LIMIT'], ['FLS_SLOTS', 'FLS'],
+    ['ACTIVATION_STACK', 'ACTIVATION_STACK']]);
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_ALREADY_FIBER = 1280;
 const ERROR_ALREADY_THREAD = 1281;
@@ -60,10 +67,11 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 
 /**
  * @typedef {Object} FiberHost
- * @property {(address: number) => number} readU32
- * @property {(address: number, value: number) => void} writeU32
- * @property {() => Record<string, number>} registers
- * @property {(values: Record<string, number>) => void} setRegisters
+ * @property {import('../common/guest.js').Guest} guest
+ * @property {(name: string) => number | bigint} register  one of the running thread's, whole
+ * @property {(name: string, value: number | bigint) => void} setRegister
+ * @property {(index: number) => ArrayLike<number>} [readXmm]  its four dwords, in a 64-bit process
+ * @property {(index: number, words: Uint32Array) => void} [writeXmm]
  * @property {() => any} currentThread
  * @property {() => number} teb
  * @property {(bytes: number) => number} allocate
@@ -83,6 +91,10 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @param {FiberHost} host
  */
 export function createFiberFunctions(host){
+    const { guest } = host;
+    const long = guest.pointerSize === 8;
+    const FIBER = layoutOf(guest.pointerSize);
+    const { teb: TEB } = blockLayouts(guest.pointerSize);
     /** The stacks of the fibers made here, by fiber. @type {Map<number, { base: number, top: number }>} */
     const stacks = new Map();
     /** The fiber each thread was converted into, by thread. @type {Map<any, number>} */
@@ -102,9 +114,9 @@ export function createFiberFunctions(host){
         {
             for (let at = 0; at < FIBER.SIZE; at += 4)
             {
-                host.writeU32(fiber + at, 0);
+                guest.set32(fiber + at, 0);
             }
-            host.writeU32(fiber + FIBER.DATA, parameter);
+            guest.setPtr(fiber + FIBER.DATA, parameter);
         }
         return fiber;
     };
@@ -114,18 +126,18 @@ export function createFiberFunctions(host){
     const FLAGS_SHIFT = (TEB.SAME_TEB_FLAGS & 3) * 8;
     /** @param {number} teb */
     const runsFibers = teb=>
-        ((host.readU32(teb + FLAGS_DWORD) >>> FLAGS_SHIFT) & HAS_FIBER_DATA) !== 0;
+        ((guest.u32(teb + FLAGS_DWORD) >>> FLAGS_SHIFT) & HAS_FIBER_DATA) !== 0;
     /** @param {number} teb @param {boolean} on */
     const setRunsFibers = (teb, on)=>{
-        const flags = host.readU32(teb + FLAGS_DWORD) >>> 0;
+        const flags = guest.u32(teb + FLAGS_DWORD) >>> 0;
         const bit = HAS_FIBER_DATA << FLAGS_SHIFT;
-        host.writeU32(teb + FLAGS_DWORD, (on ? flags | bit : flags & ~bit) >>> 0);
+        guest.set32(teb + FLAGS_DWORD, (on ? flags | bit : flags & ~bit) >>> 0);
     };
 
     /** The thread's current fiber, or 0 when it is not running one. */
     const current = ()=>{
         const teb = host.teb() >>> 0;
-        return teb === 0 || !runsFibers(teb) ? 0 : host.readU32(teb + TEB.FIBER_DATA) >>> 0;
+        return teb === 0 || !runsFibers(teb) ? 0 : guest.ptr(teb + TEB.FIBER_DATA);
     };
 
     /**
@@ -150,7 +162,7 @@ export function createFiberFunctions(host){
             bounds.set(fiber, { stackBase: thread.stackBase, stackLimit: thread.stackLimit });
         }
         const teb = host.teb() >>> 0;
-        host.writeU32(teb + TEB.FIBER_DATA, fiber);
+        guest.setPtr(teb + TEB.FIBER_DATA, fiber);
         setRunsFibers(teb, true);
         return fiber;
     };
@@ -180,29 +192,57 @@ export function createFiberFunctions(host){
         stacks.set(fiber, stack);
         bounds.set(fiber, { stackBase: stack.top, stackLimit: stack.base });
         // The start routine's frame, as a thread's: its return address, then
-        // its parameter, with headroom above so neither is on the edge.
-        const esp = stack.top - 16;
-        host.writeU32(esp, host.threadReturn());
-        host.writeU32(esp + 4, parameter);
-        host.writeU32(fiber + FIBER.EXCEPTION_LIST, CHAIN_END);
-        host.writeU32(fiber + FIBER.STACK_BASE, stack.top);
-        host.writeU32(fiber + FIBER.STACK_LIMIT, stack.base);
-        host.writeU32(fiber + FIBER.ESP, esp);
-        host.writeU32(fiber + FIBER.EIP, start);
+        // its parameter, with headroom above so neither is on the edge; on x64
+        // the four home slots, the stack eight past a multiple of sixteen.
+        const at = stack.top - (long ? 0x38 : 16);
+        guest.setPtr(at, host.threadReturn());
+        guest.setPtr(long ? fiber + FIBER.REGISTERS + FIBER.registers.indexOf('rcx') * 8 : at + 4,
+            parameter);
+        guest.setPtr(fiber + FIBER.EXCEPTION_LIST, long ? 0 : CHAIN_END);
+        guest.setPtr(fiber + FIBER.STACK_BASE, stack.top);
+        guest.setPtr(fiber + FIBER.STACK_LIMIT, stack.base);
+        guest.setPtr(fiber + FIBER.STACK, at);
+        guest.setPtr(fiber + FIBER.NEXT, start);
         return fiber;
+    };
+
+    /** The registers a call preserves, into a fiber's record. @param {number} fiber */
+    const keepRegisters = fiber=>{
+        FIBER.registers.forEach((name, index)=>{
+            const at = fiber + FIBER.REGISTERS + index * guest.pointerSize;
+            const value = host.register(name);
+            typeof value === 'bigint' ? guest.set64(at, value) : guest.set32(at, value);
+        });
+        FIBER.xmm.forEach((register, index)=>void guest.set32s(fiber + FIBER.XMM + index * 16,
+            /** @type {NonNullable<FiberHost['readXmm']>} */ (host.readXmm)(register)));
+    };
+    /** And out of it, with where the fiber goes on. @param {number} fiber */
+    const takeRegisters = fiber=>{
+        const word = long ? guest.u64 : guest.u32;
+        FIBER.registers.forEach((name, index)=>host.setRegister(name,
+            word(fiber + FIBER.REGISTERS + index * guest.pointerSize)));
+        FIBER.xmm.forEach((register, index)=>{
+            const words = new Uint32Array(4);
+            words.forEach((_, at)=>{
+                words[at] = guest.u32(fiber + FIBER.XMM + index * 16 + at * 4);
+            });
+            host.writeXmm?.(register, words);
+        });
+        host.setRegister(FIBER.stack, word(fiber + FIBER.STACK));
+        host.setRegister(FIBER.next, word(fiber + FIBER.NEXT));
     };
 
     return {
         ConvertThreadToFiber: {
             sig: 'LPVOID ConvertThreadToFiber(LPVOID lpParameter)',
             /** @param {number[]} args */
-            handler: ([parameter])=>convert(parameter),
+            handler: ([parameter])=>convert(wholeAddress(parameter)),
         },
 
         ConvertThreadToFiberEx: {
             sig: 'LPVOID ConvertThreadToFiberEx(LPVOID lpParameter, DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([parameter])=>convert(parameter),
+            handler: ([parameter])=>convert(wholeAddress(parameter)),
         },
 
         ConvertFiberToThread: {
@@ -218,7 +258,7 @@ export function createFiberFunctions(host){
                 converted.delete(thread);
                 bounds.delete(fiber);
                 const teb = host.teb() >>> 0;
-                host.writeU32(teb + TEB.FIBER_DATA, 0);
+                guest.setPtr(teb + TEB.FIBER_DATA, 0);
                 setRunsFibers(teb, false);
                 host.free(fiber);
                 return 1;
@@ -230,20 +270,20 @@ export function createFiberFunctions(host){
                 + 'LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([size, start, parameter])=>create(size >>> 0, 0, wholeAddress(start),
-                parameter),
+                wholeAddress(parameter)),
         },
 
         /**
          * FIBER_FLAG_FLOAT_SWITCH asks for the floating-point state to be
-         * switched too; it is not (ponytail: x87 and SSE control words stay the
-         * thread's, switch them in SwitchToFiber when a program is seen to rely on it).
+         * switched too; it is not (ponytail: the x87 state and MXCSR stay the thread's,
+         * switch them in SwitchToFiber when a program is seen to rely on it).
          */
         CreateFiberEx: {
             sig: 'LPVOID CreateFiberEx(SIZE_T dwStackCommitSize, SIZE_T dwStackReserveSize, '
                 + 'DWORD dwFlags, LPFIBER_START_ROUTINE lpStartAddress, LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([commit, reserve, , start, parameter])=>
-                create(commit >>> 0, reserve >>> 0, wholeAddress(start), parameter),
+                create(commit >>> 0, reserve >>> 0, wholeAddress(start), wholeAddress(parameter)),
         },
 
         /**
@@ -274,7 +314,7 @@ export function createFiberFunctions(host){
                     }
                     return 0;
                 };
-                const block = at === 0 ? 0 : host.readU32(at + FIBER.FLS) >>> 0;
+                const block = at === 0 ? 0 : guest.ptr(at + FIBER.FLS);
                 return block !== 0 && host.storage
                     ? host.storage.release(block).then(gone) : gone();
             },
@@ -299,49 +339,33 @@ export function createFiberFunctions(host){
                 {
                     return 0;
                 }
-                const registers = host.registers();
                 const thread = host.currentThread();
                 if (from !== 0)
                 {
-                    host.writeU32(from + FIBER.EBX, registers.ebx);
-                    host.writeU32(from + FIBER.ESI, registers.esi);
-                    host.writeU32(from + FIBER.EDI, registers.edi);
-                    host.writeU32(from + FIBER.EBP, registers.ebp);
                     // Where the caller resumes: the stack as the call's own
                     // return leaves it, and the instruction after the call.
-                    host.writeU32(from + FIBER.ESP, frame.restingStack);
-                    host.writeU32(from + FIBER.EIP, frame.hostReturn);
-                    host.writeU32(from + FIBER.EXCEPTION_LIST,
-                        host.readU32(teb + TEB.EXCEPTION_LIST));
-                    host.writeU32(from + FIBER.STACK_BASE, host.readU32(teb + TEB.STACK_BASE));
-                    host.writeU32(from + FIBER.STACK_LIMIT, host.readU32(teb + TEB.STACK_LIMIT));
-                    host.writeU32(from + FIBER.FLS, host.readU32(teb + TEB.FLS_SLOTS));
-                    host.writeU32(from + FIBER.ACTIVATION_STACK,
-                        host.readU32(teb + TEB.ACTIVATION_STACK));
+                    keepRegisters(from);
+                    guest.setPtr(from + FIBER.STACK, frame.restingStack);
+                    guest.setPtr(from + FIBER.NEXT, frame.hostReturn);
+                    for (const [block, field] of FOLLOWS)
+                    {
+                        guest.setPtr(from + FIBER[field], guest.ptr(teb + TEB[block]));
+                    }
                 }
-                host.writeU32(teb + TEB.FLS_SLOTS, host.readU32(to + FIBER.FLS));
-                host.writeU32(teb + TEB.ACTIVATION_STACK,
-                    host.readU32(to + FIBER.ACTIVATION_STACK));
-                host.writeU32(teb + TEB.EXCEPTION_LIST, host.readU32(to + FIBER.EXCEPTION_LIST));
-                host.writeU32(teb + TEB.STACK_BASE, host.readU32(to + FIBER.STACK_BASE));
-                host.writeU32(teb + TEB.STACK_LIMIT, host.readU32(to + FIBER.STACK_LIMIT));
+                for (const [block, field] of FOLLOWS)
+                {
+                    guest.setPtr(teb + TEB[block], guest.ptr(to + FIBER[field]));
+                }
                 // A fiber's stack is committed whole, its reservation from its limit.
-                host.writeU32(teb + TEB.DEALLOCATION_STACK, host.readU32(to + FIBER.STACK_LIMIT));
-                host.writeU32(teb + TEB.FIBER_DATA, to);
+                guest.setPtr(teb + TEB.DEALLOCATION_STACK, guest.ptr(to + FIBER.STACK_LIMIT));
+                guest.setPtr(teb + TEB.FIBER_DATA, to);
                 const kept = bounds.get(to);
                 if (thread && kept)
                 {
                     thread.stackBase = kept.stackBase;
                     thread.stackLimit = kept.stackLimit;
                 }
-                host.setRegisters({
-                    ebx: host.readU32(to + FIBER.EBX),
-                    esi: host.readU32(to + FIBER.ESI),
-                    edi: host.readU32(to + FIBER.EDI),
-                    ebp: host.readU32(to + FIBER.EBP),
-                    esp: host.readU32(to + FIBER.ESP),
-                    eip: host.readU32(to + FIBER.EIP),
-                });
+                takeRegisters(to);
                 return 0;
             },
         },

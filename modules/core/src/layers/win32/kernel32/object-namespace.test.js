@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createNamedObjects } from './named-objects.js';
+import { RunNames } from '../../../system/object-names.js';
 import { createDirectoryNatives } from './object-directories.js';
 
 const STATUS_SUCCESS = 0;
@@ -28,7 +29,7 @@ const OBJ_CASE_INSENSITIVE = 0x40;
 const OBJ_OPENIF = 0x80;
 
 /** A process: its memory, its handles, its view of a run's table. */
-function machine(table = new Map(), /** @type {4 | 8} */ width = 4, base = 0){
+function machine(table = new RunNames(), /** @type {4 | 8} */ width = 4, base = 0){
     const bytes = new Uint8Array(0x4000);
     const view = new DataView(bytes.buffer);
     /** @type {Map<number, { kind: string, object: any }>} */
@@ -160,7 +161,7 @@ test('a malformed path is refused by the part that is wrong', ()=>{
 });
 
 test('in any case, the most recently made of the names that differ only in case', ()=>{
-    const table = new Map();
+    const table = new RunNames();
     const m = machine(table);
     m.named.remember('test', 'mutex', { id: 1 }, false, ()=>{});
     m.named.remember('Test', 'event', { id: 2 }, false, ()=>{});
@@ -226,7 +227,7 @@ test('links: a link is followed on the way, opened as itself last, and read back
 });
 
 test('a directory made by one process is found by another over the run\'s table', ()=>{
-    const table = new Map();
+    const table = new RunNames();
     const first = machine(table);
     const second = machine(table);
     assert.equal(first.dir('\\BaseNamedObjects\\shared-dir'), STATUS_SUCCESS);
@@ -309,7 +310,7 @@ test('a directory page goes directly to the caller without collecting its names 
 
 test('64-bit object names, links, headers and return handles above 4 GiB', ()=>{
     const base = 2 ** 32;
-    const m = machine(new Map(), 8, base);
+    const m = machine(new RunNames(), 8, base);
     const g = m.guest;
     const out = base;
     const attributes = base + 0x100;

@@ -47,6 +47,9 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
         /** @param {string} name */
         readReg32: name=>Number((r.get(name === 'esp' ? 'rsp' : name) ?? 0n) & 0xffffffffn),
         writeReg32: ()=>{},
+        stackPointer: ()=>Number(r.get('rsp') ?? 0n),
+        /** @param {number} address */
+        setStackPointer: address=>void r.set('rsp', BigInt(address)),
         /** @param {number} index */
         readXmm: index=>Uint32Array.from(xmm.get(index) ?? [0, 0, 0, 0]),
     };

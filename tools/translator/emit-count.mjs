@@ -109,9 +109,8 @@ const inner = async({ roots: [root], regions, warm, reps })=>{
     const layouts = { 32: ownLayout({ ramSize: 1 << 30, ramBase: 0 }),
         64: ownLayout({ ramSize: 1 << 30, ramBase: 0, bits: 64 }) };
     /**
-     * What the runtime forms with: a span's bytes at once (`bytesOf`), the far branches of
-     * callees cold, and what decoding found shared between a pass's regions of one image,
-     * as between the regions of one forming round.
+     * What the runtime forms with: the far branches of callees cold, and what decoding found
+     * shared between a pass's regions of one image, as between those of one forming round.
      *
      * @type {{ form: Record<string, unknown>, entry: number, bits: 32 | 64, file: string,
      *     read: (address: number) => number }[]}
@@ -130,18 +129,7 @@ const inner = async({ roots: [root], regions, warm, reps })=>{
                 const offset = address - IMAGE_BASE;
                 return offset >= 0 && offset < image.length ? image[offset] : 0xf4;
             };
-            // A span's bytes at once, as the host copies them out of guest memory.
-            const bytesOf = (/** @type {number} */ start, /** @type {number} */ end)=>{
-                const bytes = new Uint8Array(end - start).fill(0xf4);
-                const from = Math.max(start, IMAGE_BASE);
-                const to = Math.min(end, IMAGE_BASE + image.length);
-                if (from < to)
-                {
-                    bytes.set(image.subarray(from - IMAGE_BASE, to - IMAGE_BASE), from - start);
-                }
-                return bytes;
-            };
-            const form = { coldReach: COLD_REACH, bytesOf,
+            const form = { coldReach: COLD_REACH,
                 ...bits === 64 ? { mode: MODE_64 } : {} };
             const queue = [IMAGE_BASE];
             const seen = new Set(queue);

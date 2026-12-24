@@ -12,7 +12,6 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
-import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
 import { sharedNow } from './channel.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 
@@ -83,7 +82,7 @@ export function framePresenter(device, presentTo, refused, uploadLayer){
             else
             {
                 layout.bytesPerRow = bytesPerRow ?? width * 4;
-                writeTextureFrom(device.queue, surface.destination,
+                device.queue.writeTexture(surface.destination,
                     /** @type {Uint8Array} */ (pixels), layout, surface.extent);
             }
         }

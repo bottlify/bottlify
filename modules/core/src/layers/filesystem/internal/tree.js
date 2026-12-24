@@ -210,6 +210,27 @@ const storePath = node=>(node.body?.owner ?? node).path;
 const namesOf = node=>(node.body ? [...node.body.names] : [node]);
 
 /**
+ * `each` for every name a file has, with no list made of them: a write says itself so.
+ *
+ * @template T
+ * @param {Node} node @param {(name: Node, given: T) => void} each @param {T} given
+ */
+function forNames(node, each, given){
+    if (!node.body)
+    {
+        each(node, given);
+        return;
+    }
+    for (const name of node.body.names)
+    {
+        each(name, given);
+    }
+}
+
+/** @param {Node} name @param {number} time */
+const setTime = (name, time)=>{ name.modified = time; };
+
+/**
  * The root's number, as NTFS numbers its root directory. A file's number is
  * handed out from FIRST_FILE_ID up, past the records NTFS keeps for itself.
  */
@@ -225,7 +246,7 @@ const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'trunc
  * @param {Object} options
  * @param {import('./memory-store.js').SourceStore | null} [options.source]
  * @param {import('./memory-store.js').WritableStore} options.writable
- * @param {((change: { path: string, kind: string }) => void) | null} [options.onChanged]
+ * @param {((path: string, kind: string) => void) | null} [options.onChanged]
  * @param {() => number} [options.now]  The clock a write is stamped with.
  * @param {boolean} [options.readOnly]
  *        The whole volume is read-only media, a disc: every write, create and
@@ -251,7 +272,9 @@ export function createOverlay({
      * @param {string} path
      * @param {'written' | 'removed' | 'named'} kind
      */
-    const changed = (path, kind)=>onChanged?.({ path, kind });
+    const changed = (path, kind)=>onChanged?.(path, kind);
+    /** @param {Node} name @param {'written' | 'removed' | 'named'} kind */
+    const tellChanged = (name, kind)=>changed(name.path, kind);
     const root = makeNode(null, '');
     root.directory = true;
     root.inSource = source !== null;
@@ -536,12 +559,7 @@ export function createOverlay({
      *
      * @param {Node} node @param {number} time
      */
-    const stamp = (node, time)=>{
-        for (const name of namesOf(node))
-        {
-            name.modified = time;
-        }
-    };
+    const stamp = (node, time)=>forNames(node, setTime, time);
 
     /**
      * Announces a write to a file under every name it has: a reader watching
@@ -549,12 +567,7 @@ export function createOverlay({
      *
      * @param {Node} node
      */
-    const written = node=>{
-        for (const name of namesOf(node))
-        {
-            changed(name.path, 'written');
-        }
-    };
+    const written = node=>forNames(node, tellChanged, 'written');
 
     /**
      * Refuses a change on read-only media before anything else is looked at:
@@ -654,6 +667,15 @@ export function createOverlay({
             throw e;
         }
     };
+
+    /**
+     * The first write to a file of the source's (`changeFile`): apart, as a function given for
+     * the work is made at each call, and most writes are not a file's first.
+     *
+     * @param {Node} node @param {number} offset @param {Uint8Array} bytes @param {boolean} urgent
+     */
+    const writeOver = (node, offset, bytes, urgent)=>
+        changeFile(node, ()=>writable.write(storePath(node), offset, bytes, urgent));
 
     /**
      * @param {Node} parent
@@ -1078,7 +1100,14 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.IS_A_DIRECTORY, `"${node.path}" is a directory`);
             }
-            changeFile(node, ()=>writable.write(storePath(node), offset, bytes, urgent));
+            if (node.inWritable)
+            {
+                writable.write(storePath(node), offset, bytes, urgent);
+            }
+            else
+            {
+                writeOver(node, offset, bytes, urgent);
+            }
             stamp(node, now());
             written(node);
         },
