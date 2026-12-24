@@ -523,7 +523,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block into block (.set)": 3
+   "block into block (.set)": 4
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1
