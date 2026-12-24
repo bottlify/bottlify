@@ -16,7 +16,7 @@
  * its lookups are out or its publication waits, so batches publish in order.
  */
 
-import { formShared, hashRegion, instructionCount } from '../region.js';
+import { hashRegion, instructionCount } from '../region.js';
 import { keyOf } from './entries.js';
 import { eachCall, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
@@ -33,6 +33,10 @@ const PUBLISH_AHEAD = 2;
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Forming} Forming */
 
+/** What a turn of translation on the engine's thread is made of, by the counts that time it. */
+const PHASES = /** @type {const} */ (['formingMs', 'lookupMs', 'emitMs', 'encodeMs', 'storeMs',
+    'instantiateMs', 'publishMs']);
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -44,7 +48,7 @@ export function createForming(state){
     const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
         buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
-        formNew,
+        formNew, formTogether,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
         askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
@@ -54,7 +58,7 @@ export function createForming(state){
         regionOfRecord,
         relinkStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
         translatable, translatorComes, translatorLoading, translatorReady, translators, unqueue,
-        waitedFor, workerUrl } = rt;
+        noteHeld, waitedFor, workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
      * block profile tells apart from code that ran (`regionBytes` in the diagnostics). */
     const calleesBatched = new Set();
@@ -213,6 +217,7 @@ export function createForming(state){
             return translateStep();
         }
         const startedAt = performance.now();
+        const before = settings.timings === true ? PHASES.map(phase=>counts[phase]) : null;
         try
         {
             return translateStep();
@@ -222,6 +227,11 @@ export function createForming(state){
             creditNow();
             credit -= performance.now() - startedAt;
             armResume();
+            if (before !== null)
+            {
+                const took = PHASES.map((phase, k)=>counts[phase] - before[k]);
+                noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+            }
         }
     };
 
@@ -436,7 +446,7 @@ export function createForming(state){
         // Nothing runs while this call forms, so its regions share what
         // decoding finds; the guest runs between two calls, which may write
         // the code over.
-        const shared = formShared();
+        const together = formTogether();
         for (; step.next < batch.length; step.next++)
         {
             if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
@@ -494,7 +504,7 @@ export function createForming(state){
                 continue;
             }
             const region = regionOfRecord(record, eip) ?? (record === null
-                ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
+                ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
             const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)

@@ -5,7 +5,6 @@
  */
 
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
-import { writeTextureFrom } from './uploadable.js';
 
 /**
  * The run's screen: each process's newest picture, the windows over it, the display's gamma
@@ -629,7 +628,7 @@ export function createRunScreen(options){
             {
                 const size = { width: rect.right - rect.left, height: rect.bottom - rect.top };
                 const length = rectBytes(rect);
-                writeTextureFrom(queue,
+                queue.writeTexture(
                     { texture: veil.texture, origin: { x: rect.left, y: rect.top } },
                     bytes.subarray(at, at + length), { bytesPerRow: size.width * 4 }, size);
                 at += length;

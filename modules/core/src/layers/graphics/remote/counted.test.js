@@ -23,7 +23,7 @@ import {
     D3D10_DRIVER_TYPE, D3D10_QUERY, D3D10_SDK_VERSION, DXGI_ERROR_INVALID_CALL, S_OK,
 } from '../d3d10/constants.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { createReceiver, createSender } from './channel.js';
 import { D3D10_COUNTS, D3D_COUNTS } from './counted.js';
@@ -64,7 +64,7 @@ async function across(factory, recordedBy, playedBy, drawing, services,
         sender.hearCounts = give=>hearCounts(counts=>heard(counts, give));
     }
     const root = recordedBy(factory, { ...services, ...direct3D9 ? { guest: shared.guest } : {},
-        holdPages: shared.holdPages }, sender, shared.holdPages);
+        holdPages: shared.holdPages, watchWrites: null }, sender, shared.holdPages);
     return { root, sender, close: ()=>{
         sender.close();
         receiver?.close();

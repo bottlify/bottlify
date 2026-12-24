@@ -541,7 +541,9 @@ export function createSpawnFunctions(host){
         ...host.patchMemory ? { patchMemory: host.patchMemory } : {},
         // Without VirtualQuery's answers every mapped page is taken as
         // writable: a read of one that is not there still finds that out.
-        pageState: host.pageState ?? (()=>({ state: 0x1000, protect: 0x04 })),
+        pageState: host.pageState ?? ((address, until, into)=>{
+            into.set([0x1000, 0x04, until]);
+        }),
         processTarget,
         setLastError: host.setLastError,
         ...host.askChild ? { askChild: host.askChild } : {},

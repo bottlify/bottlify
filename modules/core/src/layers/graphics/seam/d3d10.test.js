@@ -61,7 +61,7 @@ import {
     EFFECT_VARIABLE_INTERFACES, ID3D10EFFECTPASS_SLOTS, ID3D10EFFECTTECHNIQUE_SLOTS,
     ID3D10EFFECTTYPE_SLOTS, ID3D10EFFECTVARIABLE_SLOTS, ID3D10EFFECT_SLOTS,
 } from './d3d10-effect.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createGraphicsLibraries } from './exports.js';
 import { PCI_VENDOR_IDS } from './adapter.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
@@ -2892,7 +2892,7 @@ test('a swap chain made GDI-compatible makes its buffers so, and only then hands
     assert.equal(h.box.call(gdiBuffer, slot(IDXGISURFACE1_SLOTS, 'ReleaseDC'), [0]), S_OK);
 });
 
-test('UpdateSubresource hands the device the program\'s bytes where they lie, copied once', ()=>{
+test('UpdateSubresource hands the device the program\'s bytes in place, copied once', async()=>{
     const h = seamed();
     const { device } = h.createDeviceAndSwapChain();
     const services = /** @type {any} */ (h.box.services);
@@ -2921,6 +2921,8 @@ test('UpdateSubresource hands the device the program\'s bytes where they lie, co
     h.device(device, 'UpdateSubresource', [texture, 0, 0, dataAt, 16, 64]);
     assert.ok(!copiedFrom.includes(dataAt), 'the program\'s bytes not read through a copy');
     h.device(device, 'CopyResource', [staging, texture]);
+    h.device(device, 'Flush', []);
+    await /** @type {any} */ (h.publisher.objectAt(device)).idle();
     const mapped = h.box.place([0, 0]);
     assert.equal(h.box.call(staging, slot(ID3D10TEXTURE_SLOTS, 'Map'),
         [0, D3D10_MAP.READ, 0, mapped]), S_OK);
@@ -2935,4 +2937,27 @@ test('a Direct3D 10 run past the slots is held to them before a list is made of 
         place: h.box.place, readU32: h.box.memory.readU32, divergences: h.divergences,
         call: (name, args)=>h.device(device, name, args) });
     assert.equal(met.length, 3 * 3 * 2 + 8);
+});
+
+test('a factory\'s window association names no window, and refuses nowhere to say it', ()=>{
+    // Wine's dxgi.c test_window_association.
+    const h = seamed();
+    const factoryAt = h.box.place([0]);
+    h.dxgi.CreateDXGIFactory.handler([h.box.placeGuid(IID.IDXGIFactory), factoryAt]);
+    const factory = h.box.memory.readU32(factoryAt);
+    /** @param {string} name @param {number[]} args */
+    const call = (name, args)=>h.box.call(factory, slot(IDXGIFACTORY_SLOTS, name), args);
+    const WINDOW = 0x1234;
+    assert.equal(call('GetWindowAssociation', [0]), DXGI_ERROR_INVALID_CALL);
+    for (const window of [0, WINDOW])
+    {
+        for (let flags = 0; flags <= 7; flags++)
+        {
+            assert.equal(call('MakeWindowAssociation', [window, flags]), S_OK);
+            const out = h.box.place([0xdeadbeef]);
+            assert.equal(call('GetWindowAssociation', [out]), S_OK);
+            assert.equal(h.box.memory.readU32(out), 0);
+        }
+        assert.equal(call('MakeWindowAssociation', [window, 8]), DXGI_ERROR_INVALID_CALL);
+    }
 });

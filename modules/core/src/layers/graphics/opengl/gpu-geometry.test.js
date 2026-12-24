@@ -20,7 +20,7 @@ import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { geometryOrder, stripWithAdjacency } from './gpu-layout.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { GLSL_GEOMETRY_PASS_BINDING } from './glsl-wgsl.js';
 import { UNIFORM } from './wgsl.js';
 import { TEX } from './formats.js';

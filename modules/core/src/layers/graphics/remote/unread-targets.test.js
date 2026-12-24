@@ -17,7 +17,7 @@ import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/consta
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { sharedGuest } from './lending.fixture.js';
 
@@ -49,7 +49,7 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
                 }
                 return at;
             },
-            free: ()=>{}, holdPages: shared.holdPages },
+            free: ()=>{}, holdPages: shared.holdPages, watchWrites: null },
         playedAtOnce(playedDirect3D(create, { ...deviceRooms(), guest: shared.guest,
             createSampler: ()=>({ kind: 'sampler' }), borrower: shared.borrower,
             backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,

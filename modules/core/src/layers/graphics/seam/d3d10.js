@@ -72,6 +72,9 @@ import { slotsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { labelAt } from '../internal/guest-text.js';
 
+/** Every flag IDXGIFactory::MakeWindowAssociation takes. */
+const DXGI_MWA_VALID = 7;
+
 /**
  * A method here may answer nothing: the setters of this API are `void`, and
  * the bridge reads an absent result as zero. It may also answer a promise,
@@ -1782,9 +1785,15 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         IsCurrent: factory=>(factory.IsCurrent() ? 1 : 0),
         // Alt-Enter and the window's association are the host's business; the
         // program is told what it asked for was noted.
-        MakeWindowAssociation: ()=>S_OK,
+        /** @param {any} factory @param {number[]} args */
+        MakeWindowAssociation: (factory, [, flags])=>((flags >>> 0) > DXGI_MWA_VALID
+            ? DXGI_ERROR_INVALID_CALL : S_OK),
         /** @param {any} factory @param {number[]} args */
         GetWindowAssociation: (factory, [out])=>{
+            if (out === 0)
+            {
+                return DXGI_ERROR_INVALID_CALL;
+            }
             guest.setPtr(out, 0);
             return S_OK;
         },

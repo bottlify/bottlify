@@ -35,9 +35,12 @@
  * call that drew it and drawn again at the next, as one it let go of is.
  */
 
-import { FACES, FF_MODERN, FF_ROMAN, windowsMetrics } from '../../win32/gdi32/faces.js';
+import {
+    FACES, FF_MODERN, FF_ROMAN, NONANTIALIASED_QUALITY, windowsMetrics,
+} from '../../win32/gdi32/faces.js';
 import { fnv1a } from '../../../system/hash.js';
 import { bufferPort } from '../../../system/port.js';
+import { laidWhole, packedToInk, partlyCovered } from './whole-pixels.js';
 
 /**
  * The LOGFONT fields the engine reads. The rest -- escapement, the
@@ -52,13 +55,11 @@ import { bufferPort } from '../../../system/port.js';
  * @property {number} strikeOut
  * @property {string} faceName
  * @property {number} [quality]  NONANTIALIASED_QUALITY asks for glyphs with
- *                               no partly covered pixel; any other value is
+ *                               no partly covered pixel, laid on whole ones
+ *                               (`whole-pixels.js`); any other value is
  *                               drawn smoothed, as the user setting that
  *                               DEFAULT_QUALITY defers to would have it.
  */
-
-/** lfQuality: "Font is never antialiased." */
-export const NONANTIALIASED_QUALITY = 3;
 
 /**
  * @typedef {Object} FontMetrics
@@ -213,8 +214,11 @@ const uint32At = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] <<
 /** A glyph bitmap never needs a canvas bigger than this; one is kept and reused. */
 const SCRATCH_SIZE = 256;
 
+/** How much larger a glyph laid on whole pixels is drawn: the most the canvas has room for. */
+const FINE = [8, 4, 2];
+
 /** What a LOGFONT nobody filled in asks for. */
-const DEFAULT_FONT = Object.freeze({
+export const DEFAULT_FONT = Object.freeze({
     height: 0, weight: 0, italic: 0, underline: 0, strikeOut: 0, faceName: '',
 });
 
@@ -301,7 +305,7 @@ export function createFontEngine(options){
      */
     let facesOf = new WeakMap();
     const { space, scratch: building } = options;
-    const counts = { drawn: 0, pagesPut: 0, pagesRefused: 0 };
+    const counts = { drawn: 0, laidWhole: 0, pagesPut: 0, pagesRefused: 0 };
 
     // ponytail: lfWidth is not honoured -- a face is drawn at its own
     // proportions; stretch the canvas horizontally if a program depends on it.
@@ -403,13 +407,16 @@ export function createFontEngine(options){
         // italic or a narrow glyph's own box need not; the box grows to it.
         const ruled = font.underline || font.strikeOut;
         const stroke = Math.max(1, Math.round(face.em / 14));
+        // Laid on whole pixels a glyph moves up to half a one, and has a pixel each way for it.
+        const room = ctx.setTransform && text.trim() !== '' ? 1 : 0;
         const left = Math.min(ruled ? 0 : Infinity,
-            -Math.ceil(box.actualBoundingBoxLeft * scale));
+            -Math.ceil(box.actualBoundingBoxLeft * scale) - room);
         const right = Math.max(ruled ? advance : -Infinity,
-            Math.ceil(box.actualBoundingBoxRight * scale));
+            Math.ceil(box.actualBoundingBoxRight * scale) + room);
         const up = Math.max(ruled ? Math.ceil(face.em / 2) : 0,
-            Math.ceil(box.actualBoundingBoxAscent));
-        const down = Math.max(ruled ? 1 + stroke : 0, Math.ceil(box.actualBoundingBoxDescent));
+            Math.ceil(box.actualBoundingBoxAscent) + room);
+        const down = Math.max(ruled ? 1 + stroke : 0,
+            Math.ceil(box.actualBoundingBoxDescent) + room);
         const width = Math.min(SCRATCH_SIZE, Math.max(0, right - left));
         const height = Math.min(SCRATCH_SIZE, Math.max(0, up + down));
         const offset = from ? from.length : PAGE_HEAD;
@@ -424,47 +431,73 @@ export function createFontEngine(options){
         }
         if (width > 0 && height > 0)
         {
-            ctx.clearRect(0, 0, width, height);
-            ctx.fillStyle = '#ffffff';
-            if (scale !== 1 && ctx.setTransform)
+            /** The glyph `size` times as large. @param {number} size */
+            const drawn = size=>{
+                ctx.clearRect(0, 0, width * size, height * size);
+                ctx.fillStyle = '#ffffff';
+                if ((scale !== 1 || size !== 1) && ctx.setTransform)
+                {
+                    ctx.setTransform(scale * size, 0, 0, size, -left * size, up * size);
+                    ctx.fillText(text, 0, 0);
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                }
+                else
+                {
+                    ctx.fillText(text, -left, up);
+                }
+                return ctx.getImageData(0, 0, width * size, height * size).data;
+            };
+            const pixels = drawn(1);
+            const own = partlyCovered(pixels);
+            const fine = room === 0 || own === 0 ? undefined : FINE.find(size=>
+                width * size <= SCRATCH_SIZE && height * size <= SCRATCH_SIZE);
+            if (fine && laidWhole(drawn(fine), fine, width, height, own, page, offset))
             {
-                ctx.setTransform(scale, 0, 0, 1, -left, up);
-                ctx.fillText(text, 0, 0);
-                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                counts.laidWhole++;
             }
             else
             {
-                ctx.fillText(text, -left, up);
+                for (let index = 0; index < width * height; index++)
+                {
+                    page[offset + index] = pixels[index * 4 + 3];
+                }
             }
+            if (font.quality === NONANTIALIASED_QUALITY)
+            {
+                for (let index = offset; index < page.length; index++)
+                {
+                    page[index] = page[index] >= 128 ? 255 : 0;
+                }
+            }
+            // The lines lie on whole pixels of their own, wherever the glyph was moved.
+            const line = (/** @type {number} */ top)=>{
+                for (let row = Math.max(0, top); row < Math.min(height, top + stroke); row++)
+                {
+                    page.fill(255, offset + row * width - left,
+                        offset + row * width + Math.min(width, advance - left));
+                }
+            };
             if (font.underline)
             {
-                ctx.fillRect(-left, up + 1, advance, stroke);
+                line(up + 1);
             }
             if (font.strikeOut)
             {
-                ctx.fillRect(-left, up - Math.ceil(face.em / 3), advance, stroke);
-            }
-            const pixels = ctx.getImageData(0, 0, width, height).data;
-            // The canvas always smooths; a font that must not be smoothed
-            // keeps a pixel that is at least half covered and drops the rest.
-            const aliased = font.quality === NONANTIALIASED_QUALITY;
-            for (let index = 0; index < width * height; index++)
-            {
-                const alpha = pixels[index * 4 + 3];
-                page[offset + index] = aliased ? (alpha >= 128 ? 255 : 0) : alpha;
+                line(up - Math.ceil(face.em / 3));
             }
         }
+        const ink = packedToInk(page, offset, width, height);
         const at = (code % PAGE_CODES) * RECORD;
         const record = bufferPort(page);
         record.set16(at, advance);
-        record.set16(at + 2, left | 0);
-        record.set16(at + 4, face.metrics.ascent - up);
-        record.set16(at + 6, width);
-        record.set16(at + 8, height);
+        record.set16(at + 2, left + ink.left);
+        record.set16(at + 4, face.metrics.ascent - up + ink.top);
+        record.set16(at + 6, ink.width);
+        record.set16(at + 8, ink.height);
         record.set16(at + 10, 1);
         record.set32(at + 12, offset);
         counts.drawn++;
-        return page;
+        return page.subarray(0, offset + ink.width * ink.height);
     };
 
     // What the read in flight asks for, and whether its page had it: a page

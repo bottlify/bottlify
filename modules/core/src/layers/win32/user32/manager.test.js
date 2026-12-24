@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { createWindowManager } from './manager.js';
+import { testManager } from './directory.fixture.js';
 
 const WS_EX_TOPMOST = 0x8;
 
@@ -26,11 +26,11 @@ const state = (hwnd, fields = {})=>({
     ...fields,
 });
 
-/** @param {ReturnType<typeof createWindowManager>} manager */
+/** @param {ReturnType<typeof testManager>} manager */
 const order = manager=>manager.topLevel().map(each=>each.hwnd);
 
 test('a window told of is kept as it was told, and a new one comes in on top', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1));
     manager.publish(state(2, { processId: 0x200 }));
     assert.deepEqual(order(manager), [2, 1], 'the topmost first');
@@ -43,7 +43,7 @@ test('a window told of is kept as it was told, and a new one comes in on top', (
 });
 
 test('raised, lowered and put after another, a window moves in its band only', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     for (const hwnd of [1, 2, 3])
     {
         manager.publish(state(hwnd));
@@ -65,7 +65,7 @@ test('raised, lowered and put after another, a window moves in its band only', (
 });
 
 test('an owned window stays above its owner, and goes up with it', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1));
     manager.publish(state(2, { owner: 1 }));
     manager.publish(state(3));
@@ -84,7 +84,7 @@ test('a window owned by a topmost one is above it, in the topmost band with it',
     // Half-Life's menu is a topmost dialog, and its difficulty dialog, owned
     // by it and not topmost itself, was kept in the band beneath it: the menu
     // went on drawing over the dialog the program waited on.
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1));
     manager.publish(state(2, { exStyle: WS_EX_TOPMOST, topmost: true }));
     manager.publish(state(3, { owner: 2 }));
@@ -97,7 +97,7 @@ test('a window owned by a topmost one is above it, in the topmost band with it',
 
 test('a child is not in the order of top-level windows, and the deepest one under a point is'
     + ' found', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1, { rect: { left: 0, top: 0, right: 200, bottom: 200 } }));
     manager.publish(state(2, { parent: 1, rect: { left: 10, top: 10, right: 50, bottom: 50 } }));
     manager.publish(state(3, { parent: 2, rect: { left: 20, top: 20, right: 30, bottom: 30 } }));
@@ -115,7 +115,7 @@ test('a child is not in the order of top-level windows, and the deepest one unde
 });
 
 test('foreground and capture follow the window, and go with it', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1));
     manager.publish(state(2, { parent: 1 }));
     manager.setForeground(2);
@@ -131,7 +131,7 @@ test('foreground and capture follow the window, and go with it', ()=>{
 });
 
 test('a process gone takes its windows with it', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1));
     manager.publish(state(2, { processId: 0x200 }));
     manager.publish(state(3, { processId: 0x200, parent: 2 }));
@@ -142,7 +142,7 @@ test('a process gone takes its windows with it', ()=>{
 
 test('a subscriber hears every change in order, each with its revision, and nothing that is no'
     + ' change', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     /** @type {string[]} */
     const heard = [];
     const stop = manager.subscribe(event=>heard.push(`${event.kind} ${event.hwnd} r${
@@ -162,7 +162,7 @@ test('a subscriber hears every change in order, each with its revision, and noth
 });
 
 test('the page\'s input goes to the process of the window that should have it', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1, { processId: 0x100, rect: { left: 0, top: 0, right: 200,
         bottom: 200 } }));
     manager.publish(state(2, { processId: 0x200, rect: { left: 100, top: 100, right: 300,
@@ -192,7 +192,7 @@ test('the page\'s input goes to the process of the window that should have it', 
 
 test('one focus for the run: the window that takes it comes up, and every other has lost it',
     ()=>{
-        const manager = createWindowManager();
+        const manager = testManager();
         for (const hwnd of [1, 2, 3, 4, 5])
         {
             manager.publish(state(hwnd, { processId: 0x100 * hwnd }));
@@ -223,7 +223,7 @@ test('one focus for the run: the window that takes it comes up, and every other 
 test('the report keeps the top-level windows made, by whom, after they are gone', ()=>{
     // A window that comes and goes between two looks at the windows standing
     // was missed by a look on a timer; the report says it was made.
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1, { className: 'Host' }));
     manager.publish(state(2, { processId: 0x200, className: 'Guest' }));
     manager.publish(state(3, { parent: 2, className: 'Child' }));
@@ -243,7 +243,7 @@ test('the report keeps the top-level windows made, by whom, after they are gone'
 });
 
 test('the compositor sees the current order without copying the window list', async()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1));
     manager.publish(state(2));
     const windows = manager.stack;
@@ -262,7 +262,7 @@ test('the compositor sees the current order without copying the window list', as
 });
 
 test('the foreground window is kept in each process\'s word, until its process goes', ()=>{
-    const manager = createWindowManager();
+    const manager = testManager();
     manager.publish(state(1, { processId: 0x100 }));
     manager.publish(state(2, { processId: 0x200 }));
     manager.setForeground(1);

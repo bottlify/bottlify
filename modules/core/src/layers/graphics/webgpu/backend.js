@@ -20,7 +20,6 @@ import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
 } from './internal/depth.js';
-import { writeBufferFrom } from './internal/uploadable.js';
 
 /**
  * The rendering backend every guest-facing graphics API sits on.
@@ -1120,6 +1119,15 @@ export function createBackend(options){
      * @param {any} texture
      */
     const destroyTexture = texture=>{
+        // Texels still waiting for the next frame's encoder go with it: a copy into a texture
+        // destroyed meanwhile has the whole frame refused.
+        for (let at = pendingCopies.length - 1; at >= 0; at--)
+        {
+            if (pendingCopies[at].destination.texture === texture)
+            {
+                pendingCopies.splice(at, 1)[0].source.buffer.destroy();
+            }
+        }
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1536,7 +1544,7 @@ export function createBackend(options){
             const buffer = device.createBuffer({ label: 'depth-write',
                 size: Math.max(16, words.byteLength),
                 usage: BufferUsage.STORAGE | BufferUsage.COPY_DST });
-            writeBufferFrom(queue, buffer, 0, words);
+            queue.writeBuffer(buffer, 0, words);
             stagingBuffers.push(buffer);
             const group = device.createBindGroup({ label: 'depth-write',
                 layout: built.write.layout, entries: [
@@ -1899,24 +1907,11 @@ export function createBackend(options){
         },
 
         /**
-         * An automatic layout drops a binding the generated shader did not use;
-         * the group then fails validation and every draw that needed it silently
-         * disappears. The layout is required, and 'auto' is refused by name.
-         *
-         * @param {any} descriptor
-         */
-        createRenderPipeline(descriptor){
-            if (!descriptor.layout || typeof descriptor.layout !== 'object')
-            {
-                throw new Error('A render pipeline needs an explicit pipeline layout');
-            }
-            return device.createRenderPipeline(descriptor);
-        },
-
-        /**
-         * The same, resolved once the pipeline is valid and rejected with the
-         * validation message when it is not: a pipeline returned invalid
-         * fails every command buffer it is set on, and with it every frame.
+         * The layout is required, 'auto' refused by name: it drops a binding the shader did not
+         * use, and every draw whose group has it silently disappears. There is no synchronous
+         * call: it compiles on the GPU process's own thread while all else asked of it waits,
+         * and one refused comes back invalid and fails every command buffer it is set on. This
+         * one is resolved once valid, and rejected with the validation message.
          *
          * @param {any} descriptor
          */

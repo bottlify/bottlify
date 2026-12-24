@@ -55,7 +55,7 @@ import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/
 import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -365,7 +365,8 @@ async function rig(version, way, caps = {}){
             };
             close = carried.close;
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
         {
@@ -408,7 +409,8 @@ async function rig(version, way, caps = {}){
                 receiver.close();
             };
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,

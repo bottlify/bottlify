@@ -27,7 +27,7 @@ import {
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from './remote/direct3d.js';
 import { sharedGuest } from './remote/lending.fixture.js';
 import { createBackend } from './webgpu/backend.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { portOver } from '../memory/pointers.fixture.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 
@@ -291,7 +291,8 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
             backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
                 presentTo: ()=>{}, now: ()=>0 }) };
         const root = recordedDirect3D(create, { ...deviceRooms(), guest: shared.guest,
-            allocate: heap.allocate, free: heap.free, holdPages: shared.holdPages },
+            allocate: heap.allocate, free: heap.free, holdPages: shared.holdPages,
+            watchWrites: null },
         playedAtOnce(playedDirect3D(create, { ...deviceRooms(), ...drawing,
             borrower: shared.borrower, writeBack: shared.raw.setBytes }), shared));
         /** @type {any} */
