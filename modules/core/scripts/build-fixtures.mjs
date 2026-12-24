@@ -55,7 +55,7 @@ const IMPORTS = {
     'KERNEL32.dll': {
         undecorated: [
             'ExitProcess@4', 'GetStdHandle@4', 'WriteFile@20', 'RaiseException@16',
-            'OpenThread@12', 'GetThreadContext@8', 'SetThreadContext@8', 'ResumeThread@4',
+            'OpenThread@12', 'SuspendThread@4', 'GetThreadContext@8', 'SetThreadContext@8', 'ResumeThread@4',
             'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4', 'QueueUserAPC@12',
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
@@ -266,6 +266,8 @@ const PROGRAMS = [
     { name: 'crowded64', source: 'crowded.c', cxx: false, x64: true },
     { name: 'crowded_guard', source: 'crowded_guard.c', cxx: false, library: true },
     { name: 'crowded_guard64', source: 'crowded_guard.c', cxx: false, x64: true, library: true },
+    { name: 'resent', source: 'resent.c', cxx: false },
+    { name: 'resent64', source: 'resent.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'pool64', source: 'pool64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
