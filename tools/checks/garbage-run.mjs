@@ -88,7 +88,7 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
     onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn)=>({
         pacing: pagePacing({ macrotask: turn, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
             inbound: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }) }),
-    ...(scenario.windows ? { windows: scenario.windows } : {}),
+    ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }

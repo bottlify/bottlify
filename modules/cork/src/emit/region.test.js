@@ -11,12 +11,13 @@ import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { random } from '../testing/sequences.js';
 import { formRegion, inlineReturns } from '../region.js';
+import { regionModule } from '../region-module.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
-    Controls, Exit, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
+    Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
     prepareModule,
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
@@ -1485,4 +1486,25 @@ test('a point keeps each register distinct when the range takes the place of ebx
     {
         closeTables();
     }
+});
+
+test('a loop whose ways part and join charges a turn once down its likeliest way', ()=>{
+    // L: mov al, [esi]; cmp al, 5; jne A; inc ecx; inc ecx; jmp B; A: inc edx; B: inc esi;
+    // cmp esi, edi; jne L; ret
+    const code = [0x8a, 0x06, 0x3c, 0x05, 0x75, 0x04, 0x41, 0x41, 0xeb, 0x01, 0x42, 0x46,
+        0x39, 0xfe, 0x75, 0xf0, 0xc3];
+    const { wasm } = regionModule({ code, at: 0x1000, looseStacks: true });
+    /** What each `sub` takes off the budget. @type {number[]} */
+    const charges = [];
+    for (let i = 0; i + 6 < wasm.length; i++)
+    {
+        if (wasm[i] === 0x20 && wasm[i + 1] === Local.budget && wasm[i + 2] === 0x41
+            && wasm[i + 4] === 0x6b && wasm[i + 5] === 0x21 && wasm[i + 6] === Local.budget)
+        {
+            charges.push(wasm[i + 3] << 25 >> 25);
+        }
+    }
+    // Two turns a wasm turn, each 3 + 1 + 3 down A at its end, and the other way the 2 it has
+    // more where it joins; round them the blocks' copies, a block a charge.
+    assert.deepEqual(charges, [3, 1, 3, 2, 7, 2, 7, 1]);
 });
