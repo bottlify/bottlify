@@ -2018,10 +2018,10 @@ export function createCorkHost(config){
         return unmapped;
     };
     /**
-     * Refuses a host write into a frame of the space not backed: every region is
-     * declared, and backed, before the host writes into it (`memory.register`, an
-     * allocator's `back`), so one not is a region nobody declared. A source's clean
-     * frame written is made its program's own first (`owning`).
+     * Refuses a host write into a frame of the space not backed. The memory layer is
+     * asked first (`onUnbacked`): in an arena it is the program's fault, and raised so.
+     * Any other region is backed as it is declared (`memory.register`), so one not is a
+     * region nobody declared. A source's clean frame written is made its program's own.
      *
      * @param {number} from @param {number} to
      */
@@ -2031,6 +2031,7 @@ export function createCorkHost(config){
         {
             if (!isBacked(frame))
             {
+                unbackedHandler?.(Math.max(from, frame * 0x10000), to);
                 throw new Error(`cork-host: a host write at 0x${from.toString(16)}`
                     + ` into 0x${(frame * 0x10000).toString(16)}, which no region holds`);
             }
@@ -2573,6 +2574,8 @@ export function createCorkHost(config){
      * @type {((address: number) => boolean) | null}
      */
     let heldPageHandler = null;
+    /** @type {((address: number, end: number) => void) | null} */
+    let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
     // The block's instruction word is exact if folds are less than 2^32 instructions apart.
     const totals = { retired: 0, lastWord: 0, hot: 0, decayedAt: 0, writes: 0, writtenBytes: 0 };
@@ -5056,6 +5059,15 @@ export function createCorkHost(config){
          */
         onHeldPage(handler){
             heldPageHandler = handler;
+        },
+        /**
+         * Who is told a host write reaches `[address, end)` of the space where nothing
+         * is backed, before a byte is stored: raises the program's fault where it is one.
+         *
+         * @param {((address: number, end: number) => void) | null} handler
+         */
+        onUnbacked(handler){
+            unbackedHandler = handler;
         },
         /**
          * An access another executor of the process found held, waited out here.
