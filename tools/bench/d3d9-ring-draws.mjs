@@ -19,7 +19,7 @@
  *
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
- *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
+ *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file> [--capture-memory]]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -37,12 +37,14 @@
  * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
  * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
  * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
- * for `tools/read/graphics-replay.mjs`.
+ * for `tools/read/graphics-replay.mjs`; with `--capture-memory`, the memory they read too.
  */
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
+import { commitHere } from '../lib/commit.mjs';
+import { pieceFile } from '../lib/piece-file.mjs';
 import { MARKS, allocatedBySide, createMarks } from '../lib/side-allocations.mjs';
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
@@ -237,9 +239,13 @@ async function run(profiler = null, capture = null){
     if (remote)
     {
         const rings = placeRings(shared.run);
-        const played = playedDirect3D(createDirect3D9, { ...services, borrower: shared.borrower,
+        let captured = 0;
+        const { borrower } = shared;
+        borrower.reading = capture
+            ? (/** @type {any} */ inPlace)=>capture.reading(()=>captured, inPlace) : undefined;
+        const played = playedDirect3D(createDirect3D9, { ...services, borrower,
             writeBack: shared.raw.setBytes });
-        const captured = capture?.root({ api: 'd3d9', options: {}, lending: true,
+        captured = capture?.root({ api: 'd3d9', options: {}, lending: true,
             memory: bytes.length }) ?? 0;
         const receiver = createReceiver({ played, rings, run: shared.run,
             seen: (/** @type {ArrayBufferLike} */ buffer, /** @type {number} */ start,
@@ -703,10 +709,11 @@ if (digest)
 }
 if (captureOut !== '')
 {
-    const capture = createCapture();
+    const capture = createCapture({ out: pieceFile(captureOut), commit: commitHere(),
+        memory: process.argv.includes('--capture-memory') });
     capture.open('count');
     await run(null, capture);
-    writeFileSync(captureOut, await capture.finish());
+    capture.finish();
     const { batches, presents, failed } = capture.counts();
     console.log(`${captureOut}: ${batches} batches, ${presents} presents, the last`
         + ` ${frames - warm} marked${failed ? `; it stopped: ${failed}` : ''}`);

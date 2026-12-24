@@ -397,6 +397,10 @@
    "block copied (.slice)": 2,
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/capture-memory.js": {
+   "block into block (.set)": 1,
+   "guest window (may join frames)": 1
+  },
   "src/layers/graphics/remote/capture.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 2

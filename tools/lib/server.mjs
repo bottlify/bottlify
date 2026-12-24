@@ -9,6 +9,7 @@ import { createReadStream, createWriteStream, existsSync, readFileSync } from 'n
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pieceFile } from './piece-file.mjs';
 
 /**
  * Tiny static file server for the probe pages and the core sources.
@@ -127,10 +128,12 @@ function pointedAtLibraries(code, served){
  *        `127.0.0.1:<port>` is a different origin every time the port moves --
  *        so a store meant to survive between separate runs of this tool needs
  *        the same port each time, in the same persistent browser profile.
- * @param {{ path: string, file: string }[]} [roots.receive]
+ * @param {{ path: string, file: string, pieces?: boolean }[]} [roots.receive]
  *        Paths a page may POST bytes to, each written whole to its file before
  *        the answer: what a run hands back that is too large for an answer
- *        over the protocol (a graphics capture is hundreds of megabytes).
+ *        over the protocol. With `pieces` each POST is the next piece of the
+ *        file, which begins empty with the server (`pieceFile`): what a run hands
+ *        over as it is made (a graphics capture is hundreds of megabytes).
  * @param {(pathname: string, code: string) => string} [roots.script]
  *        What a script is served as, given its text: for a harness that puts something of its
  *        own into a worker before the worker's first message.
@@ -148,6 +151,8 @@ export async function serveStatic({
         ...served,
         ...extra,
     ];
+    const pieces = new Map(receive.filter(one=>one.pieces)
+        .map(one=>[one.path, pieceFile(one.file)]));
 
     const server = createServer(async(req, res)=>{
         if (coi)
@@ -159,6 +164,25 @@ export async function serveStatic({
         // asked for by nothing else, so it changes nothing for a run without it.
         res.setHeader('Document-Policy', 'js-profiling');
         const url = new URL(req.url ?? '/', 'http://localhost');
+        const add = req.method === 'POST' ? pieces.get(url.pathname) : undefined;
+        if (add)
+        {
+            /** @type {Buffer[]} */
+            const parts = [];
+            try
+            {
+                for await (const part of req)
+                {
+                    parts.push(part);
+                }
+                add(Buffer.concat(parts));
+                res.writeHead(200).end();
+            }
+            catch (e){
+                res.writeHead(500).end(String(e));
+            }
+            return;
+        }
         const into = req.method === 'POST' ? receive.find(one=>one.path === url.pathname)
             : undefined;
         if (into)

@@ -242,7 +242,14 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             frameCount);
     /** The lends made since the last `sent`, kept from batch to batch. */
     const unsent = new NumberList();
+    /**
+     * Set as this side ends. The played side then gives the lending back to the run, and its
+     * words are somebody else's: nothing here reads them any more.
+     */
     let closed = false;
+    /** The figures as they stood at the end. @type {Record<string, any> | null} */
+    let atEnd = null;
+    const figures = ()=>({ ...lender.figures(), ...refusals });
     /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
     const kinds = new Array(LEND_SLOTS).fill('other');
     /**
@@ -361,6 +368,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     };
     /** @param {number} address @param {number} length */
     const claim = (address, length)=>{
+        if (closed)
+        {
+            return true;
+        }
         safe = true;
         eachRun(address, length, claimRun);
         return safe;
@@ -475,8 +486,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             pieces.push(from);
             pieces.push(end - from);
         },
-        settled: slot=>lender.settled(slot),
-        readsInPlace: slot=>lender.readsInPlace(slot),
+        settled: slot=>closed || lender.settled(slot),
+        readsInPlace: slot=>!closed && lender.readsInPlace(slot),
         unsent: ()=>unsent.length > 0,
         sent(){
             unsent.clear();
@@ -501,14 +512,16 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             {
                 closed = true;
                 lender.close();
+                // The rings close after this one: until then the place is the lending's.
+                atEnd = figures();
             }
         },
-        diagnostics: ()=>({ ...lender.figures(), ...refusals }),
+        diagnostics: ()=>atEnd ?? figures(),
     };
 }
 
 /**
- * @typedef {Object} Borrower @property {ReturnType<typeof createWriteStamps>} stamps
+ * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
@@ -516,6 +529,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @property {() => Uint8Array} past  its memory from there on, where a place is a small number
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
+ */
+
+/**
+ * With `reading`, what a played device reads through in place of its memory: a capture's,
+ * which writes down what is read.
+ *
+ * @typedef {BorrowerSide & { reading?: (memory: any) => any }} Borrower
  */
 
 /**

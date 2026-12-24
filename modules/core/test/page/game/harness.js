@@ -1574,24 +1574,18 @@ function recordStretch(app, { afterSeconds, to, ...asked }, ended){
  * harness's own, a run said nothing of the sleep an idle machine takes for a player.
  *
  * @param {Pick<import('../../../src/host/engine-pacing.js').PacingDeps,
- *     'run' | 'turn' | 'nap' | 'concurrency' | 'cork'>} deps
+ *     'run' | 'turn' | 'concurrency' | 'cork'>} deps
  */
 export function asPlayed(deps){
     const memory = placePageLink(deps.run);
     /** @type {((event: any) => void) | null} */
     let take = null;
-    /** @type {ReturnType<typeof enginePacing> | null} */
-    let paced = null;
     const engine = openEngineEnd(memory.a, { engine: {
-        input: event=>{
-            paced?.wake?.();
-            take?.(event);
-        },
+        input: event=>take?.(event),
     } }, console.error, deps.run);
     const page = openPageEnd(memory.b, ()=>{});
-    paced = enginePacing({ ...deps, link: engine.link, threaded: true, hidden: ()=>false });
     return {
-        options: paced.options,
+        options: enginePacing({ ...deps, link: engine.link, threaded: true, hidden: ()=>false }),
         /** Puts what the harness sends on the link. @param {{ send: (event: any) => void }} input */
         inputTo(input){
             const { send } = input;
@@ -1738,9 +1732,10 @@ export function createHarness(canvas, how = {}){
         // With the fake device the devices are played in a worker of their own
         // over another fake, as the player's split has them.
         // `captureGraphics` has the worker write down everything it is sent,
-        // for `tools/read/graphics-replay.mjs` to play again in node; the capture
-        // is posted to the driver's server at `captureGraphicsTo` at the end.
-        const captureGraphics = request.captureGraphics === true;
+        // for `tools/read/graphics-replay.mjs` to play again in node: posted as it
+        // is made to the driver's server, at the path `to`.
+        const captureGraphics = request.captureGraphics ? { ...request.captureGraphics,
+            to: new URL(request.captureGraphics.to, location.href).href } : null;
         const graphicsWorker = request.fakeGpu
             ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
@@ -1907,8 +1902,8 @@ export function createHarness(canvas, how = {}){
         /** @type {ReturnType<typeof asPlayed> | null} */
         let player = null;
         /** @type {NonNullable<import('../../../src/app-options.js').AppOptions['onRunMemory']>} */
-        const onRunMemory = (memory, turn, nap)=>{
-            player = asPlayed({ run: memory, turn, nap,
+        const onRunMemory = (memory, turn)=>{
+            player = asPlayed({ run: memory, turn,
                 concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
             return player.options;
         };
@@ -2216,18 +2211,9 @@ export function createHarness(canvas, how = {}){
         }
         if (captureGraphics && graphicsWorker)
         {
-            // Hundreds of megabytes: posted to the driver, which writes them
-            // down as they come, rather than carried in the result.
             const captured = await app.debug.captured().catch(notAnswered);
-            const bytes = captured.bytes ?? null;
-            const posted = bytes && typeof request.captureGraphicsTo === 'string'
-                ? await fetch(request.captureGraphicsTo, { method: 'POST', body: bytes })
-                    .then(answer=>(answer.ok ? answer.json()
-                        : { failed: `the driver answered ${answer.status}` }),
-                    (/** @type {any} */ error)=>({ failed: String(error?.message ?? error) }))
-                : null;
-            result.graphicsCapture = { bytes: bytes?.byteLength ?? 0, counts: captured.counts,
-                posted, notAnswered: captured.notAnswered ?? null };
+            result.graphicsCapture = { counts: captured.counts ?? null,
+                notAnswered: captured.notAnswered ?? null };
         }
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then

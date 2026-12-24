@@ -36,6 +36,9 @@ import { SHOWN_BYTES } from './shown.js';
 import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
 
+/** Room asked for and not waited for: -1 where there is none. */
+const NO_WAIT = Object.freeze({ wait: false });
+
 /**
  * The run's memory the roots here lend from, the program's RAM in it: a guest
  * address is a place of the run's memory, as through a frame table of no moves.
@@ -339,6 +342,19 @@ test('Direct3D objects made and let go of one after another leave nothing of the
     assert.equal(served.roots(), 0);
     assert.equal(used(), before);
     assert.equal(end.measurements().length, 1, 'the last one let go of is still reported');
+    // What it had of the run's memory, taken by another and written: the report of it stands.
+    const said = end.diagnostics().lent;
+    assert.ok(said.lent >= 0 && said.lent < 1000);
+    /** @type {number[]} */
+    const taken = [];
+    for (let at = run.place(1 << 16, NO_WAIT); at >= 0; at = run.place(1 << 16, NO_WAIT))
+    {
+        new Uint32Array(run.memory.buffer, at, (1 << 16) / 4).fill(1);
+        taken.push(at);
+    }
+    assert.ok(taken.length > 100);
+    assert.deepEqual(end.diagnostics().lent, said);
+    taken.forEach(at=>run.give(at));
     // Each made as the one before leaves, its rings where those were: an answer still wakes
     // this thread.
     for (let made = 0; made < 24; made++)
@@ -1782,7 +1798,7 @@ test('debug calls and deferred events use the run link without message listeners
     assert.equal(debug.dumpFrames(2), 2);
     assert.deepEqual((await debug.devices()).devices, []);
     assert.deepEqual(await Promise.all([debug.shader('vs1'), debug.shader('ps2')]), [null, null]);
-    assert.deepEqual(await debug.captured(), { bytes: null, counts: null });
+    assert.deepEqual(await debug.captured(), { counts: null });
     await assert.rejects(debug.pick(), /no frame has been shown/);
     assert.deepEqual(changes, ['pause', 'resume']);
     assert.equal(debug.snapshot('t7'), 't7');

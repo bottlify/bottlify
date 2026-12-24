@@ -7,28 +7,43 @@
 /**
  * What the graphics worker was sent, written down to be played again in node
  * (`tools/read/graphics-replay.mjs`): every root as it was made and every batch of
- * calls in the order it came. A batch carries no guest memory - what a call
- * reads of it is lent where it lies, the batch saying only where - so the
- * capture of a whole run, its load included, is its calls; the guest memory
- * they name is not in it.
+ * calls in the order it came. A batch says only where the guest memory a call
+ * reads lies; that memory is kept beside it where it is asked for (`memory`,
+ * `capture-memory.js`), and a replay reads zeros without it.
  *
  * It begins with the worker, since a frame names objects made at any time
  * before it, and ends a number of presents after it is told to (`mark`):
  * the frames to measure and everything they need.
  *
- * A capture is a gzip stream of records, each a kind (one byte), the root it
- * belongs to and the length of what follows (four bytes each, little-endian),
- * then that many bytes: JSON for `OPEN`, `ROOT` and `MARK`; for `CALLS`, the
- * number of presents in the batch (four bytes) and the batch.
+ * A capture is records, each a kind (one byte), the root it belongs to and the
+ * length of what follows (four bytes each, little-endian), then that many bytes.
+ * JSON for `OPEN`, `ROOT` and `MARK`; for `CALLS`, the number of presents in the
+ * batch (four bytes) and the batch; for `RANGE`, bytes the calls read, the first
+ * range number 1 and so on; for `MEMORY`, after the root's batch it is of, how many
+ * calls were played and what they read (`READ_NUMBERS`), eight bytes a number.
+ *
+ * It goes out as it is made (`out`), a piece at a time, so the worker holds one piece.
  */
 
-import { WAIT, createReader } from './wire.js';
+import { OP, WAIT, createReader } from './wire.js';
+import { READ_NUMBERS, createRanges, createReads, readsKept } from './capture-memory.js';
 import { utf8 } from '../../../system/text.js';
 
-export const CAPTURE = Object.freeze({ OPEN: 1, ROOT: 2, CALLS: 3, CLOSE: 4, MARK: 5 });
+export const CAPTURE = Object.freeze({ OPEN: 1, ROOT: 2, CALLS: 3, CLOSE: 4, MARK: 5, RANGE: 6,
+    MEMORY: 7 });
+
+/** The format an `OPEN` record names: 2 says the device and what is kept, 1 said neither. */
+const FORMAT = 2;
 
 /** The record header's size: kind, root and length. */
 const HEAD = 9;
+
+/** How much is written down before it goes out. */
+const PIECE = 4 << 20;
+
+/** How much a capture may be before compression, unless told otherwise: a replay in node
+ * holds the ranges it keeps. */
+const LIMIT = 4 * 2 ** 30;
 
 /** @param {unknown} value @returns {Uint8Array} */
 const jsonBytes = value=>utf8.encode(JSON.stringify(value ?? null,
@@ -50,102 +65,168 @@ const withoutLink = made=>{
 };
 
 /**
- * @param {{ CompressionStream?: any }} [deps]  the compressor's maker, the
- *     global one where there is one
+ * @typedef {Object} CapturedRoot
+ * @property {ReturnType<typeof createReader>} reader  its own reading of its batches: a
+ *     reader keeps the strings and shapes of every batch before, as the played root's does
+ * @property {ReturnType<typeof createReads> | null} reads  what the calls of its last batch
+ *     read of the program's memory, until the next batch comes
+ * @property {number} calls  how many calls that batch holds; below zero, none is open
  */
-export function createCapture(deps = {}){
-    const Compressor = deps.CompressionStream ?? /** @type {any} */ (globalThis).CompressionStream;
-    const stream = new Compressor('gzip');
-    const writer = stream.writable.getWriter();
-    /** @type {Uint8Array[]} */
-    const chunks = [];
-    const drained = (async()=>{
-        const reader = stream.readable.getReader();
-        for (;;)
-        {
-            const { done, value } = await reader.read();
-            if (done)
-            {
-                return;
-            }
-            chunks.push(value);
-        }
-    })();
-    /**
-     * Each root's own reading of its batches: a reader keeps the strings and
-     * shapes of every batch before, as the played root's does.
-     *
-     * @type {Map<number, ReturnType<typeof createReader>>}
-     */
-    const readers = new Map();
-    let roots = 0;
+
+/**
+ * @param {Object} options
+ * @param {(piece: Uint8Array) => void} options.out  takes the next piece of the capture and
+ *     is done with it when it returns; what it throws ends the capture (`fail`)
+ * @param {boolean} [options.memory]  the guest memory the calls read is kept too
+ * @param {number} [options.limit]  the most bytes it may be, before compression: it stops
+ *     there and says so
+ * @param {string} [options.commit]  of the engine captured, for whoever opens it
+ */
+export function createCapture({ out, memory = false, limit = LIMIT, commit = 'not recorded' }){
+    const piece = new Uint8Array(PIECE);
+    let filled = 0;
+    /** @type {Map<number, CapturedRoot>} */
+    const roots = new Map();
+    let made = 0;
     /** Presents still to be kept once marked; below zero, not marked yet. */
     let left = -1;
     let stopped = false;
     /** Why it stopped before its end, when something could not be written down. */
     let failed = '';
-    const counts = { batches: 0, presents: 0, sent: 0, kept: 0 };
-    /** The capture whole, once asked for. @type {Promise<Uint8Array> | null} */
-    let finished = null;
-    const whole = async()=>{
-        await writer.close();
-        await drained;
-        const out = new Uint8Array(chunks.reduce((sum, chunk)=>sum + chunk.byteLength, 0));
-        let at = 0;
-        for (const chunk of chunks)
-        {
-            out.set(chunk, at);
-            at += chunk.byteLength;
-        }
-        chunks.length = 0;
-        return out;
-    };
+    let finished = false;
+    const counts = { batches: 0, presents: 0, sent: 0, kept: 0, ranges: 0, rangeBytes: 0 };
 
-    /** @param {number} kind @param {number} root @param {Uint8Array[]} parts */
+    const send = ()=>{
+        if (filled > 0)
+        {
+            const length = filled;
+            filled = 0;
+            out(piece.subarray(0, length));
+        }
+    };
+    /** @param {Uint8Array} bytes */
+    const write = bytes=>{
+        for (let at = 0; at < bytes.length;)
+        {
+            const take = Math.min(PIECE - filled, bytes.length - at);
+            piece.set(bytes.subarray(at, at + take), filled);
+            filled += take;
+            at += take;
+            if (filled === PIECE)
+            {
+                send();
+            }
+        }
+    };
+    /**
+     * A record, whole or not at all: at the limit the capture ends before it.
+     *
+     * @param {number} kind @param {number} root @param {Uint8Array[]} parts
+     */
     const put = (kind, root, parts)=>{
         const length = parts.reduce((sum, part)=>sum + part.byteLength, 0);
+        if (counts.kept + HEAD + length > limit)
+        {
+            throw new Error(`the limit of ${limit} bytes is reached`);
+        }
         const head = new Uint8Array(HEAD);
         const view = new DataView(head.buffer);
         view.setUint8(0, kind);
         view.setUint32(1, root, true);
         view.setUint32(5, length, true);
-        writer.write(head);
-        for (const part of parts)
-        {
-            if (part.byteLength > 0)
-            {
-                writer.write(part);
-            }
-        }
+        write(head);
+        parts.forEach(write);
         counts.kept += HEAD + length;
+    };
+    /** @param {unknown} error */
+    const fail = error=>{
+        stopped = true;
+        failed ||= String(/** @type {any} */ (error)?.message ?? error);
+    };
+    /**
+     * Written down, or the capture ends and says why (`failed`): what is written down never
+     * stands in the way of what is played.
+     *
+     * @param {() => void} what
+     */
+    const attempt = what=>{
+        try
+        {
+            what();
+        }
+        catch (e){
+            fail(e);
+        }
+    };
+    const ranges = createRanges(bytes=>{
+        put(CAPTURE.RANGE, 0, [bytes]);
+        counts.ranges++;
+        counts.rangeBytes += bytes.length;
+    });
+    /**
+     * What the root's last batch read, written once the batch is played: by the next one, or
+     * by the end. One not played whole goes without, and a replay ends before it.
+     *
+     * @param {number} id @param {CapturedRoot} root
+     */
+    const settle = (id, root)=>{
+        const { reads, calls } = root;
+        if (reads && !failed && calls >= 0 && reads.played() >= calls)
+        {
+            attempt(()=>put(CAPTURE.MEMORY, id, reads.record()));
+        }
+        root.calls = -1;
     };
 
     return {
-        /** @param {string} frames  what the worker was opened to do with frames */
-        open(frames){
-            if (!stopped)
+        /**
+         * @param {string} frames  what the worker was opened to do with frames
+         * @param {{ features?: Iterable<string>, limits?: Record<string, number> }} [device]
+         */
+        open(frames, device = {}){
+            /** @type {Record<string, number>} */
+            const limits = {};
+            // Getters of the interface, which JSON does not list.
+            for (const name in device.limits)
             {
-                put(CAPTURE.OPEN, 0, [jsonBytes({ frames })]);
+                limits[name] = device.limits[name];
             }
+            attempt(()=>put(CAPTURE.OPEN, 0, [jsonBytes({ format: FORMAT, frames, commit, memory,
+                features: [...device.features ?? []], limits })]));
         },
 
         /**
-         * A root as it was made: with `lending`, what it was sent of guest
-         * memory it read in place (`lending.js`) and the capture has not, so a
-         * replay lends it zeros out of `memory` bytes of its own.
+         * A root as it was made: with `lending`, that it reads the program's memory where
+         * it lies (`lending.js`), of which there were `memory` bytes.
          *
          * @param {{ api: string, options: any, source?: number, lending: boolean,
-         *     memory: number }} made
+         *     memory: number }} as
          * @returns {number}  the root's number in the capture
          */
-        root(made){
-            const id = ++roots;
-            readers.set(id, createReader({ ref: number=>number, service: ()=>null }));
+        root(as){
+            const id = ++made;
+            roots.set(id, { reader: createReader({ ref: number=>number, service: ()=>null }),
+                reads: memory ? createReads(ranges, fail) : null, calls: -1 });
             if (!stopped)
             {
-                put(CAPTURE.ROOT, id, [jsonBytes(withoutLink(made))]);
+                attempt(()=>put(CAPTURE.ROOT, id, [jsonBytes(withoutLink(as))]));
             }
             return id;
+        },
+
+        /**
+         * The program's memory as root `id`'s device is to read it: `inPlace` (`in-place.js`)
+         * with what it reads written down on the way, or itself where it is not kept.
+         *
+         * @template {import('./capture-memory.js').ReadMemory} M
+         * @param {() => number} id  the root's number, known once it is made
+         * @param {M} inPlace @returns {M}
+         */
+        reading(id, inPlace){
+            return memory ? readsKept(inPlace, ()=>{
+                const root = roots.get(id());
+                return root && !failed && root.calls >= 0 ? root.reads : null;
+            }) : inPlace;
         },
 
         /**
@@ -157,42 +238,52 @@ export function createCapture(deps = {}){
          * @param {number} [start]  where in the buffer it begins
          */
         calls(id, buffer, length = undefined, start = 0){
-            const reader = readers.get(id);
-            if (stopped || !reader)
+            const root = roots.get(id);
+            if (!root)
             {
                 return;
             }
-            const copy = new Uint8Array(buffer, start, length ?? buffer.byteLength - start)
-                .slice().buffer;
-            let presents = 0;
-            reader.read(copy, call=>{
-                if (call.wait === WAIT.PACED)
+            settle(id, root);
+            if (stopped)
+            {
+                return;
+            }
+            attempt(()=>{
+                const copy = new Uint8Array(buffer, start, length ?? buffer.byteLength - start)
+                    .slice();
+                let presents = 0;
+                let calls = 0;
+                root.reader.read(copy.buffer, call=>{
+                    calls += call.op === OP.CALL ? 1 : 0;
+                    presents += call.wait === WAIT.PACED ? 1 : 0;
+                });
+                const count = new Uint8Array(4);
+                new DataView(count.buffer).setUint32(0, presents, true);
+                put(CAPTURE.CALLS, id, [count, copy]);
+                root.calls = calls;
+                root.reads?.begin();
+                counts.batches++;
+                counts.presents += presents;
+                counts.sent += copy.length;
+                if (left >= 0)
                 {
-                    presents++;
+                    left -= presents;
+                    stopped = left <= 0;
                 }
             });
-            const count = new Uint8Array(4);
-            new DataView(count.buffer).setUint32(0, presents, true);
-            put(CAPTURE.CALLS, id, [count, new Uint8Array(copy)]);
-            counts.batches++;
-            counts.presents += presents;
-            counts.sent += copy.byteLength;
-            if (left >= 0)
-            {
-                left -= presents;
-                if (left <= 0)
-                {
-                    stopped = true;
-                }
-            }
         },
 
         /** @param {number} id */
         close(id){
-            readers.delete(id);
+            const root = roots.get(id);
+            if (root)
+            {
+                settle(id, root);
+                roots.delete(id);
+            }
             if (!stopped)
             {
-                put(CAPTURE.CLOSE, id, []);
+                attempt(()=>put(CAPTURE.CLOSE, id, []));
             }
         },
 
@@ -207,40 +298,48 @@ export function createCapture(deps = {}){
             {
                 return;
             }
-            put(CAPTURE.MARK, 0, [jsonBytes({ frames, presents: counts.presents })]);
+            attempt(()=>put(CAPTURE.MARK, 0, [jsonBytes({ frames, presents: counts.presents })]));
             left = Math.max(1, Math.floor(frames));
         },
 
         /** Whether it has ended: marked, and that many presents written since. */
         done: ()=>stopped,
 
-        /**
-         * It stops here, keeping what it has, because something sent could
-         * not be written down: a capture with a hole is no capture of the run.
-         *
-         * @param {unknown} error
-         */
-        fail(error){
-            stopped = true;
-            failed ||= String(/** @type {any} */ (error)?.message ?? error);
-        },
+        /** Why it stopped before its end; empty while it has not. */
+        failed: ()=>failed,
 
         /** What it has seen and kept, in batches, presents and bytes before compression. */
         counts: ()=>({ ...counts, stopped, left, failed }),
 
-        /**
-         * Ends it, if not ended, and answers it whole, the gzip stream: the same to all
-         * who ask, as a person does in the run and the run's end does after.
-         *
-         * @returns {Promise<Uint8Array>}
-         */
+        /** Ends it, if not ended: all of it is out. Asked again, there is nothing more. */
         finish(){
+            if (finished)
+            {
+                return;
+            }
+            finished = true;
+            roots.forEach((root, id)=>settle(id, root));
             stopped = true;
-            finished ??= whole();
-            return finished;
+            attempt(send);
         },
     };
 }
+
+/**
+ * A piece of the capture handed to the driver's server, which answers once it has written it
+ * down: this thread waits, so what it is ahead of the disk by is one piece.
+ *
+ * @param {string} to @param {Uint8Array} piece
+ */
+export const postPiece = (to, piece)=>{
+    const ask = new XMLHttpRequest();
+    ask.open('POST', to, false);
+    ask.send(/** @type {any} */ (piece));
+    if (ask.status !== 200)
+    {
+        throw new Error(`${ask.status} from where the capture goes: ${ask.responseText}`);
+    }
+};
 
 /**
  * The records of a capture, read as its bytes come: only a record at a time
@@ -317,6 +416,10 @@ export async function* captureRecords(chunks){
             const presents = new DataView(take(4).buffer).getUint32(0, true);
             yield { kind, root, presents, buffer: take(length - 4).buffer };
         }
+        else if (kind === CAPTURE.RANGE || kind === CAPTURE.MEMORY)
+        {
+            yield { kind, root, buffer: take(length).buffer };
+        }
         else if (kind === CAPTURE.CLOSE)
         {
             take(length);
@@ -330,3 +433,79 @@ export async function* captureRecords(chunks){
         }
     }
 }
+
+/**
+ * @typedef {Object} CapturedRead  what a call read of the program's memory
+ * @property {number} call   how many calls of the batch were played before it was read
+ * @property {number} lend   the lend that brought it, or -1 where it was read in place
+ * @property {number} address
+ * @property {number} length
+ * @property {Uint8Array} bytes
+ * @property {boolean} ahead  only the lend told, made ahead of the calls that read it: its
+ *     bytes are those of the reads that reach it
+ */
+
+/**
+ * The records with each batch's memory at the batch (`reads`), which the capture wrote after
+ * it, and no `RANGE` or `MEMORY` among them; of a capture that keeps none, as they are. A batch
+ * whose memory never came ends it: `cut` in the last record says how many records were left.
+ *
+ * @param {ReturnType<typeof captureRecords>} records
+ * @returns {AsyncGenerator<{ kind: number, root: number, json?: any, presents?: number,
+ *     buffer?: ArrayBuffer, reads?: CapturedRead[], cut?: number }>}
+ */
+export async function* capturedBatches(records){
+    /** @type {Uint8Array[]} */
+    const ranges = [];
+    /** What waits for the memory of a batch in it, in order. @type {any[]} */
+    const waiting = [];
+    /** The last batch of each root, which its next `MEMORY` is of. @type {Map<number, any>} */
+    const last = new Map();
+    let keeps = false;
+    /** @param {any} one */
+    const ready = one=>!keeps || one.kind !== CAPTURE.CALLS || one.reads !== undefined;
+    for await (const record of records)
+    {
+        if (record.kind === CAPTURE.RANGE)
+        {
+            ranges.push(new Uint8Array(/** @type {ArrayBuffer} */ (record.buffer)));
+            continue;
+        }
+        if (record.kind === CAPTURE.MEMORY)
+        {
+            last.get(record.root).reads = readsIn(/** @type {ArrayBuffer} */ (record.buffer), ranges);
+        }
+        else
+        {
+            keeps ||= record.kind === CAPTURE.OPEN && record.json.memory === true;
+            waiting.push(record);
+            if (record.kind === CAPTURE.CALLS)
+            {
+                last.set(record.root, record);
+            }
+        }
+        while (waiting.length > 0 && ready(waiting[0]))
+        {
+            yield waiting.shift();
+        }
+    }
+    if (waiting.length > 0)
+    {
+        yield { kind: 0, root: 0, cut: waiting.length };
+    }
+}
+
+const NO_BYTES = new Uint8Array(0);
+
+/** @param {ArrayBuffer} buffer @param {Uint8Array[]} ranges @returns {CapturedRead[]} */
+const readsIn = (buffer, ranges)=>{
+    const numbers = new Float64Array(buffer);
+    const reads = [];
+    for (let at = 1; at < numbers.length; at += READ_NUMBERS)
+    {
+        const [call, lend, address, length, range] = numbers.subarray(at, at + READ_NUMBERS);
+        reads.push({ call, lend, address, length, ahead: range === 0,
+            bytes: range === 0 ? NO_BYTES : ranges[range - 1] });
+    }
+    return reads;
+};

@@ -37,7 +37,7 @@ ones need the graphics worker.
 | `occlusion(mode)` | how occlusion counts are answered from now on ('' as measured) |
 | `bufferLocks(mode)` | how buffer locks are taken ('' as asked, 'rename' renaming at each) |
 | `checkDraws(on)` | every draw from a buffer compares what it reads with what the graphics worker was sent, from now on; the report's `drawChecks` gains an entry each time it is turned on (`stale` draws, the first ones as samples; `sentAgain` of `sentBytes` were there already) |
-| `captureFrames(n)`, then `captured()` | in a run whose graphics worker captures what it is sent (`game.mjs --graphics-capture`): the frames to measure begin here and the capture ends n presents later; `captured()` ends it if it has not ended and answers `{ bytes, counts }`, the gzip stream and how many batches, presents and bytes it saw and zeroed |
+| `captureFrames(n)`, then `captured()` | in a run whose graphics worker captures what it is sent (`game.mjs --graphics-capture`): the frames to measure begin here and the capture ends n presents later; `captured()` ends it if it has not ended and answers `{ counts }`, how many batches, presents and bytes it saw and kept, and why it stopped early if it did; the file is the driver's |
 | `handleWords(on)` | `false`: every wait on an event, mutex or semaphore, SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore crosses into the host, as with `win32.handleWords: false`; `true` gives the guest its answers back |
 | `windows()`, `desktop()` | every live window as the window manager lists it; the desktop picture |
 | `modules()`, `moduleAt(address)` | every image mapped and where; which image an address is in |

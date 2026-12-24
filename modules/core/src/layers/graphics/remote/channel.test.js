@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { test } from 'node:test';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
@@ -527,25 +526,24 @@ test('a present waits only once the played side owes more than its bound', async
     assert.equal(sent.sent().batches, 2, 'each present sends what was written before it');
 });
 
-test('a present with a guest waiting is released in order with the other callers', async()=>{
+test('presents held are let go in order, and every one as the sender closes', async()=>{
     const rings = { calls: createRingMemory({ capacity: 64 << 10, align: 8 }),
         replies: createRingMemory({ capacity: 64 << 10, align: 8 }) };
     const seen = /** @type {number[]} */ ([]);
     const back = openRingOut(rings.replies);
-    const sent = createSender({ rings, serve: false, framesAhead: 0,
-        holdAnswer: value=>new HostWait(()=>seen.push(value)) });
-    const first = sent.called(WAIT.PACED, 'Present', 0);
-    const refused = sent.called(WAIT.PACED, 'Present', 0x80004005);
-    const last = sent.called(WAIT.PACED, 'Present', 1);
-    assert.ok(first instanceof HostWait && last instanceof HostWait);
-    assert.ok(refused instanceof Promise, 'a refusal keeps the arguments for its report');
+    const sent = createSender({ rings, serve: false, framesAhead: 0 });
+    for (const answer of [0, 0x80004005, 1])
+    {
+        sent.called(WAIT.PACED, 'Present', answer).then((/** @type {number} */ value)=>
+            seen.push(value));
+    }
     writePresent(back, 2);
     sent.take();
-    assert.equal(await refused, 0x80004005);
-    assert.deepEqual(seen, [0]);
+    await Promise.resolve();
+    assert.deepEqual(seen, [0, 0x80004005]);
     sent.close();
     await Promise.resolve();
-    assert.deepEqual(seen, [0, 1], 'no answer can arrive after close');
+    assert.deepEqual(seen, [0, 0x80004005, 1], 'no answer can arrive after close');
 });
 
 test('a sender closed hands its owner nothing the played side said before it was read: the root has'

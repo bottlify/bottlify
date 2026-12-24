@@ -142,7 +142,7 @@
  "modules/core/src/layers/graphics/d3d8/commands.js": 4,
  "modules/core/src/layers/graphics/d3d8/constants.js": 2,
  "modules/core/src/layers/graphics/d3d8/declaration.js": 1,
- "modules/core/src/layers/graphics/d3d8/device.js": 21,
+ "modules/core/src/layers/graphics/d3d8/device.js": 20,
  "modules/core/src/layers/graphics/d3d8/drawn.js": 2,
  "modules/core/src/layers/graphics/d3d8/process.js": 2,
  "modules/core/src/layers/graphics/d3d8/render.js": 72,
