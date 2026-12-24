@@ -140,7 +140,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'IMAGEHLP.dll': [[1, 0, 28], [1, 0, 28]],
     'MSVCR80.dll': [[4, 0, 893], [4, 0, 977]],
     'MSVCP80.dll': [[1, 0, 14], [1, 0, 17]],
-    'ucrtbase.dll': [[6, 0, 1692], [7, 0, 1718]],
+    'ucrtbase.dll': [[7, 0, 1692], [7, 0, 1718]],
     'VCRUNTIME140.dll': [[1, 0, 19], [1, 0, 21]],
     'MSVCR90.dll': [[4, 0, 893], [4, 0, 977]],
     'MSVCP90.dll': [[1, 0, 14], [1, 0, 17]],

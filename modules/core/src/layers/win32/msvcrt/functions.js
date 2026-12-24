@@ -57,7 +57,7 @@ import {
 import { createThreadFunctions } from './threads.js';
 import { createSortFunctions } from './sort.js';
 import { createRestartableFunctions } from './mbstate.js';
-import { createGlobals, EINVAL } from './globals.js';
+import { createGlobals, EINVAL, ERANGE } from './globals.js';
 import { IOINFO_EXPORT, O_BINARY, createDescriptors, createIoFunctions, ioinfoExport }
     from './io.js';
 import { withPipes } from './pipes.js';
@@ -452,6 +452,26 @@ export function createMsvcrtFunctions(host){
     const scanList = guestEntry(inGuestScan.scanList, SCAN_CODE.scanList, host,
         { handler: vsscanf.handler });
 
+    /** Where the guest's code says what it cut short (`CUT_SHORT`), once it is placed. */
+    let cut = 0;
+    /** A form of 2013's, which has only errno to set where the code has written the text. */
+    const cutShort = (/** @type {any} */ form)=>({ ...form,
+        tables: ()=>{
+            cut ||= host.allocate?.(8) ?? 0;
+            guest.fill(cut, 0, 8);
+            return { CUT_SHORT: cut };
+        },
+        handler: (/** @type {number[]} */ args)=>{
+            const list = args[args.length - 1] >>> 0;
+            if (cut === 0 || list === 0 || guest.u32(cut) !== list)
+            {
+                return form.handler(args);
+            }
+            guest.set32(cut, 0);
+            errno(ERANGE);
+            return guest.i32(cut + 4);
+        } });
+
     /**
      * A printer with code in the guest (`inguest-print.js`) and its `...` form, that code after
      * the instructions that make its arguments a list. What the code does not take, a double or
@@ -459,13 +479,14 @@ export function createMsvcrtFunctions(host){
      *
      * @template {keyof typeof inGuestPrint & keyof typeof PRINT_CODE} L
      * @template {string} N
-     * @param {L} listed @param {N} name
+     * @param {L} listed @param {N} name @param {number} [year]
      * @returns {{ [K in L | N]: any }}
      */
-    const printers = (listed, name)=>{
-        const forms = /** @type {any} */ (textForms([listed, name]));
+    const printers = (listed, name, year)=>{
+        const forms = /** @type {any} */ (textForms([listed, name], year));
         const entry = signed(forms[listed].sig, guestEntry(/** @type {any} */ (inGuestPrint[listed]),
-            PRINT_CODE[listed], host, forms[listed]));
+            PRINT_CODE[listed], host,
+            year === 2013 ? cutShort(forms[listed]) : forms[listed]));
         const fixed = partsOf(forms[name].sig).params.split(',').length - 1;
         // The code that makes a list is there for two and three fixed arguments.
         return /** @type {any} */ ({ [listed]: entry,
@@ -474,6 +495,8 @@ export function createMsvcrtFunctions(host){
     };
 
     const uncounted = printers('vswprintf', 'swprintf');
+    const counted2013 = { ...printers('_vsnprintf', '_snprintf', 2013),
+        ...printers('_vsnwprintf', '_snwprintf', 2013) };
 
     const table = {
         /**
@@ -895,9 +918,12 @@ export function createMsvcrtFunctions(host){
             uncounted.vswprintf),
         // What the runtimes since 2005 add to msvcrt.dll's.
         [LATER_PRINTERS]: {
-            ...textForms(LATER_TEXT_FORMS, true),
+            ...textForms(LATER_TEXT_FORMS, 2005),
         },
-        [PRINTERS_2013]: textForms(FORMS_2013, true),
+        [PRINTERS_2013]: { ...textForms(FORMS_2013, 2013), ...counted2013,
+            '?swprintf@@YAHPAGIPBGZZ': counted2013._snwprintf,
+            '?swprintf@@YAHPA_WIPB_WZZ': counted2013._snwprintf,
+            '?vswprintf@@YAHPA_WIPB_WPAD@Z': counted2013._vsnwprintf },
         [PRINT_STYLE]: {
             /**
              * @template T

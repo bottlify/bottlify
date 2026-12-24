@@ -53,6 +53,13 @@ export const NULL_TEXT = Uint8Array.from('(null)', c=>c.charCodeAt(0));
 /** The byte of a digit's value, lower case. */
 const digitByte = (/** @type {number} */ d)=>(d < 10 ? (48 + d) | 0 : (87 + d) | 0);
 
+/**
+ * Where 2013's runtime, which sets errno for a text without room for its terminator, is told of
+ * one written already: whose list it was, on its thread's stack, and the answer. Its handler
+ * has no more to do than that. None in the others'.
+ */
+export const CUT_SHORT = new Uint32Array(1);
+
 /** Whether a byte is a digit. */
 const isDigit = (/** @type {number} */ c)=>(c >= 48 && c <= 57 ? 1 : 0);
 
@@ -693,16 +700,20 @@ export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
     {
         return host();
     }
-    // No room for the terminator is said by errno too, which is the handler's: known before
-    // anything is written, for a text printed over what it is made of.
-    if (printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, 0, 0, format, list, 0) >= count)
-    {
-        return host();
-    }
     const total = printInto({ u8, u32, ptr, setU8, setU32, pointerBytes }, buffer, count, format,
         list, 1);
-    setU8(buffer + total, 0);
-    return total | 0;
+    if (total < count)
+    {
+        setU8(buffer + total, 0);
+        return total | 0;
+    }
+    if (CUT_SHORT[0] === 0)
+    {
+        return total > count ? -1 : total | 0;
+    }
+    setU32(CUT_SHORT[0], list >>> 0);
+    setU32(CUT_SHORT[0] + 4, total > count ? 0xffffffff : total);
+    return host();
 }
 
 /**
@@ -1493,16 +1504,20 @@ export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, host, pointerBytes 
         return printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, 0, 0, format, list,
             1) | 0;
     }
-    // As _vsnprintf: a text without room for its terminator is the handler's.
-    if (printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, 0, 0, format, list, 0)
-        >= count)
-    {
-        return host();
-    }
     const total = printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, buffer, count,
         format, list, 1);
-    setU16(buffer + total * 2, 0);
-    return total | 0;
+    if (total < count)
+    {
+        setU16(buffer + total * 2, 0);
+        return total | 0;
+    }
+    if (CUT_SHORT[0] === 0)
+    {
+        return total > count ? -1 : total | 0;
+    }
+    setU32(CUT_SHORT[0], list >>> 0);
+    setU32(CUT_SHORT[0] + 4, total > count ? 0xffffffff : total);
+    return host();
 }
 
 /**

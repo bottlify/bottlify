@@ -105,14 +105,14 @@ const FLOAT_BIT_HELPERS = {
  */
 
 /**
- * The host's handler of a function the guest's code hands a call to: the
- * function as it was before it was code.
+ * The host's handler of a function the guest's code hands a call to.
  *
  * @typedef {Object} HostFallback
  * @property {number} [argBytes]
  * @property {string} [sig]
  * @property {(args: number[]) => number} handler
  * @property {number} [noRoom]  The answer where there is no memory for the call.
+ * @property {() => Record<string, number>} [tables]  The address each table named holds.
  */
 
 /**
@@ -556,12 +556,11 @@ export function guestExport(compiled, fallback){
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
-            return record.code;
+            return fallback.tables ? compiledAt({ ...record, host: undefined }, 0, 0,
+                fallback.tables()) : record.code;
         }
         // The address itself, which no placement moves: the trap's stub is the bridge's.
-        const bytes = record.code.slice();
-        new DataView(bytes.buffer).setUint32(host, trap >>> 0, true);
-        return bytes;
+        return compiledAt(record, 0, trap, fallback.tables?.());
     };
     return {
         convention, ...declared,

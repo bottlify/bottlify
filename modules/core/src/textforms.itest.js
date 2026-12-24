@@ -139,6 +139,23 @@ function wantedOf(name){
         : at === 'sc' ? line.replace(/[^ ]*$/, '') : line.replace(/\.$/, '')]));
 }
 
+/**
+ * What another runtime answers where 2013's gives a line. A text cut short is told by errno in
+ * 2013's alone, as far as is known; msvcrt.dll has no handler of invalid parameters, and its
+ * wide scans of a string answer none assigned for the end of the input.
+ *
+ * @param {string} library @param {string} form @param {string} line
+ */
+function asOf(library, form, line){
+    if (library === 'MSVCR120.dll')
+    {
+        return line;
+    }
+    const told = /^_?v?snw?printf(_l)?$/.test(form) ? line.replace(/^(\S+) 34/, '$1 0') : line;
+    return library !== 'msvcrt.dll' ? told : told.replace(/^(\S+ \S+) \d/, '$1 0')
+        .replace(/^-1 0 0 -1/, /^_?sn?wscanf/.test(form) ? '0 0 0 -1' : '$&');
+}
+
 for (const [library, exported] of /** @type {const} */ (
     [['MSVCR120.dll', 144], ['MSVCR90.dll', 142], ['MSVCR80.dll', 142], ['msvcrt.dll', 119]]))
 {
@@ -167,11 +184,7 @@ for (const [library, exported] of /** @type {const} */ (
                 for (const [form, lines] of answered)
                 {
                     const wanted = Object.entries(wantedOf(form)).map(([call, line])=>[call,
-                        library !== 'msvcrt.dll' ? line
-                            // It has no handler of invalid parameters, and its wide scans of a
-                            // string answer none assigned for the end of the input.
-                            : line.replace(/^(\S+ \S+) \d/, '$1 0').replace(/^-1 0 0 -1/,
-                                /^_?sn?wscanf/.test(form) ? '0 0 0 -1' : '$&')]);
+                        asOf(library, form, line)]);
                     assert.deepEqual(lines.map((line, at)=>[wanted[at]?.[0], line]), wanted, form);
                 }
             });
