@@ -135,6 +135,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('./dxgi.js').FactoryOptions} [factoryOptions]
  * @property {(descriptor: object) => any} [createSampler]
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
+ * @property {boolean} [answered]  The program has a recorded device's answers already: a resource
+ *     there is no room for is made all the same, its bytes held once there is.
  *     Where a call that succeeded without doing all it promises is reported.
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
@@ -790,6 +792,7 @@ function createDevice(options = {}){
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
+        answered: options.answered,
         map: (resource, subresource)=>renderer.map(resource, subresource),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
@@ -920,6 +923,11 @@ function createDevice(options = {}){
             if (/** @type {any} */ (e)?.name !== 'NoRoom')
             {
                 throw e;
+            }
+            if (options.answered)
+            {
+                options.divergence?.('Direct3D 10', `lost a resource's first bytes: ${e}`, 'loss');
+                return S_OK;
             }
             // The swap chain owns its buffers at zero public references.
             if (out.resource.backBufferIndex === undefined)
@@ -1093,13 +1101,26 @@ function createDevice(options = {}){
     /**
      * A program's shader kept in the run's cache for the shader's life: what it
      * parses to points into these bytes (a pipeline built later reads its
-     * chunks), and the program's buffer is its own to free.
+     * chunks), and the program's buffer is its own to free. None where there is no room.
      *
-     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held}
+     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held | null}
      */
     const keepBytecode = bytecode=>{
-        const held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
-            'd3d10/shader', bytecode.length);
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
+                'd3d10/shader', bytecode.length);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            options.divergence?.('Direct3D 10', `lost a shader: ${e}`, 'loss');
+            return null;
+        }
         try
         {
             putBytes(held.bytes, 0, bytecode);
@@ -1151,6 +1172,10 @@ function createDevice(options = {}){
             shaderCount.distinct.add(sum);
         }
         const kept = held ?? (bytecode && !made ? keepBytecode(bytecode) : null);
+        if (bytecode && !made && !kept)
+        {
+            return E_OUTOFMEMORY;
+        }
         const container = made ?? (kept ? parseShaderOfKind(kept.bytes, kind, shaderModel)
             : null);
         if (!container || (kind >= SHADER_KIND.HULL
@@ -1711,6 +1736,10 @@ function createDevice(options = {}){
             // the tessellator made is streamed out.
             const eleven = featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0;
             const kept = bytecode ? keepBytecode(bytecode) : null;
+            if (bytecode && !kept)
+            {
+                return E_OUTOFMEMORY;
+            }
             const code = kept?.bytes;
             const container = code ? (parseShaderOfKind(code, SHADER_KIND.GEOMETRY,
                 shaderModel) ?? parseShaderOfKind(code, SHADER_KIND.VERTEX, shaderModel)

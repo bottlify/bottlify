@@ -1278,12 +1278,6 @@ export function createRenderer(services){
             maker: isShared(desc) ? services.backend : backend,
             holders: 0,
         };
-        // What a program maps has its bytes from the start, or is not made. The rest may never be
-        // looked at: a render target's stay with the GPU.
-        if (desc.CPUAccessFlags !== 0 || desc.Usage !== D3D10_USAGE.DEFAULT)
-        {
-            void backing.bytes;
-        }
         if (!backend)
         {
             backings.set(resource, backing);
@@ -3661,7 +3655,8 @@ export function createRenderer(services){
                 return;
             }
             delivered = true;
-            if (image)
+            const room = hasBytes(destination, 'a read back');
+            if (image && room)
             {
                 const into = subresourceBytes(destination, destinationSubresource);
                 for (let row = 0; row < size.height; row++)
@@ -3671,12 +3666,12 @@ export function createRenderer(services){
                         slice * into.depthPitch + (at.y + row) * into.rowPitch + at.x * texel);
                 }
             }
-            else
+            else if (!image)
             {
                 diverge('a read back that did not arrive leaves the staging resource as it'
                     + ' was');
             }
-            if (to.guest)
+            if (to.guest && room)
             {
                 to.hostNewer = true;
             }
@@ -3933,15 +3928,16 @@ export function createRenderer(services){
                     return;
                 }
                 delivered = true;
-                if (results)
+                const room = hasBytes(destination, 'a read back');
+                if (results && room)
                 {
                     to.bytes.set(results[0], offset);
                 }
-                else
+                else if (!results)
                 {
                     diverge('a read back that did not arrive leaves the staging buffer as it was');
                 }
-                if (to.guest)
+                if (to.guest && room)
                 {
                     to.hostNewer = true;
                 }
@@ -4755,6 +4751,12 @@ export function createRenderer(services){
             {
                 this.retain(resource, resource);
             }
+            // What a program maps has its bytes from the start, or is not made. The rest may never
+            // be looked at: a render target's stay with the GPU.
+            if (resource.desc.CPUAccessFlags !== 0 || resource.desc.Usage !== D3D10_USAGE.DEFAULT)
+            {
+                void backing.bytes;
+            }
             if (!initialData)
             {
                 return;
@@ -4784,9 +4786,14 @@ export function createRenderer(services){
         /**
          * @param {any} resource
          * @param {number} subresource
-         * @returns {{ data: Uint8Array, rowPitch: number, depthPitch: number }}
+         * @returns {{ data: Uint8Array, rowPitch: number, depthPitch: number } | null}
+         *     none where there is no room for its bytes
          */
         map(resource, subresource){
+            if (!hasBytes(resource, 'Map'))
+            {
+                return null;
+            }
             const held = subresourceBytes(resource, subresource);
             const backing = backingOf(resource);
             if (backing.guestReleased && !backing.guest)
@@ -4812,6 +4819,10 @@ export function createRenderer(services){
             if (!backing.guest)
             {
                 upload(resource, subresource, flags);
+                return;
+            }
+            if (!hasBytes(resource, 'Unmap'))
+            {
                 return;
             }
             const held = subresourceBytes(resource, subresource);
