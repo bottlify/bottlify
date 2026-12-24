@@ -531,8 +531,8 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {Target} [target]  the counted machine, this node's own unless given
  * @param {{ named?: boolean, second?: number, text?: boolean }} [how]
  *     named: code V8 made is told by its names, else all of it counts as `other`: a run of
- *     hundreds of marks would write every block at each; second: the caches are modelled too, the second level of so many KB; text:
- *     the translated code that ran is answered too, on x86-64
+ *     hundreds of marks would write every block at each; second: the caches are modelled too,
+ *     the second level of so many KB; text: the translated code that ran is answered too, on x86-64
  * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string,
  *     helpers: Map<string, number[]>, missed: ReturnType<typeof namedMisses>,
  *     ran: ReturnType<typeof codeAsRan> }>}  helpers: `namedCounts`'; missed: `namedMisses`',
