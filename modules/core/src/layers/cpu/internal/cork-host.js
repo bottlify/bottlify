@@ -463,6 +463,14 @@ const frameOf = address=>(address < LOW_END ? address >>> 16 : Math.floor(addres
 /** The page an address lies in, of a space past 4 GiB too. @param {number} address */
 const pageOf = address=>(address < LOW_END ? address >>> 12 : Math.floor(address / 4096));
 
+/**
+ * How many halvings of the hot counts the interpreter's decoded runs are kept over, met
+ * again or not: some 17 thousand million instructions, half a minute or more of a game.
+ * Of the runs Call of Duty 4 holds after four minutes, nine in ten were last met two
+ * minutes before or earlier.
+ */
+const RUNS_KEPT_HALVINGS = 128;
+
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
 
@@ -3056,6 +3064,7 @@ export function createCorkHost(config){
     // fast or busy the machine. 0: counts only grow.
     const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
+    let halvingsSinceForgot = 0;
     const decayHot = ()=>{
         const since = totals.hot - totals.decayedAt;
         const halvings = Math.min(8, Math.floor(since / hotDecay));
@@ -3065,6 +3074,12 @@ export function createCorkHost(config){
         }
         totals.decayedAt += halvings * hotDecay;
         halveCounts(hotWords, halvings);
+        halvingsSinceForgot += halvings;
+        if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
+        {
+            halvingsSinceForgot = 0;
+            engine.forgetRuns?.(interpreter);
+        }
     };
     // A region is formed of the code that ran: what these counts have seen a jump to,
     // which their halving keeps (`halveCounts`).

@@ -2218,6 +2218,27 @@ test('hotness is a rate: a start met once in hundreds of instructions cools befo
         'a threshold no count reaches is held to the ceiling');
 });
 
+test('the interpreter forgets the runs it no longer meets as the program goes on', ()=>{
+    let forgot = 0;
+    const h = host({ engine: { ...engine, forgetRuns: (/** @type {object} */ state)=>{
+        forgot++;
+        engine.forgetRuns(state);
+    } }, cork: { translate: false, wasmInterpreter: false, hotDecay: 128 } });
+    load(h, 0x11000, [0xb9, 200, 0, 0, 0, 0x49, 0x75, 0xfd, 0xeb, 0xf6]);
+    h.writeReg32('eip', 0x11000);
+    /** @param {number} instructions */
+    const run = instructions=>{
+        for (let ran = 0; ran < instructions; ran += 1000)
+        {
+            h.runSlice(1000);
+        }
+    };
+    run(128 * 100);
+    assert.equal(forgot, 0, 'not before its time');
+    run(128 * 128 * 3);
+    assert.ok(forgot >= 2 && forgot <= 4, `${forgot} times in three times as long`);
+});
+
 test('hot counts halved keep a start that ran at 1 at least: a region is formed of what ran',
     ()=>{
         // Halved to nothing, a start read as never run, and a region was cut there:

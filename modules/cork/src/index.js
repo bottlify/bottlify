@@ -39,7 +39,7 @@ export {
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
 export { createWriteTrace, writeTraceBytes } from './runtime/write-trace.js';
-export { interpret, blockState } from './interp.js';
+export { interpret, blockState, forgetRuns } from './interp.js';
 export { interpret64, blockState64 } from './interp64.js';
 export {
     createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,
