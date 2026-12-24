@@ -115,6 +115,8 @@ function fakeApp({ capacity = 4096, run = testRun } = {}){
         levels: /** @type {any[]} */ ([]),
         disposed: 0,
         exitWith: /** @type {number | Error} */ (7),
+        /** The options its last run was given. */
+        ranWith: /** @type {any} */ (undefined),
         /** @param {string} name @param {any} payload */
         emit(name, payload){
             events.emit(name, payload);
@@ -135,7 +137,8 @@ function fakeApp({ capacity = 4096, run = testRun } = {}){
         },
         on: (/** @type {string} */ name, /** @type {(payload: any) => void} */ handler)=>
             events.on(name, handler),
-        async run(){
+        async run(/** @type {any} */ options){
+            app.ranWith = options;
             if (app.exitWith instanceof Error)
             {
                 throw app.exitWith;
@@ -990,6 +993,18 @@ test('a message crosses as it is: a refused field leaves the original bytes inta
         assert.equal(seen[2].shared[3], 24);
         assert.deepEqual(seen[2], { kept: 1, shared });
     });
+
+test('a run is given the limits the page named, and none where it named none', async()=>{
+    const { remote, app } = await connect();
+    await remote.run();
+    assert.equal(app.ranWith, undefined);
+    for (const limits of [{ maxTurns: 5 }, { timeoutMs: 300 }])
+    {
+        await remote.run(limits);
+        assert.deepEqual(app.ranWith, limits);
+    }
+    await remote.dispose();
+});
 
 test('a failed run rejects with the reason and trace the page shows', async()=>{
     const { remote, app } = await connect();

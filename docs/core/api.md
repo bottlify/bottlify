@@ -207,7 +207,7 @@ counts the frames that went so.
 
 | Member | What it does |
 | --- | --- |
-| `run({ maxTurns? })` | Runs the program; resolves with its exit code. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it. |
+| `run({ maxTurns?, timeoutMs? })` | Runs the program until it ends or is stopped; resolves with its exit code. There is no limit unless one is named: `maxTurns`, scheduler turns in which the program ran something, or `timeoutMs`, milliseconds by the wall clock whatever it did, both for ending a program that would not end. Rejects with an error whose `reason` is `stopped` when `stop()` ended it, `disposed` when the run is disposed under it, `runaway` at `maxTurns` or `timeoutMs`, `guest-fault` at a fault nothing in the program handles - whatever `concurrency` is. A child ended so ends alone, with the code -1. |
 | `pause()`, `resume()` | Hold the run, and go on from the same place. |
 | `stop()` | Ends the run - the program, paused or not, and every process it started: `run()` rejects once they are gone. No `error` event is told, and the engine still answers (its report, its files) until `dispose()`. Nothing when no run is under way. |
 | `dispose()` | Ends the run - the program and every process it started - and frees the engine; the worker stays with the canvas. |
