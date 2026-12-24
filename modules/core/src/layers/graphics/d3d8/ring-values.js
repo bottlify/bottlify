@@ -76,6 +76,10 @@ export function createRingValues(state){
     let runs = 0;
     let asked = -1;
     return {
+        /** The device was reset: its state is a new device's, on both sides. */
+        reset(){
+            behind = false;
+        },
         /** A run begins: whether it leaves them out. */
         run(){
             runs++;
@@ -83,6 +87,8 @@ export function createRingValues(state){
             return !whole;
         },
         calls: {
+            /** Whether the device's own values are of before some it left out. */
+            valuesBehind: ()=>behind,
             /** Every run whole from now on: how it was before, `behind` if values are to be asked. */
             playWhole(){
                 const before = whole ? 'whole' : behind ? 'behind' : 'ready';
@@ -104,6 +110,7 @@ export function createRingValues(state){
                     return false;
                 }
                 takeValues(state, values);
+                behind = false;
                 return true;
             },
         },

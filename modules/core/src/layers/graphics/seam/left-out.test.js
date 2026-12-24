@@ -77,13 +77,11 @@ test('a call that needs values left out waits for them, and one made meanwhile w
     async t=>{
         const { device, take, ring } = await recording(t);
         const tally = leftOutTally();
-        const { GetRenderState, CreateStateBlock, Reset, Present } = createLeftOut(tally)
-            .withValues({ GetRenderState: reference, CreateStateBlock: reference, Reset: reference,
-                Present: reference },
-            { GetRenderState: true, CreateStateBlock: true, Reset: one=>one.extended === true });
+        const { GetRenderState, CreateStateBlock, Present } = createLeftOut(tally)
+            .withValues({ GetRenderState: reference, CreateStateBlock: reference,
+                Present: reference }, new Set(['GetRenderState', 'CreateStateBlock']));
         ring(9);
         assert.equal(Present(device, []), 0, 'left out, and no call that needs it');
-        assert.equal(Reset(device, []), 0, 'nor one that needs it for another device');
         assert.equal(leftOutLine(tally), '0 recording, 0 played whole');
         const first = GetRenderState(device, []);
         const second = CreateStateBlock(device, []);
@@ -98,7 +96,7 @@ test('a call that needs values left out waits for them, and one made meanwhile w
 test('a ring played while the values are on their way is not written over by them', async t=>{
     const { device, take, ring } = await recording(t);
     const { GetRenderState } = createLeftOut(leftOutTally())
-        .withValues({ GetRenderState: reference }, { GetRenderState: true });
+        .withValues({ GetRenderState: reference }, new Set(['GetRenderState']));
     ring(9);
     const answer = GetRenderState(device, []);
     ring(12);
@@ -115,13 +113,13 @@ test('a device that left nothing out is asked for nothing, and values not answer
     async t=>{
         const { device } = await recording(t);
         const { GetRenderState } = createLeftOut(leftOutTally())
-            .withValues({ GetRenderState: reference }, { GetRenderState: true });
+            .withValues({ GetRenderState: reference }, new Set(['GetRenderState']));
         assert.equal(GetRenderState(device, []), 0);
         /** @type {string[]} */
         const said = [];
         const lost = createLeftOut(leftOutTally(), (_api, detail, severity)=>
             void said.push(`${severity}: ${detail}`)).withValues({ GetLight: ()=>7 },
-            { GetLight: true });
+            new Set(['GetLight']));
         assert.equal(lost.GetLight({ playWhole: ()=>'behind', stateValues: ()=>null }, []), 7);
         assert.match(said.join(), /^loss: GetLight needs state the graphics worker did not answer/);
     });

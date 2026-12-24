@@ -2629,6 +2629,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /** The state a plain device's reset puts back to what a new device has. */
     const resetState = ()=>{
+        ringValues?.reset();
         renderStates = createDefaultRenderStates({
             enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
             maxPointSize: caps.maxPointSize,

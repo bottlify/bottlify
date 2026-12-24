@@ -190,18 +190,14 @@ export const HOST_COMMAND_MIRRORS = {
 
 /**
  * The calls that read, or put where the guest reads it, state a ring's setters set
- * (`left-out.js`): the getters, what is made of several states at once, and a Reset that keeps
- * them, an Ex device's.
- *
- * @type {Record<string, true | ((device: any) => boolean)>}
+ * (`left-out.js`): the getters, and what is made of several states at once.
  */
-const NEEDS_VALUES = { ...Object.fromEntries(['GetRenderState', 'GetTransform',
-    'MultiplyTransform', 'GetTextureStageState', 'GetSamplerState', 'GetMaterial', 'GetLight',
-    'GetLightEnable', 'GetClipPlane', 'GetVertexShaderConstantF', 'GetVertexShaderConstantI',
+const NEEDS_VALUES = new Set(['GetRenderState', 'GetTransform', 'MultiplyTransform',
+    'GetTextureStageState', 'GetSamplerState', 'GetMaterial', 'GetLight', 'GetLightEnable',
+    'GetClipPlane', 'GetVertexShaderConstantF', 'GetVertexShaderConstantI',
     'GetVertexShaderConstantB', 'GetPixelShaderConstantF', 'GetPixelShaderConstantI',
     'GetPixelShaderConstantB', 'BeginStateBlock', 'CreateStateBlock', 'ValidateDevice',
-    'ProcessVertices', 'ResetEx'].map(name=>[name, /** @type {const} */ (true)])),
-Reset: device=>device.extended === true };
+    'ProcessVertices']);
 
 const D3D_OK = 0;
 const S_FALSE = 1;

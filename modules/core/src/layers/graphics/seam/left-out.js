@@ -81,18 +81,13 @@ export function createLeftOut(tally, divergence){
          * `methods` with those named in `needs` made once the device has its values.
          *
          * @param {Record<string, (device: any, args: number[]) => any>} methods
-         * @param {Record<string, true | ((device: any) => boolean)>} needs  or whether for a device
+         * @param {ReadonlySet<string>} needs
          */
         withValues: (methods, needs)=>Object.fromEntries(Object.entries(methods)
-            .map(([name, method])=>{
-                const need = needs[name];
-                return [name, need === undefined ? method
-                    : (/** @type {any} */ device, /** @type {number[]} */ args)=>{
-                        const waited = need === true || need(device) ? valuesFor(device, name)
-                            : null;
-                        return waited ? waited.then(()=>method(device, args))
-                            : method(device, args);
-                    }];
-            })),
+            .map(([name, method])=>[name, needs.has(name)
+                ? (/** @type {any} */ device, /** @type {number[]} */ args)=>{
+                    const waited = valuesFor(device, name);
+                    return waited ? waited.then(()=>method(device, args)) : method(device, args);
+                } : method])),
     };
 }
