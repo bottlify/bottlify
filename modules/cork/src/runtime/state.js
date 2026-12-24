@@ -300,6 +300,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {Placed} [module]  the placed module its table index is in (`placeModule`)
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
  * @property {number} [heat]  entries and sampled crossings in the last sweep interval
+ * @property {number} [size]  the bytes of the guest's code it holds, once counted
  * @property {number} [quiet]  windows in a row it was not entered in (`cold-regions.js`)
  * @property {number} [crossed]  crossings into it read since the last reading
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it

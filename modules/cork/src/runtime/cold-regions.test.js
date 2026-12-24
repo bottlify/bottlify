@@ -217,6 +217,38 @@ test('a region asked for again after it was let go stays twice as long', async()
     }
 });
 
+test('a level\'s worth of quiet regions goes a few at a call, and not one call looks at them all',
+    async()=>{
+        const count = 1500;
+        let clock = 0;
+        const m = machine({ batchRegions: 256, maxBatchRegions: 256, relinkAfter: 0,
+            enteredMs: WINDOW, quietWindows: 1, holdMs: 0, store: memoryTranslationStore(),
+            bundleId: 'test' }, { now: ()=>clock });
+        const told = ()=>/** @type {any} */ (m.runtime.diagnostics());
+        const place = (/** @type {number} */ i)=>0x2000 + i * 0x40;
+        for (let i = 0; i < count; i++)
+        {
+            m.write(place(i), [0xb8, ...le(i), 0xf4]);
+            m.runtime.noteHot(place(i), 0, 64);
+        }
+        await translateUntil(m, ()=>m.runtime.entryOf(place(count - 1)) >= 0
+            && told().regions === count);
+        /** @type {number[]} */
+        const left = [];
+        for (let k = 0; k < 96; k++)
+        {
+            clock += k % 16 === 0 ? WINDOW : 0;
+            m.runtime.run(m.runtime.entryOf(place(0)), 10);
+            const before = told().regions;
+            await m.runtime.translatePending();
+            left.push(before - told().regions);
+        }
+        assert.ok(told().regions < 300, `${told().regions} stay beside the one that runs`);
+        assert.ok(Math.max(...left) <= 128, `at the most ${Math.max(...left)} at a call`);
+        assert.ok(left.filter(Boolean).length >= 3, left.join());
+        await m.runtime.flush();
+    });
+
 test('without a translator to build the rest only what is quiet whole is let go', async()=>{
     // A batch of 8: the functions of one run, those of the others do not.
     const p = await programs({ quietWindows: 1, worker: false, batchRegions: 8,

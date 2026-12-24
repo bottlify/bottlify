@@ -1082,7 +1082,8 @@ export function createRelink(state){
     };
     return {
         pagesFor,
-        sweepHeat: ()=>foldHeat(regions, true),
+        /** @param {Iterable<RegionRecord>} records */
+        sweepHeat: records=>foldHeat(records, true),
         relinkStep,
         relinkChunk,
         /** Whether a relink of the running regions is under way, between its chunks too. */

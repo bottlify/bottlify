@@ -485,6 +485,18 @@ export function createModules(state){
         }
     };
     /**
+     * The compiled code kept idle for a module that is let go goes too. A second runtime still
+     * running it releases its own instance on its own schedule.
+     * @param {Held} held
+     */
+    const retireModule = held=>{
+        const key = instanceKeys.get(held.instance);
+        if (key !== undefined)
+        {
+            retire(key);
+        }
+    };
+    /**
      * A module let go: its regions leave the entry hash, the table and its
      * range of it, as a write into their code takes them (`unpublish`), and
      * nothing here holds its instance any more. Their records stay in the
@@ -496,13 +508,7 @@ export function createModules(state){
     const evict = held=>{
         const records = [...held.records];
         goneRegions.note(records);
-        // A cache eviction must also free idle compiled code. A second runtime
-        // still running it releases its own instance on its own schedule.
-        const key = instanceKeys.get(held.instance);
-        if (key !== undefined)
-        {
-            retire(key);
-        }
+        retireModule(held);
         rt.unpublish(records);
         counts.evictions++;
         counts.evictedRegions += records.length;
@@ -633,7 +639,7 @@ export function createModules(state){
         compiledBytes,
         sharedModules,
         goneRegions,
-        evict,
+        retireModule,
         EVICT_HOLD,
         joinHeld,
         leaveHeld,

@@ -612,6 +612,7 @@ export function createCorkRuntime(env){
                 {
                     rt.endQuietWindow();
                 }
+                rt.coldWork();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
             }
