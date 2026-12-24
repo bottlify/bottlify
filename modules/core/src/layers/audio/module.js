@@ -212,6 +212,8 @@ export function createAudioModule(){
                 guest,
                 allocate,
                 free,
+                // The counter the guest carries a cursor on by, where it answers for itself.
+                ...config?.readTimeStamp ? { readClock: config.readTimeStamp } : {},
                 now: config?.now ?? (()=>Date.now()),
                 publishInterface: config?.publishInterface ?? (()=>0),
                 signal: config?.signal,
