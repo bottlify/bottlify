@@ -777,9 +777,11 @@ export function createShadow(deps){
      * The textures, or surfaces of their own, a device context is held on:
      * their levels' locks are the host's, which refuses them while it is.
      *
-     * @type {WeakSet<object>}
+     * How many of these keep each so.
+     *
+     * @type {WeakMap<object, number>}
      */
-    const busyFamilies = new WeakSet();
+    const busyFamilies = new WeakMap();
     /** The surfaces with a block. @type {WeakMap<object, number>} */
     const surfaceBlocks = new WeakMap();
     /** @type {WeakMap<object, number>} */
@@ -2177,15 +2179,17 @@ export function createShadow(deps){
 
         /**
          * A device context taken or given back on a texture's level, or on a
-         * surface of its own: while it is held, every level's lock is the
-         * host's, which refuses it.
+         * surface of its own, or pixels on their way into one and come: until
+         * each that began has ended, every level's lock is the host's, which
+         * refuses it or waits.
          *
          * @param {object} family @param {boolean} busy
          */
         familyBusy(family, busy){
-            if (busy)
+            const reasons = (busyFamilies.get(family) ?? 0) + (busy ? 1 : -1);
+            if (reasons > 0)
             {
-                busyFamilies.add(family);
+                busyFamilies.set(family, reasons);
             }
             else
             {
@@ -2763,6 +2767,25 @@ export function createLevelLocks({ shadowOf }){
                 });
             }
             shadow.noteLevelLocked(level, locked);
+        },
+        /**
+         * A copy back from the GPU was asked into a surface: while its pixels are coming
+         * (`filling`, a recording's) every lock of its levels is the host's, which waits for
+         * them. The guest answered from the third lock on with the bytes there were.
+         *
+         * @param {any} owner  the device
+         * @param {any} surface
+         */
+        filling(owner, surface){
+            const coming = surface?.filling;
+            const shadow = coming ? shadowOf(owner) : null;
+            if (!shadow)
+            {
+                return;
+            }
+            const family = surface.container ?? surface;
+            shadow.familyBusy(family, true);
+            coming.then(()=>shadow.familyBusy(family, false));
         },
     };
 }

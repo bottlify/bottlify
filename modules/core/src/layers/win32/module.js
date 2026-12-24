@@ -47,7 +47,7 @@ import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
-import { reportedVersion, windowsVersion } from './kernel32/versions.js';
+import { reportedVersion, windowsNumber, windowsVersion } from './kernel32/versions.js';
 import { createSystemFunctions, imageBits } from './kernel32/system.js';
 import { wow64View } from './kernel32/wow64-files.js';
 import { wow64Hive } from './advapi32/wow64-registry.js';
@@ -835,7 +835,8 @@ export function createWin32Module(){
             // Told apart from the classes of the libraries a making makes on its way.
             /** @type {Set<string>} */
             const servedInside = new Set();
-            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE,
+                windows: windowsNumber(windows),
                 brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
                     const before = new Set(com.registered());
@@ -3323,6 +3324,21 @@ export function createWin32Module(){
                 registerJScriptClass(scriptHost));
             lazyLibraries.serve('vbscript.dll', ({ registerVBScriptClass })=>
                 registerVBScriptClass(scriptHost));
+
+            /** A file's whole path, its environment variables expanded; null for none. */
+            const imageAt = (/** @type {string} */ path)=>{
+                const whole = filesystem.resolve(/** @type {any} */ (libraries['KERNEL32.dll'])
+                    ?.[EXPAND_ENVIRONMENT]?.(path) ?? path).path;
+                const entry = volume.stat(whole);
+                return entry && !entry.isDirectory ? whole : null;
+            };
+            // What a setup tells Windows of the game it installed: the firewall's
+            // manager and the Games Explorer.
+            lazyLibraries.serve('hnetcfg.dll', ({ registerFirewallClasses })=>
+                registerFirewallClasses({ ...scriptHost, hive, imageAt }));
+            lazyLibraries.serve('gameux.dll', ({ registerGameExplorerClass })=>
+                registerGameExplorerClass({ registry: com, guest, hive, imageAt,
+                    divergence: config?.divergence }));
 
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A

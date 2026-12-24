@@ -37,7 +37,7 @@ import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlag
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, fixedEnd,
+    stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, leadOf, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
@@ -4836,8 +4836,8 @@ function shortString(e, instruction){
     {
         clean(esi, e.context.shut);
         // 0 < the destination's lead on the source < the run's bytes.
-        b.localGet(edi).localGet(esi).op(I32.sub).i32const(1).op(I32.sub)
-            .i32const(bytes - 1).op(I32.ltU);
+        leadOf(e, edi, esi);
+        b.i32const(1).op(I32.sub).i32const(bytes - 1).op(I32.ltU);
         bulk();
     }
     else
@@ -4935,7 +4935,8 @@ function bulkString(e, instruction){
         b.op(I32.and);
         // Not 0 < the destination's lead on the source, the way the copy
         // goes, < the run's bytes: (lead - 1) >=u (bytes - 1).
-        b.localGet(edi).localGet(esi).op(I32.sub).localGet(esi).localGet(edi).op(I32.sub);
+        leadOf(e, edi, esi);
+        leadOf(e, esi, edi);
         up();
         b.select().i32const(1).op(I32.sub)
             .localGet(Local.t1).i32const(1).op(I32.sub).op(I32.geU).op(I32.and);
@@ -5067,8 +5068,8 @@ function bulkRunLong(e, instruction, step){
         b.op(I32.and);
         // Not 0 < the destination's lead on the source, the way the copy
         // goes, < the run's bytes: (lead - 1) >=u (bytes - 1).
-        b.localGet(Local.addr).localGet(Local.pflags).op(I32.sub)
-            .localGet(Local.pflags).localGet(Local.addr).op(I32.sub);
+        leadOf(e, Local.addr, Local.pflags);
+        leadOf(e, Local.pflags, Local.addr);
         up();
         b.select().i32const(1).op(I32.sub)
             .localGet(Local.t1).i32const(1).op(I32.sub).op(I32.geU).op(I32.and);

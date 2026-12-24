@@ -667,6 +667,18 @@
    "read": "One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts."
   },
   {
+   "path": "tools/bench/write-looks.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does it cost to ask which pages of a buffer were written since the last look?",
+   "command": "node tools/bench/write-looks.mjs [--tree <dir>] [--bytes 2097152] [--rounds 60]",
+   "tests": [],
+   "sample": "/checkouts/write-looks, a buffer of 512 pages, 60 rounds, node 24.22.3\n1 clean pages: 0.080 us a look (0.049 to 0.207), 0 pages answered\n5 clean pages: 0.058 us a look (0.054 to 0.098), 0 pages answered\n50 clean pages: 0.152 us a look (0.143 to 0.189), 0 pages answered\n200 clean pages: 0.480 us a look (0.464 to 0.555), 0 pages answered\n512 clean pages: 1.152 us a look (1.109 to 1.210), 0 pages answered\n512 pages, 128 of them written since: 12.448 us a look (12.186 to 13.893), 128 pages answered",
+   "source": "node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite",
+   "read": "Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not."
+  },
+  {
    "path": "tools/bench/d3d9-ring-draws.mjs",
    "category": "bench",
    "browser": false,
