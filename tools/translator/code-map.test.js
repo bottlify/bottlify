@@ -16,5 +16,5 @@ test('blocks that ran and the map does not know are told, with their share of th
             bytes: [0x90, 0x74, 0x01, 0x90, 0xc3] }] }));
     assert.ok(map !== null && steps > 1 && longest > 0 && longest <= ms);
     assert.deepEqual(missedBy(map, [[0x1000, 5], [0x1003, 2], [0x1002, 3], [0x20, 10]]),
-        { blocks: 4, missed: 2, runs: 20, missedRuns: 13, ownerless: 1 });
+        { blocks: 4, missed: 2, runs: 20, missedRuns: 13, ownerless: 0 });
 });

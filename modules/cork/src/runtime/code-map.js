@@ -113,19 +113,20 @@ function blockBefore(map, offset){
 }
 
 /**
- * The start of the function `offset` lies in - the last one at or before it - or -1.
+ * The start of the function the block at `offset` is of - the last one at or before it - or -1.
+ * Of an address that is no block of the map's it knows nothing, that of its function least of
+ * all: what runs there may be code unpacked over the file's.
  *
  * @param {Uint8Array} map @param {number} offset
  */
 export function functionAt(map, offset){
     const at = blockBefore(map, offset);
-    const page = offset >>> 12;
-    const index = page - word(map, FIRST);
-    if (index < 0 || index >= word(map, PAGES))
+    if (at < 0 || (half(map, at) & PLACE) !== (offset & PLACE))
     {
         return -1;
     }
-    const row = HEAD + index * PAGE;
+    const page = offset >>> 12;
+    const row = HEAD + (page - word(map, FIRST)) * PAGE;
     const first = HEAD + word(map, PAGES) * PAGE + word(map, row) * 2;
     for (let k = at; k >= first; k -= 2)
     {

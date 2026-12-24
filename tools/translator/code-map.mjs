@@ -67,7 +67,7 @@ export function missedBy(map, ran){
     const missed = ran.filter(([at])=>!isBlockIn(map, at));
     const runs = (/** @type {[number, number][]} */ of)=>of.reduce((sum, [, n])=>sum + n, 0);
     return { blocks: ran.length, missed: missed.length, runs: runs(ran), missedRuns: runs(missed),
-        ownerless: ran.filter(([at])=>functionAt(map, at) < 0).length };
+        ownerless: ran.filter(([at])=>isBlockIn(map, at) && functionAt(map, at) < 0).length };
 }
 
 /** The blocks of the image at `base` that a program ran in translated code, by offset.

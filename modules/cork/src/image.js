@@ -109,12 +109,12 @@ export function *imageSteps(read){
     const parts = head.sections.filter(({ code, data, start, end })=>code || data
         || relocations >= start && relocations < end);
     const laid = new Laid();
-    for (const { start, end, stored, offset, code } of parts)
+    for (const { start, stored, offset } of parts)
     {
-        const bytes = new Uint8Array(Math.max(0, (code ? end : stored) - start));
-        for (let at = 0; at < stored - start; at += PIECE)
+        const bytes = new Uint8Array(stored - start);
+        for (let at = 0; at < bytes.length; at += PIECE)
         {
-            const piece = bytes.subarray(at, Math.min(stored - start, at + PIECE));
+            const piece = bytes.subarray(at, at + PIECE);
             while (!read(offset + at, piece))
             {
                 yield 'later';
@@ -176,7 +176,8 @@ export class Laid {
  * @returns {Generator<undefined, import('./scan.js').ScannedImage | null, void>}
  */
 function *imageOf(head, laid){
-    const code = head.sections.filter(one=>one.code);
+    // Code the file has no bytes of is unpacked as the program runs: nothing is known of it.
+    const code = head.sections.filter(one=>one.code && one.stored > one.start);
     if (code.length === 0)
     {
         return null;
@@ -211,7 +212,7 @@ function *imageOf(head, laid){
     const pointers = relocated ? places
         : wordsOf(head.sections.filter(one=>one.data), wide ? 8 : 4);
     return { laid, base: head.base, bits: head.bits,
-        code: code.map(({ start, end })=>/** @type {[number, number]} */ ([start, end])),
+        code: code.map(({ start, stored })=>/** @type {[number, number]} */ ([start, stored])),
         entries, pointers, relocated };
 }
 
