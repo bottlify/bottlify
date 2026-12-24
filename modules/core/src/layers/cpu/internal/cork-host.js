@@ -773,8 +773,11 @@ export function createCorkHost(config){
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
-    /** What the process keeps in its own range past its tables: those bits, its images. */
-    const keptBytes = keptClosedBytes + IMAGES_BYTES;
+    /** What the process keeps in its own range past its tables: those bits, its images, and a
+     * bit a frame of theirs that is no longer the file's (`changedFrames`). */
+    const changedAt = keptClosedBytes + IMAGES_BYTES;
+    const changedWords = Math.ceil(spaceFrames / 32);
+    const keptBytes = changedAt + Math.ceil(changedWords / 16) * 64;
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
@@ -1258,6 +1261,15 @@ export function createCorkHost(config){
     /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
+    /** By frame, whether one of an image was made its program's since it was mapped, or may be
+     * written with no word of it: a program writes no other, so what is known of the code from
+     * the file holds in the rest. */
+    const changedFrames = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
+        keptAt + changedAt, changedWords) : null;
+    /** @param {number} frame */
+    const noteChanged = frame=>{
+        Atomics.or(/** @type {Int32Array} */ (changedFrames), frame >>> 5, 1 << (frame & 31));
+    };
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
         .load(page >>> 5) & (1 << (page & 31))) !== 0;
@@ -1673,6 +1685,7 @@ export function createCorkHost(config){
             }
             if (owned > 0)
             {
+                noteChanged(frame);
                 syncImages();
                 owns(rangeAt(frame));
             }
@@ -1963,8 +1976,15 @@ export function createCorkHost(config){
         // Written before its serial: a slot is read only once its serial is not 0.
         const at = slotWord(slot);
         const uncharged = /** @type {NonNullable<typeof frames>} */ (frames).uncharged();
+        const source = fileSource(image);
+        for (let frame = frameOf(from); frame < Math.ceil(to / 0x10000); frame++)
+        {
+            Atomics.and(/** @type {Int32Array} */ (changedFrames), frame >>> 5,
+                ~(1 << (frame & 31)));
+        }
+        source.owned.forEach(noteChanged);
         if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, MAP_WORD - 1, image) < 0
-            || !sourceRange(from, to, fileSource(image),
+            || !sourceRange(from, to, source,
                 { clean: words, cleanAt: at + CLEAN_WORD, whole }))
         {
             return false;
@@ -1997,6 +2017,7 @@ export function createCorkHost(config){
         const shared = executor === 0 ? config.cacheIndex?.() : undefined;
         const maps = shared && bodies?.('code-maps', { disk: 'kept' });
         runtime.imageMapped?.({ from: base, end: base + size, words, at: at + MAP_WORD,
+            changed: /** @type {Int32Array} */ (changedFrames),
             live: ()=>Atomics.load(words, at) === serial,
             ...maps?.look === undefined || maps.put === undefined ? {}
                 : { shared, place, maps: { look: maps.look, put: maps.put },

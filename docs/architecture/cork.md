@@ -198,8 +198,10 @@ for the access keeps testing one window for several (`closedReached`).
   (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
   it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
   tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
-  the run's cache, named by the file's place there, and the next start finds it. No region is formed
-  by it yet.
+  the run's cache, named by the file's place there, and the next start finds it. It tells of the
+  file's code: a bit for each 64 KiB of an image says that the program made it its own or may write
+  it with no word of it, so code unpacked or patched there is not taken for the file's. No region
+  is formed by it yet.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the

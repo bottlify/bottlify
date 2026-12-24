@@ -335,7 +335,8 @@ export function createStore(state){
             form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
-                : { holderAt: entries.holderAt, holds: rt.facts.holds },
+                : { holderAt: entries.holderAt, holds: rt.facts.holds,
+                    switchOnce: settings.switchOnce === true },
             note(region, stops){
                 counts.formedBlocks += region.blocks.length;
                 for (const block of region.blocks)
@@ -704,6 +705,8 @@ export function createStore(state){
      */
     const sentToOwner = new Set();
     const SENT_CAP = 1 << 16;
+    /** The times a block is sent to an owner that is refused; then it is formed for itself. */
+    const OWNER_ASKS = 8;
     /**
      * The region a candidate is a block of in the store, where that region is
      * neither published nor on its way: its entry and top as `keyOf` packs them, or
@@ -734,9 +737,19 @@ export function createStore(state){
         }
         return owner;
     };
-    /** The owner was not taken after all: a candidate may be sent to it again.
-     * @param {number} key  the candidate's */
-    const notSent = key=>sentToOwner.delete(key);
+    /** How often a block's owner was refused. @type {Map<number, number>} */
+    const refusedOwner = new Map();
+    /** The owner was not taken after all, another region on its way or in a loop having its
+     * start: a block may be sent to it again, but not without end.
+     * @param {number} key  the block's */
+    const notSent = key=>{
+        const times = (refusedOwner.get(key) ?? 0) + 1;
+        if (times <= OWNER_ASKS && refusedOwner.size < SENT_CAP)
+        {
+            refusedOwner.set(key, times);
+            sentToOwner.delete(key);
+        }
+    };
 
     /** What asks a translator to digest and pack the module it answers with, where it is to be
      * stored, and to frame it for the run's store. @param {any} store */

@@ -241,6 +241,10 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
+    // A bytecode interpreter's loop was formed again for each case and each return into one.
+    switchOnce: { kind: 'test', value: false,
+        doc: 'A region too small for the cases of a loop\'s switch ends at that switch where'
+            + ' another region holds it, rather than holding as many of them again.' },
     // What no store holds formed where it is emitted (`first-batch.js`).
     formsApart: { kind: 'debug', value: true,
         doc: '`false` forms every new region on the engine\'s thread, rather than on the'

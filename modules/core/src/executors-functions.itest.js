@@ -27,8 +27,9 @@ const u32 = value=>[
 
 const WORKER_OFFSET = 0x100;
 const ROUTINE_OFFSET = 0x140;
-/** Hot on each executor, so translated: the routine, and the worker's loop round it. */
-const HOT = 2;
+/** Left on each executor: the routine's own loop, hot first, gave way to the worker's round it,
+ * which has the whole of it. */
+const HOT = 1;
 /** Times round the routine's loop. */
 const LOOPS = 100_000;
 /** The files the page makes to say the program may go on. */
@@ -134,8 +135,8 @@ test('a routine a thread made hot on one executor is taken from the run\'s cache
             // Emitted on the first, taken on the second: one emission of each for the two.
             assert.deepEqual([first?.regions, second?.regions], [HOT, HOT],
                 'each ran it translated');
-            assert.deepEqual([first.takenUnformed, first.moduleBytes > 0], [0, true],
-                'the first emitted them');
+            assert.deepEqual([first.takenUnformed, first.absorbed, first.moduleBytes > 0],
+                [0, 1, true], 'the first emitted both');
             assert.deepEqual([second.takenUnformed, second.moduleBytes], [HOT, 0],
                 'the second formed and emitted nothing');
         }

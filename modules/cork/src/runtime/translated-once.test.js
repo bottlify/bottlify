@@ -13,7 +13,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
+import { interpreterLoop } from '../testing/interpreter-loop.js';
+import { machine, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { NO_FACTS } from './region-facts.js';
@@ -182,3 +185,54 @@ test('allocation for loop stops', async()=>{
     const { heap } = await allocationPerCall(analyze, { calls: 160 });
     assert.ok(heap < 6000, `${heap} B/region`);
 });
+
+/** The interpreter's loop run to its end `turns` times over, on this thread's translator or on a
+ * worker's: its registers, and how often each piece of its code is held.
+ * @param {Record<string, unknown>} config @param {number} turns */
+async function bytecodes(config, turns){
+    const { start, pieces } = interpreterLoop(60);
+    const m = machine(config, { shared: config.worker === true });
+    try
+    {
+        await untilTranslatorsLoaded(m, config.worker === true ? 1 : 0);
+        pieces.forEach(([at, code])=>m.write(at, code));
+        /** @type {Set<number>} */
+        const asked = new Set([start]);
+        for (let turn = 0; turn < turns; turn++)
+        {
+            m.setReg(4, 0x80000);
+            for (let at = start, kind = ''; kind !== 'halt';)
+            {
+                // What the program goes on at has a region before it does.
+                m.runtime.noteHot(at, 0, 64);
+                await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
+                asked.add(at);
+                ({ kind } = m.runtime.run(m.runtime.entryOf(at), 1e6));
+                at = new DataView(m.memory.buffer).getUint32(m.runtimeLayout.eip, true);
+            }
+        }
+        const { overlap, firstsApart } = /** @type {any} */ (m.runtime.diagnostics());
+        return { registers: [0, 1, 2, 3, 6].map(m.reg), firstsApart, asked: asked.size,
+            held: overlap.bytes / overlap.distinctBytes };
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+}
+
+for (const worker of [false, true])
+{
+    test(`a loop too large for one region is not formed again for each case of its switch, ${
+        worker ? 'on a translator' : 'here'}`, async()=>{
+        const apart = worker ? { worker, translators: 1,
+            run: await createMemory({ memory: { hot: 64 << 20 } }) } : {};
+        const again = await bytecodes({ ...apart, switchOnce: false }, 2);
+        const once = await bytecodes({ ...apart, switchOnce: true }, 2);
+        assert.deepEqual(once.registers, again.registers);
+        assert.ok(once.asked > 20, `${once.asked} regions asked for`);
+        assert.ok(again.held > 5 && once.held < 2,
+            `each piece of its code held ${again.held.toFixed(1)}, ${once.held.toFixed(1)} times`);
+        assert.ok(!worker || once.firstsApart > 20, `${once.firstsApart} formed by the translator`);
+    });
+}

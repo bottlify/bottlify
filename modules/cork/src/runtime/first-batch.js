@@ -48,7 +48,7 @@ const TOPS = [0, 1, 2, 3, 4, 5, 6, 7];
  * once; `stubs` the pages on which only what is entered there forms; `fresh` how a callee added
  * here is compiled; `most` the regions a batch may hold.
  * @typedef {Marks & { held: import('./held-reader.js').HeldTables | null, stubs: number[],
- *     fresh: CompiledAs, most: number }} Around
+ *     fresh: CompiledAs, most: number, switchOnce?: boolean }} Around
  */
 /**
  * How a region is compiled; its x87 parts are for a region that has some.
@@ -127,8 +127,8 @@ function formAll({ jobs, ram, form, around }, claims, progress){
     const alone = new Set();
     const bytes = new Uint8Array(ram.buffer);
     const flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;
-    const { held, seen, stacks, fresh, most } = around;
-    const running = held === null ? null : createHeldReader(held);
+    const { held, seen, stacks, fresh, most, switchOnce } = around;
+    const running = held === null ? null : { ...createHeldReader(held), switchOnce };
     const stubs = new Set(around.stubs);
     const marks = seen === null ? null : new Uint8Array(around.buffer, seen.at, seen.mask + 1);
     const ran = marks === null || seen === null ? null
