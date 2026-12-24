@@ -224,7 +224,7 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
     const running = await createApp({ ...JSON.parse(app), ...program, exitNotice: false,
         ...windows === WHOLE ? { onRunMemory: ()=>({ turn }) } : {},
         cork: { config: { ...COUNTED, ...JSON.parse(cork) } } });
-    const cpu = ()=>running.diagnostics().find((/** @type {{ name: string }} */ layer)=>
+    const cpu = ()=>running.debug.tables().find((/** @type {{ name: string }} */ layer)=>
         layer.name === 'cpu').metrics;
     const told = ()=>toldBy(cpu().cork ?? {});
     const limits = { timeoutMs: 36_000_000, maxTurns: Number.MAX_SAFE_INTEGER };

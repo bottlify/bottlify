@@ -52,7 +52,7 @@ const program = (imports, rounds, pad)=>buildExe({
 });
 
 /** @param {any} app @param {string} name @returns {any} */
-const layerOf = (app, name)=>app.diagnostics()
+const layerOf = (app, name)=>app.debug.tables()
     .find((/** @type {any} */ layer)=>layer.name === name);
 
 /** The span a module takes, as the memory layout names it. @param {any} app @param {string} dll */
