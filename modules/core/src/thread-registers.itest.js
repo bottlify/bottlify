@@ -68,9 +68,12 @@ const program = bits=>{
             found[name] = bytes.length;
         };
         const address = (/** @type {string} */ name)=>code(labels[name] ?? 0);
-        /** An instruction on memory: absolute in 32 bits, from the instruction's end in 64. */
-        const on = (/** @type {number[]} */ op, /** @type {number} */ reg,
-            /** @type {number} */ where, /** @type {number[]} */ trail = [])=>{
+        /**
+         * An instruction on memory: absolute in 32 bits, from the instruction's end in 64.
+         *
+         * @param {number[]} op @param {number} reg @param {number} where @param {number[]} [trail]
+         */
+        const on = (op, reg, where, trail = [])=>{
             const end = bytes.length + op.length + 5 + trail.length;
             put(...op, reg << 3 | 5, ...u32(bits === 64 ? where - code(end) : where), ...trail);
         };
