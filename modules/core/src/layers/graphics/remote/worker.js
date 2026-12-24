@@ -109,6 +109,7 @@ import { createParts } from '../../../system/parts.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
+import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
 /** What OpenGL's texel digests are where no OpenGL root was ever played. */
@@ -142,6 +143,7 @@ const MAP_READ = 0x01;
  * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void }} scope
  * @param {{ gpu: any,
  *     canvas?: (width: number, height: number) => any,
+ *     clockAt?: import('./screen-here.js').ClockAt,
  *     driven?: { borrow: () => import('./lending.js').Borrower,
  *         drain: () => void },
  *     hold?: import('../../cache/scratch.js').Hold,
@@ -150,7 +152,8 @@ const MAP_READ = 0x01;
  *         & { memory: WebAssembly.Memory, parent?: import('@bottlify/cellar').Link,
  *             link?: import('@bottlify/cellar').MemoryHandle['link'] }>,
  *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
- *     `canvas` makes the canvas a frame is copied into to become a picture;
+ *     `canvas` makes the canvas a frame is copied into to become a picture; `clockAt` opens
+ *     the run's frame clock, ticked here where the run's canvas is;
  *     `driven`, the roots' batches are played when `take` is called rather than
  *     as their bells ring: for a tool that times each batch's play on its own
  *     thread (`tools/read/graphics-replay.mjs`); `hold`, where the roots and the
@@ -526,6 +529,11 @@ export function serveGraphics(scope, deps){
         {
             return;
         }
+        if (screenOn.showing())
+        {
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing });
+            return;
+        }
         const { surface } = frame;
         let slot = newest.get(playing);
         if (!slot || slot.width !== surface.width || slot.height !== surface.height
@@ -569,6 +577,15 @@ export function serveGraphics(scope, deps){
         }
     };
 
+    /** The run's canvas, once the engine has given it here. */
+    const screenOn = screenHere({ scope,
+        opened: async()=>{
+            opened ??= open(false);
+            return { run: /** @type {any} */ (await run), device: (await opened).device };
+        },
+        tell: (method, args)=>tellDisplay(method, args, 'screen'),
+        clockAt: deps.clockAt,
+    });
     /** @type {Slot | null} */
     let next = null;
     /** @param {Slot} slot */
@@ -1003,7 +1020,8 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
-                copies: copyFigures(), scratch: backendRooms.figures() } : null),
+                copies: copyFigures(), scratch: backendRooms.figures(),
+                screen: screenOn.figures() } : null),
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.
@@ -1247,6 +1265,7 @@ export function serveGraphics(scope, deps){
             backendCache = channelSpace(space, space);
         },
         ...controls(own),
+        ...screenOn.answers,
         /** @param {number} id @param {number} at */
         async client(id, at){
             const here = await run;
