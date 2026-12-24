@@ -665,15 +665,14 @@ indexElements();
 
 /**
  * The calls the engine's own context leaves to the one that draws, in a run its routines had no
- * doubt of (`proofs.js`), so that none can be an error. `values`: draws, which leave nothing
- * here, and what only a getter reads that the worker answers (program parameters, uniforms but
- * a sampler's unit). `bound`: also what the block says where the thread of the ring stands
- * between two calls (`GL_BOUND`, `GL_POINTERS`), by what else the run does to what is bound
- * (`WRITES`), whose binds are played. The unit chosen is always played: a unit's state follows.
+ * doubt of (`proofs.js`). `unread`: draws, and what only a getter reads that the worker answers.
+ * `bound`: also what the block says where the ring's thread stands between two calls
+ * (`GL_BOUND`, `GL_POINTERS`), by what the run writes into (`WRITES`), whose binds are played.
+ * The unit chosen is always played: a unit's state follows it.
  */
 const WRITES = Object.freeze({ BUFFER: 1, TEXTURE: 2 });
 const slots = ()=>new Uint8Array(NAMES.length + 3);
-export const PASSED = { values: slots(), bound: Array.from({ length: 4 }, slots) };
+export const PASSED = { unread: slots(), bound: Array.from({ length: 4 }, slots) };
 /** What of `WRITES` each call does. By slot. */
 const WRITING = slots();
 function listPassed(){
@@ -684,7 +683,7 @@ function listPassed(){
     for (const [name] of NAMES)
     {
         const slot = GL_COMMANDS.commandSlot(name);
-        PASSED.values[slot] = values.test(name) ? 1 : 0;
+        PASSED.unread[slot] = values.test(name) ? 1 : 0;
         WRITING[slot] = /^glBuffer(Sub)?Data/.test(name) ? WRITES.BUFFER
             : /^glTexParameter|^glCopyTex/.test(name) ? WRITES.TEXTURE : 0;
         const binds = /^glBindBuffer(ARB)?$/.test(name) ? WRITES.BUFFER
@@ -722,8 +721,7 @@ const NO_INTS = new Int32Array(0);
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
  * @param {number} since @param {import('./kept-ranges.js').Keep | null | undefined} keep
  * @returns {{ draws: number[], count: number, written: number, writes: number }} the first
- *     `count` of `draws`; `written`: draws written since the copy; `writes`: what the run does
- *     to what is bound (`WRITES`); filled again by the next call
+ *     `count` of `draws`; `written`: those written since; `writes`: `WRITES`; filled again
  */
 export function markRing(records, since, keep){
     const draws = MARKED.draws;
@@ -813,13 +811,11 @@ const RUN = {
  * Plays a run of a context's ring as one `commands` call, which a remote context sends whole.
  * A draw still at the program's address (`markRing`) is a marked piece named by address, its
  * copy left out where both sides keep it; one `ringByAddress` refuses is made from its record.
- * @param {any} context
- * @param {import('../internal/guest-span.js').ByteSource} records  whole records
+ * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records  whole
  * @param {number} since  `keptLooks` before the ring was last read: every record is newer
  * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
- * @param {Uint8Array | Uint8Array[] | null} [passed]  what the context leaves to its twin, one
- *     of `PASSED`
- * @returns {number} how many calls were made
+ * @param {Uint8Array | Uint8Array[] | null} [passed]  one of `PASSED`, for the twin alone
+ * @returns {number}  the calls made
  */
 export function playRing(context, records, since, named, passed = null){
     RUN.playing++;
@@ -949,7 +945,6 @@ function ringRun(context, records, since, named, passed){
  *     copies  a kept draw's whole record
  * @param {(name: string, hr: number) => void} refused
  * @param {Uint8Array | null} [passed]  by slot, the calls this side leaves to its twin
- *     (`PASSED`)
  * @returns {number} how many calls were made
  */
 export function playPieces(context, pieces, copies, refused, passed = null){

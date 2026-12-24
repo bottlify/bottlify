@@ -574,7 +574,7 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        putPointer(name, clientActive, size, type, stride, address,
+        keepPointer(name, clientActive, size, type, stride, address,
             record(GL.ARRAY_BUFFER_BINDING).values[0]);
     }
 
@@ -585,7 +585,7 @@ export function installArrayCalls(context, kernel){
      * @param {number} type @param {number} stride @param {number} address
      * @param {number} buffer  the buffer object it is an offset into, 0 for none
      */
-    function putPointer(name, unit, size, type, stride, address, buffer){
+    function keepPointer(name, unit, size, type, stride, address, buffer){
         const spec = ARRAYS[name];
         const pointer = name === 'texCoord' ? texCoordPointers[unit] : pointers[name];
         pointer.size = spec.sizes ? size : pointer.size;
@@ -2093,7 +2093,7 @@ export function installArrayCalls(context, kernel){
         }
         // glNormalPointer alone takes no size.
         const sized = kind === GL_POINTERS.KIND.NORMAL ? 0 : 1;
-        putPointer(POINTER_NAMES[kind], bit - GL_ARRAY_BIT.TEXTURE, sized ? words[args] : 3,
+        keepPointer(POINTER_NAMES[kind], bit - GL_ARRAY_BIT.TEXTURE, sized ? words[args] : 3,
             words[args + sized] >>> 0, words[args + sized + 1], words[args + sized + 2] >>> 0,
             buffer);
     };

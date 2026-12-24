@@ -86,6 +86,8 @@ import { utf8 } from '../../../system/text.js';
 const RING_PAGE = 4096;
 /** What `storesAsked` answers with no context. @type {number[]} */
 const NO_STORES = [];
+/** @typedef {ReturnType<typeof createCommandReader>} CommandReader */
+
 /** A block's words from `GL_BLOCK` to the last of `GL_POINTERS`, for a context to take over. */
 const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
     + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
@@ -819,8 +821,7 @@ export function createOpengl(services){
      * ring was last read: what the reader finds next was written after it (`playRing`).
      *
      * @type {WeakMap<any, import('./doubts.js').Doubted & { span: number, since: number,
-     *     unbound: boolean, pointers: Int32Array,
-     *     reader: ReturnType<typeof createCommandReader> }>}
+     *     unbound: boolean, pointers: Int32Array, reader: CommandReader }>}
      */
     const rings = new WeakMap();
     /** The context whose own thread is having its ring played, by a call into the host. */
@@ -863,7 +864,7 @@ export function createOpengl(services){
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
                 const left = !services.remote || entry.reader.doubted() || context.listOpen ? null
-                    : settling === context ? PASSED.bound : PASSED.values;
+                    : settling === context ? PASSED.bound : PASSED.unread;
                 const calls = playRing(context, records, entry.since, ringIndices, left);
                 entry.unbound = left === PASSED.bound;
                 ringLeft += left ? calls : 0;
@@ -900,8 +901,14 @@ export function createOpengl(services){
             const before = own ? context.errorFlag : 0;
             const calls = ringCalls;
             settling = context;
-            drainFor(context);
-            settling = null;
+            try
+            {
+                drainFor(context);
+            }
+            finally
+            {
+                settling = null;
+            }
             if (own?.unbound)
             {
                 own.unbound = false;
