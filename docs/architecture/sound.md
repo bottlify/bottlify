@@ -26,7 +26,7 @@ flowchart TB
     DM["DirectMusic: tracks"]
     MX["Mixer<br/>output/mixer.js"]
   end
-  TB["<b>Run's memory</b><br/>voice table, 4 MiB:<br/>64 slots, each two seqlocks<br/>and a 64 KiB byte ring;<br/>copy arena, 16 MiB of Cellar spans"]
+  TB["<b>Run's memory</b><br/>voice table, 4 MiB:<br/>64 slots, each two seqlocks<br/>and a 64 KiB byte ring;<br/>copy arena, Cellar spans"]
   RD["<b>AudioWorklet</b><br/>reads on its own clock,<br/>resamples, mixes<br/>output/mix.js"]
   DS --> DB
   WO --> WM
@@ -51,8 +51,9 @@ flowchart TB
   PCM from a borrowed file is retained once. MPEG decodes directly into its final range.
   Unloading drops the segment's hold. A queued or playing voice keeps its own until it stops.
 - **The output's memory** is the run's memory (Cellar), placed for as long as the output stands
-  (`outputMemory`): the table, 4 MiB (`run.place`), and its arena, 16 MiB of Cellar spans in a run
-  of their own (`run.spans`), whose place the table's words name. The engine writes both and the
+  (`outputMemory`): the table, 4 MiB (`run.place`), and its arena, Cellar spans in a run
+  of their own (`run.spans`), a sixty-fourth of the bottle and 2 to 16 MiB (`arenaBytesOf`), whose
+  place and length the table's words name. The engine writes both and the
   AudioWorklet reads them in place; the page, a rebuilt machine and a process in a worker are
   handed the table (`{ table }`, a view of that memory whose buffer reaches the arena too). A
   process that runs beside another with an output of its own gives its output back as it goes; the

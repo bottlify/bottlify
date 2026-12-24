@@ -158,6 +158,6 @@ and each then puts the thread behind its equals.
 | `audio.sampleRate` | none | The output's rate. |
 
 `openSpeaker().audioOptions()` gives both ([api.md](api.md#the-speaker)). The output's table is
-placed in the run's memory with its copy arena (20 MiB together) at the program's first sound
-device, not at the start; with no room for it the program is told there is no sound device, and the
+placed in the run's memory with its copy arena (20 MiB together in a bottle of 1 GiB, 8 in one of
+256 MiB) at the program's first sound device, not at the start; with no room for it the program is told there is no sound device, and the
 run goes on.
