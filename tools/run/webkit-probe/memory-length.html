@@ -4,46 +4,54 @@
   Licensed under the Mozilla Public License, version 2.0
   See LICENSE for details
 
-  Whether a browser pays for a WebAssembly memory's length or only for what of it is written: no
-  engine of ours, one button a step. Opened as a file it has a plain memory, on a page served
-  isolated a shared one, as the engine's.
+  Whether a browser pays for a WebAssembly memory's length or only for what of it is written or
+  read: no engine of ours, one button a step, opened as a file or from a server alike.
 -->
+<html lang="en">
 <meta charset="utf-8">
-<title>memory length</title>
+<title>Memory test</title>
 <style>
-    body { font: 16px/1.5 system-ui; max-width: 44em; margin: 2em auto; }
-    button { font: inherit; margin: .2em; }
+    body { font: 20px/1.5 system-ui; max-width: 40em; margin: 1.5em auto; padding: 0 1em; }
+    button { font: inherit; display: block; width: 100%; margin: .4em 0; padding: .5em;
+        text-align: left; }
+    pre { font: 16px/1.6 ui-monospace, monospace; background: #8882; padding: 1em;
+        white-space: pre-wrap; }
 </style>
-<h1>Does the length of a memory cost anything?</h1>
-<ol>
-    <li>Close the other tabs. In Chrome press Shift+Esc: its task manager. Find this tab's
-        "Memory footprint" (in Safari: Activity Monitor, this page's process).</li>
-    <li>Press the buttons in order. After each wait five seconds and write the number down.</li>
-</ol>
-<p>
-    <button data-step="grow">1. Grow to 1024 MB, write nothing</button>
-    <button data-step="read">2. Read one byte of every page</button>
-    <button data-step="write">3. Write 256 MB of it</button>
-</p>
-<pre id="said"></pre>
+<h1>Does unused memory cost anything?</h1>
+<p><b>Windows, Chrome:</b> press <b>Shift+Esc</b>, find the row "Memory test", watch
+    <b>Memory footprint</b>. <b>Mac, Safari:</b> Activity Monitor, this page's row, <b>Memory</b>.</p>
+<p>Press the buttons <b>from top to bottom</b>. After each, wait 5 seconds and write the number
+    into the list below (or on paper). Then send the list.</p>
+<button data-step="shared">1. Take 1024 MB of shared memory, write nothing</button>
+<button data-step="read">2. Read it all, write nothing</button>
+<button data-step="write">3. Write 200 MB of it</button>
+<button data-step="release">4. Let go of it (wait 10 seconds)</button>
+<button data-step="plain">5. Take 1024 MB of plain memory, write nothing</button>
+<pre id="said" contenteditable="true"></pre>
 <script type="module">
 const MIB = 2 ** 20;
 const PAGE = 4096;
-const shared = globalThis.crossOriginIsolated === true;
-const memory = new WebAssembly.Memory({ initial: 1, maximum: 16384, shared });
 const said = document.getElementById('said');
+/** @type {WebAssembly.Memory | null} */
+let memory = null;
 /** @param {string} text */
 const say = text=>{
-    said.textContent += `${text}\n`;
+    said.textContent += `${text}: ____ MB\n`;
 };
+
+/** A memory grown to 1024 MB by 16, as the engine's grows. @param {boolean} shared */
+function take(shared){
+    memory = new WebAssembly.Memory({ initial: 1, maximum: 16384, shared });
+    while (memory.buffer.byteLength < 1024 * MIB)
+    {
+        memory.grow(Math.min(256, (1024 * MIB - memory.buffer.byteLength) / 65536));
+    }
+}
+
 const steps = {
-    grow(){
-        // By 16 MB, as the engine's grows.
-        while (memory.buffer.byteLength < 1024 * MIB)
-        {
-            memory.grow(Math.min(256, (1024 * MIB - memory.buffer.byteLength) / 65536));
-        }
-        say(`grown to ${memory.buffer.byteLength / MIB} MB, nothing written: footprint ______`);
+    shared(){
+        take(true);
+        say('1. 1024 MB shared, nothing written');
     },
     read(){
         const bytes = new Uint8Array(memory.buffer);
@@ -52,23 +60,41 @@ const steps = {
         {
             sum += bytes[at];
         }
-        say(`every page read (${sum}): footprint ______`);
+        say(`2. all of it read (${sum})`);
     },
     write(){
         const bytes = new Uint8Array(memory.buffer);
-        for (let at = 0; at < 256 * MIB; at += PAGE)
+        for (let at = 0; at < 200 * MIB; at += PAGE)
         {
             bytes[at] = 1;
         }
-        say('256 MB written: footprint ______');
+        say('3. 200 MB written');
+    },
+    release(){
+        memory = null;
+        // A browser collects sooner for memory asked of it.
+        new ArrayBuffer(512 * MIB);
+        say('4. let go of');
+    },
+    plain(){
+        take(false);
+        say('5. 1024 MB plain, nothing written');
     },
 };
 for (const button of document.querySelectorAll('button'))
 {
     button.addEventListener('click', ()=>{
         button.disabled = true;
-        steps[button.dataset.step]();
+        try
+        {
+            steps[button.dataset.step]();
+        }
+        catch (e){
+            said.textContent += `${button.textContent} FAILED: ${e}\n`;
+        }
     });
 }
-say(`${navigator.userAgent}\n${shared ? 'a shared' : 'a plain'} memory of 64 KB: footprint ______`);
+said.textContent = `${navigator.userAgent}\n`;
+say('0. before anything');
 </script>
+</html>
