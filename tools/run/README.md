@@ -406,7 +406,7 @@ Reading it:
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
   program's thread's; each with the most it came to. `reserve` at its end is the room
   the worker gives up where a frame's is refused, how many times it had to, and how many waits of
-  up to a second brought no room (one a frame at most): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
+  up to a second brought no room (one a second at first, then after 2, 4, 8 and 16): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
