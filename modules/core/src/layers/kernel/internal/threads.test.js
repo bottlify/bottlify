@@ -397,6 +397,35 @@ function quarters(how){
     } };
 }
 
+test('the time two threads could compute at once is counted, over the run and at its most', ()=>{
+    const { sched, a, b, c, d, turns } = quarters();
+    const said = ()=>sched.diagnostics().parallel;
+    const ready = (/** @type {string} */ name)=>JSON.parse(sched.diagnostics().threadTimes)[name][2];
+    sched.suspend(b);
+    sched.block(c, 'an event');
+    sched.block(d, 'an event');
+    turns(4000);
+    assert.deepEqual(said().ms, [1000, 0, 0, 0], 'a suspended thread asks for nothing');
+    assert.equal(said().most, 0);
+    // Two of them for two seconds, then alone again.
+    sched.resume(b);
+    turns(8000);
+    assert.deepEqual(said().ms, [1000, 2000, 0, 0]);
+    assert.equal(said().most, 2 / 5, 'two of five seconds');
+    assert.equal(said().mostAt, 2, 'from the first slice');
+    assert.ok(Math.abs(ready('a') - 1000) <= 1 && Math.abs(ready('b') - 1000) <= 1,
+        `each stood half of it: ${ready('a')}, ${ready('b')}`);
+    sched.suspend(b);
+    turns(40_000);
+    assert.equal(said().most, 2 / 5, 'the most stays');
+    // One that gives its turn away stands ready and asks for nothing.
+    sched.wake(c);
+    const before = said().ms[1];
+    turns(400, name=>name === 'c' && sched.block(c, 'Sleep', { deadline: 0, yields: true }));
+    assert.ok(said().ms[1] - before <= 1, `${said().ms[1] - before} ms beside a Sleep(0) loop`);
+    assert.equal(a.state === ThreadState.TERMINATED, false);
+});
+
 test('a thread keeps its place among its equals until its quantum is used, however many turns'
     + ' that is', ()=>{
     const { sched, c, d, turns } = quarters();

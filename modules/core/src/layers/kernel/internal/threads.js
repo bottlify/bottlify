@@ -85,11 +85,12 @@ const threadFields = slotLayout({
     answeredElsewhere: 'boolean',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
-    'had']);
+    'had', 'readyMs']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
     crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
-    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD } = threadFields.index;
+    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD,
+    readyMs: READY_MS } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
@@ -101,6 +102,9 @@ const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
  */
 const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
     [0, 1, 2, 3, 4, 5, 6, 7];
+
+/** Over how many seconds together the time two threads could run at once is at its most. */
+const TOGETHER_SECONDS = 5;
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -832,9 +836,40 @@ export function createScheduler(options){
      * instructions of every slice, by how many threads could have run during
      * it -- the one running and those ready beside it, 1, 2, 3, 4 or more.
      * What a second executor would have had to run is the share past the
-     * first column.
+     * first column. A thread that gave its turn away is not counted: it asks
+     * for nothing. One that spins without a call is, and shows as ready much
+     * and useful little (`threadTimes`).
      */
     const parallel = { ms: [0, 0, 0, 0], instructions: [0, 0, 0, 0] };
+    /** How many threads could have run beside the slice running here. */
+    let couldAtSlice = 0;
+    /**
+     * The ms of each of the last `TOGETHER_SECONDS` seconds in which two or more could run, by
+     * the second modulo their number; then the second they are of, the most they came to, the
+     * second that was at, and the first of all.
+     */
+    const together = new Float64Array(TOGETHER_SECONDS + 4);
+    /** A slice in which others could run too. @param {number} began @param {number} ms */
+    const noteTogether = (began, ms)=>{
+        const second = Math.floor(began / 1000);
+        for (let at = Math.max(together[TOGETHER_SECONDS] + 1, second - TOGETHER_SECONDS + 1);
+            at <= second; at++)
+        {
+            together[at % TOGETHER_SECONDS] = 0;
+        }
+        together[TOGETHER_SECONDS] = Math.max(second, together[TOGETHER_SECONDS]);
+        together[second % TOGETHER_SECONDS] += ms;
+        let sum = 0;
+        for (let at = 0; at < TOGETHER_SECONDS; at++)
+        {
+            sum += together[at];
+        }
+        if (sum > together[TOGETHER_SECONDS + 1])
+        {
+            together[TOGETHER_SECONDS + 1] = sum;
+            together[TOGETHER_SECONDS + 2] = second;
+        }
+    };
 
     /**
      * A due time the clock honours whether or not a thread is waiting for it.
@@ -1285,6 +1320,11 @@ export function createScheduler(options){
         for (let i = 0; i < threads.length; i++)
         {
             const other = threads[i];
+            if (other.standsReady === true && remote === undefined)
+            {
+                other.standsReady = false;
+                threadFields.numbers(other)[READY_MS] += wall() - began;
+            }
             if (other.resumedSinceRan === true && other.suspendCount > 0
                 && other.state === ThreadState.READY)
             {
@@ -1304,7 +1344,12 @@ export function createScheduler(options){
             next.crossSeen = true;
         }
         next.crossingsAt = next.crossings;
-        const could = Math.min(readyAtSlice, 3);
+        // Nor did a slice that gave its turn away compute beside them.
+        const could = next.gaveTurn ? 0 : Math.min(couldAtSlice, 3);
+        if (could > 0 && remote === undefined)
+        {
+            noteTogether(began, held);
+        }
         parallel.ms[could] += held;
         parallel.instructions[could] += instructions;
         const turn = recentTurns[recentAt];
@@ -1970,6 +2015,7 @@ export function createScheduler(options){
         if (!sliced)
         {
             sliced = true;
+            together[TOGETHER_SECONDS + 3] = Math.floor(wall() / 1000);
             const first = beforeFirstSlice;
             beforeFirstSlice = null;
             first?.();
@@ -2423,11 +2469,14 @@ export function createScheduler(options){
         const began = wall();
         times[BEGAN] = began;
         readyAtSlice = 0;
+        couldAtSlice = 0;
         for (let at = 0; at < threads.length; at++)
         {
             if (threads[at] !== next && threads[at].state === ThreadState.READY)
             {
                 readyAtSlice++;
+                threads[at].standsReady = isReady(threads[at]) && !threads[at].gaveTurn;
+                couldAtSlice += threads[at].standsReady ? 1 : 0;
             }
         }
         inSlice = true;
@@ -3181,6 +3230,9 @@ export function createScheduler(options){
                 /** Host ms it has had of the processors, and no less than its equals when it began
                  * or came back; and whether it is to come back yet (`settleReturned`). */
                 had: 0,
+                /** Host ms it stood ready while others' slices ran here; whether it does now. */
+                readyMs: 0,
+                standsReady: false,
                 away: false,
                 /** Host ms it ran since its last wait, and mostly runs between two; below 0
                  * before the first (`waitsHere`). */
@@ -3986,7 +4038,10 @@ export function createScheduler(options){
                 worstSliceOn,
                 worstSliceMs: slowSlices.length > 0 ? Math.round(slowSlices[0].ms) : 0,
                 parallel: { ms: parallel.ms.map(Math.round),
-                    instructions: [...parallel.instructions] },
+                    instructions: [...parallel.instructions],
+                    most: together[TOGETHER_SECONDS + 1] / (TOGETHER_SECONDS * 1000),
+                    mostOver: TOGETHER_SECONDS,
+                    mostAt: together[TOGETHER_SECONDS + 2] - together[TOGETHER_SECONDS + 3] },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
                 // Timed waits that ran out rather than being satisfied.
@@ -4068,13 +4123,13 @@ export function createScheduler(options){
                 // Each thread's running totals, for a reader that subtracts two
                 // readings to get a window: [instructions, ms in its slices
                 // (here or on another executor, answers waited for included),
-                // ms ready and waiting for an executor, ms its slices elsewhere
+                // ms ready while others' slices ran here, ms its slices elsewhere
                 // waited for this executor's answers, its host calls' ms here,
                 // its crossings, its priority now, the times it was raised for having
-                // starved]. Ready time is counted when the thread starts.
+                // starved].
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
-                        Math.round(thread.readyMs ?? 0), Math.round(thread.waitedMs ?? 0),
+                        Math.round(thread.readyMs), Math.round(thread.waitedMs ?? 0),
                         Math.round(thread.hostTotal), thread.crossings ?? 0,
                         absolutePriority(thread.priority), thread.boosts]]))),
                 current: current ? current.name : null,
