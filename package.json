@@ -33,6 +33,7 @@
     "cdp:triangle": "node tools/gates/triangle.mjs",
     "cdp:arb": "node tools/gates/arb-frames-gate.mjs",
     "cdp:player": "node tools/gates/player-gate.mjs",
+    "cdp:sound": "node tools/gates/sound-gate.mjs",
     "cdp:high": "node tools/gates/high-address-gate.mjs",
     "cdp:lighting": "node tools/gates/gl-lighting-gate.mjs",
     "cdp:stages": "node tools/gates/gl-stages-gate.mjs",

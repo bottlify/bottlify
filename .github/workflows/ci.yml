@@ -203,6 +203,10 @@ jobs:
       - run: npm run cdp:player
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # The same page's sound, after a press as a person's: blocks taken, and no silence.
+      - run: npm run cdp:sound
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # cork's stand in the browser: the same work as Node's record.
       - run: npm run cdp:bench
         env:

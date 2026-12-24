@@ -1080,6 +1080,17 @@
    "tests": []
   },
   {
+   "path": "tools/gates/sound-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI)",
+   "command": "npm run cdp:sound",
+   "tests": [
+    "tools/gates/sound-gate.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/high-address-gate.mjs",
    "category": "gates",
    "kind": "gate",
