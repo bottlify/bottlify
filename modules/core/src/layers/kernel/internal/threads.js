@@ -83,12 +83,12 @@ const threadFields = slotLayout({
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
     answeredElsewhere: 'boolean', affinityMask: 'optional',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
-    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
+    'cpuMs', 'crossRate', 'crossKnown', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
     'had', 'readyMs', 'windowCpu', 'windowCrossed'], toldQueue('state', 'awaitingHost',
     'suspendCount', 'priority', 'affinityMask'));
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
-    crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
+    crossRate: CROSS, crossKnown: CROSS_KNOWN, instructions: RETIRED, hostTotal: HOST_TOTAL,
     blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD,
     readyMs: READY_MS, windowCpu: WINDOW_CPU,
     windowCrossed: WINDOW_CROSSED } = threadFields.index;
@@ -151,13 +151,12 @@ const BLOCKED_BOUNDS = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 5, 20];
 const HOST_BOUND = 1 / 30_000;
 
 /**
- * The instructions over which a thread's calls into the host are counted
- * (`crossRate`), as a half-life: the rate is calls an instruction over about
- * the last million, however many slices cut them. Taken a slice at a time, a
- * thread that woke, ran a few dozen instructions and called the host again to
- * wait counted as a call every few dozen: x264's frame threads, a call in a
- * million instructions, rated a call in 34 to 80 and were kept on this
- * executor, the other three idle three quarters of the run.
+ * The instructions over which a thread's calls into the host are counted (`crossRate`), as a
+ * half-life: calls an instruction over about the last million, however many slices cut them. By
+ * the slice, x264's frame threads, a call in a million, rated one in 34 as each woke to wait again,
+ * and were kept on this executor, the others idle. Of a thread that ran less it is the rate over
+ * what it ran (`crossKnown`, the part of the window filled): climbing from none, one that waits a
+ * millisecond at a time was sent away for its first dozen turns.
  */
 const CROSS_HALF = 1_000_000;
 
@@ -1308,9 +1307,12 @@ export function createScheduler(options){
             // Each call adds its share of the window, the slice's instructions
             // age what was there: a steady rate stays itself, and a short slice
             // ending in a call weighs as little as its few instructions.
-            const kept = 0.5 ** (instructions / CROSS_HALF);
-            const each = instructions > 0 ? (1 - kept) / instructions : Math.LN2 / CROSS_HALF;
-            row[CROSS] = row[CROSS] * kept + crossed * each;
+            const ran = Math.max(instructions, 1);
+            const kept = 0.5 ** (ran / CROSS_HALF);
+            const known = row[CROSS_KNOWN] * kept + 1 - kept;
+            row[CROSS] = (row[CROSS] * row[CROSS_KNOWN] * kept + crossed * (1 - kept) / ran)
+                / known;
+            row[CROSS_KNOWN] = known;
             next.crossSeen = true;
         }
         next.crossingsAt = next.crossings;
@@ -1681,17 +1683,6 @@ export function createScheduler(options){
      * its mask does not name.
      */
     let tradeWanted = -1;
-
-    /**
-     * The time, in host ms, this executor spent in a thread's calls into the
-     * host (`trapTimed`), wherever the thread ran: the call alone, not the
-     * switch to another executor's state and back.
-     *
-     * @param {any} thread @param {number} ms
-     */
-    const addHostTime = (thread, ms)=>{
-        threadFields.numbers(thread)[HOST_TOTAL] += ms;
-    };
 
     /**
      * Whether `thread` may run on executor `index`: the processor that
@@ -2654,11 +2645,14 @@ export function createScheduler(options){
                 : row[RATE] * 0.75 + instructions / held * 0.25;
             times[PER_MS] = row[RATE];
         }
-        raises.ms += next === raised ? held : 0;
-        if (next === raised && (times[BOOST_LEFT] -= held) <= 0)
+        if (next === raised)
         {
-            raises.used++;
-            raised = null;
+            raises.ms += held;
+            if ((times[BOOST_LEFT] -= held) <= 0)
+            {
+                raises.used++;
+                raised = null;
+            }
         }
         account(next, instructions, from, cpu.eip(), asked);
         // A slice that ended on a host call still answering: the answer is the
@@ -3171,29 +3165,6 @@ export function createScheduler(options){
     // translator forming regions here stops at the next one to let it be.
     cpu.awaitedBy(()=>placed.length > 0 && cpu.executorBell().rung() !== answeredAt);
 
-    // Another executor's crossing is answered here with its thread made
-    // current (`answerExecutors`): its call is timed as one of this one's.
-    /** @param {number} ms */
-    const timeCall = ms=>{
-        if (current !== null)
-        {
-            addHostTime(current, ms);
-        }
-    };
-    // Calls are timed only while the process has other executors, for the
-    // report's time each thread's calls took this one (`hostTotal`): the three
-    // clock reads a call cost were a sixth of a single executor's time in a
-    // program that calls the host in a loop.
-    let callsTimed = false;
-    /** @param {boolean} on */
-    const timeCalls = on=>{
-        if (on !== callsTimed)
-        {
-            callsTimed = on;
-            cpu.trapTimed(on ? timeCall : null);
-        }
-    };
-
     /**
      * The other executors' traps, answered at a crossing of this executor's
      * thread or at their ask inside its slice (`crossing` false). A trap of
@@ -3310,7 +3281,8 @@ export function createScheduler(options){
                 crossRate: 0,
                 /** The mutex it waited for, for the report (`contention.js`). */
                 meeting: null,
-                /** Host ms its calls took this executor (`addHostTime`), a number from the start. */
+                /** Host ms its calls took this executor (`noteHostTime`), a number from the start. */
+                crossKnown: 0,
                 hostTotal: 0,
                 /**
                  * Instructions it retires a host ms here, its calls included, averaged over
@@ -3553,6 +3525,20 @@ export function createScheduler(options){
         },
 
         /**
+         * Host ms this executor spent in calls of the thread that runs, or of another executor's
+         * answered here with its thread made current: the bridge's sample, weighed for the calls
+         * it stands for. An estimate, for the report alone.
+         *
+         * @param {number} ms
+         */
+        noteHostTime(ms){
+            if (current !== null)
+            {
+                threadFields.numbers(current)[HOST_TOTAL] += ms;
+            }
+        },
+
+        /**
          * How a turn's wait for its thread's host answer went (the run loop's):
          * the microtasks it took, or that none came in the ones allowed.
          *
@@ -3585,7 +3571,6 @@ export function createScheduler(options){
         runOnce(){
             lookAtNeed();
             const remotes = cpu.executors();
-            timeCalls(remotes.length > 0);
             if (remotes.length > 0)
             {
                 return runShared(remotes);
@@ -4250,9 +4235,10 @@ export function createScheduler(options){
                 // and the thread agree on. Then the absolute priority it runs
                 // at and how often it had to be boosted to run at all, its calls
                 // into the host a hundred thousand instructions (`crossRate`),
-                // the ms this executor spent answering them (`hostTotal`, where
-                // timed), and the processors its affinity mask allows, where it
-                // has one: a thread pinned elsewhere is never kept on this executor.
+                // the ms this executor spent answering them (`hostTotal`, an
+                // estimate from one call in some 32), and the processors its
+                // affinity mask allows, where it has one: a thread pinned
+                // elsewhere is never kept on this executor.
                 byThread: threads
                     .map(thread=>`${thread.name} ${thread.instructions} ${thread.state} p${
                         absolutePriority(thread.priority)} b${thread.boosts}${

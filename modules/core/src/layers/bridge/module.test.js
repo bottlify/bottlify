@@ -89,6 +89,7 @@ async function bridge(record = 0){
             currentThread: ()=>running,
             threads: ()=>[main, worker],
             holdThread: ()=>{},
+            noteHostTime: ()=>{},
             parkThread: ()=>{},
             /** @param {any} which @param {any} where */
             scheduleResume: (which, where)=>resumed.push({ thread: which.name, ...where }),
