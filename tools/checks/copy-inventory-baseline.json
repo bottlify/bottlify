@@ -404,6 +404,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/connect.js": {
+   "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/remote/draw-check.js": {
