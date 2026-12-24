@@ -11,7 +11,7 @@ import {
     KIND, KIND_QUEUE, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS, SEEK, SEEK_TO, FRESH, STREAM,
     STREAMS, MIXED_FRAMES, POSITION, LAPS, ENDS, HELD, ENDED, SOUGHT, GAVE_UP, FREED, OWNER_RUN,
     OWNER_BESIDE, ENGINE_WORDS, PLACER, SLOTS,
-    ARENA_BYTES, TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
+    TABLE_BYTES, arenaBytesOf, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
     FLOAT_SAMPLES, sampleBytes, tableViews, createTable, writerOf,
     WHOLE,
@@ -87,9 +87,9 @@ export const sampleCodeOf = format=>format.bitsPerSample | (format.float ? FLOAT
  * run it was placed in and what gives it back once the output closes.
  *
  * @typedef {{ table: Uint8Array, release?: () => void, run?: Run,
- *     arena?: { at: number, start: number } }} SoundMemory
+ *     arena?: { at: number, start: number, bytes: number } }} SoundMemory
  *     what crosses to a worker is `{ table }`; `arena`, where made, is where its arena's
- *     spans lie and their first byte, which the table names once laid out
+ *     spans lie, their first byte and how many, which the table names once laid out
  */
 
 /**
@@ -119,7 +119,8 @@ export function outputMemory(run){
             throw e;
         }
     };
-    const arenaAt = roomFor(()=>run.spans(ARENA_BYTES).memory.at);
+    const bytes = arenaBytesOf(run.hot);
+    const arenaAt = roomFor(()=>run.spans(bytes).memory.at);
     if (arenaAt < 0)
     {
         return null;
@@ -131,11 +132,11 @@ export function outputMemory(run){
         return null;
     }
     // The spans' first byte, past their head.
-    const start = arenaAt + spansBytes({ bytes: ARENA_BYTES }) - ARENA_BYTES;
-    const end = Math.max(tableAt + TABLE_BYTES, start + ARENA_BYTES);
+    const start = arenaAt + spansBytes({ bytes }) - bytes;
+    const end = Math.max(tableAt + TABLE_BYTES, start + bytes);
     const table = new Uint8Array(bufferReaching(run.memory, end), tableAt, TABLE_BYTES);
     return {
-        table, run, arena: { at: arenaAt, start },
+        table, run, arena: { at: arenaAt, start, bytes },
         release(){
             // The arena first: a span another thread still holds keeps it, and says so.
             run.give(arenaAt);
@@ -214,7 +215,8 @@ function createSharedMixer(options){
     {
         // Memory placed for it may hold what was there before: the table's words
         // and rings are laid out anew, and the arena's place written among them.
-        createTable(table, sampleRate, kept.arena ?? { at: 0, start: 0 }, run.identity.id);
+        createTable(table, sampleRate, kept.arena ?? { at: 0, start: 0, bytes: 0 },
+            run.identity.id);
     }
     const views = tableViews(table);
     const { arena, arenaAt, arenaStart, maker } = views;

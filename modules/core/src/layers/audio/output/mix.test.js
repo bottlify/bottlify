@@ -34,7 +34,7 @@ const pcm16 = samples=>{
  */
 function slot(){
     const { table, arena } = soundMemory();
-    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena), 1);
+    createTable(table, 48000, /** @type {{ at: number, start: number, bytes: number }} */ (arena), 1);
     const parts = tableViews(table).slots[0];
     const played = playedTable(table);
     const engine = writerOf(parts.engine);
@@ -248,7 +248,8 @@ test('a table placed before its memory grew is opened with an arena past what th
     const early = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
     memory.grow(1 + ARENA_BYTES / PAGE);
     const at = tablePages * PAGE;
-    createTable(new Uint8Array(memory.buffer, 0, TABLE_BYTES), 48000, { at, start: at + PAGE }, 1);
+    createTable(new Uint8Array(memory.buffer, 0, TABLE_BYTES), 48000,
+        { at, start: at + PAGE, bytes: ARENA_BYTES }, 1);
     tableViews(new Uint8Array(memory.buffer, 0, TABLE_BYTES)).arena[ARENA_BYTES - 1] = 7;
     assert.throws(()=>playedTable(early), RangeError, 'the view of it alone does not reach');
     assert.equal(playedTable(early, memory).arena[ARENA_BYTES - 1], 7);
@@ -263,7 +264,7 @@ test('a table placed before its memory grew is opened with an arena past what th
  */
 function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
     const { table, arena } = soundMemory();
-    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena), 1);
+    createTable(table, 48000, /** @type {{ at: number, start: number, bytes: number }} */ (arena), 1);
     tableViews(table).arena.set(pcm16(samples), 0);
     const played = playedTable(table);
     const engine = writerOf(tableViews(table).slots[0].engine);
@@ -518,7 +519,7 @@ test('every width, kind, fold and rate is mixed as its frames read one by one sa
 
 test('a block of many voices and a queue makes nothing on the audio thread', async()=>{
     const { table, arena } = soundMemory();
-    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena), 1);
+    createTable(table, 48000, /** @type {{ at: number, start: number, bytes: number }} */ (arena), 1);
     const views = tableViews(table);
     const played = playedTable(table);
     for (let at = 0; at < 8; at++)
