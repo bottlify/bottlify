@@ -72,7 +72,8 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
   `copyUp`/`copyDown`/`fill`, `call(fn, ...)` for a cdecl function pointer, and
   `compareExchange(address, expected, value)`, `lock cmpxchg` answering what the dword held:
   the kernel's words that several executors change at once. A plain store to an address the
-  function gives `compareExchange` is refused: another executor may see it out of order.
+  function gives `compareExchange` is refused, under a `const`'s name or with its terms in
+  another order too: another executor may see it out of order.
 - **A table placed at run time**: an exported typed array is placed after the code, and the
   compiled record says where (`tables`); a binding that writes the address of something it
   placed into that copy of the table (`sync-guest.js`'s `HANDLE_WORDS`) finds it there.

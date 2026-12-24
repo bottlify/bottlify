@@ -1092,43 +1092,89 @@ class FunctionCompiler {
     }
 
     /**
+     * What an address is: the terms of its sum in one order, a `const` followed to what it was
+     * declared as, the constants added up. Two addresses written apart compare by it.
+     *
+     * @param {any} address @param {Map<string, any>} names  the `const`s in sight
+     */
+    addressOf(address, names){
+        /** @type {string[]} */
+        const terms = [];
+        let constant = 0;
+        const add = (/** @type {any} */ node, /** @type {number} */ sign)=>{
+            const value = this.fold(node);
+            if (value !== undefined)
+            {
+                constant += sign * value;
+            }
+            else if (node.type === 'Identifier' && names.has(node.name))
+            {
+                add(names.get(node.name), sign);
+            }
+            else if (node.type === 'BinaryExpression' && '+-'.includes(node.operator))
+            {
+                add(node.left, sign);
+                add(node.right, node.operator === '-' ? -sign : sign);
+            }
+            else if (node.type === 'BinaryExpression' && ['>>>', '|'].includes(node.operator)
+                && this.fold(node.right) === 0)
+            {
+                add(node.left, sign);
+            }
+            else
+            {
+                terms.push((sign < 0 ? '-' : '')
+                    + this.scope.text.slice(...node.range).replace(/\s+/g, ''));
+            }
+        };
+        add(address, 1);
+        return [...terms.sort(), constant >>> 0].join(' + ');
+    }
+
+    /**
      * Refuses a plain store to a word the function takes with
      * `compareExchange`: on a host that reorders stores another executor may
      * see the word let go before what was written under it.
      */
     checkExchanged(){
-        const { text } = this.scope;
         /** @type {Set<string>} */
         const taken = new Set();
         /** @type {{ to: string, node: any }[]} */
         const stores = [];
-        const visit = (/** @type {any} */ node)=>{
+        const visit = (/** @type {any} */ node, /** @type {Map<string, any>} */ names)=>{
             if (node === null || typeof node !== 'object')
             {
                 return;
             }
-            if (node.type === 'CallExpression' && node.arguments.length > 0)
+            if (node.type === 'VariableDeclaration' && node.kind === 'const')
             {
-                const to = text.slice(...node.arguments[0].range).replace(/\s+/g, '');
-                if (node.callee.name === 'compareExchange')
+                node.declarations.forEach((/** @type {any} */ { id, init })=>
+                    names.set(id.name, init));
+            }
+            else if (node.type === 'CallExpression' && node.arguments.length > 0)
+            {
+                const { name } = node.callee;
+                if (name === 'compareExchange')
                 {
-                    taken.add(to);
+                    taken.add(this.addressOf(node.arguments[0], names));
                 }
-                else if (Object.hasOwn(STORES, node.callee.name)
-                    || node.callee.name === POINTER_STORE)
+                else if (Object.hasOwn(STORES, name) || name === POINTER_STORE)
                 {
-                    stores.push({ to, node });
+                    stores.push({ to: this.addressOf(node.arguments[0], names), node });
                 }
             }
-            Object.values(node).forEach(visit);
+            const inside = node.type === 'BlockStatement' ? new Map(names) : names;
+            Object.values(node).forEach(child=>visit(child, inside));
         };
-        visit(this.node.body);
+        visit(this.node.body, new Map());
         for (const { to, node } of stores)
         {
             if (taken.has(to))
             {
-                this.fail(node, `${to} is taken with compareExchange: a plain store to it may be `
-                    + 'seen before the stores made ahead of it');
+                const written = this.scope.text.slice(...node.arguments[0].range)
+                    .replace(/\s+/g, ' ');
+                this.fail(node, `${written} is taken with compareExchange: a plain store to it `
+                    + 'may be seen before the stores made ahead of it');
             }
         }
     }
@@ -2736,6 +2782,11 @@ class FunctionCompiler {
                     this.x87Used = true;
                     return;
                 }
+                if (name === 'compareExchange' && this.helpers.has(name))
+                {
+                    this.compareExchange(node);
+                    return;
+                }
                 if (name === 'host' && this.helpers.has(name))
                 {
                     this.fail(node, 'host() is only returned: return host()');
@@ -2745,8 +2796,8 @@ class FunctionCompiler {
                     this.moduleCall(node, name);
                     return;
                 }
-                return this.fail(node, 'a call made for what it does is a store, a copy, a '
-                    + 'fill or call()');
+                return this.fail(node, 'a call made for what it does is a store, an exchange, '
+                    + 'a copy, a fill or call()');
             }
             default:
                 this.fail(node, `${describe(node)} as a statement is not in the subset`);

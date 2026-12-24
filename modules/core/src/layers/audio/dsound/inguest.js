@@ -207,7 +207,8 @@ export function Lock(
     const held = (((state & -NEXT_LOCK) + NEXT_LOCK) | place << PLACE_SHIFT | HELD) >>> 0;
     if (compareExchange(row + STATE, state, held) !== state)
     {
-        setU32(kept, 0);
+        // By an exchange, so that the next to take the place sees no store of these after its own.
+        compareExchange(kept, TAKEN, 0);
         return host();
     }
     let before = (bytes - offset) >>> 0;
