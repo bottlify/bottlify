@@ -948,48 +948,70 @@ export function createScheduler(options){
     };
     /** @param {any} thread */
     const takesPart = thread=>thread.state === ThreadState.RUNNING || isReady(thread);
+    /** Set where `leastHad` met a thread that is back and not settled (`settleReturned`). */
+    let metReturned = false;
     /**
      * The least that a ready or running thread of `thread`'s priority or above, other than it,
-     * has had of the processors; where there is none, the most that any such thread has had.
+     * has had of the processors, less those back and not settled; where there is none, the most
+     * that any such thread has had.
      * @param {any} thread
      */
     const leastHad = thread=>{
         const priority = absolutePriority(thread.priority);
         let least = Infinity;
+        for (let i = 0; i < threads.length; i++)
+        {
+            const other = threads[i];
+            if (other === thread || !takesPart(other))
+            {
+                continue;
+            }
+            if (other.away)
+            {
+                metReturned = true;
+            }
+            else if (absolutePriority(other.priority) >= priority)
+            {
+                least = Math.min(least, threadFields.numbers(other)[HAD]);
+            }
+        }
+        return least < Infinity ? least : mostHad(thread, priority);
+    };
+    /** @param {any} thread @param {number} priority */
+    const mostHad = (thread, priority)=>{
         let most = 0;
         for (let i = 0; i < threads.length; i++)
         {
             const other = threads[i];
-            if (other === thread || other.state === ThreadState.TERMINATED
-                || absolutePriority(other.priority) < priority)
+            if (other !== thread && other.state !== ThreadState.TERMINATED
+                && absolutePriority(other.priority) >= priority)
             {
-                continue;
-            }
-            const had = threadFields.numbers(other)[HAD];
-            most = Math.max(most, had);
-            if (!other.away && takesPart(other))
-            {
-                least = Math.min(least, had);
+                most = Math.max(most, threadFields.numbers(other)[HAD]);
             }
         }
-        return least === Infinity ? most : least;
+        return most;
     };
     /**
      * A thread that waited, was suspended or stood in a host call has saved nothing up: back, it
-     * has had as much as the least of its equals. Looked for at each slice's end and wait's end,
-     * as the ways back are many and some are not the scheduler's.
+     * has had as much as the least of its equals that stayed. It leaves at its own slice's end or
+     * by a suspension; the ways back are many and some are not the scheduler's, so those back are
+     * settled where a wait ends beside them or one of them runs, not at each slice.
      */
     const settleReturned = ()=>{
         for (let i = 0; i < threads.length; i++)
         {
-            const thread = threads[i];
-            if (thread.away && takesPart(thread))
+            if (threads[i].away && takesPart(threads[i]))
             {
-                const row = threadFields.numbers(thread);
-                row[HAD] = Math.max(row[HAD], leastHad(thread));
+                const row = threadFields.numbers(threads[i]);
+                row[HAD] = Math.max(row[HAD], leastHad(threads[i]));
             }
-            thread.away = !takesPart(thread);
         }
+        // Those that came back together are none of the ones that stayed.
+        for (let i = 0; i < threads.length; i++)
+        {
+            threads[i].away = threads[i].away && !takesPart(threads[i]);
+        }
+        metReturned = false;
     };
     /**
      * The place of a thread whose wait has ended: before those that compute, as Windows'
@@ -1009,9 +1031,16 @@ export function createScheduler(options){
             threadFields.numbers(thread)[QUANTUM_USED] = 0;
             return;
         }
-        settleReturned();
         const row = threadFields.numbers(thread);
-        row[QUANTUM_USED] = Math.max(0, row[HAD] - leastHad(thread));
+        let least = leastHad(thread);
+        if (metReturned)
+        {
+            settleReturned();
+            least = leastHad(thread);
+        }
+        thread.away = false;
+        row[HAD] = Math.max(row[HAD], least);
+        row[QUANTUM_USED] = row[HAD] - least;
         if (row[QUANTUM_USED] >= leadMs)
         {
             giveWay(thread);
@@ -1374,7 +1403,7 @@ export function createScheduler(options){
         next.takesTurn = false;
         row[QUANTUM_USED] += held;
         row[HAD] += held;
-        settleReturned();
+        next.away = !takesPart(next);
         // What visits may still cost it, earned by what it runs, wherever (`waitsHere`).
         next.patience = Math.min(VISIT_MS, next.patience + held * VISIT_SHARE);
         if (staying !== null && staying !== next && remote === undefined)
@@ -1686,6 +1715,10 @@ export function createScheduler(options){
 
     /** @param {any} thread */
     const startsRunning = thread=>{
+        if (thread.away)
+        {
+            settleReturned();
+        }
         thread.state = ThreadState.RUNNING;
     };
 
@@ -3636,6 +3669,7 @@ export function createScheduler(options){
                 return null;
             }
             thread.suspendCount = previous + 1;
+            thread.away = true;
             publishReady();
             // Running on another executor, the thread stops at that one's next
             // slice end rather than at whatever turn of this one comes next.
