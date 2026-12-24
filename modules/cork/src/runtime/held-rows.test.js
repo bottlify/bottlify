@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { heldRows } from './held-rows.js';
+import { heldDigests, heldRows } from './held-rows.js';
 
 /** @param {any} record */
 const recordOf = record=>/** @type {import('./state.js').RegionRecord} */ (record);
@@ -38,4 +38,9 @@ test('a live region\'s row says what it holds, its share of its module and what 
             { entry: 0x1200, hash: 'c', top: -1, form: '', wasm: 90, module: null,
                 cutFrom: 'm', spans: [0x1200, 0x1210], targets: [], stops: [], bases: [] },
         ]);
+        // The digests are of the same rows, and the modules whole, dead functions with them.
+        assert.deepEqual(heldDigests([held, /** @type {any} */ (cut.held)].map(module=>
+            (module === held ? held : { ...module, records: new Set([cut]) })), keyOf,
+        record=>spans.get(record) ?? []), { modules: [['m', 4000], ['', 90]],
+            regions: [['1000/a/3', 1500], ['1100/b/-1', 500], ['1200/c/-1', 90]] });
     });

@@ -14,11 +14,10 @@
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
 /**
- * `top`: the x87 top it was formed for, -1 where any does. `form`: what else its code was
- * compiled for. `wasm`: its share of its module's bytes, by its guest code's (a module keeps no
- * function's own size). `module`: the stored module it runs in, whole; `cutFrom`: the stored
- * module it was cut out of, into one of its own that it runs in (`cut-module.js`). `spans`:
- * each block's start and end, one after another.
+ * `top`: the x87 top it was formed for, -1 where any does. `form`: what else it was compiled for.
+ * `wasm`: its share of its module's bytes by its guest code's, no size of its own being kept.
+ * `module`: the stored module it runs in, whole; `cutFrom`: the one it was cut out of, into one of
+ * its own (`cut-module.js`). `spans`: each block's start and end, one after another.
  *
  * @typedef {{ entry: number, hash: string, top: number, form: string, wasm: number,
  *     module: string | null, cutFrom: string | null, spans: number[],
@@ -69,4 +68,20 @@ export function heldRows(regions, spansOf, keyOf){
             bases: record.bases ?? [],
         };
     });
+}
+
+/**
+ * The held modules by their bytes' digest and the regions by entry, guest bytes' hash and x87
+ * top, each with its wasm bytes (`heldDigests`).
+ *
+ * @param {Iterable<import('./state.js').Held>} held
+ * @param {(instance: WebAssembly.Instance) => string | undefined} keyOf
+ * @param {(record: RegionRecord) => [number, number][]} spansOf
+ * @returns {{ modules: [string, number][], regions: [string, number][] }}
+ */
+export function heldDigests(held, keyOf, spansOf){
+    const all = [...held];
+    return { modules: all.map(({ instance, bytes })=>[keyOf(instance) ?? '', bytes]),
+        regions: heldRows(all.flatMap(({ records })=>[...records]), spansOf, keyOf).map(
+            ({ entry, hash, top, wasm })=>[`${entry.toString(16)}/${hash}/${top}`, wasm]) };
 }

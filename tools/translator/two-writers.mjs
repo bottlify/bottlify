@@ -24,8 +24,12 @@ import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { KINDS, compareRows, cutsOf } from '../lib/region-pairs.mjs';
 import { isMain } from '../lib/common.mjs';
+import { describeHeldTwice } from '../lib/run-report.mjs';
 
 /** @typedef {import('../lib/region-pairs.mjs').Row} Row */
+
+/** The longest before a report its executors' rows may be from: a run asks near its end. */
+const LONGEST_AGO_MS = 15_000;
 
 /** What each kind is, for the reader. @type {Record<string, string>} */
 const SAID = { shared: 'the same, one module', cut: 'the same, cut out of a module',
@@ -36,7 +40,7 @@ const SAID = { shared: 'the same, one module', cut: 'the same, cut out of a modu
 
 /**
  * The rows of each executor in a report, by its index: a cpu layer's metrics, or whatever holds
- * them deeper (a game's report).
+ * them deeper (a game's report). One closed by then holds nothing: its last rows are left out.
  *
  * @param {any} report @returns {Map<number, Row[]>}
  */
@@ -49,7 +53,7 @@ export function rowsOf(report){
         {
             return;
         }
-        if (at.cork?.regionRows)
+        if (at.cork?.regionRows && at.closed !== true)
         {
             found.set(at.index ?? 0, at.cork.regionRows);
         }
@@ -59,11 +63,22 @@ export function rowsOf(report){
     return found;
 }
 
-/** How long before the report each executor gave its rows, by its index.
- * @param {any} report @returns {[number, number][]} */
-const agesOf = report=>(Array.isArray(report) ? report : report.executors ?? [])
-    .filter((/** @type {any} */ one)=>one.answeredMsAgo !== undefined)
-    .map((/** @type {any} */ one)=>[one.index, one.answeredMsAgo]);
+/** The live executors' figures in a report. @param {any} report @returns {any[]} */
+const corksOf = report=>(Array.isArray(report) ? report
+    : [{ cork: report.cork }, ...report.executors ?? []])
+    .filter((/** @type {any} */ one)=>one.cork && one.closed !== true).map(({ cork })=>cork);
+
+/**
+ * The executors whose rows are not of the report's own time, each with why: one that said how
+ * long before it gave them, and one that did not say. The process's own answers as it is asked.
+ *
+ * @param {any} report @returns {string[]}
+ */
+export const outOfDate = report=>(Array.isArray(report) ? report : report.executors ?? [])
+    .filter((/** @type {any} */ one)=>one.index !== 0 && one.closed !== true && one.cork?.regionRows
+        && !(typeof one.answeredMsAgo === 'number' && one.answeredMsAgo <= LONGEST_AGO_MS))
+    .map((/** @type {any} */ one)=>`${one.index} (${typeof one.answeredMsAgo === 'number'
+        ? `${(one.answeredMsAgo / 1000).toFixed(0)} s` : 'no word of when'})`);
 
 /** @param {number} first @param {number} later @param {Row[]} one @param {Row[]} other */
 export function tell(first, later, one, other){
@@ -154,11 +169,11 @@ if (isMain(import.meta.url))
     const rows = rowsOf(report);
     const all = [...rows.keys()].sort((a, b)=>a - b);
     // Of a report that kept an old answer the later's code would look like the first's alone.
-    const old = agesOf(report).filter(([, ms])=>ms > 15_000);
+    const old = outOfDate(report);
     if (old.length > 0)
     {
         throw new Error('not measured: rows from long before the report, of executors '
-            + old.map(([index, ms])=>`${index} (${(ms / 1000).toFixed(0)} s)`).join(', '));
+            + old.join(', '));
     }
     const pairs = values.pair ? [values.pair.split(',').map(Number)]
         : all.slice(1).map(later=>[all[0], later]);
@@ -170,5 +185,6 @@ if (isMain(import.meta.url))
     pairs.forEach(([first, later])=>console.log(tell(first, later,
         /** @type {Row[]} */ (rows.get(first)), /** @type {Row[]} */ (rows.get(later)))));
     console.log(tellCuts(rows));
+    console.log(describeHeldTwice(corksOf(report)));
     process.exit(0);
 }

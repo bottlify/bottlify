@@ -14,7 +14,7 @@ import { TIER_SLOT, mathImports } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { tellsCollected, whenCollected } from './collected.js';
-import { keyOf } from './entries.js';
+import { createGoneRegions } from './gone-regions.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
 
@@ -80,7 +80,7 @@ export function createModules(state){
     const { baseGlobals, clock, entries, imports, layout, leaveOut, memory, resumable,
         settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
-    const { MISSES_CAP, counts, refused } = rt;
+    const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
     const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
     // The five helper functions every region imports, defined once here and
@@ -304,9 +304,8 @@ export function createModules(state){
         return fn;
     };
 
-    /** Regions let go past `cacheBytes`, by key(entry, top): how many times, so
-     * one brought back is kept the longer the more often it went. @type {Map<number, number>} */
-    const evictedKeys = new Map();
+    /** The regions let go, past `cacheBytes` or for being quiet, and those that came back. */
+    const goneRegions = createGoneRegions(rt.nowMs);
     /** Translated instructions a module brought back is kept whatever its mark, twice as
      * many each time again. */
     const EVICT_HOLD = 1 << 28;
@@ -507,15 +506,7 @@ export function createModules(state){
      */
     const evict = held=>{
         const records = [...held.records];
-        for (const record of records)
-        {
-            const key = keyOf(record.entry, record.entryTop);
-            if (evictedKeys.size >= MISSES_CAP && !evictedKeys.has(key))
-            {
-                evictedKeys.clear();
-            }
-            evictedKeys.set(key, (evictedKeys.get(key) ?? 0) + 1);
-        }
+        goneRegions.note(records);
         // A cache eviction must also free idle compiled code. A second runtime
         // still running it releases its own instance on its own schedule.
         const key = instanceKeys.get(held.instance);
@@ -686,7 +677,7 @@ export function createModules(state){
         noteTaken: instance=>taken.add(instance),
         compiledBytes,
         sharedModules,
-        evictedKeys,
+        goneRegions,
         EVICT_HOLD,
         joinHeld,
         leaveHeld,
@@ -694,7 +685,8 @@ export function createModules(state){
         evictCold,
         instantiate,
         batchInstances,
-        /** The stored module an instance is of, whole: none for one cut out of it.
+        /** The store's key of an instance's module, a digest of its bytes: none for one not kept,
+         * or cut out of a stored one.
          * @param {WebAssembly.Instance} instance */
         keyOfInstance: instance=>instanceKeys.get(instance),
         keepBatch,

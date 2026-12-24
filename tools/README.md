@@ -716,28 +716,28 @@ From `translator-bench.mjs --rows '^vm-x87|^math-sse' of one tree against itself
 [`translator/two-writers.mjs`](translator/two-writers.mjs): `node tools/translator/two-writers.mjs PROGRAM.exe [ARGUMENT...] [--cork JSON] [--save FILE] | REPORT.json [--pair FIRST,LATER] (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{"regionRows":true}')`
 
 ```
-executor 0: 673 regions,    261 KB of guest code,   4943 KB of wasm; executor 1, beside it:
+executor 0: 639 regions,    244 KB of guest code,   4606 KB of wasm; executor 1, beside it:
                                       regions  guest  common   wasm KB, of its wasm
-  the same, one module                    512    181    181   3241   68.8 %
-  the same, cut out of a module            68     23     23    451    9.6 %
-  the same, made by each                   35     26     26    517   11.0 %
-  the same entry, written otherwise         9      7      7    131    2.8 %
-    calls                                   7      6      6    116    2.5 %
-    form                                    2      1      1     15    0.3 %
-  starts inside one of the first's         35     22     22    360    7.7 %
-  holds the start of one                    1      0      0      8    0.2 %
-  all                                     660    260    260   4709  100.0 %
-  for guest code executor 0 holds:   4708 KB, 100.0 %
+  the same, one module                    451    157    157   2795   65.2 %
+  the same, cut out of a module            75     26     26    525   12.2 %
+  the same, made by each                   32     24     24    481   11.2 %
+  the same entry, written otherwise         9      4      4     80    1.9 %
+    calls                                   8      4      4     76    1.8 %
+    form                                    1      0      0      4    0.1 %
+  starts inside one of the first's         47     25     25    408    9.5 %
+  all                                     614    236    236   4290  100.0 %
+  for guest code executor 0 holds:   4289 KB, 100.0 %
 cut out of stored modules into modules of their own:
-  executor 0: 46 KB of its 4943 KB, 9 regions
-    of modules another executor runs whole: 46 KB, 9 regions; the modules: 5, 228 KB there
-    of modules it runs whole itself: 17 KB, 6 regions
-  executor 1: 414 KB of its 4709 KB, 60 regions
-    of modules another executor runs whole: 414 KB, 60 regions; the modules: 19, 1420 KB there
-    of modules it runs whole itself: 305 KB, 45 regions
+  executor 0: 21 KB of its 4606 KB, 3 regions
+    of modules another executor runs whole: 21 KB, 3 regions; the modules: 3, 163 KB there
+    of modules it runs whole itself: 5 KB, 1 regions
+  executor 1: 507 KB of its 4290 KB, 73 regions
+    of modules another executor runs whole: 507 KB, 73 regions; the modules: 24, 1552 KB there
+    of modules it runs whole itself: 323 KB, 50 regions
+held alike by 2 executors: the same bytes 197 modules again, 3.5 MB of 10.1; the same regions, whatever module they lie in: 559 regions again, 3.6 MB of 8.7
 ```
 
-From `two-writers.mjs threads64.exe sqlite 60 turned: SQLite 3.50.4 in two threads, each held to its processor, the same four tasks begun half way round (tools/translator/programs/two-threads.c, made by translator-bench-setup.mjs), node 24.24.0, 4 cores with other work on them, 2026-12-24`. Every live region of the later executor is on one line, by the region of the first nearest it; `common` is how much of its guest code the first holds, and the last line is the wasm for it. `one module` is the same bytes, compiled once where the browser shares them: the later pays its instance and its table, not the code. `cut out of a module` is the same function copied out of the stored batch because the executor runs no instance of the whole batch: the same bytes held twice. `made by each`: both translated it before either stored it. `written otherwise` says by which causes: the x87 top, the form, calls formed in, a stop at code its executor held in another region or that had not run there, a jump table's base. `starts inside` is a region begun where the code got hot on the later while the first's begins elsewhere, as a rule at the same function's start. A region's wasm is its share of its module's by guest bytes, an estimate; functions of a module no region runs any more are in no line. The last lines are by executor what it cut out of stored modules into modules of its own, how much of that came from modules another executor runs whole, which it could have shared, and how much from modules it runs whole itself. All of it is as the rows were read: a game's other executors are asked some seconds before its end, the first at it, and a relink between the two shows as modules nobody runs. The sample ended before a relink; after one, an executor may hold most of the other's gathered module as cuts. Who translates first is a matter of time: over three runs `one module` moved by up to 21 points in a hundred.
+From `two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threads, each held to its processor, the same four tasks begun half way round (tools/translator/programs/two-threads.c, made by translator-bench-setup.mjs), node 24.24.0, 4 cores with other work on them, 2026-12-24`. Every live region of the later executor is on one line, by the region of the first nearest it; `common` is how much of its guest code the first holds, and the last line is the wasm for it. `one module` is the same bytes, compiled once where the browser shares them: the later pays its instance and its table, not the code. `cut out of a module` is the same function copied out of the stored batch because the executor runs no instance of the whole batch: the same bytes held twice. `made by each`: both translated it before either stored it. `written otherwise` says by which causes: the x87 top, the form, calls formed in, a stop at code its executor held in another region or that had not run there, a jump table's base. `starts inside` is a region begun where the code got hot on the later while the first's begins elsewhere, as a rule at the same function's start. A region's wasm is its share of its module's by guest bytes, an estimate; functions of a module no region runs any more are in no line. The last lines are by executor what it cut out of stored modules into modules of its own, how much of that came from modules another executor runs whole, which it could have shared, and how much from modules it runs whole itself. All of it is as the rows were read: a game's other executors are asked some seconds before its end, the first at it, and a relink between the two shows as modules nobody runs. The sample ended before a relink; after one, an executor may hold most of the other's gathered module as cuts. The very last line is a game report's own: whole modules by their bytes, dead functions with them, where the lines above count live regions alone. Who translates first is a matter of time: over three runs `one module` moved by up to 21 points in a hundred.
 
 ### Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?
 

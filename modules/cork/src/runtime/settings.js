@@ -309,6 +309,9 @@ export const SETTINGS = {
         doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
             + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
             + ' run each time the diagnostics are asked.' },
+    heldDigests: { kind: 'debug', value: false,
+        doc: '`heldDigests` in the diagnostics: every held module and region by a digest, with its'
+            + ' wasm bytes, by which a run\'s report says what several executors hold.' },
     regionRows: { kind: 'debug', value: false,
         doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
