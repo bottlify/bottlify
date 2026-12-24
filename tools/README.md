@@ -636,7 +636,7 @@ From `run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/q
 
 ### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?
 
-[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
+[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--helpers] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
 
 ```
 machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>

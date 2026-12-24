@@ -28,6 +28,7 @@
  *
  *     node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64]
  *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--json]
+ *         [--helpers]
  *         workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
@@ -46,6 +47,9 @@
  * whole program's is. A crossing met elsewhere than it was recorded ends the count in an error.
  * `--cork` is merged into cork's settings, `--app`
  * into createApp's options (`{"cpu":{"far":true}}`: far reservations).
+ * `--helpers` tells cork's own wasm by the name of each function under its row, the dearest
+ * first: the interpreter's by theirs, a module's by its place in the module (`emitted.test.js`
+ * and `region.js` have their order), V8's jumps between functions as `jump table`.
  * `--arm64` and what follows it count an arm64 host, as run-count's.
  */
 
@@ -59,6 +63,8 @@ import { KINDS, between, guestCode, keepModules, mark, runCounted, takeTarget, w
 const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file',
     '--stretch'];
 
+/** Of the helpers by name (`--helpers`), how many. */
+const HELPERS_TOLD = 16;
 /** The window that is a program from its start to its end. */
 const WHOLE = 'whole';
 /** Trips to the event loop in a program's start, counted apart: 2 million instructions each. */
@@ -71,15 +77,15 @@ const optionsOf = argv=>{
     const options = { roots: /** @type {string[]} */ ([]), variant: 'x87',
         windows: '1200-1300', exe: '', args: '', file: '', stretch: '',
         cork: '{}', app: '{}', jobs: Math.max(1, availableParallelism() - 1),
-        qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false, json: false,
+        qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false, json: false, helpers: false,
         names: /** @type {string[]} */ ([]),
         target: /** @type {import('../lib/qemu-count.mjs').Target} */ ({}) };
     for (let i = 0; i < argv.length; i++)
     {
         const name = argv[i];
-        if (name === '--inner' || name === '--json')
+        if (name === '--inner' || name === '--json' || name === '--helpers')
         {
-            options[/** @type {'inner' | 'json'} */ (name.slice(2))] = true;
+            options[/** @type {'inner' | 'json' | 'helpers'} */ (name.slice(2))] = true;
         }
         else if (name === '--root')
         {
@@ -316,17 +322,18 @@ else
     const windows = boundsOf(options.windows).length / 2;
     const jobs = options.names.flatMap(name=>options.roots.map(root=>({ root, name })));
     /** @type {Map<string, { each: { code: number, all: number, compile: number,
-     *     left: number }[], told: any }>} */
+     *     left: number }[], told: any, helpers: { helper: string, each: number[] }[] }>} */
     const rows = new Map();
     let next = 0;
     const one = async()=>{
         while (next < jobs.length)
         {
             const { root, name } = jobs[next++];
-            const { marks, out } = await runCounted(options.qemu, [fileURLToPath(import.meta.url),
-                '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
+            const { marks, out, helpers } = await runCounted(options.qemu,
+                [fileURLToPath(import.meta.url),
+                    '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
                     /** @type {any} */ (options)[text.slice(2)]]),
-                root, name], {}, options.target, { named: true });
+                    root, name], {}, options.target, { named: true });
             const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
             if (marks.length !== told.at.length || options.windows !== WHOLE
                 && marks.length !== 2 * windows)
@@ -342,7 +349,11 @@ else
                     compile: counted.compile / guest,
                     left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6 };
             });
-            rows.set(`${root}|${name}`, { each, told });
+            const byHelper = [...helpers].map(([helper, counts])=>({ helper,
+                each: each.map((_, w)=>(counts[2 * w + 1] - counts[2 * w])
+                    / (told.at[2 * w + 1] - told.at[2 * w])) }))
+                .sort((a, b)=>Math.max(...b.each) - Math.max(...a.each)).slice(0, HELPERS_TOLD);
+            rows.set(`${root}|${name}`, { each, told, helpers: byHelper });
         }
     };
     await Promise.all(Array.from({ length: Math.min(options.jobs, jobs.length) }, one));
@@ -363,12 +374,17 @@ else
             /** @type {NonNullable<ReturnType<typeof rows.get>>} */ (rows.get(`${root}|${name}`));
         for (const [i, root] of options.roots.entries())
         {
-            const { each, told } = rowOf(root);
+            const { each, told, helpers } = rowOf(root);
             const cells = each.map(({ code, all, left }, w)=>`${code.toFixed(4)} ${all.toFixed(4)}${
                 i === 0 ? '' : ` (${(all / rowOf(options.roots[0]).each[w].all).toFixed(4)})`} ${
                 left.toFixed(1)} exits`);
             console.log(`  ${label.padEnd(16)} arm ${i + 1}  ${cells.join('  ')}  [${told.regions} `
                 + `regions, ${told.reforms} formed again, ${told.callees} callees]`);
+            for (const { helper, each: by } of options.helpers ? helpers : [])
+            {
+                console.log(`      ${helper.padEnd(28)} ${by.map(count=>count.toFixed(4))
+                    .join('  ')}`);
+            }
         }
     }
 }
