@@ -3321,6 +3321,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
             + ' it needs the lending of a run whose memory holds that');
     }
     const inPlace = createInPlace({ borrower, forward: write, takesIn });
+    /** @type {typeof inPlace} */
     const memory = borrower.reading?.(inPlace) ?? inPlace;
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;

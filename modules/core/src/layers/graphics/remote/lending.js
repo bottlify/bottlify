@@ -522,8 +522,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * With `reading`, what a played device reads through in place of its memory: a capture's,
  * which writes down what is read.
  *
- * @typedef {BorrowerSide & { reading?:
- *     <M extends import('./capture-memory.js').ReadMemory>(memory: M) => M }} Borrower
+ * @typedef {BorrowerSide & { reading?: (memory: any) => any }} Borrower
  */
 
 /**

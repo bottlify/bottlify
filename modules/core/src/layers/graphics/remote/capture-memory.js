@@ -19,13 +19,13 @@ import { NumberList } from '../internal/number-list.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
- * Where a read's fields lie in a `MEMORY` record, and the size of one. A lend made ahead has
- * no `RANGE` (0): it says what was lent, as the device asks that too.
+ * The numbers a read is in a `MEMORY` record: the calls of its batch played before it, its
+ * lend, its address and length, and its range's number. A lend made ahead has no range (0): it
+ * says what was lent, as the device asks that too.
  */
-export const ITEM = Object.freeze({ CALL: 0, LEND: 4, ADDRESS: 12, LENGTH: 20, RANGE: 24,
-    SIZE: 28 });
+export const READ_NUMBERS = 5;
 
-/** An `ITEM`'s lend where the range was not lent. */
+/** A read's lend where the range was not lent. */
 export const NOT_LENT = -1;
 
 /** The most ranges kept apart: their names are held to the end, some 100 bytes each. */
@@ -110,7 +110,7 @@ export function createRanges(put){
  * @param {(error: unknown) => void} fail  ends the capture: a read not written down
  */
 export function createReads(ranges, fail){
-    /** A read's fields in `ITEM`'s order, five numbers each. */
+    /** `READ_NUMBERS` each. */
     const items = new NumberList();
     let played = 0;
     /** What is written down since the last call: a start and an end each. @type {number[]} */
@@ -202,17 +202,13 @@ export function createReads(ranges, fail){
         },
         /** The `MEMORY` record's bytes. */
         record(){
-            const view = new DataView(new ArrayBuffer(4 + items.length / 5 * ITEM.SIZE));
-            view.setUint32(0, played, true);
-            for (let k = 0, at = 4; k < items.length; k += 5, at += ITEM.SIZE)
+            const numbers = new Float64Array(1 + items.length);
+            numbers[0] = played;
+            for (let k = 0; k < items.length; k++)
             {
-                view.setUint32(at + ITEM.CALL, items.at(k), true);
-                view.setFloat64(at + ITEM.LEND, items.at(k + 1), true);
-                view.setFloat64(at + ITEM.ADDRESS, items.at(k + 2), true);
-                view.setUint32(at + ITEM.LENGTH, items.at(k + 3), true);
-                view.setUint32(at + ITEM.RANGE, items.at(k + 4), true);
+                numbers[1 + k] = items.at(k);
             }
-            return [new Uint8Array(view.buffer)];
+            return [new Uint8Array(numbers.buffer)];
         },
     };
 }

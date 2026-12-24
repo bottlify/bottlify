@@ -20,13 +20,13 @@
  * JSON for `OPEN`, `ROOT` and `MARK`; for `CALLS`, the number of presents in the
  * batch (four bytes) and the batch; for `RANGE`, bytes the calls read, the first
  * range number 1 and so on; for `MEMORY`, after the root's batch it is of, how many
- * calls were played (four bytes) and what they read (`ITEM`).
+ * calls were played and what they read (`READ_NUMBERS`), eight bytes a number.
  *
  * It goes out as it is made (`out`), a piece at a time, so the worker holds one piece.
  */
 
 import { OP, WAIT, createReader } from './wire.js';
-import { ITEM, createRanges, createReads, readsKept } from './capture-memory.js';
+import { READ_NUMBERS, createRanges, createReads, readsKept } from './capture-memory.js';
 import { utf8 } from '../../../system/text.js';
 
 export const CAPTURE = Object.freeze({ OPEN: 1, ROOT: 2, CALLS: 3, CLOSE: 4, MARK: 5, RANGE: 6,
@@ -483,16 +483,13 @@ const NO_BYTES = new Uint8Array(0);
 
 /** @param {ArrayBuffer} buffer @param {Uint8Array[]} ranges @returns {CapturedRead[]} */
 const readsIn = (buffer, ranges)=>{
-    const view = new DataView(buffer);
+    const numbers = new Float64Array(buffer);
     const reads = [];
-    for (let at = 4; at < buffer.byteLength; at += ITEM.SIZE)
+    for (let at = 1; at < numbers.length; at += READ_NUMBERS)
     {
-        const range = view.getUint32(at + ITEM.RANGE, true);
-        reads.push({ call: view.getUint32(at + ITEM.CALL, true),
-            lend: view.getFloat64(at + ITEM.LEND, true),
-            address: view.getFloat64(at + ITEM.ADDRESS, true),
-            length: view.getUint32(at + ITEM.LENGTH, true),
-            bytes: range === 0 ? NO_BYTES : ranges[range - 1], ahead: range === 0 });
+        const [call, lend, address, length, range] = numbers.subarray(at, at + READ_NUMBERS);
+        reads.push({ call, lend, address, length, ahead: range === 0,
+            bytes: range === 0 ? NO_BYTES : ranges[range - 1] });
     }
     return reads;
 };
