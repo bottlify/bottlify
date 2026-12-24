@@ -5078,12 +5078,14 @@ test('an address that formed nothing is asked for again once its code is written
     assert.ok(m.runtime.entryOf(CODE, 0) >= 0, 'translated once its code is written');
 });
 
-test('a region the worker forms otherwise from bytes nobody wrote is emitted here, not left'
-    + ' barren', async()=>{
-    // A translator that answers every region of a batch `changed`, as a worker forming
-    // over other pages than the runtime did answered CLR's hottest functions: barren
-    // until their page was written, which never came.
-    const m = machine({ worker: false });
+/**
+ * A translator that answers every region of a batch `changed`, as a worker forming over other
+ * pages than the runtime did. What it was asked, in order.
+ *
+ * @param {ReturnType<typeof machine>} m
+ * @param {(count: number) => void} [asking]  told of each batch as it goes out
+ */
+function doubting(m, asking = ()=>{}){
     /** @type {((data: any) => void) | undefined} */
     let answer;
     /** @type {any[]} */
@@ -5096,6 +5098,7 @@ test('a region the worker forms otherwise from bytes nobody wrote is emitted her
                 return;
             }
             asked.push(data);
+            asking(asked.length);
             queueMicrotask(()=>answer?.({ id: data.id, batch: { module: new Uint8Array(0),
                 results: data.relink.jobs.map(()=>({ ok: false, message: 'changed' })),
                 emitMs: 0, encodeMs: 0 } }));
@@ -5106,25 +5109,66 @@ test('a region the worker forms otherwise from bytes nobody wrote is emitted her
         onLost: ()=>{},
         terminate: ()=>{},
     });
-    m.write(CODE, COUNTDOWN);
-    m.setReg(4, 0x80000);
+    return asked;
+}
+
+/** Asks for the region at an address, and waits for it. @param {ReturnType<typeof machine>} m
+ * @param {number} at */
+async function translated(m, at){
     await new Promise(resolve=>setTimeout(resolve, 0));
-    m.runtime.noteHot(CODE, 0, 2);
-    for (let turn = 0; turn < 50 && m.runtime.entryOf(CODE) < 0; turn++)
+    m.runtime.noteHot(at, 0, 2);
+    for (let turn = 0; turn < 50 && m.runtime.entryOf(at) < 0; turn++)
     {
         await m.runtime.translatePending();
         await new Promise(resolve=>setTimeout(resolve, 0));
     }
-    assert.ok(asked.length > 0, 'the batch went to the translator');
-    assert.ok(m.runtime.entryOf(CODE) >= 0, 'published, emitted here');
-    const d = /** @type {any} */ (m.runtime.diagnostics());
-    assert.equal(d.formedApart, 1);
-    assert.equal(d.emitFailures, 0);
-    assert.equal(d.barren, 0);
-    const exit = m.runtime.run(m.runtime.entryOf(CODE), 1_000_000);
-    assert.equal(exit.kind, 'halt');
+    assert.ok(m.runtime.entryOf(at) >= 0, 'translated all the same');
+    const { emitFailures, barren } = /** @type {any} */ (m.runtime.diagnostics());
+    assert.deepEqual([emitFailures, barren], [0, 0]);
+}
+
+test('a region the worker forms otherwise from bytes nobody wrote is emitted here, not left'
+    + ' barren', async()=>{
+    // CLR's hottest functions were: barren until their page was written, which never came.
+    const m = machine({ worker: false });
+    const asked = doubting(m);
+    m.write(CODE, COUNTDOWN);
+    m.setReg(4, 0x80000);
+    await translated(m, CODE);
+    assert.equal(asked.length, 1, 'the batch went to the translator');
+    assert.equal(/** @type {any} */ (m.runtime.diagnostics()).formedApart, 1);
+    assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
     assert.equal(m.reg(1), 0);
 });
+
+for (const beside of [false, true])
+{
+    // A region that ran beside it has the write told of the page (`stamp`); alone, its bytes say.
+    test(`a region written while a worker had it is asked for as it is now, ${
+        beside ? 'another on its page' : 'alone'}`, async()=>{
+        const m = machine({ worker: false });
+        // mov ecx, 500; L: inc eax; dec ecx; jnz L; hlt
+        const now = [0xb9, 0xf4, 0x01, 0, 0, 0x40, 0x49, 0x75, 0xfc, 0xf4];
+        const first = beside ? 2 : 1;
+        const asked = doubting(m, count=>{
+            if (count === first)
+            {
+                m.write(CODE, now);
+                m.runtime.codeWritten(CODE, 0x40);
+            }
+        });
+        m.write(CODE, COUNTDOWN);
+        m.write(CODE + 0x20, COUNTDOWN);
+        m.setReg(4, 0x80000);
+        m.setReg(0, 0);
+        beside && await translated(m, CODE + 0x20);
+        // The write is told before the worker's answer: none comes after it.
+        await translated(m, CODE);
+        assert.ok(asked.length > first, 'asked for twice');
+        assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+        assert.equal(m.reg(0), 500, 'the code as it is now');
+    });
+}
 
 test('a region formed otherwise from its own copy is asked for again, and said when it is so twice',
     async()=>{

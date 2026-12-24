@@ -38,6 +38,9 @@ export function translatorWorkerUrl(){
     }
 }
 
+/** How often in a row a region that did not come of its batch is asked for again. */
+const AGAIN_MOST = 4;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -120,6 +123,39 @@ export function createTranslators(state){
             {
                 coveredOut.set(key, held);
             }
+        }
+        for (const one of again.splice(0))
+        {
+            const { region: { entry }, entryTop } = one;
+            if (coveredIn(coveredOut, entry, entryTop))
+            {
+                again.push(one);
+                continue;
+            }
+            rt.runtimeApi?.noteHot(entry, entryTop, 256);
+        }
+    };
+    /** @type {{ region: { entry: number }, entryTop: number }[]} */
+    const again = [];
+    /** How often in a row by key: code written all the while is left to the host's counts.
+     * @type {Map<number, number>} */
+    const timesAgain = new Map();
+    /** The region at a key is published. @param {number} key */
+    const cameOf = key=>timesAgain.delete(key);
+    /**
+     * A region of a batch did not come of it and is asked for again, its start counted hot once
+     * and for all: noted once no batch covers it, or its own cover has it passed over.
+     *
+     * @param {{ region: { entry: number }, entryTop: number }} one
+     */
+    const askAgain = one=>{
+        const key = keyOf(one.region.entry, one.entryTop);
+        inFlight.delete(key);
+        const times = (timesAgain.get(key) ?? 0) + 1;
+        if (times <= AGAIN_MOST)
+        {
+            timesAgain.set(key, times);
+            again.push(one);
         }
     };
     /** Whether a region formed and not published will have an entry at an address and top.
@@ -548,6 +584,8 @@ export function createTranslators(state){
         coverKeys,
         cover,
         uncoverKeys,
+        askAgain,
+        cameOf,
         coveredIn,
         batchRooms,
         emitOptions,

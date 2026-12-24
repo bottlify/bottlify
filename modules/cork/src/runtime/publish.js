@@ -58,8 +58,8 @@ export function createPublish(state){
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
         formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
-        checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys,
-        crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
+        askAgain, cameOf, checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts,
+        cover, coverKeys, crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
         inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
@@ -144,15 +144,15 @@ export function createPublish(state){
         // regions the guest ran past and keep sources on previously dropped pages.
         const keepsSources = region.sources !== undefined && touched(region.pages);
         const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
-        const outdated = one.loose === true && !rt.loose || one.wrapped === true && rt.readsChecked
-            || one.flat === true && rt.mapped;
         if ((moved && (region.sources !== undefined
             ? sourcesChanged(region.sources, 0, 0x100000000)
             : one.stamp !== stamp(region.pages) || hashRegion(read, region) !== region.hash))
             || ((one.wide === true || one.narrow === true)
                 && precisionOf(region) !== (one.wide === true ? 'wide' : 'narrow'))
             || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
-            || outdated
+            || (one.loose && !rt.loose)
+            || (one.wrapped && rt.readsChecked)
+            || (one.flat && rt.mapped)
             || rt.spansSeam(region.entry, one.entryTop, region.stops)
             || (one.checked !== true && checkedAt(region, one.entryTop))
             || (((one.frameFallback ?? 0)
@@ -161,15 +161,13 @@ export function createPublish(state){
             || (one.ownWindows !== true && ownKeys.has(keyOf(region.entry, one.entryTop))))
         {
             // A page of it was written while the batch was built, or code is made otherwise by
-            // now: then it is asked for again, its start counted hot once and for all.
+            // now: asked for again, as its start has been counted hot already.
             counts.publishMs += clock() - publishAt;
             counts.dropped++;
-            if (outdated)
-            {
-                rt.runtimeApi?.noteHot(region.entry, one.entryTop, 256);
-            }
+            askAgain(one);
             return 0;
         }
+        cameOf(keyOf(eip, one.entryTop));
         const cut = built.cut.length ? new Set(built.cut) : null;
         const closed = built.closed ?? [];
         const closedSet = closed.length ? new Set(closed) : null;
@@ -482,8 +480,8 @@ export function createPublish(state){
         for (let i = 0; i < metas.length; i++)
         {
             const result = batch.results[i];
-            const unwritten = !result.ok && result.message === 'changed'
-                && metas[i].stamp === stamp(metas[i].region.pages);
+            const changed = !result.ok && result.message === 'changed';
+            const unwritten = changed && metas[i].stamp === stamp(metas[i].region.pages);
             const job = unwritten ? emitJob(metas[i]) : null;
             if (job !== null)
             {
@@ -502,9 +500,15 @@ export function createPublish(state){
                 // wrong, and another is taken.
                 const { region: { entry }, entryTop } = metas[i];
                 misread.add(keyOf(entry, entryTop));
-                inFlight.delete(keyOf(entry, entryTop));
                 counts.askedAgain++;
-                rt.runtimeApi?.noteHot(entry, entryTop, 256);
+                askAgain(metas[i]);
+            }
+            else if (changed && !unwritten)
+            {
+                // Written since it was formed: the code is another now, asked for as such.
+                // Barren until a write that has been already, it was interpreted for good.
+                counts.dropped++;
+                askAgain(metas[i]);
             }
             else if (!result.ok)
             {
