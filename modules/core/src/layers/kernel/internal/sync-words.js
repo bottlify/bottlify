@@ -165,10 +165,15 @@ export function createSyncWords(memory, threadById, run){
         first: 0,
         /** Made before there was room for their words. @type {any[]} */
         waiting: [],
-        /** Whose word the host keeps now. @type {Set<any>} */
-        kept: new Set(),
-        /** Whose word the guest has now. @type {Set<any>} */
-        given: new Set(),
+        /**
+         * The objects with a word, each at its `place`: first the `kept` whose word the host
+         * keeps now, then those whose word the guest has. A word that changes hands changes
+         * places with one at the border; two sets grew their tables anew as it did.
+         *
+         * @type {any[]}
+         */
+        placed: [],
+        kept: 0,
         /**
          * Words handed back to the guest, and taken by the host again; and the
          * calls on objects made with no slot left, each a crossing the guest
@@ -176,11 +181,22 @@ export function createSyncWords(memory, threadById, run){
          */
         counts: { givenBack: 0, taken: 0, pastRoom: 0 },
     }]));
+    /** The same in a list: a walk of a map makes its iterator. */
+    const all = [...tables.values()];
     /** Set while the host keeps every word (`detach`). */
     let detached = false;
 
     /** @param {any} object */
     const tableOf = object=>/** @type {any} */ (tables.get(object.kind));
+
+    /** @param {any} table @param {any} object @param {number} to */
+    const swapInto = (table, object, to)=>{
+        const other = table.placed[to];
+        table.placed[object.place] = other;
+        other.place = object.place;
+        table.placed[to] = object;
+        object.place = to;
+    };
 
     /**
      * Writes a word the host keeps; HOST is set, so no guest exchange changes
@@ -215,8 +231,7 @@ export function createSyncWords(memory, threadById, run){
         }
         const table = tableOf(object);
         object.hostKeeps = true;
-        table.kept.add(object);
-        table.given.delete(object);
+        swapInto(table, object, table.kept++);
         kind.take?.(was, object);
         table.counts.taken++;
         return was;
@@ -241,8 +256,7 @@ export function createSyncWords(memory, threadById, run){
         store(object, word);
         const table = tableOf(object);
         object.hostKeeps = false;
-        table.kept.delete(object);
-        table.given.add(object);
+        swapInto(table, object, --table.kept);
         if (object.kind === SyncKind.MUTEX)
         {
             // Once the guest owns it the owner may change at any instruction.
@@ -336,20 +350,23 @@ export function createSyncWords(memory, threadById, run){
         object.word = table.base + (table.first * 32 + bit) * kind.size;
         table.used++;
         object.hostKeeps = true;
-        table.kept.add(object);
+        object.place = table.placed.push(object) - 1;
+        swapInto(table, object, table.kept++);
         const initial = kind.initial(object);
         store(object, kind.host | initial);
         Object.defineProperties(object, fields[object.kind]);
         giveBack(object);
     };
 
-    // Each transfer deletes only the current member and inserts it in
-    // the opposite set. Neither walk needs a snapshot.
-    /** @param {(object: any) => void} each */
-    const everyKept = each=>{
-        for (const table of tables.values())
+    /** From the border down: one given back leaves the places before it as they are. */
+    const giveBackKept = ()=>{
+        for (let kind = 0; kind < all.length; kind++)
         {
-            table.kept.forEach(each);
+            const table = all[kind];
+            for (let at = table.kept - 1; at >= 0; at--)
+            {
+                giveBack(table.placed[at]);
+            }
         }
     };
 
@@ -443,7 +460,9 @@ export function createSyncWords(memory, threadById, run){
             // Host ownership precedes reading the guest's last change.
             // The caller replaces the accessors before any reuse.
             take(object);
-            table.kept.delete(object);
+            swapInto(table, object, --table.kept);
+            swapInto(table, object, table.placed.length - 1);
+            table.placed.length--;
             const index = (object.word - table.base) / KINDS[object.kind].size;
             const row = index >>> 5;
             const mask = table.occupied.get(row, 0);
@@ -461,16 +480,23 @@ export function createSyncWords(memory, threadById, run){
                     table.occupied = null;
                 }
                 table.first = table.used = table.slots = 0;
-                table.kept.clear();
-                table.given.clear();
+                // One another process still holds keeps the state it had: the host's from
+                // here on, and no word of this process's written again.
+                for (let at = table.kept; at < table.placed.length; at++)
+                {
+                    const object = table.placed[at];
+                    KINDS[object.kind].take?.(memory.readU32(object.word), object);
+                    object.hostKeeps = true;
+                }
+                detached = true;
+                table.placed.length = 0;
+                table.kept = 0;
                 table.waiting.length = 0;
             }
         },
 
         /** Hands back every word the host kept whose object nobody is queued on now. */
-        settle(){
-            everyKept(giveBack);
-        },
+        settle: giveBackKept,
 
         /**
          * The host takes every word and keeps it until `reattach`: each wait
@@ -480,14 +506,17 @@ export function createSyncWords(memory, threadById, run){
             detached = true;
             for (const table of tables.values())
             {
-                table.given.forEach(take);
+                while (table.kept < table.placed.length)
+                {
+                    take(table.placed[table.kept]);
+                }
             }
         },
 
         /** The words back to the guest, where nobody waits. */
         reattach(){
             detached = false;
-            everyKept(giveBack);
+            giveBackKept();
         },
 
         /**
@@ -499,7 +528,7 @@ export function createSyncWords(memory, threadById, run){
          */
         diagnostics: ()=>Object.fromEntries([...tables].map(([kind, table])=>[kind, {
             words: table.used, slots: table.slots,
-            hostKeeps: table.kept.size, detached,
+            hostKeeps: table.kept, detached,
             ...table.counts }])),
     };
 }
