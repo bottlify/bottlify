@@ -139,6 +139,46 @@ export function describeStoresOnCode(own, remotes){
 }
 
 /**
+ * What several executors of a process hold alike (cork's `heldDigests`): of the modules by
+ * their bytes, and of the regions, which one executor may hold in a module of its own, the
+ * wasm held past one holding of each.
+ *
+ * @param {{ heldDigests?: { modules: [string, number][], regions: [string, number][] } }[]} corks
+ *     each executor's diagnostics
+ * @returns {string}
+ */
+export function describeHeldTwice(corks){
+    if (corks.length < 2 || corks.some(cork=>cork.heldDigests === undefined))
+    {
+        return 'held alike by several executors: not measured (--cork-config \'{"heldDigests":'
+            + 'true}\', two executors or more)';
+    }
+    const mb = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(1);
+    /** @param {'modules' | 'regions'} of */
+    const said = of=>{
+        /** @type {Map<string, number>} by name, the most one executor holds it in */
+        const once = new Map();
+        let held = 0, names = 0, again = 0;
+        for (const cork of corks)
+        {
+            // One with no digest is like no other.
+            const mine = new Map(/** @type {any} */ (cork.heldDigests)[of].map(
+                (/** @type {[string, number]} */ [name, bytes])=>[name || `${++names}`, bytes]));
+            for (const [name, bytes] of mine)
+            {
+                held += bytes;
+                again += once.has(name) ? 1 : 0;
+                once.set(name, Math.max(once.get(name) ?? 0, bytes));
+            }
+        }
+        const single = [...once.values()].reduce((sum, bytes)=>sum + bytes, 0);
+        return `${again} ${of} again, ${mb(held - single)} MB of ${mb(held)}`;
+    };
+    return `held alike by ${corks.length} executors: the same bytes ${said('modules')}; the same`
+        + ` regions, whatever module they lie in: ${said('regions')}`;
+}
+
+/**
  * The regions let go and asked for again (cork's `returns`): how many, after how long, and
  * how many of them had been let go before.
  *
