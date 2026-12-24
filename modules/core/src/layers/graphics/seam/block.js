@@ -303,10 +303,13 @@ export const GL_BLOCK = Object.freeze({
  * And what the routines say of errors (`routines/proof.js`), which only the host clears.
  */
 export const GL_DOUBT = Object.freeze({
-    /** The slot of the first call since the host last looked that may be an error, 0 for none. */
-    CALL: 68,
+    /**
+     * The slot of the first call since the host last looked that may be an error, 0 for none:
+     * the word a device's draws raise, lowered as the ring is taken (`raised`).
+     */
+    CALL: SHADOW.DRAWS_PENDING,
     /** Raised where a bound framebuffer's own buffers are chosen: its completeness may change. */
-    BUFFERS: 72,
+    BUFFERS: 68,
 });
 
 /** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */
