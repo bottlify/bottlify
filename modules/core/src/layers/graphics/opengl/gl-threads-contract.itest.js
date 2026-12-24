@@ -592,6 +592,23 @@ test('a store made smaller through another context of the group, one after the o
         assert.deepEqual(outcome.wrong, []);
     });
 
+test('a store made smaller through a context that came to share it while both are current',
+    async()=>{
+        /** @param {number} on @param {string} ring @param {number[]} args @returns {Step} */
+        const by = (on, ring, ...args)=>({ on, ring, args });
+        const part = [by(1, 'glBufferSubDataARB', GL.ARRAY_BUFFER, 32, 16, DATA[1])];
+        const outcome = await play([
+            atHost('wglShareLists', 'A', 'B'),
+            by(0, 'glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            by(0, 'glBufferDataARB', GL.ARRAY_BUFFER, 64, 0, GL.STATIC_DRAW), atHost('glFlush'),
+            by(1, 'glBindBufferARB', GL.ARRAY_BUFFER, 1), ...part, { on: 1, host: 'glFlush' },
+            ...part, { on: 1, host: 'glGetError' },
+            by(0, 'glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW),
+            ...part, { on: 1, host: 'glGetError' },
+        ], false, 'worker');
+        assert.deepEqual(outcome.wrong, []);
+    });
+
 test('a call that was an error between turns is not proved by it', async()=>{
     // No glGen* gave the name: an error every time.
     const refused = inRing('glBindFramebuffer', GL.FRAMEBUFFER, 7);

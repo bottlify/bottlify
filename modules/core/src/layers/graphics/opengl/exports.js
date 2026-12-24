@@ -1937,6 +1937,8 @@ export function createOpengl(services){
             {
                 return 0;
             }
+            // Either may be current on a thread already.
+            noteShared();
             return 1;
         },
 
