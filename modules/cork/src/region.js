@@ -2008,7 +2008,7 @@ export function withRecords(region, form, targets){
     }
     const formable = region.formable ?? region.pages;
     const again = formRegion(readOf(region.sources ?? []), region.entry, { ...form,
-        bytesOf: undefined, records: true, translatable: address=>formable.has(address >>> 12),
+        records: true, translatable: address=>formable.has(address >>> 12),
         ...formedWith(formationOf(region, targets)) });
     return again.hash === region.hash ? again : null;
 }
@@ -2022,7 +2022,6 @@ export function withRecords(region, form, targets){
  *     translatable?: (eip: number) => boolean, leafCalls?: boolean,
  *     callTargets?: Map<number, number[]>, shared?: FormShared,
  *     helpers?: boolean | readonly import('./helpers.js').RuntimeHelper[],
- *     bytesOf?: (start: number, end: number) => Uint8Array,
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
  *     baseOf?: (reg: number) => number | null, stops?: number[],
@@ -2053,8 +2052,6 @@ export function withRecords(region, form, targets){
  *     a call needs in the region to be a wasm call rather than two ways out;
  *     shared: what forming found, for other regions formed over the same bytes with the
  *     same `translatable` (`formShared`);
- *     bytesOf: `[start, end)` of what `read` answers, copied at once -- the region's
- *     `sources` are read so where given, a byte at a time through `read` otherwise;
  *     coldReach: how far a conditional branch of a callee formed in may reach and still
  *     be followed, a farther one a way out to cold code (`coldBranch`; 0: every one followed);
  *     slotHelpers: whether a long-mode call through an import slot to a function the
@@ -2755,8 +2752,8 @@ function newForming(){
         return true;
     };
 
-    /** The bytes read. @param {((start: number, end: number) => Uint8Array) | undefined} bytesOf */
-    const sourcesOf = bytesOf=>{
+    /** The bytes read. */
+    const sourcesOf = ()=>{
         spanCount = mergeSpans(scratch.spans, spanCount);
         /** @type {{ start: number, bytes: Uint8Array }[]} */
         const sources = new Array(spanCount / 2);
@@ -2764,14 +2761,10 @@ function newForming(){
         {
             const start = scratch.spans[2 * k];
             const end = scratch.spans[2 * k + 1];
-            let copy = bytesOf?.(start, end);
-            if (copy === undefined)
+            const copy = new Uint8Array(end - start);
+            for (let i = 0; i < copy.length; i++)
             {
-                copy = new Uint8Array(end - start);
-                for (let i = 0; i < copy.length; i++)
-                {
-                    copy[i] = source(start + i);
-                }
+                copy[i] = source(start + i);
             }
             sources[k] = { start, bytes: copy };
         }
@@ -2826,7 +2819,7 @@ function newForming(){
         helpers = true, leafBlocks = LEAF_BLOCKS, leafBytes = LEAF_BYTES,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
         ownRoom,
-        switchEntries: entriesFollowed = SWITCH_ENTRIES, bytesOf, mode: decoding,
+        switchEntries: entriesFollowed = SWITCH_ENTRIES, mode: decoding,
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
         stops, ran: hasRun, records: recording = true, workspace: borrowed } = {})=>
     {
@@ -3271,7 +3264,7 @@ function newForming(){
             formable: granted,
             tables,
             hash,
-            sources: sourcesOf(bytesOf),
+            sources: sourcesOf(),
             refused: refused ?? NO_REFUSED,
             ...stopsKept ? { stops: stopsKept } : {},
             ...(capped || blocks.length >= BLOCK_LIMIT) && (late || blocks.some(({ exit, end })=>

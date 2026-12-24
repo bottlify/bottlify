@@ -17,7 +17,6 @@
  */
 
 import { storedIn } from './stored-functions.js';
-import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
 import { formAgain } from './first-form.js';
@@ -113,10 +112,10 @@ const isShared = buffer=>typeof SharedArrayBuffer !== 'undefined'
  */
 export function createRelink(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeBase, codeShared, emitLayout, entries, formHere, formOptions, found, layout,
-        ramOf, read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
+    const { codeBase, codeShared, emitLayout, entries, formOptions, found, layout,
+        ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
-        finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
+        finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
     } = rt;
     /** By the address of an indirect call in translated code, its targets sampled and how
@@ -961,9 +960,7 @@ export function createRelink(state){
                 formed.push({ ...rt.firstOf(record.entry, record.entryTop), again, ...of });
                 continue;
             }
-            const { region, missed } = formAgain(told=>formRegion(read, record.entry,
-                { ...formHere, translatable: formableFrom(record.entry), ...formedWith(told) }),
-            again);
+            const { region, missed } = formAgain(told=>formAt(record.entry, told), again);
             noteUnformed(record, missed);
             if (region === null)
             {
@@ -1015,8 +1012,7 @@ export function createRelink(state){
             {
                 forgetClosed(start, record);
             }
-            const region = formRegion(read, record.entry, { ...formHere,
-                translatable: formableFrom(record.entry), ...formedWith(record) });
+            const region = formAt(record.entry, record);
             formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
                 cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked, flat: !rt.mapped,

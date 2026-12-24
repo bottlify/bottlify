@@ -130,10 +130,6 @@ export const SETTINGS = {
             + ' give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime'
             + ' running it; one it has no room for lets the kept used longest ago go until it'
             + ' fits, and is not kept where none is left.' },
-    onLoss: { kind: 'host', value: /** @type {((detail: string) => void) | null} */ (null),
-        shown: 'none',
-        doc: 'Told once of hot code the runtime leaves to the interpreter for a fault of its'
-            + ' own: the copy the host hands of its bytes is not the code there.' },
     // The engine keeps a module's compiled code until a full collection finds
     // it unreachable, which a thread with a small heap may not run for minutes.
     letGo: { kind: 'host', value: /** @type {((bytes: number) => void) | null} */ (null),

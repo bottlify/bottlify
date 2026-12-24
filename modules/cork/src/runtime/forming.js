@@ -16,7 +16,7 @@
  * its lookups are out or its publication waits, so batches publish in order.
  */
 
-import { formShared, hashRegion, instructionCount } from '../region.js';
+import { hashRegion, instructionCount } from '../region.js';
 import { keyOf } from './entries.js';
 import { eachCall, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
@@ -44,7 +44,7 @@ export function createForming(state){
     const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
         buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
-        formNew,
+        formNew, formTogether,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
         askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
@@ -436,7 +436,7 @@ export function createForming(state){
         // Nothing runs while this call forms, so its regions share what
         // decoding finds; the guest runs between two calls, which may write
         // the code over.
-        const shared = formShared();
+        const together = formTogether();
         for (; step.next < batch.length; step.next++)
         {
             if (step.next > first && (performance.now() >= until || waitedFor()) || asking())
@@ -494,7 +494,7 @@ export function createForming(state){
                 continue;
             }
             const region = regionOfRecord(record, eip) ?? (record === null
-                ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
+                ? formNew(eip, entryTop, together) : formAt(eip, record.shape, together));
             const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)

@@ -167,9 +167,6 @@ export function engineContractProblem(engineModule, url){
  *     bytes on all of them, each instance given this executor's bases.
  * @property {EngineConfig} config
  * @property {(address: number) => number} read   One byte of guest memory.
- * @property {(start: number, end: number) => Uint8Array} [readBytes]  The bytes `read`
- *     answers for `[start, end)`, copied at once: what the engine keeps of a region's code
- *     to find it rewritten, taken a byte at a time through `read` where this is absent.
  * @property {EngineImports} imports
  * @property {() => number} [now]  Cork's own: the clock, in milliseconds, a page's rewrites
  *     are timed by (`volatileWindowMs`, `volatileHoldMs`): the host's by default. A host whose
@@ -230,9 +227,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [tablesZeroed]    The host made the tables zero itself: a memory just
  *     made, or one it zeroed where they lie. The entry hash is then not cleared at the start,
  *     which wrote every page of it. The cpu layer sets it. Default false.
- * @property {((detail: string) => void) | null} [onLoss]  Told once of hot code left to the
- *     interpreter because the copy the host hands of its bytes is not the code there. The cpu layer
- *     sets it.
  * @property {boolean} [atomic]          Locked instructions (`lock`-prefixed read-modify-writes,
  *     `xchg` with memory) as wasm atomics, each indivisible on the shared memory: for a process
  *     whose threads run on more than one executor. Default false.
