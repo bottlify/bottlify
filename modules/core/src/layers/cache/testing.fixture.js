@@ -127,14 +127,3 @@ export const deviceRooms = ()=>({
 /** Memory an object keeps for its life, held in `roomy` (the cache's `hold`). */
 export const testHold = (/** @type {string} */ name, /** @type {number} */ length)=>
     roomy.api.hold(name, length);
-
-/**
- * A space's `hold` whose rooms hold what another left in them, inside a larger buffer, as a block
- * of the cache lies in its segment: a caller that reads what it never wrote reads this. Zero only
- * where zero was asked, as the cache's.
- *
- * @type {import('./scratch.js').Hold}
- */
-export const dirtyHold = (_key, length, options)=>({
-    bytes: new Uint8Array(length + 4096).fill(options?.zero ? 0 : 0xcd).subarray(4096),
-    release: ()=>{} });

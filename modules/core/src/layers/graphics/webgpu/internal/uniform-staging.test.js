@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { createUniformPool } from './bindings.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { SETTLE_FRAMES, createScratches } from '../../../cache/scratch.js';
-import { dirtyHold, testCache } from '../../../cache/testing.fixture.js';
+import { testCache } from '../../../cache/testing.fixture.js';
 
 /** @param {number} seed */
 const random = seed=>{
@@ -96,7 +96,10 @@ test('gate: the uniform ring is written the same from a copy held in the run\'s 
     + 'from a dirty one and from a fresh one', async()=>{
     const cache = await testCache({ budget: 1 << 24, segmentBytes: 1 << 22 });
     const held = createScratches(cache.space('scratch').hold);
-    const dirty = createScratches(dirtyHold);
+    // As the cache is: what was used before, but where zeros are asked.
+    const dirty = createScratches((_key, length, options)=>({
+        bytes: new Uint8Array(length + 4096).fill(options?.zero ? 0 : 0xcd).subarray(4096),
+        release: ()=>{} }));
     for (let seed = 1; seed <= 12; seed++)
     {
         const fresh = run(seed, FRESH);

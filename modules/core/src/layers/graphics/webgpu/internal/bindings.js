@@ -303,6 +303,11 @@ function sameWords(stored, words, count){
 
 /** Uniform buffer offsets and sizes are quantised to this in WebGPU. */
 const UNIFORM_ALIGNMENT = 256;
+/**
+ * A page of the ring: a frame that needs more takes several, so that no room is asked for
+ * larger than the reserve a refused one falls back on (`cache/scratch.js` `RESERVE_BYTES`).
+ */
+const PAGE_BYTES = 1 << 20;
 /** @param {number} size */
 const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
 
@@ -368,7 +373,7 @@ export class UniformSlot {
  * @param {() => import('../../../cache/scratch.js').Scratch} [options.nextPage]
  */
 export function createUniformPool(options){
-    const least = options.capacity === undefined ? 1 << 22 : options.capacity;
+    const least = options.capacity === undefined ? PAGE_BYTES : options.capacity;
     let capacity = least;
     let cursor = 0;
     // The pool's counts, as an object's fields: a count in a closure's variable was a
@@ -438,8 +443,8 @@ export function createUniformPool(options){
         }
         else
         {
-            // A GPU buffer outgrown by immediate bindings needs no more staging.
-            const replace = ring && !page.holders;
+            // With no room for another page, one outgrown by immediate bindings gives its own.
+            const replace = ring && !page.holders && !options.nextPage;
             const room = replace ? page.room
                 : pages.length ? options.nextPage?.() : options.staging;
             if (!room)
@@ -453,7 +458,7 @@ export function createUniformPool(options){
                 outgrown.push(ring);
                 ring = null;
             }
-            staging = room.bytes(size).fill(0);
+            staging = room.bytes(size, true);
             const buffer = options.device.createBuffer({
                 label: `uniforms#${counts.created++}`, size, usage: options.usage,
             });
@@ -474,11 +479,12 @@ export function createUniformPool(options){
         const tail = cursor + needed > capacity ? capacity - cursor : 0;
         if (ring && cursor + needed > capacity && page.holders)
         {
-            make(Math.max(capacity, needed));
+            make(Math.max(options.nextPage ? least : capacity, needed));
         }
         else if (needed > capacity || (ring && frameUsed + tail + needed > capacity))
         {
-            make(Math.max(capacity * 2, needed));
+            // Another page beside it: room for one twice as large is what a full cache has not.
+            make(Math.max(options.nextPage ? least : capacity * 2, needed));
         }
         else if (!ring)
         {
@@ -690,7 +696,9 @@ export function createUniformPool(options){
                 const one = pages[at];
                 const most = one.use.settled(one.bytes.byteLength);
                 const isRing = one.buffer === ring;
-                if (most < 0 || one.holders || one.busy
+                // A page beside the ring's is all in use or not at all.
+                if (most < 0 || one.holders || one.busy || (!isRing && most > 0
+                    && one.bytes.byteLength <= least)
                     || (isRing && (pendingTo > pendingFrom || one.bytes.byteLength <= least)))
                 {
                     continue;

@@ -12,7 +12,8 @@ import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { cacheSpace, createCacheModule } from './module.js';
 import { grainsOf } from '@bottlify/cellar';
 
-import { NoRoom, SETTLE_FRAMES, createScratches, heldLine } from './scratch.js';
+import { NoRoom, SETTLE_FRAMES, createReserve, createScratches, heldLine }
+    from './scratch.js';
 import { testCache } from './testing.fixture.js';
 import { fullOfFrames } from '../../process/full-of-frames.fixture.js';
 
@@ -300,26 +301,6 @@ test('a hold takes again the cache\'s name of a hold of its name let go', ()=>{
     assert.equal(scratches.figures().holds, 10, 'every hold counted');
 });
 
-// A page written is memory the tab pays for, used or not: a room's pages nobody had are zero, and
-// the cache alone knows which those are.
-test('a hold wanted zero is asked of the cache so and not written over, and one used before is'
-    + ' cleared here', ()=>{
-    /** @type {(boolean | undefined)[]} */
-    const zero = [];
-    const scratches = createScratches((key, size, options)=>{
-        zero.push(options?.zero);
-        return { bytes: new Uint8Array(size).fill(0x5a), release: ()=>{} };
-    });
-    const first = scratches.hold('buffer', 4096);
-    assert.ok(first.bytes.every(byte=>byte === 0x5a), 'as the cache gave it');
-    assert.ok(first.refit?.(200_000)?.every(byte=>byte === 0x5a), 'a room refitted too');
-    first.release();
-    assert.ok(scratches.hold('buffer', 200_000).bytes.every(byte=>byte === 0), 'a spare one');
-    scratches.hold('written whole', 4096, true);
-    scratches.scratch('kept').bytes(4096);
-    assert.deepEqual(zero, [true, true, undefined, undefined]);
-});
-
 test('a store changing length within its room needs no new view', async()=>{
     const scratches = createScratches((key, size)=>({ bytes: new Uint8Array(size),
         release: ()=>{} }));
@@ -473,3 +454,160 @@ test('a scratch far larger than its use of late is let go of as frames are shown
         assert.equal(play(2 * SETTLE_FRAMES, ()=>4096), 4096, 'then of the small ones\' size');
         assert.equal(rooms.figures().grows, grows + 1);
     });
+
+test('zeros are asked of the cache, which clears only what was used before: a new room is written'
+    + ' by nobody, and one taken again is cleared here', ()=>{
+    /** @type {(boolean | undefined)[]} */
+    const asked = [];
+    // What a room asked zero holds is the cache's word: nothing here may write it.
+    const scratches = createScratches((key, length, options)=>{
+        asked.push(options?.zero);
+        return { bytes: new Uint8Array(new SharedArrayBuffer(length)).fill(9), release(){} };
+    });
+    const untouched = (/** @type {Uint8Array} */ bytes)=>bytes.every(byte=>byte === 9);
+    const clean = (/** @type {Uint8Array} */ bytes)=>bytes.every(byte=>byte === 0);
+    const ring = scratches.scratch('ring');
+    assert.ok(untouched(ring.bytes(5000, true)));
+    assert.ok(clean(ring.bytes(4000, true)), 'the same room, asked clean again');
+    ring.bytes(9000);
+    const first = scratches.hold('level', 5000);
+    assert.ok(untouched(first.bytes));
+    first.refit?.(6000);
+    assert.ok(untouched(first.bytes.subarray(0, 6000)));
+    assert.deepEqual(asked, [true, undefined, true, true]);
+    first.release();
+    // The last let go of is spare: had again, and cleared.
+    assert.ok(clean(scratches.hold('level', 6000).bytes));
+    scratches.hold('whole', 100, true);
+    assert.deepEqual(asked.slice(4), [undefined]);
+});
+
+test('a room asked zero is asked zero at every step a refusal takes, the reserve\'s too', ()=>{
+    /** @type {string[]} */
+    const asks = [];
+    let free = 0;
+    /** @type {import('./scratch.js').Hold} */
+    const hold = (key, length, options)=>{
+        asks.push(`${key}${options?.urgent ? '!' : ''}${options?.zero ? '0' : ''}`);
+        if (length > free)
+        {
+            return null;
+        }
+        free -= length;
+        return { bytes: new Uint8Array(length), release: ()=>{
+            free += length;
+        } };
+    };
+    const reserve = createReserve(hold, 4096);
+    const scratches = createScratches(hold, reserve);
+    assert.throws(()=>scratches.scratch('none').bytes(1024, true), { name: 'NoRoom' });
+    assert.deepEqual(asks, ['none/1/10', 'none/1/1!0']);
+    free = 4096;
+    reserve.keep();
+    asks.length = 0;
+    // The first place is the reserve's, the second a spare room's of another name.
+    const first = scratches.hold('first', 4096);
+    assert.deepEqual(asks, ['first/10', 'first/10']);
+    first.release();
+    asks.length = 0;
+    scratches.scratch('second').bytes(4096, true);
+    assert.deepEqual(asks, ['second/2/10', 'second/2/10']);
+});
+
+test('a room refused has the reserve\'s place before anyone is waited for, and the reserve is held'
+    + ' again once there is room', ()=>{
+    /** What is held, and what each ask was: `!` one that waits. */
+    let free = 3 << 20;
+    /** @type {string[]} */
+    const asks = [];
+    /** @type {import('./scratch.js').Hold} */
+    const hold = (key, length, options)=>{
+        asks.push(`${key}${options?.urgent ? '!' : ''}`);
+        if (length > free)
+        {
+            return null;
+        }
+        free -= length;
+        return { bytes: new Uint8Array(length), release: ()=>{
+            free += length;
+        } };
+    };
+    const reserve = createReserve(hold);
+    const [one, other] = [createScratches(hold, reserve), createScratches(hold, reserve)];
+    const large = one.scratch('large');
+    large.bytes(2 << 20);
+    assert.equal(free, 0, 'the reserve is held beside the first room');
+    asks.length = 0;
+    // Another holder of the thread's is refused: it is the reserve of both.
+    const small = other.hold('small', 1 << 20);
+    assert.deepEqual(asks, ['small/1', 'small/1'], 'asked again at once, and nobody waited for');
+    assert.deepEqual(reserve.figures(), { given: 1, waits: 0, held: false });
+    asks.length = 0;
+    assert.throws(()=>other.scratch('none').bytes(1024), { name: 'NoRoom' });
+    assert.deepEqual(asks, ['none/1/1', 'none/1/1!'], 'with none to give, others are waited for');
+    large.release();
+    asks.length = 0;
+    assert.throws(()=>one.scratch('huge').bytes(4 << 20), { name: 'NoRoom' });
+    reserve.keep();
+    assert.equal(reserve.figures().held, true);
+    assert.throws(()=>one.scratch('huge').bytes(4 << 20), { name: 'NoRoom' });
+    assert.equal(reserve.figures().held, true, 'not given for what it has no place for');
+    small.release();
+    reserve.release();
+    assert.equal(free, 3 << 20);
+});
+
+test('ten rooms refused in one frame are waited for once, and the next frame may wait again', ()=>{
+    let time = 5000;
+    let full = true;
+    let waits = 0;
+    /** @type {import('./scratch.js').Hold} */
+    const hold = (_key, length, options)=>{
+        if (options?.urgent)
+        {
+            // As long as Cellar's wait for others' room.
+            waits++;
+            time += 1000;
+        }
+        return full ? null : { bytes: new Uint8Array(length), release: ()=>{} };
+    };
+    const reserve = createReserve(hold, 1 << 20, ()=>time);
+    const holders = [createScratches(hold, reserve), createScratches(hold, reserve)];
+    let made = 0;
+    /** Ten rooms asked for by the thread's holders in turn, refused or not. */
+    const frame = ()=>{
+        let refused = 0;
+        for (let k = 0; k < 10; k++)
+        {
+            try
+            {
+                holders[k % 2].scratch(`room${++made}`).bytes(512);
+            }
+            catch (e){
+                assert.equal(/** @type {Error} */ (e).name, 'NoRoom');
+                refused++;
+            }
+        }
+        return refused;
+    };
+    assert.deepEqual([frame(), waits], [10, 1]);
+    assert.deepEqual([frame(), waits], [10, 1], 'still the same frame');
+    reserve.shown();
+    assert.deepEqual([frame(), waits], [10, 2], 'the next one');
+    // A load shows no frame: a second after a wait another may be made.
+    time += 999;
+    assert.deepEqual([frame(), waits], [10, 2]);
+    time += 1;
+    assert.deepEqual([frame(), waits], [10, 3]);
+    full = false;
+    assert.deepEqual([frame(), waits], [0, 3], 'room there is asked for at once');
+    assert.match(reserve.line(), /3 waits for nothing/);
+    // With no reserve, as on the program's own thread, each is waited for as before.
+    full = true;
+    const alone = createScratches(hold);
+    for (const name of ['one', 'two'])
+    {
+        assert.throws(()=>alone.scratch(name).bytes(512), { name: 'NoRoom' });
+    }
+    assert.equal(waits, 5);
+});
