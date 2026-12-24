@@ -23,7 +23,6 @@
  * its frames are done -- is asked of the second device (`answered`).
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
     from './wire.js';
@@ -430,8 +429,8 @@ function visit(value, bind){
  *     => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
- *     promise of one), and for a paced call the guest wait or a promise. `arrived` has the
- *     answer as it is read, before what the played side did after it
+ *     promise of one), and for a paced call a promise when the caller is held. `arrived`
+ *     has the answer as it is read, before what the played side did after it
  * @property {() => boolean} [ended]  whether the root has gone and nothing is recorded
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => void} recorded  a record that is not a call was written
@@ -2265,7 +2264,7 @@ export function createRecording(options){
             if (paced)
             {
                 const held = called(WAIT.PACED, name, result);
-                return held instanceof Promise || held instanceof HostWait ? held : result;
+                return held instanceof Promise ? held : result;
             }
             if (name === 'Issue')
             {

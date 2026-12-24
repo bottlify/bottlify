@@ -14,6 +14,9 @@ import { lendingOver } from './lending.fixture.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
 
+/** Room asked for and not waited for: -1 where there is none. */
+const NO_WAIT = Object.freeze({ wait: false });
+
 /** @param {string} detail */
 const unexpected = detail=>assert.fail(`lost: ${detail}`);
 
@@ -146,6 +149,28 @@ test('a lending is the run\'s until the played side closes: then its range goes 
         assert.equal(run.figures().places.runs, runs - 1, 'the run of pages the lending took');
         assert.throws(()=>lender.lend(0x100, 4), 'a closed side lends nothing');
     });
+
+test('a lender that has ended answers from its last figures and claims nothing: its words are'
+    + ' another\'s by then', async()=>{
+    const { run, ram, lender, borrower } = await pair();
+    const slot = lender.lend(0x100, 4);
+    lender.claim(0x102, 8);
+    lender.close();
+    const before = lender.diagnostics();
+    assert.equal(before.stashed, 1);
+    borrower.close();
+    // The place taken again and written, as by a program that goes on loading. Every slot
+    // then seems lent and read, in a piece: a claim would wait for each.
+    for (let at = run.place(1 << 16, NO_WAIT); at >= 0; at = run.place(1 << 16, NO_WAIT))
+    {
+        new Uint32Array(run.memory.buffer, at, (1 << 16) / 4).fill(1);
+    }
+    ram.set([9, 9, 9, 9], 0x100);
+    assert.deepEqual(lender.diagnostics(), before);
+    assert.equal(lender.claim(0x100, 4), true);
+    assert.equal(lender.settled(slot), true);
+    assert.equal(lender.readsInPlace(slot), false);
+});
 
 test('a claim on a lend the played side is reading waits for the read to finish', async()=>{
     const { run, ram, lending, placed } = await lendingOver();

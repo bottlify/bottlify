@@ -51,7 +51,6 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
-import { HostWait } from '../../../system/host-wait.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
@@ -525,13 +524,6 @@ export function settledAfter(shadow, call, device, args, report){
     const answer = args ? call(device, args) : call();
     if (!shadow && !report)
     {
-        return answer;
-    }
-    if (answer instanceof HostWait)
-    {
-        // Only a successful call can wait this way. A refusal needs
-        // the arguments for its report and keeps them until it answers.
-        answer.beforeResume = shadow?.settled ?? null;
         return answer;
     }
     if (answer instanceof Promise)
