@@ -2389,7 +2389,9 @@ export function createCorkHost(config){
             {
                 into.set(padded(from, size), at + offset);
             }
-            else if (words && from % 4 === 0)
+            // Each piece its own dwords: one past a frame's end may begin on one in the source and
+            // inside one of the destination.
+            else if (words && (from | offset | size) % 4 === 0)
             {
                 const source = ramWord + from / 4;
                 ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);

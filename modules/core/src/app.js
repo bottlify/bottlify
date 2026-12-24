@@ -905,8 +905,13 @@ export function coresHost(){
         oneCore: mobileOrSafari(scope.navigator ?? {}) };
 }
 
-/** The most cores a run that names none is given: an estimate, not a measurement. */
-export const AUTOMATIC_CORES = 8;
+/**
+ * The most cores a run that names none is given. A game's threads keep two busy, and each
+ * executor past them holds translations and a heap of its own: on eight processors six took
+ * 0.4 GB more of the tab than two in Call of Duty 4 and 0.8 GB more in Crysis, for no more
+ * frames (`roadmap/decisions.md` A326).
+ */
+export const AUTOMATIC_CORES = 2;
 
 /**
  * The cores a run that names none gets from where it runs. In a browser, the

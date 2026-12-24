@@ -548,10 +548,10 @@ export function createGraphicsModule(){
              */
             const knobs = drawing ? device ?? config?.knobs ?? null : null;
 
-            // Whether DXT art stays blocks on the GPU is asked by the configuration
-            // (BC uploads once jammed the GPU process on some hardware) and granted
-            // by the device that draws (`blockTexturesOn`).
-            const askedBlocks = config?.compressedTextures === true;
+            // DXT art stays blocks on the GPU, a quarter of its texels' bytes, unless the
+            // configuration says not to (decisions.md A327), where the device that draws
+            // grants it (`blockTexturesOn`).
+            const askedBlocks = config?.compressedTextures !== false;
             const ownFeatures = device?.device ? device.device.features ?? new Set() : null;
             // The GPU that draws, wherever that is, as every process is told of it; null
             // where nothing draws.
