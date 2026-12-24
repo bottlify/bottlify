@@ -40,6 +40,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     GetCurrentProcess: {
         convention: 'stdcall',
+        sig: 'HANDLE GetCurrentProcess(VOID)',
         params: [],
         returns: 'i32',
         uses: [],
@@ -47,6 +48,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     GetCurrentThread: {
         convention: 'stdcall',
+        sig: 'HANDLE GetCurrentThread(VOID)',
         params: [],
         returns: 'i32',
         uses: [],
