@@ -21,10 +21,20 @@
  * A format WebGPU has no vertex spelling for (`PULLED_VERTEX_FORMAT`) is
  * always read by the vertex stage; its second arm is the same elements
  * decoded on the processor (`uavclear.js` `smallFloatOf`) and given as
- * R32G32B32A32_FLOAT, which WebGPU fetches.
+ * R32G32B32A32_FLOAT, which WebGPU fetches. So is a normalised format: WebGPU
+ * names no accuracy for its fetch, and cards differ in the last bit of half the
+ * bytes, where Direct3D's value is the nearest float.
+ *
+ * Beside the seeded cases, one of every normalised format over its values:
+ * all 256 of an 8-bit channel, the ends and a seeded spread of a wider one.
  *
  * Every pixel of the two targets must hold the same bits, and every one
  * must have been drawn.
+ *
+ * Then the normalised formats a shader reads elsewhere, through a typed buffer
+ * (`bufferElement`) or a texture kept as words (`PACKED_TEXELS`), in a compute
+ * shader over the same kind of values: a compiler joins there what it leaves apart
+ * in a vertex stage.
  *
  *   node tools/gates/vertex-pull-gate.mjs [--cases N] [--seed S] [--headed]
  *
@@ -39,10 +49,12 @@ import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from
     '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
 import { PULLED_VERTEX_FORMAT, VERTEX_FORMAT, VERTEX_FORMAT_BYTES } from
     '../../modules/core/src/layers/graphics/d3d10/gpuformats.js';
+import { HELPERS, PACKED_TEXELS } from '../../modules/core/src/layers/graphics/d3d10/wgsl.js';
+import { DXGI_FORMAT } from '../../modules/core/src/layers/graphics/d3d10/constants.js';
 import { smallFloatOf } from '../../modules/core/src/layers/graphics/d3d10/uavclear.js';
 import { isMain } from '../lib/common.mjs';
 
-/** DXGI_FORMAT_R32G32B32A32_FLOAT, the decoded arm of a pulled-only format. */
+/** DXGI_FORMAT_R32G32B32A32_FLOAT, the arm decoded on the processor. */
 const RGBA32_FLOAT = 2;
 
 /**
@@ -51,6 +63,33 @@ const RGBA32_FLOAT = 2;
  */
 const SMALL_FLOATS = [[0, 6], [11, 6], [22, 5]];
 
+/** Whether a WebGPU vertex format is a normalised one. @param {string} format */
+const isNormalized = format=>/^[us]norm/.test(format);
+
+/**
+ * A normalised element's four floats, as Direct3D reads them.
+ *
+ * @param {string} format @param {number[]} bytes
+ */
+function normalizedOf(format, bytes){
+    const view = new DataView(Uint8Array.from(bytes).buffer);
+    if (format === 'unorm10-10-10-2')
+    {
+        const word = view.getUint32(0, true);
+        return [0, 10, 20].map(shift=>((word >>> shift) & 1023) / 1023).concat((word >>> 30) / 3);
+    }
+    const [, sign, bits] = /** @type {RegExpExecArray} */ (/^([us])norm(8|16)/.exec(format));
+    const wide = bits === '16' ? 2 : 1;
+    /** @param {number} at */
+    const signed = at=>(wide === 2 ? view.getInt16(at, true) : view.getInt8(at));
+    /** @param {number} at */
+    const unsigned = at=>(wide === 2 ? view.getUint16(at, true) : view.getUint8(at));
+    const read = Array.from({ length: bytes.length / wide }, (_, k)=>(sign === 'u'
+        ? unsigned(k * wide) / (2 ** (8 * wide) - 1)
+        : Math.max(signed(k * wide) / (2 ** (8 * wide - 1) - 1), -1)));
+    const four = [...read, ...[0, 0, 0, 1].slice(read.length)];
+    return format.endsWith('-bgra') ? [four[2], four[1], four[0], four[3]] : four;
+}
 
 /** @param {string} format a WebGPU vertex format @returns {number} a COMPONENT_TYPE */
 const componentTypeOf = format=>(format.startsWith('uint') ? COMPONENT_TYPE.UINT
@@ -97,8 +136,7 @@ function random(seed){
 }
 
 /**
- * One case: the attribute's format and layout, how it is drawn, and the two
- * arms' streams.
+ * A seeded case: the attribute's format and layout, how it is drawn, its bytes.
  *
  * @param {number} seed
  */
@@ -168,11 +206,64 @@ function caseOf(seed){
                 word >>> 24);
         }
     }
+    return armsOf({ name: `seed ${seed}`, format, dxgi: Number(dxgi), size, vertices, instances,
+        perInstance, rate, startInstance, startVertex, indirect, stride, elementOffset,
+        bufferOffset, bytes });
+}
+
+/** How many vertices a case of `valuesOf` draws at most: a row of its target. */
+const ROW = 256;
+
+/**
+ * The normalised vertex formats, each once: a point a vertex, at a stride the vertex stage
+ * reads, whose channels go through every value of 8 bits, or through the ends and a seeded
+ * spread of 10 and 16.
+ */
+function valuesOf(){
+    return Object.entries(VERTEX_FORMAT).filter(([, format])=>isNormalized(format))
+        .map(([dxgi, format], index)=>{
+            const size = VERTEX_FORMAT_BYTES[format];
+            const eight = format.includes('norm8');
+            const vertices = eight ? ROW / size : ROW;
+            const next = random((index + 1) * 2654435761);
+            // Little-endian words of all zeros and ones, the signed ends, then what comes.
+            const ends = [0x00, 0xff, 0x7f, 0x80, 0x01, 0xfe].flatMap(high=>
+                [0x00, 0xff, 0x01].map(low=>[low, high]));
+            const values = eight ? Array.from({ length: ROW }, (_, value)=>value)
+                : [...ends.flatMap(([low, high])=>Array(size / 2).fill([low, high]).flat()),
+                    ...Array.from({ length: ROW * size }, ()=>Math.floor(next() * 256))];
+            const stride = size + 1;
+            const bytes = Array.from({ length: vertices * stride + 4 }, (_, at)=>(
+                at % stride < size ? values[Math.floor(at / stride) * size + at % stride] ?? 0
+                    : 0));
+            return armsOf({ name: 'every value', format, dxgi: Number(dxgi), size, vertices,
+                instances: 1, perInstance: false, rate: 1, startInstance: 0, startVertex: 0,
+                indirect: false, stride, elementOffset: 0, bufferOffset: 0, bytes });
+        });
+}
+
+/**
+ * A case with its shaders and the two arms' streams.
+ *
+ * @param {{ name: string, format: string, dxgi: number, size: number, vertices: number,
+ *     instances: number, perInstance: boolean, rate: number, startInstance: number,
+ *     startVertex: number, indirect: boolean, stride: number, elementOffset: number,
+ *     bufferOffset: number, bytes: number[] }} laid
+ */
+function armsOf(laid){
+    const { format, size, vertices, instances, perInstance, rate, startInstance, startVertex,
+        indirect, stride, elementOffset, bufferOffset, bytes } = laid;
+    const pulledOnly = Object.values(PULLED_VERTEX_FORMAT).includes(format);
+    const normal = isNormalized(format);
     /** @param {number} element @returns {number[]} its bytes */
     const elementBytes = element=>bytes.slice(bufferOffset + element * stride + elementOffset,
         bufferOffset + element * stride + elementOffset + size);
     /** @param {number[]} one an element's bytes @returns {number[]} as the reference arm gives it */
     const decoded = one=>{
+        if (normal)
+        {
+            return [...new Uint8Array(Float32Array.from(normalizedOf(format, one)).buffer)];
+        }
         if (!pulledOnly)
         {
             return [...one, ...new Array(Math.ceil(size / 4) * 4 - size).fill(0)];
@@ -183,7 +274,7 @@ function caseOf(seed){
         return [...new Uint8Array(Float32Array.from([...channels, 1]).buffer)];
     };
     // The repacked arm: one element a vertex, or a instance from instance zero.
-    const packedStride = pulledOnly ? 16 : Math.ceil(size / 4) * 4;
+    const packedStride = pulledOnly || normal ? 16 : Math.ceil(size / 4) * 4;
     const packed = (perInstance
         ? Array.from({ length: instances }, (_, i)=>elementBytes(rate === 0 ? startInstance
             : startInstance + Math.floor(i / rate)))
@@ -195,8 +286,7 @@ function caseOf(seed){
     const positions = Array.from({ length: startVertex + vertices }, (_, e)=>[
         -1 + 2 * (Math.max(0, e - startVertex) + 0.5) / vertices, 1, 0, 1]).flat();
     return {
-        seed, format, dxgi: Number(dxgi), size, vertices, instances, perInstance, rate,
-        startInstance, startVertex, indirect, stride, elementOffset, bufferOffset,
+        ...laid, pulledOnly,
         ...shaders(componentTypeOf(format)),
         positions,
         arms: [
@@ -204,8 +294,92 @@ function caseOf(seed){
                 places: places(startInstance) },
             { bytes: packed, stride: packedStride, elementOffset: 0, bufferOffset: 0,
                 rate: perInstance ? 1 : 0, startInstance: 0, indirect: false,
-                places: places(0), ...(pulledOnly ? { dxgi: RGBA32_FLOAT } : {}) },
+                places: places(0), ...(pulledOnly || normal ? { dxgi: RGBA32_FLOAT } : {}) },
         ],
+    };
+}
+
+/**
+ * The normalised readings of a typed buffer and of packed texels: the WGSL that reads the two
+ * words `w`, and the four floats it must make of them.
+ *
+ * @returns {{ name: string, helpers: string, value: string,
+ *     of: (words: number[]) => number[] }[]}
+ */
+function readings(){
+    /** @param {string} format as a vertex format is named @param {number} size */
+    const reader = (format, size)=>(/** @type {number[]} */ words)=>normalizedOf(format,
+        [...new Uint8Array(Uint32Array.from(words).buffer)].slice(0, size));
+    /** @param {string} name with `norm` in it: its kind, its channels' bits and their count */
+    const shape = name=>{
+        if (/10.*2/.test(name))
+        {
+            return { format: 'unorm10-10-10-2', size: 4 };
+        }
+        const bits = name.includes('16') ? 16 : 8;
+        const count = /** @type {RegExpMatchArray} */ (name.match(/^[rgba]+|[RGBA](?=\d)/gi)
+        ).join('').length;
+        return { format: `${/snorm/i.test(name) ? 's' : 'u'}norm${bits}x${count}`
+            + (/^b/i.test(name) ? '-bgra' : ''), size: bits * count / 8 };
+    };
+    const typed = Object.entries(DXGI_FORMAT).filter(([name])=>/^[RGBA\d]+_[US]NORM$/.test(name)
+        && HELPERS.bufferElement.text.some(line=>
+            new RegExp(`case [^:]*\\b${/** @type {any} */ (DXGI_FORMAT)[name]}u\\b`).test(line)));
+    return [
+        ...typed.map(([name, format])=>({ name: `buffer ${name}`,
+            helpers: HELPERS.bufferElement.text.join('\n'),
+            value: `bufferElement(${format}u, vec4<u32>(w, 0u, 0u), 0u)`,
+            of: reader(shape(name).format, shape(name).size) })),
+        ...Object.entries(PACKED_TEXELS).filter(([name])=>name.includes('norm'))
+            .map(([name, { bytes, unpack }])=>({ name: `texel ${name}`,
+                helpers: `fn unpacked(b: u32) -> vec4<u32> { return ${unpack}; }`,
+                value: `unpacked(w.x & ${bytes === 4 ? '0xffffffff' : 2 ** (bytes * 8) - 1}u)`,
+                of: reader(shape(name).format, bytes) })),
+    ];
+}
+
+/** What runs in the page for a reading: its floats' bits, for each pair of words. */
+function readingRunner(){
+    const page = /** @type {any} */ (globalThis);
+    /** @param {{ helpers: string, value: string, words: number[] }} reading */
+    page.readRun = async({ helpers, value, words })=>{
+        const { device, error } = await page.pullDevice;
+        if (!device)
+        {
+            return { error };
+        }
+        const module = device.createShaderModule({ code: `${helpers}
+            @group(0) @binding(0) var<storage, read> given: array<vec2<u32>>;
+            @group(0) @binding(1) var<storage, read_write> made: array<vec4<u32>>;
+            @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) at: vec3<u32>) {
+                if (at.x >= arrayLength(&given)) { return; }
+                let w = given[at.x];
+                made[at.x] = ${value};
+            }` });
+        const refused = (await module.getCompilationInfo()).messages.filter(
+            (/** @type {any} */ message)=>message.type === 'error');
+        if (refused.length > 0)
+        {
+            return { error: refused[0].message };
+        }
+        const { STORAGE, COPY_DST, COPY_SRC, MAP_READ } = page.GPUBufferUsage;
+        const count = words.length / 2;
+        const given = device.createBuffer({ size: count * 8, usage: STORAGE | COPY_DST });
+        const made = device.createBuffer({ size: count * 16, usage: STORAGE | COPY_SRC });
+        const read = device.createBuffer({ size: count * 16, usage: MAP_READ | COPY_DST });
+        device.queue.writeBuffer(given, 0, Uint32Array.from(words));
+        const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module } });
+        const commands = device.createCommandEncoder();
+        const pass = commands.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+            entries: [given, made].map((buffer, binding)=>({ binding, resource: { buffer } })) }));
+        pass.dispatchWorkgroups(Math.ceil(count / 64));
+        pass.end();
+        commands.copyBufferToBuffer(made, 0, read, 0, count * 16);
+        device.queue.submit([commands.finish()]);
+        await read.mapAsync(page.GPUMapMode.READ);
+        return { bits: [...new Uint32Array(read.getMappedRange())] };
     };
 }
 
@@ -299,14 +473,17 @@ async function main(){
     const cases = argument('--cases', 60);
     const firstSeed = argument('--seed', 1);
     let failed = 0;
-    await onGatePage([pageRunner], async call=>{
+    await onGatePage([pageRunner, readingRunner], async call=>{
         /** @type {Record<string, number>} */
-        const kinds = { pulled: 0, indirect: 0, stepped: 0, everyInstance: 0, pulledOnly: 0 };
-        for (let seed = firstSeed; seed < firstSeed + cases; seed++)
+        const kinds = { pulled: 0, indirect: 0, stepped: 0, everyInstance: 0, pulledOnly: 0,
+            everyValue: 0 };
+        const scenes = [...valuesOf(),
+            ...Array.from({ length: cases }, (_, at)=>caseOf(firstSeed + at))];
+        for (const scene of scenes)
         {
-            const scene = caseOf(seed);
+            kinds.everyValue += scene.name === 'every value' ? 1 : 0;
             kinds.pulled += scene.stride % 4 !== 0 ? 1 : 0;
-            kinds.pulledOnly += scene.arms[1].dxgi === RGBA32_FLOAT ? 1 : 0;
+            kinds.pulledOnly += scene.pulledOnly ? 1 : 0;
             kinds.indirect += scene.indirect ? 1 : 0;
             kinds.stepped += scene.perInstance && scene.rate > 1 ? 1 : 0;
             kinds.everyInstance += scene.perInstance && scene.rate === 0 ? 1 : 0;
@@ -320,15 +497,38 @@ async function main(){
             failed += fine ? 0 : 1;
             if (!fine)
             {
-                console.log(`seed ${seed} (${scene.format}, stride ${scene.stride},`
+                console.log(`${scene.name} (${scene.format}, stride ${scene.stride},`
                     + ` ${scene.perInstance ? `per instance at rate ${scene.rate}` : 'per vertex'},`
                     + ` first instance ${scene.startInstance}${scene.indirect ? ', indirect' : ''})`
                     + ` differs: ${JSON.stringify({ laid, packed, said: got.said,
                         error: got.error })}`);
             }
         }
-        console.log(`${cases - failed} of ${cases} cases drew the same bits both ways`
-            + ` (${JSON.stringify(kinds)})`);
+        console.log(`${scenes.length - failed} of ${scenes.length} cases drew the same bits both`
+            + ` ways (${JSON.stringify(kinds)})`);
+        // Every byte in every place, then a seeded spread for the wider channels.
+        const next = random(firstSeed);
+        const words = [...Array.from({ length: 256 }, (_, n)=>[0x01010101 * n, 0x01010101 * n]),
+            ...Array.from({ length: 1024 }, ()=>[next() * 2 ** 32, next() * 2 ** 32])].flat()
+            .map(word=>word >>> 0);
+        const all = readings();
+        let exact = 0;
+        for (const { name, helpers, value, of } of all)
+        {
+            const { bits = [], error } = await call('readRun', { helpers, value, words });
+            const wanted = new Uint32Array(Float32Array.from(Array.from(
+                { length: words.length / 2 }, (_, at)=>of(words.slice(at * 2, at * 2 + 2)))
+                .flat()).buffer);
+            const off = wanted.findIndex((word, at)=>word !== bits[at]);
+            exact += off < 0 ? 1 : 0;
+            if (off >= 0)
+            {
+                console.log(`${name}: ${error ?? `channel ${off % 4} of 0x${
+                    words[(off >> 2) * 2].toString(16)} is ${bits[off]}, not ${wanted[off]}`}`);
+            }
+        }
+        failed += all.length - exact;
+        console.log(`${exact} of ${all.length} normalised readings exact in a compute shader`);
     });
     process.exitCode = failed === 0 ? 0 : 1;
 }
