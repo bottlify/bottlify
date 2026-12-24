@@ -14,7 +14,7 @@
 
 import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
-import { createCxxFileFunctions } from './cxx-files.js';
+import { borrowingFrom, createCxxFileFunctions } from './cxx-files.js';
 import { createCxxMathFunctions } from './cxx-math.js';
 import { createCxxThreadFunctions } from './cxx-threads.js';
 import { longName } from './classes.js';
@@ -317,13 +317,11 @@ export function createMsvcp120Functions(crt, host){
         return at;
     }), noRoom: 0 };
     /** std::random_device's number: the system's, as rand_s gives it. */
-    table['?_Random_device@std@@YAIXZ'] = { ...cdecl('unsigned int _Random_device(void)', ()=>{
-        const at = wholeAddress(crt.calloc.handler([1, 4]));
-        crt.rand_s.handler([at]);
-        const number = guest.u32(at);
-        crt.free.handler([at]);
-        return number;
-    }), noRoom: 0 };
+    table['?_Random_device@std@@YAIXZ'] = { ...cdecl('unsigned int _Random_device(void)',
+        ()=>borrowingFrom(crt)(4, at=>{
+            crt.rand_s.handler([at]);
+            return guest.u32(at);
+        }, 0)), noRoom: 0 };
     return Object.assign(table, createCxxFileFunctions(crt, host, named),
         host.fpu ? createCxxMathFunctions(crt, { guest, fpu: host.fpu }) : {},
         createCxxThreadFunctions(crt, host, { vtable: '??_7_Pad@std@@6B@',

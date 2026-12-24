@@ -11,6 +11,7 @@
 
 import { argBytesOf } from '../../../system/signature.js';
 import { slotWordsOf, wideSlots } from './format.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * How many stack slots a variadic function reads past its fixed arguments.
@@ -58,7 +59,9 @@ export const variadic = (sig, handler, slots = VARIADIC_SLOTS)=>{
         const high = args.high?.slice(fixed);
         return handler(args.slice(0, fixed), {
             slots: ()=>(high ? wideSlots(passed.flatMap((low, at)=>[low, high[at]])) : passed),
-            pointer: index=>(passed[index] ?? 0) + (high?.[index] ?? 0) * 2 ** 32,
+            // The bridge's low half has a sign, which is no part of an address; a caller of ours
+            // gives the address whole.
+            pointer: index=>wholeAddress(passed[index] ?? 0) + (high?.[index] ?? 0) * 2 ** 32,
         }, ...more);
     };
     return { ...cdecl(sig, split), argBytes: argBytesOf({ sig }) + slots * 4, [VARIADIC]: true };
