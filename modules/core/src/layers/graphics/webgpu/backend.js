@@ -1770,8 +1770,7 @@ export function createBackend(options){
          * @param {any} owner  the scope that recorded it
          * @param {number} [cut]  what `openRecording` numbered it
          * @param {number} [time]  when, which the frame shown of it says (`presentTo`)
-         * @returns {number} the cut, which the frame that replays it names
-         *     to `beginFrame`
+         * @returns {number} the cut, which the frame that replays it names to `beginFrame`
          */
         markPresent({ frames }, cut, time){
             return frames.mark(cut, time);
