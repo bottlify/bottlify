@@ -633,6 +633,10 @@ export function createSeh64(host){
             return { visit: { fn, handler: unwound.handler, handlerData: unwound.handlerData,
                 establisher: unwound.establisher, context: frameContext, memo } };
         }
+        if (unwinder.unwindRoutine(context))
+        {
+            return {};
+        }
         if (unwinder.known(context.rip))
         {
             unwinder.unwindLeaf(context);
@@ -1519,7 +1523,7 @@ export function createSeh64(host){
                         {
                             unwinder.unwindLeaf(context);
                         }
-                        else
+                        else if (!unwinder.unwindRoutine(context))
                         {
                             break;
                         }

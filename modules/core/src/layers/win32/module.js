@@ -2126,7 +2126,8 @@ export function createWin32Module(){
                 // The code a 64-bit process's callbacks start at, which
                 // loads their argument registers whole.
                 bridge.placeLongCall((/** @type {Uint8Array} */ code)=>{
-                    const at = placeCode(code.length);
+                    // Its frame is the call's that made it, which the dispatcher knows.
+                    const at = placeCode(code.length, false);
                     if (at !== 0)
                     {
                         memory.writeBytes(at, code);
@@ -2698,6 +2699,9 @@ export function createWin32Module(){
                     guest,
                     /** @param {number} address */
                     imageOf: address=>modules.imageOf?.(address) ?? null,
+                    // Guest code of ours, in a module or placed by itself.
+                    routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
+                    instructionAt: cpuRegisters.instructionAt,
                     // A JIT's lookup callback, called on the thread whose
                     // exception is being dispatched.
                     /** @param {number} entry @param {number[]} args */

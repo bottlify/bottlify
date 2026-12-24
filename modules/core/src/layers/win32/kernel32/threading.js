@@ -991,7 +991,7 @@ export function createThreadingFunctions(host){
             const at = words === null || !allocateCode ? trap
                 : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
                     { allocateCode, guest }, { HANDLE_WORDS: words,
-                        ...name === 'WaitForSingleObject' && (kernel.processors?.() ?? 1) > 1
+                        ...name === 'WaitForSingleObject' && kernel.processors() > 1
                             ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
             placedRoutines.set(name, at);
             return at;

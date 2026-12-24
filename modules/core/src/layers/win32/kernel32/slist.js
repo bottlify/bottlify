@@ -56,7 +56,7 @@ export function createSListFunctions(host){
     const long = host.pointerSize === 8;
 
     /** A name's x86-64, for a 64-bit process. @param {keyof typeof SLIST_LONG} name */
-    const inGuest = name=>({ long: ()=>SLIST_LONG[name], leaf: true });
+    const inGuest = name=>({ long: ()=>SLIST_LONG[name] });
 
     /** The header's fields, out of its quadword read once. @param {bigint} quad */
     const fieldsOf = quad=>({

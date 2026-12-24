@@ -6,6 +6,7 @@
 
 import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
+import { XMM as XMM_FIRST, callerFrameAt } from './routine-frames.js';
 
 /**
  * x64 unwinding: how a 64-bit frame is taken off the stack without running
@@ -53,6 +54,7 @@ const RUNTIME_FUNCTION_SIZE = 12;
 
 /** RSP's number, as the codes and the encoding name the registers. */
 const RSP = 4;
+const DIRECTION = 0x400;
 
 /** Chained entries followed at most before the data is taken as damaged. */
 const CHAIN_LIMIT = 32;
@@ -114,6 +116,10 @@ export const stackOf = context=>Number(BigInt.asUintN(64, context.gpr[RSP]));
  *     table: { address: number, size: number } | null } | null} imageOf
  *     The image an address lies in and its exception directory, an RVA and a
  *     size; null outside every image.
+ * @property {(address: number) => ({ from: number, to: number } | null)} [routineOf]
+ *     The routine of ours an address lies in: guest code with no unwind data of its own.
+ * @property {(read: (at: number) => number, address: number) => any} [instructionAt]
+ *     The instruction there, decoded.
  * @property {(entry: number, args: number[]) => Promise<number | bigint>} [callGuest]
  *     Calls a routine of the program's and answers RAX: how a range a program
  *     described with RtlInstallFunctionTableCallback is asked for its entry.
@@ -556,6 +562,48 @@ export function createUnwinder(host){
      */
     const unwindLeaf = context=>returnFrom(context);
 
+    /**
+     * One frame off a routine of ours, which has no entry and need not be a leaf: its caller's
+     * registers from where its bytes say it has them (`routine-frames.js`).
+     *
+     * @param {UnwindContext} context
+     * @returns {boolean}  false, the context as it was, where `rip` is in none, or what it did
+     *     with a register is not known
+     */
+    const unwindRoutine = context=>{
+        const pc = wholeAddress(context.rip);
+        const routine = host.routineOf?.(pc) ?? null;
+        const { instructionAt } = host;
+        const found = routine && instructionAt ? callerFrameAt(
+            at=>instructionAt(address=>guest.u8(address), at), routine, pc) : null;
+        if (found === null)
+        {
+            return false;
+        }
+        const rsp = stackOf(context);
+        const before = copyContext(context);
+        for (const { reg, held, at } of found.kept)
+        {
+            if (reg < XMM_FIRST)
+            {
+                context.gpr[reg] = at === undefined ? before.gpr[/** @type {number} */ (held)]
+                    : guest.u64(rsp + at);
+            }
+            else if (at !== undefined)
+            {
+                const words = new DataView(context.xmm.buffer, context.xmm.byteOffset);
+                const place = (reg - XMM_FIRST) * 16;
+                words.setBigUint64(place, guest.u64(rsp + at), true);
+                words.setBigUint64(place + 8, guest.u64(rsp + at + 8), true);
+            }
+        }
+        context.gpr[RSP] = BigInt(rsp + found.up);
+        // A copy downwards is stopped with the direction set, which its caller never has.
+        context.eflags &= ~DIRECTION;
+        returnFrom(context);
+        return true;
+    };
+
     return {
         lookup,
         resolve,
@@ -573,6 +621,7 @@ export function createUnwinder(host){
         imageBase: pc=>host.imageOf(wholeAddress(pc))?.base ?? 0,
         virtualUnwind,
         unwindLeaf,
+        unwindRoutine,
         known,
 
         /**

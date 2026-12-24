@@ -1753,6 +1753,14 @@ export function createCpuModule(){
                  */
                 writeXmm: (index, words)=>started().writeXmm(index, words),
                 /**
+                 * The instruction at `address`, decoded at the process's width off the bytes
+                 * `read` answers; one `refused` where there is none.
+                 *
+                 * @param {(at: number) => number} read @param {number} address
+                 */
+                instructionAt: (read, address)=>state.engine.decode(read, address,
+                    { bits: settings.bits }),
+                /**
                  * A long-mode thread's state whole, as it stands on the
                  * processor: the sixteen general registers, the flags, the
                  * XMM registers and MXCSR -- what an x64 CONTEXT is made of.
