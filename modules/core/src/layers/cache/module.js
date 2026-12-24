@@ -105,8 +105,8 @@ const heldLine = byName=>Object.entries(byName).sort(([, one], [, two])=>two.byt
  */
 const OWNED = reserveFlags({ onlyCopy: true, disk: 'run' });
 
-/** Whole names a space keeps made, at most: past it it makes them again. */
-const NAMES_KEPT = 1 << 16;
+/** Whole names in each of a space's two generations: more than a program asks for in turns. */
+const NAMES_KEPT = 256;
 
 /**
  * The names `name/...` of the run's cache as a space, read through `reader`.
@@ -133,27 +133,30 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
     /** What every put of the space asks for, as the word Cellar reads. */
     const writes = cacheWrites(reader, reserveFlags({ onlyCopy, disk, idle }));
     /**
-     * Each key's whole name, made once: a hit is then a lookup by the same
-     * string, whose hash the engine keeps (a key is a caller's own string
-     * kept the same way, a block's or a range's).
+     * Each key's whole name, joined once while it is asked again and again: a hit makes
+     * nothing. Two generations, as most names are read once and never again: a name met goes
+     * to the younger, and what the older holds is forgotten as the younger fills.
      *
      * @type {Map<string, string>}
      */
-    const names = new Map();
+    let younger = new Map();
+    /** @type {Map<string, string>} */
+    let older = new Map();
     /** @param {string} key */
-    const named = key=>{
-        let whole = names.get(key);
-        if (whole === undefined)
+    const joined = key=>{
+        const whole = older.get(key) ?? `${name}/${key}`;
+        if (younger.size >= NAMES_KEPT)
         {
-            if (names.size >= NAMES_KEPT)
-            {
-                names.clear();
-            }
-            whole = `${name}/${key}`;
-            names.set(key, whole);
+            const forgotten = older;
+            older = younger;
+            forgotten.clear();
+            younger = forgotten;
         }
+        younger.set(key, whole);
         return whole;
     };
+    /** @param {string} key */
+    const named = key=>younger.get(key) ?? joined(key);
     return {
         look: key=>reader.look(named(key)),
         with: (key, read, options)=>reader.with(named(key), read, options),
