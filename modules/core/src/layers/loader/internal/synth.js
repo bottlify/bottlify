@@ -104,14 +104,16 @@ const DEFAULT_ORDINAL_BASE = 1;
  *   In `code`: the four bytes at `at` are a relative jump's displacement to
  *   the guest address `target`, filled in here, where the code's own address
  *   is known -- a direct jump into a host stub, as a trampoline makes.
- * @property {{ at: number, to: string, offset?: number }[]} [pointers]
+ * @property {{ at: number, to: string, offset?: number, image?: boolean }[]} [pointers]
  *   In `data` or `code`: the bytes at `at` are the address of the export
  *   named `to`, `offset` bytes into it - in `data` a pointer, eight bytes in a
  *   64-bit module, and in `code` four, a 64-bit module's an absolute disp32
  *   below 2 GiB - filled in here, where every export has
  *   its place -- a vtable's slots, the runtime type information a vtable and a
  *   type point into, a table's pointers to the blocks it holds, and the
- *   variable a function of the library keeps its state in.
+ *   variable a function of the library keeps its state in. With `image`, four
+ *   bytes at either width: how far the export is from the module's base, as a
+ *   64-bit image's throw data names its parts.
  * @property {number} [entry]
  *   For `data`: the export's address is this many bytes into it. A vtable is
  *   exported at its first slot, with the word before it pointing at its
@@ -181,7 +183,7 @@ function fixups(entry, rva, base, long, layout, view){
     {
         return;
     }
-    for (const { at, to, offset = 0 } of entry.pointers)
+    for (const { at, to, offset = 0, image = false } of entry.pointers)
     {
         const target = layout.table.get(to);
         if (!target)
@@ -189,7 +191,12 @@ function fixups(entry, rva, base, long, layout, view){
             throw new Error(`export "${entry.name}" points at "${to}", which is not one`);
         }
         const address = target.address + offset;
-        if (long && entry.data)
+        if (image)
+        {
+            checkField(rva + at, 4, layout.summary.size);
+            view.setUint32(rva + at, address - base, true);
+        }
+        else if (long && entry.data)
         {
             checkField(rva + at, 8, layout.summary.size);
             const value = BigInt(address);

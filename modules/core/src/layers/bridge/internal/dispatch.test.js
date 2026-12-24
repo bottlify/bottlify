@@ -10,7 +10,7 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
 import { createDispatcher } from './dispatch.js';
-import { longMachine as machine64 } from './long-machine.fixture.js';
+import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
@@ -1513,6 +1513,29 @@ test('a variadic call near the top of the stack reads what is there and zero pas
     m.dispatcher.dispatch(1);
 
     assert.deepEqual(seen, [0x11, 0x22, 0x33, 0, 0, 0]);
+});
+
+test('at 64 bits too, a variadic call near the top of the stack reads zero past it', ()=>{
+    // Four registers, a fifth argument on the stack, and there it ends.
+    const slot = LONG_RSP + 0x28;
+    /** @type {number[]} */
+    let seen = [];
+    /** @param {number} top */
+    const call = top=>{
+        const m = machine64({ registers: { rcx: 1n, r11: 2n, r8: 3n, r9: 4n },
+            words: new Map([[LONG_RSP, 0x401234], [slot, 5]]), top });
+        m.dispatcher.register(1, { name: 'msvcrt.dll!printf', convention: Convention.CDECL,
+            argBytes: 8 * 4,
+            /** @param {number[]} args */
+            handler: args=>{
+                seen = args.slice();
+                return 0;
+            } });
+        m.dispatcher.dispatch(1);
+    };
+    call(slot + 8);
+    assert.deepEqual(seen, [1, 2, 3, 4, 5, 0, 0, 0]);
+    assert.throws(()=>call(LONG_RSP), /Unmapped read/, 'a stack that is not there still fails');
 });
 
 test('a read that fails inside no region at all still fails', ()=>{

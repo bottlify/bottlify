@@ -17,21 +17,17 @@
  */
 
 import { guestEntry } from './guest-code.js';
+import { LATER_PRINTERS } from './functions.js';
 import { LATER_HEAP } from './heap.js';
 import { IOINFO_EXPORT, IOINFO_LAYOUTS, settle } from './io.js';
 import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterRuntime,
     watchedExports } from './invalid-parameter.js';
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
-import * as inGuestPrint from './inguest-print.js';
-import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 const EINVAL = 22;
-const ERANGE = 34;
-/** `_TRUNCATE`: a count that asks for as much as fits. */
-const TRUNCATE = 0xffffffff;
 
 /**
  * @typedef {Object} Msvcr80Host
@@ -43,6 +39,9 @@ const TRUNCATE = 0xffffffff;
  * @property {() => unknown} [currentThread]
  * @property {string} [library]  The DLL's name, MSVCR80.dll unless said: the
  *           2008 runtime, MSVCR90.dll, is the same table under its own name.
+ * @property {(crt: Record<string, any>, fail: (code: number) => number) =>
+ *           Record<string, any>} [later]  What a later runtime adds to this
+ *           table; `fail` sets its errno.
  */
 
 /**
@@ -169,6 +168,7 @@ export function createMsvcr80Functions(crt, host){
         ...crt,
         // The heap functions this runtime added: _recalloc, the aligned ones'.
         .../** @type {any} */ (crt)[LATER_HEAP] ?? {},
+        .../** @type {any} */ (crt)[LATER_PRINTERS] ?? {},
         // `__pioinfo` in this runtime's layout, over msvcrt's descriptors:
         // a program built against it reads `textmode` past the lock.
         ...(/** @type {any} */ (crt)[IOINFO_EXPORT]
@@ -230,43 +230,6 @@ export function createMsvcr80Functions(crt, host){
             handler: ([buffer, count, format, , list])=>
                 crt._vsnwprintf.handler([buffer, count, format, list]),
         },
-
-        /**
-         * At most `count` characters and a terminator, in a buffer of `size`.
-         * Output cut short is -1: under _TRUNCATE with what fit kept; under a
-         * count the buffer could not hold, with the buffer emptied and
-         * ERANGE, as the invalid-parameter handler that returns leaves it.
-         */
-        _vsnprintf_s: signed(
-            'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
-                + 'const char *format, va_list args)',
-            guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
-                /** @param {number[]} args */
-                handler: ([buffer, size, count, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
-                        || wholeAddress(format) === 0)
-                    {
-                        fail(EINVAL);
-                        return -1;
-                    }
-                    const room = (size >>> 0) - 1;
-                    const limit = (count >>> 0) === TRUNCATE ? room : Math.min(count >>> 0, room);
-                    const written = crt._vsnprintf.handler([buffer, limit, format, list]) | 0;
-                    if (written >= 0)
-                    {
-                        guest.set8(wholeAddress(buffer) + written, 0);
-                        return written;
-                    }
-                    if ((count >>> 0) === TRUNCATE || (count >>> 0) <= room)
-                    {
-                        guest.set8(wholeAddress(buffer) + limit, 0);
-                        return -1;
-                    }
-                    guest.set8(buffer, 0);
-                    fail(ERANGE);
-                    return -1;
-                },
-            })),
 
         /**
          * fopen, the stream written through `file` (NULL on a failure) and
@@ -366,6 +329,8 @@ export function createMsvcr80Functions(crt, host){
 
         /** The runtime's own blocks, from its own heap. */
         _malloc_crt: crt.malloc,
+        _calloc_crt: crt.calloc,
+        _realloc_crt: crt.realloc,
 
         /**
          * The small-block heap is the system heap's on every Windows this
@@ -420,34 +385,6 @@ export function createMsvcr80Functions(crt, host){
             },
         },
 
-        /**
-         * The text whole and its length; when it does not fit, the buffer
-         * emptied, -1 and ERANGE. No buffer, size or format is EINVAL.
-         */
-        vswprintf_s: signed(
-            'int vswprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, va_list args)',
-            guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
-                /** @param {number[]} args */
-                handler: ([buffer, size, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
-                        || wholeAddress(format) === 0)
-                    {
-                        fail(EINVAL);
-                        return -1;
-                    }
-                    const length = crt._vsnwprintf.handler([0, 0, format, list]) | 0;
-                    if (length < 0 || length + 1 > (size >>> 0))
-                    {
-                        guest.set16(buffer, 0);
-                        fail(length < 0 ? EINVAL : ERANGE);
-                        return -1;
-                    }
-                    crt._vsnwprintf.handler([buffer, size, format, list]);
-                    guest.set16(wholeAddress(buffer) + length * 2, 0);
-                    return length;
-                },
-            })),
-
         // std::exception: msvcrt's exception class, which Visual C++ 2005
         // moved into the namespace without changing it.
         '??0exception@std@@QAE@ABQBD@Z': crt['??0exception@@QAE@ABQBD@Z'],
@@ -466,6 +403,7 @@ export function createMsvcr80Functions(crt, host){
         '??4exception@std@@QEAAAEAV01@AEBV01@@Z': crt['??4exception@@QAEAAV0@ABV0@@Z'],
         '?what@exception@std@@UEBAPEBDXZ': crt['?what@exception@@UBEPBDXZ'],
     };
+    Object.assign(table, host.later?.(table, fail));
     // Every export a call of this runtime: what its functions refuse reaches
     // its handler, where msvcrt.dll's same function answers EINVAL alone.
     return seam ? watchedExports(table, seam.watch, invalid) : table;

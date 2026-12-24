@@ -571,6 +571,22 @@ test('a 64-bit module\'s variable holds another export\'s address whole, past 4 
     }), /disp32/);
 });
 
+test('a pointer from the image\'s base is four bytes at either width', ()=>{
+    for (const [long, base] of /** @type {[boolean, number][]} */ ([[true, 0x1_8000_0000],
+        [false, 0x38000000]]))
+    {
+        const module = synthesiseModule({ name: 'LIB.dll', base, long, exports: [
+            { name: 'thrown', data: new Uint8Array(8).fill(0xff),
+                pointers: [{ at: 0, to: 'type', offset: 2, image: true }] },
+            { name: 'type', data: new Uint8Array(4) }] });
+        const at = /** @type {number} */ (module.addressOf('thrown')) - base;
+        const view = new DataView(module.bytes.buffer);
+        assert.equal(view.getUint32(at, true),
+            /** @type {number} */ (module.addressOf('type')) + 2 - base);
+        assert.equal(view.getUint32(at + 4, true), 0xffffffff, 'the four after it untouched');
+    }
+});
+
 test('a program is an executable whose entry calls one routine and exits with its answer', ()=>{
     const program = synthesiseProgram({ library: 'bottlify.dll', routine: 'msiexec' });
     const image = parsePe(program.bytes);
