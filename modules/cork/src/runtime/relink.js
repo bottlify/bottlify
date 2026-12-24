@@ -112,8 +112,8 @@ const isShared = buffer=>typeof SharedArrayBuffer !== 'undefined'
  */
 export function createRelink(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeBase, codeShared, emitLayout, entries, formOptions, found, layout,
-        ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
+    const { clock, codeBase, codeShared, emitLayout, entries, formOptions, found,
+        layout, ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
         finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
@@ -803,6 +803,43 @@ export function createRelink(state){
     };
 
     /**
+     * A running region formed again, for a batch that takes its place: by the translator free
+     * now where one can (`first-batch.js`), as some are of five hundred blocks and each took the
+     * engine's thread milliseconds; else here, null where nothing was gained by it.
+     *
+     * @param {RegionRecord} record @param {import('./first-form.js').Again} again
+     * @param {{ copies: boolean, copying?: boolean, sites?: number[], quiet?: number }} of
+     * @param {boolean} apart  whether a translator can (`asksFirst`)
+     */
+    const formedAnew = (record, again, of, apart)=>{
+        const { entry, entryTop } = record;
+        const as = { ...of, replaces: record, targets: again.targets };
+        if (apart)
+        {
+            return { ...rt.firstOf(entry, entryTop), again, ...as };
+        }
+        const formedAt = clock();
+        const { region, missed } = formAgain(told=>formAt(entry, told), again);
+        counts.formingMs += clock() - formedAt;
+        noteUnformed(record, missed);
+        if (region === null)
+        {
+            counts.predictNotFormed++;
+            return null;
+        }
+        noteFormedAnew(as);
+        return { region, entryTop, stamp: stamp(region.pages), cached: null,
+            ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
+            flat: !rt.mapped, checked: record.checked === true, ...as };
+    };
+    /** One formed again is counted, for its calls or with copies.
+     * @param {{ copying?: boolean, quiet?: number }} of */
+    const noteFormedAnew = ({ copying, quiet = 0 })=>{
+        counts[copying === true ? 'copied' : 'reforms']++;
+        counts.predictQuiet += quiet;
+    };
+
+    /**
      * The indirect calls sampled `PREDICT_AFTER` times whose callees are not
      * yet in the regions holding them: each such region formed again with the
      * callees that took a share of its calls' samples (`callTargets`), all in
@@ -931,8 +968,6 @@ export function createRelink(state){
             }
         }
         const formed = [];
-        // Formed by the translator free now where one can (`first-batch.js`): some of these
-        // regions are of five hundred blocks, and each took the engine's thread milliseconds.
         const apart = rt.asksFirst();
         // Else as a batch's forming is (`holdMs`): those not reached are formed at the next
         // step. Formed in one call, a batch of them held the thread for thirty milliseconds.
@@ -950,29 +985,14 @@ export function createRelink(state){
             {
                 continue;
             }
-            /** @type {import('./first-form.js').Again} */
-            const again = { targets: [...targets], added: [...added], quiet: quiet.size > 0,
-                stops: record.stops, bases: record.bases };
-            const of = { copies: record.copies === true, replaces: record, targets: again.targets,
-                sites: [...added.keys(), ...quiet], quiet: quiet.size };
-            if (apart)
+            const one = formedAnew(record, { targets: [...targets], added: [...added],
+                worth: quiet.size > 0, stops: record.stops, bases: record.bases },
+            { copies: record.copies === true, sites: [...added.keys(), ...quiet],
+                quiet: quiet.size }, apart);
+            if (one !== null)
             {
-                formed.push({ ...rt.firstOf(record.entry, record.entryTop), again, ...of });
-                continue;
+                formed.push(one);
             }
-            const { region, missed } = formAgain(told=>formAt(record.entry, told), again);
-            noteUnformed(record, missed);
-            if (region === null)
-            {
-                counts.predictNotFormed++;
-                continue;
-            }
-            counts.predictQuiet += quiet.size;
-            counts.reforms++;
-            formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
-                cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked, flat: !rt.mapped,
-                checked: record.checked === true, ...of });
         }
         if (formed.length === 0)
         {
@@ -992,8 +1012,9 @@ export function createRelink(state){
      */
     const copiesStep = store=>{
         const formed = [];
+        const apart = rt.asksFirst();
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
-        const until = rt.holding() ? performance.now() + rt.creditNow() : Infinity;
+        const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         for (const record of copiesWanted)
         {
             if (formed.length > 0 && performance.now() >= until)
@@ -1012,12 +1033,12 @@ export function createRelink(state){
             {
                 forgetClosed(start, record);
             }
-            const region = formAt(record.entry, record);
-            formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
-                cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked, flat: !rt.mapped,
-                checked: record.checked === true, copies: true, copying: true, replaces: record,
-                ...(record.targets === undefined ? {} : { targets: record.targets }) });
+            const one = formedAnew(record, { targets: record.targets, added: [], worth: true,
+                stops: record.stops, bases: record.bases }, { copies: true, copying: true }, apart);
+            if (one !== null)
+            {
+                formed.push(one);
+            }
             if (formed.length >= settings.batchRegions)
             {
                 break;
@@ -1027,7 +1048,6 @@ export function createRelink(state){
         {
             return false;
         }
-        counts.copied += formed.length;
         finishBatch(formed, store);
         return true;
     };
@@ -1090,6 +1110,7 @@ export function createRelink(state){
         relinkDue,
         takeRelinked,
         noteUnformed,
+        noteFormedAnew,
         copiesStep,
     };
 }

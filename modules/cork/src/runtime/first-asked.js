@@ -169,9 +169,8 @@ export function createFirstAsked(state){
                     counts.predictNotFormed += Number('none' in first);
                     return;
                 }
-                counts.reforms++;
+                rt.noteFormedAnew(meta);
                 counts.reformsApart++;
-                counts.predictQuiet += meta.quiet;
             }
             inFlight.delete(keyOf(entry, entryTop));
             counts.firstsApart += Number(replaces === undefined);
