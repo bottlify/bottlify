@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+    describeShare,
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
@@ -208,6 +209,18 @@ test('the relinked functions line says whence each came, and the batch rooms lin
     'batch rooms: 5 batches lent, 1 of'
         + ' them nothing; 9 ranges, 3.0 MiB; 0.5 MiB in arrays of their own; takes 1.3 ms, longest'
         + ' 0.50 ms');
+});
+
+test('the share line is of what its own executor retired, no share of more than there was', ()=>{
+    assert.equal(describeShare({ translatedShare: 0.934, retired: 934, allRetired: 1000 }),
+        'share 93.4% (retired 934)');
+    assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 1000 }),
+        'share 0.0% (retired 0)');
+    assert.equal(describeShare({ translatedShare: 113.392, retired: 486e9, allRetired: 4286e6 }),
+        'share not measured (retired 486000000000 of 4286000000)');
+    assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 0 }),
+        'share not measured (retired 0 of 0)');
+    assert.equal(describeShare({}), 'share not measured (retired 0 of not measured)');
 });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{

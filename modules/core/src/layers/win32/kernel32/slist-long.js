@@ -14,7 +14,7 @@
 
 import { assemble } from '../msvcrt/guest-code.js';
 
-/** @typedef {Parameters<typeof assemble>[0]} Pieces */
+/** @typedef {import('../msvcrt/guest-code.js').Piece[]} Pieces */
 
 /**
  * The header's address kept in R10, its two quadwords in RDX:RAX. Each routine
@@ -82,11 +82,16 @@ export const SLIST_LONG = Object.freeze({
     ]),
     RtlInterlockedPushListSListEx: assemble(PUSH),
     InterlockedPopEntrySList: assemble([
+        'start',
         ...LOAD,
         'again',
         [0x48, 0x89, 0xd1, 0x48, 0x83, 0xe1, 0xf0], // mov rcx, rdx; and rcx, -16
         { jump: [0x74], to: 'empty', short: true }, // jz
+        // Another thread may have popped the entry and let its memory go since it was read off
+        // the header: the pop starts again, as Windows has it.
+        { faults: 'unheard', to: 'start', args: 1 },
         [0x48, 0x8b, 0x09],                         // mov rcx, [rcx]: its Next
+        { faults: null },
         // lea r8, [rax+0ffffh]: one off the depth, one to the sequence
         [0x4c, 0x8d, 0x80, 0xff, 0xff, 0x00, 0x00],
         ...SWAP,

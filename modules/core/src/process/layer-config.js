@@ -916,6 +916,9 @@ export async function layerConfig(deps){
                 read: name=>core().api('cpu').readReg32(name),
                 /** @param {string} name @param {number} value */
                 write: (name, value)=>core().api('cpu').writeReg32(name, value),
+                /** An instruction of the process's, read a byte at a time. */
+                instructionAt: (/** @type {(at: number) => number} */ read,
+                    /** @type {number} */ address)=>core().api('cpu').instructionAt(read, address),
                 /** One of a 64-bit thread's, whole. @param {string} name */
                 read64: name=>core().api('cpu').readReg64(name),
                 /** @param {string} name @param {bigint} value */
@@ -1003,7 +1006,7 @@ export async function layerConfig(deps){
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
                  * directory, read off the image a module carries. One of ours
-                 * carries none, and is one where its code is a leaf.
+                 * carries none: `routineOf` has its code.
                  *
                  * @param {number} address
                  */
@@ -1013,23 +1016,36 @@ export async function layerConfig(deps){
                     const at = wholeAddress(address);
                     for (const module of modules.all())
                     {
-                        if (module.loaded === false
+                        if (module.loaded === false || !module.image
                             || at < module.base || at >= module.base + (module.size ?? 0))
                         {
                             continue;
                         }
-                        if (!module.image && !module.leaves?.some(
-                            (/** @type {[number, number]} */ [from, to])=>at >= from && at < to))
-                        {
-                            return null;
-                        }
-                        const directory = module.image?.directories?.[DIR_EXCEPTION];
+                        const directory = module.image.directories?.[DIR_EXCEPTION];
                         return {
                             base: module.base,
                             size: module.size ?? 0,
                             table: directory && directory.size > 0
                                 ? { address: directory.address, size: directory.size } : null,
                         };
+                    }
+                    return null;
+                },
+                /**
+                 * The routine of ours an address in one of our modules lies in, of those a
+                 * module keeps (`routinesOf`); null elsewhere.
+                 *
+                 * @param {number} address
+                 */
+                routineOf: address=>{
+                    const at = wholeAddress(address);
+                    for (const { base, size = 0, routines } of modules.all())
+                    {
+                        if (routines && at >= base && at < base + size)
+                        {
+                            return routines.find((/** @type {{ from: number, to: number }} */ one)=>
+                                at >= one.from && at < one.to) ?? null;
+                        }
                     }
                     return null;
                 },

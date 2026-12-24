@@ -3206,14 +3206,13 @@ Windows 7 and later look at the program's history first, which is not kept from 
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
 
-**A316. At 64 bits a fault inside our guest code reaches the program's `__except` only from a
-leaf.** Temporary, until the compiler of guest code says where each routine keeps the registers it
-saves. An x86-64 routine of ours carries no unwind data, so one is unwound only if it declares
-that it moved neither the stack nor a kept register (`leaf`: the interlocked calls and the SLists);
-a fault in any other - `strlen` of a bad pointer - ends the program, where Windows enters the
-handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
-reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
-the pop again, here it is that thread's access violation. *2026-12-24.*
+**A316. Guest code of ours has no unwind data at 64 bits; its frame is read off its bytes.** A
+fault inside a routine of ours, or in what it calls back (`qsort`'s comparator), reaches the
+program's `__except` as on Windows: our unwinder follows the routine's instructions from its entry
+to where it stopped (`kernel32/routine-frames.js`), and ends the walk where it cannot, rather than
+enter a handler with wrong registers. No `RUNTIME_FUNCTION` describes the code, so a program that
+walks its own stack with `RtlLookupFunctionEntry` gets none for it and takes the routine for a
+leaf, which most are not; revisit when a program is found that does. *2026-12-24.*
 
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
@@ -3244,3 +3243,16 @@ for an object already in the collection. `IGameExplorer` (from Windows Vista) li
 `GameUX\Games` without reading its definition file and lets everybody play. Each says once that
 nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
 statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
+
+**A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
+`lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
+handler Windows runs them in: a vectored handler hears of the access violation first, the program's
+frames do not. A pop from an interlocked list whose entry went from memory starts again unheard, as
+the kernel has it, at most 1024 times in a row with the list as it was, its head and sequence
+unchanged, a bound chosen here; then it is the program's access violation
+(`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the program's exception,
+not a 0: the handler in Wine's kernel32 takes access violations alone, and Microsoft's documentation
+does not say. A page made read-only refuses the host's `lstrcat` and `lstrcpyn`, as on Windows,
+where `lstrcpy`'s guest code writes it (A248). A program found to rely on the other answer reopens
+it.
+*2026-12-24.*

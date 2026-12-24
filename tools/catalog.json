@@ -1429,7 +1429,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "A 64-bit process's graphics routine, and each compiled function the build marks one, is a leaf to the unwinder",
+   "question": "A 64-bit process's graphics routine, and each compiled function the build marks one, is a leaf to the unwinder, and it can follow the others",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-routine-leaves.test.js"
@@ -2280,6 +2280,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d11-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings",
+   "command": "node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]",
    "tests": []
   },
   {

@@ -72,7 +72,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeRelinked,
+    describePageFile, describeRelinked, describeShare,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory, describeWriteWatch,
@@ -956,10 +956,8 @@ function symbolName(at, symbols){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    const share = cork.translatedShare ?? 0;
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
-        + `, share ${(share * 100).toFixed(1)}%`
-        + ` (retired ${cork.retired ?? 0})`
+        + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
@@ -1359,7 +1357,8 @@ function describe(result, context, calls, symbols){
             }
             if (one.unanswered)
             {
-                say(`    e${one.index}: its last report ${one.unanswered}; the one before:`);
+                say(`    e${one.index}: its last report ${one.unanswered}; the one before,`
+                    + ` ${seconds(one.answeredMsAgo)} old:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
             // Where this executor's interpreter spent its instructions (`timings`).

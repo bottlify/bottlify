@@ -510,8 +510,8 @@ export function createWin32Module(){
             const memory = host.requireApi('memory');
             // VirtualQuery's page protections are available once kernel32 is built.
             /** @type {import('./kernel32/process-memory.js').PageState} */
-            const pageState = address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
-                PAGE_STATE](address);
+            const pageState = (address, until)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                PAGE_STATE](address, until);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -2144,7 +2144,8 @@ export function createWin32Module(){
                 // The code a 64-bit process's callbacks start at, which
                 // loads their argument registers whole.
                 bridge.placeLongCall((/** @type {Uint8Array} */ code)=>{
-                    const at = placeCode(code.length);
+                    // Its frame is the call's that made it, which the dispatcher knows.
+                    const at = placeCode(code.length, false);
                     if (at !== 0)
                     {
                         memory.writeBytes(at, code);
@@ -2698,6 +2699,8 @@ export function createWin32Module(){
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: ()=>kernel.currentThread(),
+                routineOf: address=>modules.routineOf?.(address) ?? null,
+                instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
                 guardPages,
@@ -2748,6 +2751,9 @@ export function createWin32Module(){
                     guest,
                     /** @param {number} address */
                     imageOf: address=>modules.imageOf?.(address) ?? null,
+                    // Guest code of ours, in a module or placed by itself.
+                    routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
+                    instructionAt: cpuRegisters.instructionAt,
                     // A JIT's lookup callback, called on the thread whose
                     // exception is being dispatched.
                     /** @param {number} entry @param {number[]} args */
@@ -2769,8 +2775,8 @@ export function createWin32Module(){
                     stackPointer: thread=>restingStack(thread),
                     callbackFrame: thread=>wholeAddress(thread.callbackFrames.at(-1).frameBase),
                     /** @param {any} where */
-                    continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
-                        long: where.long }, { below: where.below ?? where.rsp }),
+                    continueAt: ({ rip, rsp, eflags, long, below = rsp })=>
+                        bridge.continueAt({ eip: rip, esp: rsp, eflags, long }, { below }),
                     currentThread: ()=>kernel.currentThread(),
                     writable,
                     teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
@@ -4589,6 +4595,7 @@ export function createWin32Module(){
                     // one that knows about files answers for all of them.
                     ...createFileFunctions({
                         guest,
+                        pageState,
                         heap,
                         pointerSize,
                         divergence: config?.divergence,
