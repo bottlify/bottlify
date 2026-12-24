@@ -43,6 +43,8 @@ const fill = (record, streams)=>{
     }
     record.indices(gpu('indices'), 'uint16', 6);
     record.cut(1, 2, 5, 9);
+    record.vertexStage.begin(1);
+    record.pixelStage.begin(2);
     record.vertexStage.putBuffer(0, gpu('constants'), 0, 64);
     record.vertexStage.put(1, gpu('view'));
     record.pixelStage.put(3, gpu('sampler'));
@@ -72,6 +74,8 @@ test('a draw\'s record used again holds nothing of the frame before, and says th
         for (const one of [again, fresh])
         {
             one.stream(0, 'stream', 4, 8);
+            one.vertexStage.begin(1);
+            one.pixelStage.begin(1);
             one.vertexStage.put(2, 'view');
             one.pixelStage.putBuffer(0, 'constants', 0, 16);
             one.bind();

@@ -22,6 +22,21 @@ export class BindingRun {
      */
     #buffers = [];
 
+    /** How many are put so far. */
+    #count = 0;
+
+    /**
+     * Begins a draw's: `count` of them follow, and more may. The list is made that long at once,
+     * as one cut and grown again is made again.
+     *
+     * @param {number} count
+     */
+    begin(count){
+        this.list.length = count;
+        this.#count = 0;
+    }
+
+    /** Holds nothing that was bound. */
     clear(){
         for (let index = 0; index < this.list.length; index++)
         {
@@ -31,21 +46,19 @@ export class BindingRun {
                 this.#buffers[index].buffer = null;
             }
         }
-        this.list.length = 0;
-        return this;
     }
 
     /** @param {number} binding @param {any} resource  a view, a sampler, or a range of a buffer */
     put(binding, resource){
-        const entry = this.#entries[this.list.length] ??= { binding: 0, resource: null };
+        const entry = this.#entries[this.#count] ??= { binding: 0, resource: null };
         entry.binding = binding;
         entry.resource = resource;
-        this.list.push(entry);
+        this.list[this.#count++] = entry;
     }
 
     /** @param {number} binding @param {any} buffer @param {number} offset @param {number} size */
     putBuffer(binding, buffer, offset, size){
-        const range = this.#buffers[this.list.length] ??= { buffer: null, offset: 0, size: 0 };
+        const range = this.#buffers[this.#count] ??= { buffer: null, offset: 0, size: 0 };
         range.buffer = buffer;
         range.offset = offset;
         range.size = size;

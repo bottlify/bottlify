@@ -50,6 +50,8 @@ const MOST_CONSTANT_BYTES = 65536;
 const NO_VIEWS = Object.freeze([]);
 /** The strides of a draw that fetches no vertex. @type {number[]} */
 const NO_STRIDES = [];
+/** What the last look at a mapped resource found changed (`guestWritten`). */
+const CHANGED = { start: 0, end: 0 };
 /** Of a draw with no stage before the rasterizer. */
 const NO_FACTS = Object.freeze({ positioned: false, layered: false, routed: false });
 /** What each group a draw binds is said to be of. */
@@ -1223,7 +1225,8 @@ export function createRenderer(services){
      *
      * @param {any} backing
      * @param {number} at @param {number} length  the subresource, in the resource
-     * @returns {{ start: number, end: number } | null}  what changed, in the resource
+     * @returns {{ start: number, end: number } | null}  what changed, in the resource: read
+     *     before the next call
      */
     const guestWritten = (backing, at, length)=>{
         const guest = /** @type {GuestStorage} */ (services.guest);
@@ -1231,7 +1234,9 @@ export function createRenderer(services){
         if (!tracked)
         {
             guest.memory.snapshot(base + at, length, backing.bytes.subarray(at, at + length));
-            return { start: at, end: at + length };
+            CHANGED.start = at;
+            CHANGED.end = at + length;
+            return CHANGED;
         }
         const count = writtenSpans(tracked, base, backing.guest.length, at, at + length);
         if (count === 0)
@@ -1245,7 +1250,9 @@ export function createRenderer(services){
             const end = WRITTEN_SPANS[index + 1];
             guest.memory.snapshot(base + start, end - start, backing.bytes.subarray(start, end));
         }
-        return { start: WRITTEN_SPANS[0], end: WRITTEN_SPANS[count - 1] };
+        CHANGED.start = WRITTEN_SPANS[0];
+        CHANGED.end = WRITTEN_SPANS[count - 1];
+        return CHANGED;
     };
 
     /**
@@ -1968,7 +1975,7 @@ export function createRenderer(services){
                 return;
             }
             const lock = backing.gpu.lock(start, end - start, flags);
-            lock.data.set(backing.bytes.subarray(start, end));
+            lock.put(backing.bytes, start, end);
             backing.gpu.unlock(lock);
             return;
         }
@@ -3876,6 +3883,7 @@ export function createRenderer(services){
      */
     const bindingsFor = (stage, entries, uavs = NO_VIEWS, run = new BindingRun())=>{
         const fallback = placeholdersOf();
+        run.begin(entries.length);
         for (let index = 0; index < entries.length; index++)
         {
             const entry = entries[index];
@@ -5150,6 +5158,10 @@ export function createRenderer(services){
             bindingsFor(drawStage, entriesOf(state.vertexShader, state.vsVariant, STAGE.VERTEX),
                 NO_VIEWS, command.vertexStage);
         }
+        else
+        {
+            command.vertexStage.begin(0);
+        }
         if (pulling)
         {
             for (const { binding, resource } of pulledBindings(pulling, pipeline, draw))
@@ -5929,6 +5941,20 @@ export function createRenderer(services){
             }
             if (!hasBytes(resource, 'UpdateSubresource'))
             {
+                return;
+            }
+            if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+            {
+                const { bytes, size } = backingOf(resource);
+                const left = box ? box.left : 0;
+                const row = !box || (box.top < box.bottom && box.front < box.back
+                    && box.top === 0 && box.front === 0);
+                const length = row ? Math.max(0, Math.min(box ? box.right : size, size) - left) : 0;
+                putRows(bytes, left, length, data, 0, rowPitch, length, 1);
+                if (length > 0)
+                {
+                    upload(resource, 0, LockFlags.NONE, box);
+                }
                 return;
             }
             const held = subresourceBytes(resource, subresource);
