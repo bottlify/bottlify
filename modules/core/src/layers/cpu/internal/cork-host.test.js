@@ -3681,12 +3681,10 @@ test('an upper block also retires unchecked stores when the low block first sees
         runtime.noteHot(high, 0);
         runtime.noteHot(low, 0);
         await runtime.translatePending();
-        const entry = runtime.entryOf(low, 0);
-        assert.ok(entry >= 0);
-        assert.ok(runtime.entryOf(high, 0) >= 0);
+        assert.ok(runtime.entryOf(low, 0) >= 0 && runtime.entryOf(high, 0) >= 0);
         h.writeReg64('rsp', BigInt(high + 8192));
         h.writeReg64('rip', BigInt(low));
-        runtime.run(entry, 4);
+        assert.equal(runtime.entryOf(low, 0), -1, 'the unchecked region is not entered');
         const report = runtime.diagnostics();
         assert.equal(report.belowBlock.stackFar, 1);
         assert.equal(report.stackFar, 1);
@@ -3710,11 +3708,10 @@ test('an image checking a high rsp first accepts the later low stack switch only
         h.noteStack(stack, 4096);
         runtime.noteHot(upper, 0);
         await runtime.translatePending();
-        const entry = runtime.entryOf(upper, 0);
-        assert.ok(entry >= 0);
+        assert.ok(runtime.entryOf(upper, 0) >= 0);
         h.writeReg64('rsp', BigInt(upper + 8192));
         h.writeReg64('rip', BigInt(upper));
-        runtime.run(entry, 4);
+        assert.equal(runtime.entryOf(upper, 0), -1, 'the unchecked region is not entered');
         const first = runtime.diagnostics();
         assert.equal(first.stackFar, 1);
         assert.equal(first.belowBlock.looseStacks, true);
