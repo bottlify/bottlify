@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { readWaited } from './waited.js';
+
 /**
  * An image laid out from its file a range at a time, on any thread: the layout is
  * plain data (the loader makes it from the headers, `imageLayout`), so a thread that
@@ -417,9 +419,9 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
     /** Whether reads missed what is `under`'s to bring, since it was last asked. */
     let below = false;
     /** The word of a block in the place's list; null where the list is not here. */
-    const listed = (/** @type {number} */ block)=>reader.with(/** @type {string} */ (list),
-        body=>new DataView(body.buffer, body.byteOffset).getUint32((firstBlock + block) * 4, true),
-        { wait: true }) ?? null;
+    const listed = (/** @type {number} */ block)=>readWaited(reader, /** @type {string} */ (list),
+        body=>new DataView(body.buffer, body.byteOffset).getUint32((firstBlock + block) * 4, true))
+        ?? null;
     /**
      * A body cold or gone asked back of the thread that can (`warm`): a cold one
      * brought back now, a gone one fetched again and, where that is another thread,
@@ -470,11 +472,11 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                     continue;
                 }
                 const name = word === null ? /** @type {string} */ (list) : `${prefix}${word}`;
-                const read = word === null ? false : reader.with(name, body=>{
+                const read = word === null ? false : readWaited(reader, name, body=>{
                     into.set(body.subarray(at - block * blockSize, to - block * blockSize),
                         at - offset);
                     return true;
-                }, { wait: true });
+                });
                 if (read !== true)
                 {
                     missing.add(name);
