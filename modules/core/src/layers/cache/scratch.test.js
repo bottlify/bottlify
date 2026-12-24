@@ -482,7 +482,7 @@ test('a room refused has the reserve\'s place before anyone is waited for, and t
     // Another holder of the thread's is refused: it is the reserve of both.
     const small = other.hold('small', 1 << 20);
     assert.deepEqual(asks, ['small/1', 'small/1'], 'asked again at once, and nobody waited for');
-    assert.deepEqual(reserve.figures(), { given: 1, held: false });
+    assert.deepEqual(reserve.figures(), { given: 1, waits: 0, held: false });
     asks.length = 0;
     assert.throws(()=>other.scratch('none').bytes(1024), { name: 'NoRoom' });
     assert.deepEqual(asks, ['none/1/1', 'none/1/1!'], 'with none to give, others are waited for');
@@ -496,4 +496,59 @@ test('a room refused has the reserve\'s place before anyone is waited for, and t
     small.release();
     reserve.release();
     assert.equal(free, 3 << 20);
+});
+
+test('ten rooms refused in one frame are waited for once, and the next frame may wait again', ()=>{
+    let time = 5000;
+    let full = true;
+    let waits = 0;
+    /** @type {import('./scratch.js').Hold} */
+    const hold = (_key, length, options)=>{
+        if (options?.urgent)
+        {
+            // As long as Cellar's wait for others' room.
+            waits++;
+            time += 1000;
+        }
+        return full ? null : { bytes: new Uint8Array(length), release: ()=>{} };
+    };
+    const reserve = createReserve(hold, 1 << 20, ()=>time);
+    const holders = [createScratches(hold, reserve), createScratches(hold, reserve)];
+    let made = 0;
+    /** Ten rooms asked for by the thread's holders in turn, refused or not. */
+    const frame = ()=>{
+        let refused = 0;
+        for (let k = 0; k < 10; k++)
+        {
+            try
+            {
+                holders[k % 2].scratch(`room${++made}`).bytes(512);
+            }
+            catch (e){
+                assert.equal(/** @type {Error} */ (e).name, 'NoRoom');
+                refused++;
+            }
+        }
+        return refused;
+    };
+    assert.deepEqual([frame(), waits], [10, 1]);
+    assert.deepEqual([frame(), waits], [10, 1], 'still the same frame');
+    reserve.shown();
+    assert.deepEqual([frame(), waits], [10, 2], 'the next one');
+    // A load shows no frame: a second after a wait another may be made.
+    time += 999;
+    assert.deepEqual([frame(), waits], [10, 2]);
+    time += 1;
+    assert.deepEqual([frame(), waits], [10, 3]);
+    full = false;
+    assert.deepEqual([frame(), waits], [0, 3], 'room there is asked for at once');
+    assert.match(reserve.line(), /3 waits for nothing/);
+    // With no reserve, as on the program's own thread, each is waited for as before.
+    full = true;
+    const alone = createScratches(hold);
+    for (const name of ['one', 'two'])
+    {
+        assert.throws(()=>alone.scratch(name).bytes(512), { name: 'NoRoom' });
+    }
+    assert.equal(waits, 5);
 });
