@@ -286,6 +286,8 @@ const EMITTED = {
     247: 'fc6780efa43fa15e',
     // Flat over a run, esp is held to what the run's memory reaches where it is moved anywhere.
     248: '8487526cc1fffbc1',
+    // Flags the next branch alone reads lie beside the record.
+    249: 'de0120601215ce26',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

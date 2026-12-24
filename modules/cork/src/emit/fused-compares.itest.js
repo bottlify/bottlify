@@ -28,12 +28,18 @@
  * and `sbb`, an `inc` that keeps the carry, `pushfd` and `lahf`, a carry
  * written alone, another branch, or nothing before the region's end -- judged
  * the same way.
+ *
+ * An integer instruction whose flags its block's branch alone reads leaves its operands and
+ * result beside the record (`readNext`), where an older record ends. Seeded loops of such
+ * instructions at every size, over a record made before them or in the loop, with what reads
+ * the flags after the branch or writes them again, at both widths.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createJudge } from '../testing/sequences-judge.js';
 import { CODE, DATA, random } from '../testing/sequences.js';
+import { CORPUS, compare } from '../testing/long-machine.js';
 
 /** @param {number} address */
 const at = address=>[address & 0xff, address >>> 8 & 0xff, address >>> 16 & 0xff,
@@ -265,3 +271,100 @@ for (let part = 0; part < PARTS; part++)
         assert.deepEqual(failures, []);
     });
 }
+
+/** The integer instructions that write all arithmetic flags or all but the carry, by the
+ * opcode of `op r/m, r`; those of one operand by their group's opcode and field. */
+const TWO = { add: 0x01, or: 0x09, and: 0x21, sub: 0x29, xor: 0x31, cmp: 0x39, test: 0x85 };
+const ONE = { inc: [0xff, 0], dec: [0xff, 1], neg: [0xf7, 3] };
+
+/**
+ * One loop: esi turns of an instruction or two that write flags, a branch over one that keeps
+ * them, and a reader or a writer of them. Its data at edi.
+ *
+ * @param {() => number} next @param {boolean} long
+ */
+function loopOf(next, long){
+    const pick = (/** @type {any[]} */ of)=>of[Math.floor(next() * of.length)];
+    const writes = ()=>{
+        const size = pick(long ? [1, 2, 4, 8] : [1, 2, 4]);
+        const prefix = [...size === 2 ? [0x66] : [], ...size === 8 ? [0x48] : []];
+        const wide = (/** @type {number} */ op)=>(size === 1 ? op - 1 : op);
+        // eax, ecx, edx or ebx, or the word at [edi + 8 or 16]
+        const place = (/** @type {number} */ reg)=>(next() < 0.7 ? [0xc0 | reg << 3 | pick([0, 1, 3])]
+            : [0x47 | reg << 3, pick([8, 16])]);
+        const kind = next();
+        if (kind < 0.25)
+        {
+            const [op, field] = pick(Object.values(ONE));
+            return [...prefix, wide(op), ...place(field)];
+        }
+        if (kind < 0.5)
+        {
+            // op r/m, imm8, over all eight fields but adc's and sbb's
+            return [...prefix, size === 1 ? 0x80 : 0x83, ...place(pick([0, 1, 4, 5, 6, 7])),
+                pick([0, 1, 0x7f, 0x80, 0xff])];
+        }
+        return [...prefix, wide(pick(Object.values(TWO))), ...place(pick([0, 1, 3]))];
+    };
+    // setcc dl; adc ecx, 0; pushf; pop ebp; and ebp, ~AF, which the logic leaves undefined;
+    // add eax, ebx; xor ebx, ebx; inc eax
+    const reader = ()=>pick([[], [], [0x0f, 0x90 | pick([0, 2, 4, 6, 8, 10, 12, 14]), 0xc2],
+        [0x83, 0xd1, 0x00], [0x9c, 0x5d, 0x83, 0xe5, 0xef], [0x01, 0xd8], [0x31, 0xdb],
+        long ? [0x48, 0xff, 0xc0] : [0x40]]);
+    /** @type {number[]} */
+    const turn = [];
+    for (let n = 1 + Math.floor(next() * 3); n > 0; n--)
+    {
+        turn.push(...next() < 0.4 ? writes() : [], ...next() < 0.2 ? reader() : [], ...writes(),
+            0x70 | Math.floor(next() * 16), 0x03, 0x8d, 0x52, 0x01, // jcc +3; lea edx, [edx + 1]
+            ...reader());
+    }
+    turn.push(...long ? [0xff, 0xce] : [0x4e]); // dec esi
+    return [0xbe, 3, 0, 0, 0, ...next() < 0.5 ? writes() : [], ...turn,
+        0x0f, 0x85, ...at(-(turn.length + 6))];
+}
+
+test('an integer instruction whose flags the next branch alone reads leaves the state as the'
+    + ' instruction model does', async()=>{
+    const next = random(0xa51de);
+    const pool = Array.from({ length: 3000 }, (_, i)=>({ name: `loop ${i}`,
+        bytes: [0xbf, ...at(DATA), ...loopOf(next, false)] }));
+    // As a program runs: code made precise leaves every flag in the record.
+    const judge = createJudge({ pool, cork: { precise: false } });
+    let judged = 0;
+    /** @type {string[]} */
+    const failures = [];
+    for (let k = 0; k < pool.length; k++)
+    {
+        const result = await judge.judge([k], []);
+        judged += Number(result !== null);
+        if (result !== null && result.divergences.length > 0 && failures.length < 10)
+        {
+            failures.push(`${Buffer.from(pool[k].bytes).toString('hex')}: ${result.divergences
+                .slice(0, 4).map(one=>`${one.name} ${String(one.expected)} != ${
+                    String(one.actual)}`).join('; ')}`);
+        }
+    }
+    assert.ok(judged > pool.length * 0.9, `only ${judged} of ${pool.length} ran`);
+    assert.ok(judge.published() > judged * 0.9, `${judge.published()} of ${judged} translated`);
+    assert.deepEqual(failures, []);
+});
+
+test('the same in long mode, runs ending between blocks', ()=>{
+    const next = random(0xa64de);
+    const cases = Array.from({ length: 1500 }, (_, i)=>{
+        const code = Buffer.from([0xbf, ...at(CORPUS.dataAt), ...loopOf(next, true)])
+            .toString('hex');
+        return { text: code, code, seed: i, flags: 0, regs: Array.from({ length: 16 }, (__, r)=>(
+            r === 4 ? CORPUS.dataAt + 0x800 : Math.floor(next() * 2 ** 32)
+                * (next() < 0.5 ? 1 : 2 ** 20)).toString(16)) };
+    });
+    for (const budget of [5, 1000])
+    {
+        const { failures, exits, stats } = compare(cases, { budget,
+            config: { precise: false } });
+        assert.deepEqual(failures.slice(0, 10), []);
+        assert.ok(exits > cases.length * 0.9, `${exits} of ${cases.length}: ${
+            JSON.stringify(stats)}`);
+    }
+});

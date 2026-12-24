@@ -2100,6 +2100,17 @@ export class RegionEmitter {
          */
         this.owesResult = false;
         /**
+         * Whether nothing but the block's final conditional branch, which is next, reads the
+         * flags of the instruction being emitted: they go beside the record (`asideLocals`),
+         * whose fields every way out of the function writes and so holds to it.
+         */
+        this.readNext = false;
+        /** By block, whether a record made in the function may stand as it starts. */
+        this.recordsIn = this.recordsInto();
+        /** What lies there for that branch, and whether the result does (`oweResult`).
+         * @type {{ kind: number, width: number, made: boolean } | null} */
+        this.aside = null;
+        /**
          * The width of a `cmp` whose record has its kind and operands and not
          * yet its result (`oweResult`), null when the record is whole.
          * @type {number | null}
@@ -2621,6 +2632,48 @@ export class RegionEmitter {
             this.compareLocals.set(key, local);
         }
         return local;
+    }
+
+    /** The locals a compare's operands or a result lie in for the next branch alone. */
+    asideLocals(){
+        const of = (/** @type {string} */ key)=>{
+            let local = this.compareLocals.get(key);
+            if (local === undefined)
+            {
+                local = this.localTypes.length + STATE_PARAMS;
+                this.localTypes.push(this.width.regType);
+                this.compareLocals.set(key, local);
+            }
+            return local;
+        };
+        return { ...this.flagLocals, op1: of('op1'), op2: of('op2'), res: of('res') };
+    }
+
+    /**
+     * The flags the next branch alone reads lie beside the record. An older record ends here:
+     * its fields would be held for the ways out, all of which store them.
+     *
+     * @param {number} kind @param {number} size @param {boolean} made  the result too
+     */
+    setAside(kind, size, made){
+        this.aside = { kind, width: widthCode(size), made };
+        if (this.pending === null && this.recordsIn[this.blockIndex] === 0)
+        {
+            return;
+        }
+        const { b } = this;
+        const { res, op1, op2, wide } = this.flagLocals;
+        b.i32const(0).localSet(Local.kind);
+        for (const local of [res, op1, op2])
+        {
+            (wide ? b.i64const(0n) : b.i32const(0)).localSet(local);
+        }
+        this.pending = recordOf(Kind.EAGER, 2);
+    }
+
+    /** Where the instruction being emitted leaves its operands for its flags. */
+    operandLocals(){
+        return this.readNext ? this.asideLocals() : this.flagLocals;
     }
 
     /** The local an mm register lives in. @param {number} index @param {boolean} [write] */
@@ -4794,6 +4847,26 @@ export class RegionEmitter {
 
     /** Pushes 0/1 for a condition code. @param {number} cc */
     pushCondition(cc){
+        if (this.aside !== null)
+        {
+            const { kind, width, made } = this.aside;
+            const locals = this.asideLocals();
+            this.aside = null;
+            if (!made && cc >> 1 === 2)
+            {
+                const [narrow, eq, ne] = width === 3 ? [false, I64.eq, I64.ne]
+                    : [this.width.bits === 64, I32.eq, I32.ne];
+                for (const local of [locals.op1, locals.op2])
+                {
+                    this.b.localGet(local);
+                    narrow && this.b.op(I64.wrap);
+                }
+                this.b.op((cc & 1) === 0 ? eq : ne);
+                return;
+            }
+            emitCondition(this.b, locals, kind, width, cc);
+            return;
+        }
         if (this.resultOwed !== null && this.pending?.kind === Kind.SUB && cc >> 1 === 2)
         {
             // je/jne of a compare: its operands equal or not, the result unmade.
@@ -4928,6 +5001,21 @@ export class RegionEmitter {
      * @param {number} size
      */
     record(kind, size){
+        if (this.readNext)
+        {
+            const { res } = this.asideLocals();
+            if (this.width.bits === 64 && size < 8)
+            {
+                this.b.localTee(LONG_SCRATCH).localGet(LONG_SCRATCH).op(I64_EXTEND_U)
+                    .localSet(res);
+            }
+            else
+            {
+                this.b.localTee(res);
+            }
+            this.setAside(kind, size, true);
+            return;
+        }
         if (this.width.bits === 64 && size < 8)
         {
             // A narrower result goes on as the i32 it is, into the i64 record
@@ -5146,6 +5234,58 @@ export class RegionEmitter {
     }
 
     /**
+     * Whether the instruction before the block's final conditional branch may leave its flags
+     * to that branch alone (`readNext`): no way on reads them.
+     *
+     * @param {import('../region.js').Block} block @param {number} index
+     */
+    readsNext(block, index){
+        const last = block.instructions.at(-1);
+        return block.exit.kind === 'jcc' && last?.cc !== undefined
+            && this.context.precise !== true && this.context.undo === undefined
+            && (this.flags.out[index] & ARITH_FLAGS) === 0
+            && ASIDE_OPS.has(block.instructions.at(-2)?.op ?? '')
+            && !block.instructions.at(-2)?.prefixes.lock;
+    }
+
+    /** `recordsIn`: a block hands on the record it makes or was handed, but for one whose last
+     * flags are its own branch's (`setAside`). */
+    recordsInto(){
+        const { blocks } = this.region;
+        const { first, order, to, placed } = this.labels;
+        const { startOf } = this.sources;
+        const { after } = this.flags;
+        const into = u8Table(blocks.length);
+        const made = u8Table(blocks.length);
+        for (let i = 0; i < blocks.length; i++)
+        {
+            for (let at = startOf[i]; at < startOf[i + 1] && made[i] === 0; at++)
+            {
+                made[i] = (after[at] & LIVE) >>> 15;
+            }
+            made[i] = this.readsNext(blocks[i], i) ? 2 : made[i];
+        }
+        for (let changed = true; changed;)
+        {
+            changed = false;
+            for (let i = 0; i < blocks.length; i++)
+            {
+                if (made[i] === 2 || (made[i] | into[i]) === 0)
+                {
+                    continue;
+                }
+                for (let e = first[order[i]]; e < first[order[i] + 1]; e++)
+                {
+                    const next = placed[to[e]];
+                    changed ||= into[next] === 0;
+                    into[next] = 1;
+                }
+            }
+        }
+        return into;
+    }
+
+    /**
      * The record of a `cmp` the block's final branch alone reads, but for its
      * result: the branch compares the operands, and the result is made only on
      * a way on whose code reads the flags (`payResultFor`) and on a way out that
@@ -5156,6 +5296,11 @@ export class RegionEmitter {
      * @param {number} size
      */
     oweResult(size){
+        if (this.readNext)
+        {
+            this.setAside(Kind.SUB, size, false);
+            return;
+        }
         this.b.i32const(kindOf(Kind.SUB, size)).localSet(Local.kind);
         this.pending = { kind: Kind.SUB, width: widthCode(size) };
         this.resultOwed = size;
@@ -6838,6 +6983,7 @@ export class RegionEmitter {
             this.current = instruction;
             this.at = i;
             this.owesResult = i === block.instructions.length - 2 && this.owesTo(block);
+            this.readNext = i === block.instructions.length - 2 && this.readsNext(block, index);
             this.staleCheck = false;
             this.x87RefusalReason = null;
             // Counted before it is emitted, so an exit *after* it (a halt, a
@@ -6891,6 +7037,7 @@ export class RegionEmitter {
                 }
             }
             this.owesResult = false;
+            this.readNext = false;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.expansion)
             {
                 this.context.expansion(instruction, this.b.length - bodyAt, done);
@@ -8539,6 +8686,10 @@ const PAIRED_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
 /** Instructions that look at the budget before they charge it (`planCounts`). */
 const CARRY_STOPS = new Set(['ins', 'outs', 'in', 'out', 'int', 'int1', 'int3', 'into',
     'syscall', 'sysenter', 'hlt']);
+
+/** The instructions whose operands and result go beside the record where the next branch alone
+ * reads their flags (`readNext`). */
+const ASIDE_OPS = new Set(['add', 'sub', 'cmp', 'and', 'or', 'xor', 'test', 'inc', 'dec', 'neg']);
 
 /** The entry tests a region's function keeps a local for, at most (`planTestedOnce`). */
 const TESTED_ONCE_MAX = 16;

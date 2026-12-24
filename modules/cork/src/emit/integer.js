@@ -1514,7 +1514,7 @@ function emitValueCase(e, instruction, flagsLive){
             // nothing between the two leaves; with them dead a pending record
             // (whose CF a later reader may still fold) must keep its operands,
             // so the value goes through a scratch local instead.
-            const value = flagsLive ? Local.op1 : Local.t1;
+            const value = flagsLive ? e.operandLocals().op1 : Local.t1;
             // Only when CF itself is read before something writes it again.
             if (flagsLive && (e.flagsAfter & CF) !== 0)
             {
@@ -1522,7 +1522,7 @@ function emitValueCase(e, instruction, flagsLive){
             }
             prepare(e, dst, THROUGH);
             readOp(e, dst);
-            if (value === Local.op1)
+            if (flagsLive)
             {
                 setOperand(e, value, size);
             }
@@ -1535,7 +1535,7 @@ function emitValueCase(e, instruction, flagsLive){
                 b.localSet(value);
             }
             const offset = beginWrite(e, dst);
-            if (value === Local.op1)
+            if (flagsLive)
             {
                 getOperand(e, value, size);
             }
@@ -1563,16 +1563,17 @@ function emitValueCase(e, instruction, flagsLive){
         {
             prepare(e, dst, THROUGH);
             readOp(e, dst);
-            setOperand(e, Local.op2, size);
+            const { op2 } = e.operandLocals();
+            setOperand(e, op2, size);
             const offset = beginWrite(e, dst);
             if (size === 8)
             {
-                b.i64const(0n).localGet(Local.op2).op(I64.sub);
+                b.i64const(0n).localGet(op2).op(I64.sub);
             }
             else
             {
                 b.i32const(0);
-                getOperand(e, Local.op2, size);
+                getOperand(e, op2, size);
                 b.op(I32.sub);
             }
             mask(e, size);
@@ -3012,10 +3013,11 @@ function arithmetic(e, instruction, flagsLive){
         b.localSet(Local.cin);
     }
     prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
+    const { op1, op2 } = e.operandLocals();
     readOp(e, dst);
-    setOperand(e, Local.op1, size);
+    setOperand(e, op1, size);
     readOp(e, src);
-    setOperand(e, Local.op2, size);
+    setOperand(e, op2, size);
     if (op === 'cmp' && e.owesResult && flagsLive)
     {
         e.oweResult(size);
@@ -3024,12 +3026,12 @@ function arithmetic(e, instruction, flagsLive){
     if (op === 'xadd')
     {
         const offset = beginWrite(e, src);
-        getOperand(e, Local.op1, size);
+        getOperand(e, op1, size);
         finishWrite(e, src, offset);
     }
     const offset = op === 'cmp' ? 0 : beginWrite(e, dst);
-    getOperand(e, Local.op1, size);
-    getOperand(e, Local.op2, size);
+    getOperand(e, op1, size);
+    getOperand(e, op2, size);
     b.op(op === 'add' || op === 'adc' || op === 'xadd' ? ops.add : ops.sub);
     if (withCarry)
     {
