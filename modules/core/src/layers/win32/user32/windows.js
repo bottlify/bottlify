@@ -796,7 +796,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Runs a dialog another library made as DialogBox runs one, on the
  *           thread named, each message offered to `first` before the dialog
  *           manager: what a property sheet's own loop is on Windows.
- * @property {() => boolean} painting
+ * @property {(dc: any) => void} drawn
  *           Whether a window on the screen is still to paint what it was asked
  *           to: the screen is half drawn, and the window manager shows it once
  *           the pass is over rather than now.
@@ -832,8 +832,9 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Makes a GDI region hold a rectangle, for GetUpdateRgn.
  * @property {(region: number) => void} [deleteRegion]
  *           Deletes a GDI region the system took from GetDCEx.
- * @property {() => void} [present]
- *           Shows the desktop. Called once a paint pass has finished.
+ * @property {(dc?: any) => void} [present]
+ *           Shows the desktop: once a paint pass has finished, and what a program drew
+ *           through a context of the screen.
  * @property {(delay: number, fire: () => void) => boolean} [later]
  *           Runs `fire` once `delay` milliseconds of the guest's clock have
  *           passed, whatever the program's threads are doing; false when
@@ -4819,8 +4820,15 @@ export function createWindowFunctions(host){
 
     // --- Painting: the desktop, the frame, and who repaints after whom ---
 
-    /** Whether something has been drawn since the desktop was last shown. */
-    let presentPending = false;
+    /**
+     * What has been drawn since the desktop was last shown, or null for nothing: the one context
+     * a program drew through, or none where there were several or the window manager drew.
+     *
+     * @type {{ dc?: any } | null}
+     */
+    let toShow = null;
+    /** Whether the clock was asked to show a draw held back (`showHeld`). */
+    let showing = false;
     /**
      * When the windows on the screen last started to have something to
      * paint, by the guest's clock; null while none has.
@@ -4829,7 +4837,7 @@ export function createWindowFunctions(host){
      */
     let paintingSince = null;
     const painted = ()=>{
-        presentPending = true;
+        toShow = {};
     };
 
     /**
@@ -4838,10 +4846,42 @@ export function createWindowFunctions(host){
      * pass, and also the next pump after a program drew outside one.
      */
     const presentIfPainted = ()=>{
-        if (presentPending)
+        if (toShow)
         {
-            presentPending = false;
-            host.present?.();
+            const { dc } = toShow;
+            toShow = null;
+            host.present?.(dc);
+        }
+    };
+
+    /** Whether a draw now is the middle of a paint pass (`WindowService.drawn`). */
+    const midPass = ()=>{
+        for (const record of windows.values())
+        {
+            if (paint.owesPaint(record) && !record.destroyed && shown(record) && !frozen(record))
+            {
+                const at = host.now?.() ?? 0;
+                paintingSince ??= at;
+                return at - paintingSince < PAINT_HOLD_MS;
+            }
+        }
+        paintingSince = null;
+        return false;
+    };
+
+    /** Shows what is held back once its time is over, for a program that never paints. */
+    const showHeld = ()=>{
+        if (!midPass())
+        {
+            presentIfPainted();
+        }
+        else if (toShow && !showing)
+        {
+            showing = host.later?.(PAINT_HOLD_MS - ((host.now?.() ?? 0)
+                - /** @type {number} */ (paintingSince)), ()=>{
+                showing = false;
+                showHeld();
+            }) ?? false;
         }
     };
 
@@ -7503,27 +7543,16 @@ export function createWindowFunctions(host){
             ? runModal(hwnd >>> 0, thread, first) : 0),
 
         /**
-         * A window on the screen has an area to paint, and has had one for
-         * less than PAINT_HOLD_MS: a draw then is the middle of a pass -- a
-         * frame painted before the window inside it, a page's controls before
-         * the page -- and the desktop is shown when the pass ends. A window
-         * nobody paints for longer holds nothing back: a program drawing
-         * through GetDC every frame and never pumping its messages still has
-         * its frames seen.
+         * A program drew on the screen, which is shown: at once, or where a window on it has had
+         * an area to paint for less than PAINT_HOLD_MS, once the pass is over. A draw then is
+         * the middle of a pass -- a frame painted before the window inside it, a page's controls
+         * before the page. A window nobody paints for longer holds nothing back: a program
+         * drawing through GetDC and never pumping its messages has its picture seen, the last
+         * one too.
          */
-        painting(){
-            for (const record of windows.values())
-            {
-                if (paint.owesPaint(record) && !record.destroyed && shown(record)
-                    && !frozen(record))
-                {
-                    const at = host.now?.() ?? 0;
-                    paintingSince ??= at;
-                    return at - paintingSince < PAINT_HOLD_MS;
-                }
-            }
-            paintingSince = null;
-            return false;
+        drawn(dc){
+            toShow = !toShow || toShow.dc === dc ? { dc } : {};
+            showHeld();
         },
 
         /**

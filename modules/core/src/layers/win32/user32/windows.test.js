@@ -211,7 +211,7 @@ const PARKED = Object.freeze({ parked: true });
  * not).
  *
  * @param {{ rect: any, color: number, quiet: boolean }[]} fills
- * @param {number[]} presents
+ * @param {any[]} presents  The context each showing was for.
  * @param {any[]} clips  The area each context was cut down to, last one last.
  * @param {any[]} [scrolls]  The screen's pixels moved, by draw.scroll.
  */
@@ -237,7 +237,7 @@ function paintedHost(fills, presents, clips, scrolls = []){
                 /** @type {number} */ color)=>fills.push({ rect, color, quiet: true }),
             clip: (/** @type {any} */ hdc, /** @type {any} */ rect)=>clips.push(rect),
         },
-        present: ()=>presents.push(1),
+        present: (/** @type {any} */ dc)=>presents.push(dc),
     };
 }
 
@@ -327,7 +327,7 @@ function setup({
      */
     /** @type {{ rect: any, color: number, quiet: boolean }[]} */
     const fills = [];
-    /** @type {number[]} */
+    /** @type {any[]} */
     const presents = [];
     /** @type {any[]} */
     const clips = [];
@@ -3437,28 +3437,70 @@ test('a window dragged -- moved while it holds the mouse -- paints nothing, its 
     fns.ReleaseCapture.handler();
     assert.deepEqual(scrolls.at(-1), { drop: { left: 5, top: 5, right: 55, bottom: 45 } });
 });
-test('the screen is half drawn while a shown window has an area to paint, and not for ever', ()=>{
-    // A draw in the middle of a pass -- a frame painted before the page inside
-    // it -- would show the window with nothing inside if the desktop were
-    // shown then; the window manager shows it when the pass is over.
+test('what a program draws in the middle of a paint pass is shown once, when the pass is over or '
+    + 'its time', ()=>{
+    // A frame painted before the page inside it would show the window with nothing inside. A
+    // program that never paints still has its picture seen, the last one too.
     let clock = 0;
-    const { fns, memory, service } = setup({ paint: true, now: ()=>clock });
+    /** @type {{ due: number, fire: () => void }[]} */
+    const waiting = [];
+    const { fns, memory, service, presents } = setup({ paint: true, now: ()=>clock,
+        later: (delay, fire)=>waiting.push({ due: clock + delay, fire }) > 0 });
+    const advance = (/** @type {number} */ by)=>{
+        clock += by;
+        const due = waiting.filter(each=>each.due <= clock);
+        due.forEach(each=>waiting.splice(waiting.indexOf(each), 1)[0].fire());
+    };
+    /** How often the screen is shown by what is done. @param {() => void} act */
+    const shown = act=>{
+        presents.length = 0;
+        act();
+        return presents.length;
+    };
+    const dc = { window: 1 };
+    const draw = ()=>service.drawn(dc);
     putClass(memory);
     fns.RegisterClassA.handler([CLASS_STRUCT]);
     const hwnd = createWindow(fns, memory);
-    assert.equal(service.painting(), false, 'a hidden window paints nothing');
+    assert.equal(shown(draw), 1, 'a hidden window has nothing to paint');
     fns.ShowWindow.handler([hwnd, SW_SHOW]);
-    assert.equal(service.painting(), true, 'shown, it has everything to paint');
-    pump(fns, hwnd);
-    assert.equal(service.painting(), false, 'painted');
+    assert.equal(shown(draw), 0, 'shown, it has everything to paint');
+    assert.equal(shown(()=>pump(fns, hwnd)), 1, 'painted');
+    assert.equal(shown(()=>advance(1000)), 0, 'and not again when the time is over');
+    assert.equal(shown(draw), 1);
 
+    // Drawn once, twice, and never painted.
     fns.InvalidateRect.handler([hwnd, 0, 0]);
-    assert.equal(service.painting(), true);
-    clock += 300;
-    assert.equal(service.painting(), false, 'a window nobody paints holds nothing back for long');
+    assert.equal(shown(()=>{
+        draw();
+        advance(100);
+        draw();
+        advance(149);
+    }), 0);
+    assert.equal(waiting.length, 1, 'one wait for the pass, not one a draw');
+    assert.equal(shown(()=>advance(1)), 1, 'shown once, at the pass\'s 250 ms');
+    assert.equal(presents.at(-1), dc, 'as the program drew it');
+    assert.equal(shown(()=>advance(1000)), 0);
+    assert.equal(shown(draw), 1, 'a window nobody paints holds nothing back for longer');
+
+    // A pass that ends, and another begun before the first one's time.
     pump(fns, hwnd);
     fns.InvalidateRect.handler([hwnd, 0, 0]);
-    assert.equal(service.painting(), true, 'and a new pass is held again');
+    draw();
+    advance(200);
+    pump(fns, hwnd);
+    fns.InvalidateRect.handler([hwnd, 0, 0]);
+    assert.equal(shown(draw), 0, 'a new pass is held again');
+    assert.equal(shown(()=>advance(50)), 0, 'for a time of its own');
+    assert.equal(shown(()=>advance(200)), 1);
+
+    // Made valid with nothing painted: the pass is over all the same.
+    fns.ValidateRect.handler([hwnd, 0]);
+    pump(fns, hwnd);
+    fns.InvalidateRect.handler([hwnd, 0, 0]);
+    assert.equal(shown(draw), 0);
+    fns.ValidateRect.handler([hwnd, 0]);
+    assert.equal(shown(()=>pump(fns, hwnd)), 1);
 });
 
 test('a window with an area to paint is handed WM_PAINT when nothing else is queued', ()=>{
