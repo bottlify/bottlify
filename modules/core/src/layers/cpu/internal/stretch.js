@@ -87,6 +87,9 @@ const fieldAt = name=>{
     }
     throw new Error(`stretch: no field ${name}`);
 };
+const X87_AT = fieldAt('x87');
+const EMPTY_AT = fieldAt('x87Empty');
+const EXACT_AT = fieldAt('x87Exact');
 const STACK_LOW_AT = fieldAt('stackLo');
 const STACK_HIGH_AT = fieldAt('stackHi');
 
@@ -132,7 +135,23 @@ function readState(host, into){
         from < 0 ? into.fill(0, at, at + bytes) : into.set(block.subarray(from, from + bytes), at);
         at += bytes;
     }
-    return into;
+    return meant(into);
+}
+
+/**
+ * A state without what no program can see in it: the value of an x87 register its tag says is
+ * empty, and the quadword beside one that holds none (`x87Exact`). Code translated one way and
+ * another leaves other bytes there.
+ * @param {Uint8Array} state
+ */
+function meant(state){
+    for (let slot = 0; slot < 8; slot++)
+    {
+        const at = X87_AT + slot * 16;
+        (state[EMPTY_AT] & 1 << slot) !== 0 && state.fill(0, at, at + 8);
+        (state[EXACT_AT] & 1 << slot) === 0 && state.fill(0, at + 8, at + 16);
+    }
+    return state;
 }
 
 /** @param {any} host @param {Uint8Array} state */
@@ -902,9 +921,12 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     const cutNow = ()=>header.cutAt?.[cuts];
     /** The fields that stood otherwise at a cut and told nothing. @type {Set<string>} */
     const excused = new Set();
-    /** Of a cut not met yet: the arrivals at its place, how many had its memory, and of the one
-     * that had the fewest bytes otherwise what those were. */
-    const nearest = { arrivals: 0, sums: 0, bytes: Infinity, what: '' };
+    /** Of a cut not met yet: the arrivals at its place, how many had all of its state that is
+     * asked for, and of the one with the fewest bytes otherwise what those were. The memory is
+     * summed for the first of these alone, and its ranges may be many. */
+    const nearest = { arrivals: 0, alike: 0, bytes: Infinity, what: '' };
+    /** The cut's state as it is asked for, made once. */
+    const wanted = { cut: /** @type {any} */ (null), state: new Uint8Array(FIELD_BYTES) };
     /** Whether the guest stands at that cut. */
     const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>{
         if (host.readReg32('eip') >>> 0 !== next.eip)
@@ -912,24 +934,32 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             return false;
         }
         readState(host, state);
-        const told = FIELD_OF.flatMap((field, k)=>state[k] !== cut.state[k]
-            && (!EXCUSED.has(field) || cut.tells.includes(k)) ? [k] : []);
-        const sum = sumAt(host, cut.stores) === cut.sum;
-        nearest.arrivals++;
-        nearest.sums += Number(sum);
-        if (told.length < nearest.bytes || sum && told.length === nearest.bytes)
+        if (wanted.cut !== cut)
         {
-            nearest.bytes = told.length;
-            nearest.what = `${ahead()} from the count, its memory ${sum ? 'the same' : 'other'}${
-                told.map(k=>`, ${FIELD_OF[k]}+${k - FIELD_OF.indexOf(FIELD_OF[k])} ${
-                    state[k].toString(16)} for ${cut.state[k].toString(16)}`).join('')}`;
+            Object.assign(wanted, { cut, state: meant(Uint8Array.from(cut.state)) });
         }
-        if (told.length > 0 || !sum)
+        let told = 0;
+        for (let k = 0; k < FIELD_OF.length; k++)
+        {
+            told += Number(state[k] !== wanted.state[k]
+                && (!EXCUSED.has(FIELD_OF[k]) || cut.tells.includes(k)));
+        }
+        nearest.arrivals++;
+        nearest.alike += Number(told === 0);
+        if (told < nearest.bytes)
+        {
+            nearest.bytes = told;
+            nearest.what = `${ahead()} from the count${told === 0 ? ', the loop\'s memory other'
+                : FIELD_OF.map((field, k)=>state[k] === wanted.state[k] ? '' : `, ${field}+${
+                    k - FIELD_OF.indexOf(field)} ${state[k].toString(16)} for ${
+                    wanted.state[k].toString(16)}`).join('')}`;
+        }
+        if (told > 0 || sumAt(host, cut.stores) !== cut.sum)
         {
             return false;
         }
-        Object.assign(nearest, { arrivals: 0, sums: 0, bytes: Infinity });
-        FIELD_OF.forEach((field, k)=>state[k] === cut.state[k] || excused.add(field));
+        Object.assign(nearest, { arrivals: 0, alike: 0, bytes: Infinity });
+        FIELD_OF.forEach((field, k)=>state[k] === wanted.state[k] || excused.add(field));
         return true;
     };
     /** How many instructions the entry is still away, by its own count. */
@@ -939,8 +969,8 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
             next.value.toString(16)} at 0x${next.eip.toString(16)} after ${next.count
         } instructions, and met as ${how} of 0x${(value >>> 0).toString(16)} at 0x${
             host.readReg32('eip').toString(16)}, ${-ahead()} past there${nearest.arrivals === 0
-            ? '' : `; ${nearest.arrivals} arrivals at the place, ${nearest.sums
-            } with its memory, the nearest ${nearest.what}`}`);
+            ? '' : `; ${nearest.arrivals} arrivals at the place, ${nearest.alike
+            } in its state, the nearest ${nearest.what}`}`);
     const stacks = new Stacks();
     const meet = (/** @type {number} */ how, /** @type {number} */ value)=>{
         if (proof)

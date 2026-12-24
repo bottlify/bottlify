@@ -17,6 +17,8 @@ import { openStretch, packStretch, playStretch, stretchRecorder, trimStretch }
     from './stretch.js';
 
 const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
+/** Where the state's first x87 register lies, past the registers, both EIPs and the flags. */
+const X87_REGISTER = 44;
 /** Where the stretch begins in the run and how long it is, in instructions. */
 const FROM = 2e6;
 const LENGTH = 2e6;
@@ -106,12 +108,13 @@ test('a stretch without the pages its program never meets plays as the whole one
 });
 
 for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
-    'drawsAdds']))
+    'drawsAdds', 'fills']))
 {
     test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
         + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
             copies: ', a rep in every one', adds: ', counting in an SSE register',
-            drawsAdds: ', an SSE register with a part in it that others have too' }[turn]}`,
+            drawsAdds: ', an SSE register with a part in it that others have too',
+            fills: ', a ring written round' }[turn]}`,
     async()=>{
         await engine.loadInterpreter();
         const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
@@ -122,7 +125,7 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         const { record } = await asked;
         await app.dispose();
         const { cuts, cutAt } = record.header;
-        const tellsInRegisters = turn === 'draws' || turn === 'drawsAdds' || turn === 'adds';
+        const tellsInRegisters = !['still', 'copies'].includes(turn);
         assert.ok(cuts >= 2, `${cuts} cuts`);
         assert.equal(cutAt.length, cuts);
         const bytes = Buffer.concat(packStretch(record));
@@ -130,6 +133,26 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         {
             await played(openStretch(new Uint8Array(bytes)), cork);
         }
+        // The memory is summed where the registers agree, not at every arrival: a ring's ranges
+        // are as many as its words.
+        const record0 = openStretch(new Uint8Array(bytes));
+        const host = await bareHost(record0, {});
+        const { readPhysical } = host;
+        let reads = 0;
+        host.readPhysical = (/** @type {any[]} */ ...args)=>{
+            reads++;
+            return readPhysical(...args);
+        };
+        playStretch(host, record0, { proof: false });
+        const ranges = cutAt.reduce((/** @type {number} */ all, /** @type {any} */ cut)=>
+            all + cut.stores.length / 2, 0);
+        turn === 'fills' && assert.ok(ranges > 200, `${ranges} ranges`);
+        turn !== 'still' && turn !== 'copies'
+            && assert.ok(reads <= 4 * ranges + 100, `${reads} reads for ${ranges} ranges`);
+        // An x87 register that is empty has no value a program sees.
+        const empty = openStretch(new Uint8Array(bytes));
+        empty.header.cutAt[0].state[X87_REGISTER] ^= 0xff;
+        assert.deepEqual((await played(empty, {})).excused.filter(field=>field === 'x87'), []);
         // Without the words the loop stores, its registers alone tell one turn of it from
         // another, or do not.
         const bare = openStretch(new Uint8Array(bytes));
@@ -172,10 +195,10 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));
         elsewhere.header.cutAt[0].sum ^= 1;
-        await assert.rejects(played(elsewhere, {}), /arrivals at the place, 0 with its memory/);
+        await assert.rejects(played(elsewhere, {}), /arrivals at the place, [1-9]\d* in its state, .* the loop's memory other/);
         const other = openStretch(new Uint8Array(bytes));
         other.header.cutAt[0].state[EDI] ^= 0x40;
-        await assert.rejects(played(other, {}), /its memory the same, regs\+28 4 for 44$/);
+        await assert.rejects(played(other, {}), /, 0 in its state, .* from the count, regs\+28 4 for 44(, |$)/);
     });
 }
 
