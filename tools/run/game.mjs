@@ -984,7 +984,9 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
+    say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
+        + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
+            + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)

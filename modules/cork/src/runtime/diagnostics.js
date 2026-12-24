@@ -692,6 +692,7 @@ export function createDiagnostics(state){
             // The function table's length: what the regions' indices span.
             tableSize: table ? table.length : 0,
             entries: table ? entries.hashed() : entries.count(),
+            ...table ? { entryLooks: entries.looks() } : {},
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
