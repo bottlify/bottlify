@@ -562,6 +562,7 @@ export function createProgramObject(name, target, localParameters){
  * @typedef {Object} DisplayList
  * @property {number} name
  * @property {{ call: string, args: any[] }[]} commands
+ * @property {{ release: () => void }[]} held  the bytes its calls keep
  */
 
 /**
@@ -1020,6 +1021,13 @@ function createNamespace(){
             objects.delete(name);
             reserved.delete(name);
             low = name > 0 ? Math.min(low, name) : low;
+        },
+
+        /** Every name unused again. */
+        clear(){
+            objects.clear();
+            reserved.clear();
+            low = 1;
         },
     };
 }

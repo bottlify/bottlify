@@ -45,7 +45,7 @@ test('the system libraries a runtime probes with LoadLibraryEx are there',
                 return bytes;
             },
         });
-        const app = await createApp({ executable: program });
+        const app = await createApp({ executable: program, gpuProfile: 'sm4' });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }), NAMES.length);
     });
@@ -72,7 +72,7 @@ test('nvapi starts: Initialize found by its id answers NVAPI_OK, another id is a
                 0x50, 0xff, 0x15, ...u32(iat('ExitProcess')),
             ],
         });
-        const app = await createApp({ executable: program });
+        const app = await createApp({ executable: program, gpuProfile: 'sm4' });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }), 1);
     });

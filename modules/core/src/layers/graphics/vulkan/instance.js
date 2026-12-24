@@ -47,12 +47,7 @@ import {
  * @property {number} instance   the handle
  */
 
-/**
- * @typedef {Object} Surface
- * @property {'surface'} kind
- * @property {number} instance
- * @property {number} hwnd
- */
+/** @typedef {import('./physical.js').Surface} Surface */
 
 /**
  * @param {import('./physical.js').VulkanContext} context

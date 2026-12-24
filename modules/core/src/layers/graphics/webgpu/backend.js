@@ -675,7 +675,8 @@ export function createBackend(options){
         for (let index = 0; index < count; index++)
         {
             const target = many ? descriptor.targets[index] : descriptor.target;
-            if (!target)
+            // None there, or one that holds nothing (Direct3D 9's NULL format).
+            if (!target || target.view === null)
             {
                 attachments[index] = null;
                 continue;
@@ -1119,6 +1120,15 @@ export function createBackend(options){
      * @param {any} texture
      */
     const destroyTexture = texture=>{
+        // Texels still waiting for the next frame's encoder go with it: a copy into a texture
+        // destroyed meanwhile has the whole frame refused.
+        for (let at = pendingCopies.length - 1; at >= 0; at--)
+        {
+            if (pendingCopies[at].destination.texture === texture)
+            {
+                pendingCopies.splice(at, 1)[0].source.buffer.destroy();
+            }
+        }
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
