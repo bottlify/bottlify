@@ -13,8 +13,9 @@
 
 import { ThreadState, absolutePriority, pinOf } from './thread-state.js';
 
-/** @param {(thread: any) => number} hadOf @returns {import('./run-queue.js').RunQueue} */
-export function createWalkedQueue(hadOf){
+/** @param {(thread: any) => Float64Array} rowOf @param {number} had
+ * @returns {import('./run-queue.js').RunQueue} */
+export function createWalkedQueue(rowOf, had){
     /** @type {any[]} */
     const threads = [];
     const live = ()=>threads.filter(thread=>thread.state !== ThreadState.TERMINATED);
@@ -51,6 +52,9 @@ export function createWalkedQueue(hadOf){
         isReady,
         isAway: thread=>thread.state !== ThreadState.TERMINATED && isAway(thread),
         takesPart,
+        state: thread=>thread.state,
+        isHeld: thread=>thread.state !== ThreadState.TERMINATED && thread.awaitingHost === true,
+        mask: thread=>(thread.state === ThreadState.TERMINATED ? undefined : thread.affinityMask),
         level: thread=>absolutePriority(thread.priority),
         named: id=>live().find(thread=>thread.id === id) ?? null,
         toBack: thread=>moveTo(thread, swept().length - 1),
@@ -66,7 +70,7 @@ export function createWalkedQueue(hadOf){
         hadMore(){},
         mostHad: (thread, level)=>live().filter(other=>other !== thread
             && absolutePriority(other.priority) >= level)
-            .reduce((most, other)=>Math.max(most, hadOf(other)), 0),
+            .reduce((most, other)=>Math.max(most, rowOf(other)[had]), 0),
         continuesLate: ()=>live().some(thread=>thread.hostContinues && thread.awaitingHost),
         naming: index=>live().filter(({ affinityMask: mask })=>mask !== undefined
             && (mask >>> index & 1) === 1).length,

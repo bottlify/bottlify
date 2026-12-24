@@ -60,9 +60,11 @@ const takeOut = (list, thread)=>{
 };
 
 /**
- * @param {(thread: any) => number} hadOf  the host ms a thread has had of the processors
+ * @param {(thread: any) => Float64Array} rowOf  a thread's times
+ * @param {number} had  which of them is the host ms it has had of the processors: compared in
+ *     its row, as a fraction a call hands back is a number made at every turn
  */
-export function createRunQueue(hadOf){
+export function createRunQueue(rowOf, had){
     /** @type {Place | null} */
     let head = null;
     /** @type {Place | null} */
@@ -172,12 +174,13 @@ export function createRunQueue(hadOf){
         {
             return;
         }
-        if (first === null || hadOf(thread) > hadOf(first))
+        const mine = rowOf(thread);
+        if (first === null || mine[had] > rowOf(first)[had])
         {
             second[level] = first;
             most[level] = thread;
         }
-        else if (second[level] === null || hadOf(thread) > hadOf(second[level]))
+        else if (second[level] === null || mine[had] > rowOf(second[level])[had])
         {
             second[level] = thread;
         }
@@ -370,6 +373,14 @@ export function createRunQueue(hadOf){
         isAway: thread=>thread.place !== null && (thread.place.held || thread.place.suspended),
         /** Ready or running, and not leaving with the slice it is in. @param {any} thread */
         takesPart: thread=>thread.place !== null && thread.place.takes,
+        // What a record says, for a turn: read of the record it is a read of its table's row.
+        /** @param {any} thread */
+        state: thread=>(thread.place === null ? ThreadState.TERMINATED : thread.place.state),
+        /** Whether a host call holds it. @param {any} thread */
+        isHeld: thread=>thread.place !== null && thread.place.held,
+        /** The processors it may run on; undefined, every one. @param {any} thread
+         * @returns {number | undefined} */
+        mask: thread=>(thread.place === null ? undefined : thread.place.mask),
         /** The priority it runs at. @param {any} thread */
         level: thread=>thread.place.level,
         /** The live thread of an id, or null. @param {number} id */
@@ -395,7 +406,7 @@ export function createRunQueue(hadOf){
             }
         },
 
-        /** What `hadOf` answers for a thread has grown. @param {any} thread */
+        /** What a thread has had has grown. @param {any} thread */
         hadMore(thread){
             if (thread.place)
             {
@@ -407,16 +418,17 @@ export function createRunQueue(hadOf){
          * @param {any} thread @param {number} level
          */
         mostHad(thread, level){
-            let had = 0;
+            let ms = 0;
             for (let at = level; at < LEVELS; at++)
             {
                 const by = most[at] === thread ? second[at] : most[at];
-                if (by !== null && hadOf(by) > had)
+                const its = by === null ? null : rowOf(by);
+                if (its !== null && its[had] > ms)
                 {
-                    had = hadOf(by);
+                    ms = its[had];
                 }
             }
-            return had;
+            return ms;
         },
         /** Whether a thread's host call, still to answer, owes it the processor. */
         continuesLate(){
