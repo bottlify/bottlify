@@ -130,7 +130,7 @@ const ASKS = {
     // One call that waits for a person, its answer the exit code.
     'one thread': { imports: { 'USER32.dll': ['MessageBoxA'] },
         code: ({ call, box })=>[...box, 0x50, ...call('ExitProcess')] },
-    // Another thread asks too, and is not answered: the one answered ends the program.
+    // Another thread asks too, and is not answered: whichever is answered ends the program.
     'one of two threads': { imports: { 'USER32.dll': ['MessageBoxA'] },
         code: ({ call, box, start })=>[
             0x6a, 0, 0x6a, 0, 0x6a, 0, 0x68, ...u32(start), 0x6a, 0, 0x6a, 0,
@@ -150,7 +150,8 @@ for (const [who, { imports, code: written }] of Object.entries(ASKS))
                     const box = [0x6a, 0x04, 0x68, ...u32(at('text')), 0x68, ...u32(at('text')),
                         0x6a, 0x00, ...call('MessageBoxA')];
                     const main = (/** @type {number} */ start)=>written({ call, box, start });
-                    return [...main(code(main(0).length)), ...box, 0xc2, 0x04, 0x00];
+                    return [...main(code(main(0).length)), ...box, 0x50,
+                        ...call('ExitProcess')];
                 },
             });
             const asks = who === 'one thread' ? 1 : 2;
