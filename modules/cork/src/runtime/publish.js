@@ -591,6 +591,18 @@ export function createPublish(state, onPublished){
         counts.storeMs += clock() - storeAt;
     };
 
+    /** The run ends: what waits to be published goes to the store before its last write. */
+    const keepWaiting = ()=>{
+        for (const { waiting, next } of toPublish)
+        {
+            for (const entry of waiting.slice(next))
+            {
+                keepBuilt(entry.one, entry.built, entry.keep);
+                entry.keep = undefined;
+            }
+        }
+    };
+
     /**
      * A relinked chunk: its module instantiated once, and every region of it
      * still running switched to its function there with the same labels.
@@ -881,15 +893,10 @@ export function createPublish(state, onPublished){
         while (toPublish[0]?.ready === true)
         {
             const batch = toPublish[0];
-            for (; batch.next < batch.waiting.length; batch.next++)
+            // The machine gone, nothing is published.
+            const end = rt.workerClosed ? batch.next : batch.waiting.length;
+            for (; batch.next < end; batch.next++)
             {
-                if (rt.workerClosed)
-                {
-                    // The machine gone, nothing is published; what was made is kept.
-                    const { one, built, keep } = batch.waiting[batch.next];
-                    keepBuilt(one, built, keep);
-                    continue;
-                }
                 if (any && performance.now() >= until)
                 {
                     counts.publishedInPart++;
@@ -1070,6 +1077,7 @@ export function createPublish(state, onPublished){
         get emittedHereMs(){ return emittedHereMs; },
         set emittedHereMs(value){ emittedHereMs = value; },
         toPublish,
+        keepWaiting,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },
         get modulesSinceRelink(){ return modulesSinceRelink; },

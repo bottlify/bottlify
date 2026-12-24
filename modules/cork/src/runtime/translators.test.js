@@ -431,3 +431,38 @@ test('what holds the engine\'s thread past its share is told, by what it was and
             await m.runtime.flush();
         }
     });
+
+test('a run that ends in the middle of publishing a batch has stored the whole of it', async()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            records.set(key, bytes.slice());
+        } };
+    // A share of the thread so small that a call publishes one region.
+    const m = machine({ worker: true, translators: 0, store, bundleId: 'test', holdMs: 1e-6,
+        leafCalls: false, formsApart: false });
+    const fake = fakeTranslator();
+    const starts = Array.from({ length: 12 }, (_, k)=>0x2000 + k * 0x200);
+    m.runtime.attachTranslator?.(fake.adapter);
+    starts.forEach((at, k)=>m.write(at, piece(k, 20, 2).code));
+    starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    const published = ()=>starts.filter(at=>m.runtime.entryOf(at) >= 0).length;
+    let answered = 0;
+    while (published() === 0)
+    {
+        await m.runtime.translatePending();
+        await later(1);
+        for (; answered < fake.batches.length; answered++)
+        {
+            const { id, relink, layout, features, options } = fake.batches[answered];
+            fake.say({ id, compiled: null,
+                batch: relinkBatch(relink, layout, features, options) });
+        }
+    }
+    const made = fake.batches.reduce((sum, { relink })=>sum + relink.jobs.length, 0);
+    assert.ok(published() < made, `${published()} of ${made} published`);
+    await m.runtime.flush();
+    const regions = [...records.keys()].filter(key=>!key.includes('/module/'));
+    assert.equal(regions.length, made, regions.join(' '));
+});
