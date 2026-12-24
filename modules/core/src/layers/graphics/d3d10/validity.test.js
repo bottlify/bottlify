@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_RESOURCE_MISC, D3D10_USAGE, D3D11_BIND_UNORDERED_ACCESS,
-    DXGI_FORMAT, DXGI_SWAP_EFFECT, DXGI_USAGE, E_INVALIDARG, S_OK,
+    DXGI_FORMAT, DXGI_SWAP_EFFECT, DXGI_USAGE, E_INVALIDARG, S_OK, D3D11_RESOURCE_MISC,
 } from './constants.js';
 import {
     RESOURCE_ACCESS, backBufferUsage, bindFlagsForUsage, bufferCreateResult,
@@ -272,6 +272,28 @@ test('a flip swap chain cannot be multisampled', ()=>{
     assert.equal(swapChainDescResult(swapChainDesc({
         swapEffect: DXGI_SWAP_EFFECT.FLIP_DISCARD, bufferCount: 4, ...multisampled,
     })), E_INVALIDARG);
+});
+
+test('a texture mapped as it is drawn is not shared, nor a staging one by an NT handle', ()=>{
+    // Wine's d3d11 test_shared_resource.
+    const { SHARED, SHARED_KEYEDMUTEX } = D3D10_RESOURCE_MISC;
+    for (const MiscFlags of [SHARED, SHARED_KEYEDMUTEX])
+    {
+        for (const nt of [false, true])
+        {
+            const made = (/** @type {object} */ change)=>textureCreateResult({ Width: 64,
+                Height: 64, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM,
+                SampleDesc: { Count: 1, Quality: 0 }, Usage: D3D10_USAGE.DEFAULT,
+                BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags,
+                MiscFlags11: nt ? D3D11_RESOURCE_MISC.SHARED_NTHANDLE : 0, ...change },
+            2, { multisampleQualityLevels: ()=>1 }, false);
+            const write = D3D10_CPU_ACCESS.WRITE;
+            assert.equal(made({}), S_OK);
+            assert.equal(made({ Usage: D3D10_USAGE.DYNAMIC, CPUAccessFlags: write }), E_INVALIDARG);
+            assert.equal(made({ Usage: D3D10_USAGE.STAGING, BindFlags: 0, CPUAccessFlags: write }),
+                nt ? E_INVALIDARG : S_OK);
+        }
+    }
 });
 
 test('a swap chain with no output window is refused', ()=>{
