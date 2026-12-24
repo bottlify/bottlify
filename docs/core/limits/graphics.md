@@ -67,7 +67,8 @@
   separate depth and stencil images, or a slice of a 3D texture is
   `GL_FRAMEBUFFER_UNSUPPORTED`; `glBlitFramebuffer` copies colour only. Some limits are below
   4.6's minimums: 8192 texels a side (2048 for 3D, 256 layers), 16 texture units, 4 draw
-  buffers, 32 varying components, 4 image uniforms a stage, WebGPU's compute limits.
+  buffers, 32 varying components, 4 image uniforms a stage, 6 clip planes and distances (8
+  since 3.1), WebGPU's compute limits.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the
