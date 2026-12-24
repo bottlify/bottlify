@@ -286,18 +286,21 @@ function sumAt(host, ranges){
 }
 
 /**
- * Bytes of the memory as ranges for `sumAt`, but for what lies under the thread's esp: a
- * routine the translator knows leaves other bytes there (`Stacks`).
+ * Bytes of the memory as ranges for `sumAt`, but for what lies in the thread's stack under
+ * esp: a routine the translator knows leaves other bytes there (`Stacks`). On a stack of the
+ * program's own, whose end nothing says, none is left out.
  *
  * @param {Set<number>} bytes @param {Uint8Array} state  of the thread
  */
 function rangesOf(bytes, state){
     const view = new DataView(state.buffer, state.byteOffset, state.byteLength);
-    const [low, esp] = [STACK_LOW_AT, ESP_AT].map(at=>view.getUint32(at, true));
+    const [low, high, esp] = [STACK_LOW_AT, STACK_HIGH_AT, ESP_AT]
+        .map(at=>view.getUint32(at, true));
+    const free = esp > low && esp <= high ? esp : low;
     /** @type {number[]} */
     const ranges = [];
     let end = -1;
-    for (const byte of [...bytes].filter(at=>at < low || at >= esp).sort((a, b)=>a - b))
+    for (const byte of [...bytes].filter(at=>at < low || at >= free).sort((a, b)=>a - b))
     {
         if (byte === end)
         {

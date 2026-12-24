@@ -109,13 +109,13 @@ test('a stretch without the pages its program never meets plays as the whole one
 });
 
 for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
-    'drawsAdds', 'fills']))
+    'drawsAdds', 'fills', 'moved']))
 {
     test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
         + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
             copies: ', a rep in every one', adds: ', counting in an SSE register',
             drawsAdds: ', an SSE register with a part in it that others have too',
-            fills: ', a ring written round' }[turn]}`,
+            fills: ', a ring written round', moved: ', on a stack of its own' }[turn]}`,
     async()=>{
         await engine.loadInterpreter();
         const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
@@ -126,7 +126,7 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         const { record } = await asked;
         await app.dispose();
         const { cuts, cutAt } = record.header;
-        const tellsInRegisters = !['still', 'copies'].includes(turn);
+        const tellsInRegisters = !['still', 'copies', 'moved'].includes(turn);
         assert.ok(cuts >= 2, `${cuts} cuts`);
         assert.equal(cutAt.length, cuts);
         const bytes = Buffer.concat(packStretch(record));
@@ -152,11 +152,12 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         for (const { state: held, stores } of cutAt)
         {
             const esp = new DataView(Uint8Array.from(held).buffer).getUint32(4 * 4, true);
-            assert.ok(!stores.some((/** @type {number} */ at, /** @type {number} */ k)=>
-                k % 2 === 0 && at < esp && at + stores[k + 1] > esp - 16), 'a store under esp');
+            const under = stores.some((/** @type {number} */ at, /** @type {number} */ k)=>
+                k % 2 === 0 && at < esp && at + stores[k + 1] > esp - 16);
+            assert.ok(turn === 'moved' ? stores.length > 0 : !under, 'a store under esp');
         }
-        turn !== 'still' && turn !== 'copies'
-            && assert.ok(reads <= 4 * ranges + 100, `${reads} reads for ${ranges} ranges`);
+        tellsInRegisters && assert.ok(reads <= 4 * ranges + 100,
+            `${reads} reads for ${ranges} ranges`);
         // The value of an x87 register that is empty may be a stale one, and is told.
         const empty = openStretch(new Uint8Array(bytes));
         empty.header.cutAt[0].state[X87_REGISTER] ^= 0xff;

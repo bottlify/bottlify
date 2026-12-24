@@ -11,9 +11,10 @@
  * `still` one stores the counter alone, its registers the same at every turn, and one that
  * `copies` has them the same too and a `rep movsd` of the counter and what lies after it.
  * One that `adds` counts in an SSE register, `drawsAdds` does both, and `fills` writes what it
- * counts into the next of a ring's words and leaves it under esp.
+ * counts into the next of a ring's words and leaves it under esp. A
+ * `moved` one does as the plain one on a stack of its own, past the counter.
  *
- *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills]
+ *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]
  *
  * writes the program, which waits ROUNDS times and exits with the counter's low bits. Dev
  * tooling, like `make-pe.mjs`: never imported by a package.
@@ -30,7 +31,7 @@ const u32 = value=>[...new Uint8Array(Uint32Array.of(value).buffer)];
 const WAITER = 0x200;
 
 /** @param {{ rounds?: number, turn?: 'draws' | 'still' | 'copies' | 'adds'
- *     | 'drawsAdds' | 'fills' }} [shape] @returns {Uint8Array} */
+ *     | 'drawsAdds' | 'fills' | 'moved' }} [shape] @returns {Uint8Array} */
 export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'GetACP',
@@ -84,9 +85,11 @@ export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
                 0x4f, //                               dec edi
             ];
             const waiter = [
+                0x89, 0xe5, //                         mov ebp, esp
+                ...turn !== 'moved' ? [] : [0xbc, ...u32(at('table') + 0x3f0)], // mov esp, ...
                 0xbf, ...u32(rounds), 0x31, 0xc0, //   mov edi, ROUNDS; xor eax, eax
                 ...round, 0x0f, 0x85, ...u32(-(round.length + 6)), // jnz R
-                0x31, 0xc0, 0xc2, 0x04, 0x00, //       xor eax, eax; ret 4
+                0x89, 0xec, 0x31, 0xc0, 0xc2, 0x04, 0x00, // mov esp, ebp; xor eax, eax; ret 4
             ];
             return [...main, ...new Array(WAITER - main.length).fill(0x90), ...waiter];
         },
@@ -98,7 +101,7 @@ if (isMain(import.meta.url))
     const [out, rounds = '3', turn = 'draws'] = process.argv.slice(2);
     if (!out)
     {
-        console.error('usage: node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills]');
+        console.error('usage: node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]');
         process.exit(2);
     }
     writeFileSync(out, spinProgram({ rounds: Number(rounds), turn: /** @type {any} */ (turn) }));
