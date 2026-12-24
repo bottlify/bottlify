@@ -425,41 +425,144 @@ test('watches over blocks of pages answer what a clock asked page by page answer
     }
 });
 
-test('where the run has no room for a block its pages are written at every look, and once there is'
-    + ' room every one of them once more', ()=>{
-    const engine = marks();
-    let room = false;
-    /** @type {number[]} */
-    const places = [];
+/**
+ * A clock over `engine` whose run has room for a block only while `given.room` says so.
+ *
+ * @param {ReturnType<typeof marks>} engine
+ */
+function clockShortOfRoom(engine){
+    const given = { room: ()=>false, placed: 0, refused: 0 };
     const clock = createWriteClock({ take: engine.take, epochs: ()=>engine.epochs }, {
         memory: testRun.memory,
         place(bytes, options){
             assert.deepEqual(options, { wait: false }, 'a look waits for no room');
-            const at = room ? testRun.place(bytes) : -1;
-            places.push(at);
-            return at;
+            if (!given.room())
+            {
+                given.refused++;
+                return -1;
+            }
+            given.placed++;
+            return testRun.place(bytes);
         },
     });
+    return { clock, given };
+}
+
+test('where the run has no room for a block its pages are written at every look, and with room,'
+    + ' though nothing writes there any more, once more', ()=>{
+    const engine = marks();
+    const { clock, given } = clockShortOfRoom(engine);
     // Two blocks, all their pages found written at the first look, as never armed.
     const whole = clock.watch(0x700000, 0x102000);
     const part = clock.watch(0x700000, 2 * 4096);
-    whole.take(0x700000, 0x102000);
     const all = Array.from({ length: 258 }, (_, k)=>0x700 + k);
-    engine.tested(0x701);
-    assert.deepEqual(whole.take(0x700000, 0x102000), all, 'found written, with no room to say so');
-    assert.deepEqual(whole.take(0x700000, 0x102000), all, 'and never as clean from then on');
+    for (let look = 0; look < 200; look++)
+    {
+        assert.deepEqual(whole.take(0x700000, 0x102000), all, 'never as clean');
+    }
+    assert.ok(given.refused < 20, `asked for ${given.refused} times in 200 looks`);
     assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
     const before = clock.lastWrite(0x700000, 4096);
     assert.ok(clock.lastWrite(0x700000, 4096) > before, 'written since, at every asking');
-    room = true;
-    engine.tested(0x702);
-    assert.deepEqual(whole.take(0x700000, 0x102000), all, 'which were written is not known');
-    assert.deepEqual(whole.take(0x700000, 0x102000), [0x800, 0x801], 'the other has none yet');
-    engine.tested(0x801);
-    assert.deepEqual(whole.take(0x700000, 0x102000), [0x800, 0x801]);
-    assert.deepEqual(whole.take(0x700000, 0x102000), []);
+    given.room = ()=>true;
+    let looks = 0;
+    while (whole.take(0x700000, 0x102000).length > 0)
+    {
+        assert.ok(++looks < 50, 'room is found by a look, with nothing written');
+    }
+    assert.equal(given.placed, 2);
     assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
     assert.deepEqual(part.take(0x700000, 2 * 4096), []);
     assert.equal(clock.lastWrite(0x700000, 4096), clock.lastWrite(0x700000, 4096));
-    assert.equal(places.filter(at=>at >= 0).length, 2);
 });
+
+test('watches of a run short of room miss no page a clock asked page by page reports, and answer'
+    + ' the same once there is room', ()=>{
+    let late = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed * 7919;
+        /** @param {number} most */
+        const below = most=>{
+            state = Math.imul(state, 1103515245) + 12345 >>> 0;
+            return (state >>> 8) % most;
+        };
+        const base = 0xf0;
+        const [one, other] = [marks(), marks()];
+        const { clock, given } = clockShortOfRoom(one);
+        const wanted = pageByPageClock(other);
+        /** @type {{ mine: any, its: any }[]} */
+        const watches = [];
+        // Room comes and goes, then stays, runs of guest code under way.
+        given.room = ()=>below(8) === 0;
+        /** @param {{ mine: any, its: any }} watch @param {number} first @param {number} last */
+        const taken = ({ mine, its }, first, last)=>[
+            [...mine.take(first * 4096, (last - first) * 4096 + 1)], its(first, last)];
+        /** @param {number} count @param {(mine: number[], its: number[]) => void} hold */
+        const steps = (count, hold)=>{
+            for (let step = 0; step < count; step++)
+            {
+                const first = base + below(300);
+                const last = first + (below(3) === 0 ? below(300) : below(6));
+                const what = below(12);
+                if (what < 4)
+                {
+                    [one, other].forEach(engine=>engine.tested(first));
+                }
+                else if (what < 6)
+                {
+                    const which = 1 + below(2);
+                    [one, other].forEach(engine=>engine.epochs[which]++);
+                }
+                else if (what === 6 && watches.length < 12)
+                {
+                    watches.push({ mine: clock.watch(first * 4096, (last - first) * 4096 + 1),
+                        its: wanted.watch(first, last) });
+                }
+                else if (watches.length > 0)
+                {
+                    const [mine, its] = taken(watches[below(watches.length)], first, last);
+                    hold([...mine], its);
+                }
+            }
+        };
+        steps(1500, (mine, its)=>assert.deepEqual(its.filter(page=>!mine.includes(page)), [],
+            `seed ${seed}: a page written and not said`));
+        given.room = ()=>true;
+        steps(300, (mine, its)=>assert.deepEqual(its.filter(page=>!mine.includes(page)), [],
+            `seed ${seed}: a page written and not said, room come`));
+        // Every run over, each page looked at past its last, and every watch taken.
+        [one, other].forEach(engine=>engine.epochs.forEach((epoch, index)=>{
+            engine.epochs[index] = epoch + epoch % 2;
+        }));
+        for (let look = 0; look < 40; look++)
+        {
+            clock.lastWrite(base * 4096, 700 * 4096);
+            wanted.latest(base, base + 699);
+        }
+        watches.forEach(watch=>taken(watch, base, base + 700));
+        steps(1000, (mine, its)=>assert.deepEqual(mine, its, `seed ${seed}: with room`));
+        late += given.refused > 3 && given.placed > 0 ? 1 : 0;
+    }
+    assert.ok(late > 20, `${late} seeds with a block placed after refusals`);
+});
+
+test('a page armed while a run went on, with no room to note it, is taken until that run ends',
+    ()=>{
+        const engine = marks();
+        const { clock, given } = clockShortOfRoom(engine);
+        const watch = clock.watch(0x700000, 4 * 4096);
+        engine.epochs[1] = 1;
+        engine.tested(0x701);
+        watch.take(0x700000, 4 * 4096);
+        given.room = ()=>true;
+        for (let look = 0; look < 40; look++)
+        {
+            watch.take(0x700000, 4 * 4096);
+        }
+        assert.equal(given.placed, 1);
+        assert.ok(watch.take(0x700000, 4 * 4096).includes(0x701), 'the run may store there yet');
+        engine.epochs[1] = 2;
+        watch.take(0x700000, 4 * 4096);
+        assert.deepEqual(watch.take(0x700000, 4 * 4096), []);
+    });

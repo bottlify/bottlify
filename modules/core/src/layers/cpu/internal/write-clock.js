@@ -101,28 +101,6 @@ export function createWriteClock({ take, epochs }, run){
     const marks = [];
     /** By the number of its first page over `BLOCK_PAGES`; null where there was no room. @type {Map<number, Block | null>} */
     const blocks = new Map();
-    /**
-     * The block of a page found written, made if there is none and there is room. One made
-     * after there was none has all its pages written now: which were is not known.
-     *
-     * @param {number} number
-     */
-    const blockFor = number=>{
-        const found = blocks.get(number);
-        if (found)
-        {
-            return found;
-        }
-        const at = run.place(BLOCK_BYTES, NO_WAIT);
-        const block = at < 0 ? null : new Block(run.memory.buffer, at);
-        if (block && found === null)
-        {
-            block.writtenAt.fill(tick);
-            block.latest = tick;
-        }
-        blocks.set(number, block);
-        return block;
-    };
     let unsettledCount = 0;
     /** @param {Block} block @param {number} index @param {number} place  a snapshot's, or -1: settled */
     const unsettle = (block, index, place)=>{
@@ -130,6 +108,45 @@ export function createWriteClock({ take, epochs }, run){
         block.unsettled[index] = place;
         block.waiting += change;
         unsettledCount += change;
+    };
+    /** How many blocks have no room, and the tick from which it is asked for again. */
+    let roomless = 0;
+    let askAt = 0;
+    /**
+     * The block of pages `number`, made if there is none and there is room. One made after
+     * there was none has all its pages written now, and unsettled by the runs of guest code
+     * going on (`during`): which were written is not known, nor which of those runs tested a
+     * page before it was armed at an earlier look.
+     *
+     * @param {number} number @param {number} during  a snapshot's place, or -1: none runs
+     */
+    const blockFor = (number, during)=>{
+        const found = blocks.get(number);
+        if (found || (found === null && tick < askAt))
+        {
+            return found;
+        }
+        const at = run.place(BLOCK_BYTES, NO_WAIT);
+        if (at < 0)
+        {
+            askAt = tick + ASK_AGAIN;
+            roomless += found === undefined ? 1 : 0;
+            blocks.set(number, null);
+            return null;
+        }
+        const block = new Block(run.memory.buffer, at);
+        blocks.set(number, block);
+        if (found === null)
+        {
+            roomless--;
+            block.writtenAt.fill(tick);
+            block.latest = tick;
+            for (let index = 0; index < BLOCK_PAGES; index++)
+            {
+                unsettle(block, index, during);
+            }
+        }
+        return block;
     };
     /**
      * The counts' snapshots, each list filled again when the ring comes round to it; `newest`
@@ -208,18 +225,27 @@ export function createWriteClock({ take, epochs }, run){
         // After the arming: an executor running then may have tested a page
         // before it.
         // The counts read once a look: a page's are read at once, and running keeps a copy.
-        const now = count > 0 || unsettledCount > 0 ? epochs() : null;
-        const during = count > 0 ? running(/** @type {any} */ (now)) : -1;
+        const now = count > 0 || unsettledCount > 0 || roomless > 0 ? epochs() : null;
+        const during = count > 0 || roomless > 0 ? running(/** @type {any} */ (now)) : -1;
         for (let index = 0; index < count; index++)
         {
             const page = marks[index];
-            const block = blockFor(Math.floor(page / BLOCK_PAGES));
-            if (block === null)
+            const block = blockFor(Math.floor(page / BLOCK_PAGES), during);
+            if (!block)
             {
                 continue;
             }
             block.writtenAt[page % BLOCK_PAGES] = block.latest = tick;
             unsettle(block, page % BLOCK_PAGES, during);
+        }
+        // Nothing may be written there any more: a look that meets one asks too.
+        const asked = roomless > 0 && tick >= askAt ? Math.floor(last / BLOCK_PAGES) : -1;
+        for (let number = Math.floor(first / BLOCK_PAGES); number <= asked; number++)
+        {
+            if (blocks.get(number) === null)
+            {
+                blockFor(number, during);
+            }
         }
         /** @type {Block | null | undefined} */
         let block;
@@ -298,6 +324,9 @@ export function createWriteClock({ take, epochs }, run){
         unsettled: ()=>unsettledCount,
     };
 }
+
+/** How many looks after a refusal room is asked for again. */
+const ASK_AGAIN = 32;
 
 /** How the clock asks for room: a look never waits for any. */
 const NO_WAIT = Object.freeze({ wait: false });
