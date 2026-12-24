@@ -621,8 +621,10 @@ export function createFontEngine(options){
                     return readPage(page);
                 }
                 counts.pagesPut++;
-                // Read where it is kept now, as every later read reads it.
-                return space.with(name, readPage);
+                // Read where it is kept now, as every later read reads it; let go of already,
+                // it is read from where it was built.
+                const kept = space.with(name, readPage);
+                return found ? kept : readPage(page);
             }
             finally
             {

@@ -326,3 +326,22 @@ test('a string looks a page up once for as many characters in a row as it has', 
     assert.equal(count('Save changes'), 4);
     assert.equal(count('ABCabc'), 2);
 });
+
+test('a page let go of before its glyph is read is read where it was built', async()=>{
+    const inner = (await testCache({})).space('glyphs');
+    // Every page is gone as soon as it is put.
+    const engine = createFontEngine({ scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas(),
+        space: { ...inner, put: ()=>true, with: ()=>undefined } });
+    const plain = createFontEngine({ scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas(),
+        space: inner });
+    const font = { faceName: 'Tahoma', height: -11, weight: 0, italic: 0, underline: 0,
+        strikeOut: 0 };
+    const read = [engine, plain].map(each=>{
+        /** @type {string[]} */
+        const seen = [];
+        each.string('Save it', font, (glyph, into)=>into.push(taken(glyph)), seen);
+        return seen;
+    });
+    assert.equal(read[0].length, 7);
+    assert.deepEqual(read[0], read[1]);
+});
