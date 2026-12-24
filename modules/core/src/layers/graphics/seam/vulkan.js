@@ -86,7 +86,7 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
      * because only the seam knows an address; the runtime decides whether
      * the name is visible from where it is asked.
      *
-     * @type {Record<string, (args: number[]) => number | Promise<number>>}
+     * @type {Record<string, (args: number[]) => number>}
      */
     const addressing = {
         /** PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char*) */
@@ -106,7 +106,8 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
         },
     };
 
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string,
+     *     handler: (args: number[]) => number | Promise<number> }>} */
     const table = {};
     for (const [name, abi] of Object.entries(COMMANDS))
     {
