@@ -266,7 +266,7 @@ export function createDiagnostics(state){
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
-        evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
+        evictedRegions: 0, crossingsGone: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -700,7 +700,9 @@ export function createDiagnostics(state){
             // to let go (`overdraw`).
             chargeRefused: counts.chargeRefused,
             overdrawnBytes: counts.overdrawnBytes,
-            broughtBack: counts.broughtBack,
+            broughtBack: rt.goneRegions.report().regions,
+            // Those by the seconds they were gone, up to each, and by the time it was.
+            returns: rt.goneRegions.report(),
             // The id of the layout translations are made for: the process's shared one
             // on every executor of a process of several.
             emitLayout: emitLayout.id,
