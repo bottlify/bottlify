@@ -20,6 +20,12 @@ without it a title's films do not play. The title scenarios need a bundle under
 repository; without one they say so and stop. A bundle mounts at `C:\App` in
 the guest, its files directly in that directory.
 
+> **`oneRun: false` is the slow road: a small bottle.** Its memory has no one run, every
+> access of 32-bit code reads the frame table, and a program that does little else ran 1.45 times
+> slower (24.12.2026, node and Chromium alike). The report's cork section says which road a run was
+> on and the size from which a bottle has the fast one (`flatBytesOf` in core's app.js); never set
+> a figure from one road beside one from the other.
+
 ## [`game.mjs`](game.mjs): a title, a run, a report
 
 ```

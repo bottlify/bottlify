@@ -7,12 +7,6 @@
 import { joined } from '@bottlify/cellar';
 import { linkSide } from '../system/run-link.js';
 import { GRAPHICS_LINK, serveGraphics } from '../layers/graphics/remote/worker.js';
-import { collectOften, collectionsAsked, frameShown }
-    from '../layers/cpu/internal/gc-nudge.js';
-
-/** This thread's collections, asked after its frames. */
-const collections = { often: (/** @type {number | undefined} */ everyMs)=>
-    collectOften(everyMs, { framed: true }), frameShown, asked: collectionsAsked };
 
 /**
  * The GPU worker and its test devices join the same run protocol; the first graphics.open asks for
@@ -28,7 +22,7 @@ export function joinGraphics(scope, graphics, timeoutMs){
     /** @type {Record<string, Record<string, (...args: any[]) => any>>} */
     const handlers = {};
     const side = linkSide({ handlers, lost: detail=>console.error(`graphics worker: ${detail}`) });
-    const served = serveGraphics(scope, { ...graphics, handlers, collections,
+    const served = serveGraphics(scope, { ...graphics, handlers,
         run: joined({ handlers, calls: GRAPHICS_LINK, timeoutMs, left: async()=>{
             joinGraphics(scope, { ...graphics, keptCanvas: await served.leave() }, Infinity);
         } }).then(here=>

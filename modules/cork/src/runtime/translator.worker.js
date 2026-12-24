@@ -162,7 +162,7 @@ function connection(send, loan = null){
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
      *     storeVersion?: number, frames?: boolean,
-     *     room?: Uint8Array[] | null, collect?: number,
+     *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
@@ -185,21 +185,6 @@ function connection(send, loan = null){
             // Loaded: the runtime sends batches from here on.
             send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
             ring();
-            return;
-        }
-        if (data.collect !== undefined)
-        {
-            // Untouched, and let go at once: JavaScriptCore collects for it (core's `gc-nudge.js`).
-            try
-            {
-                for (let time = 0; time < data.collect; time++)
-                {
-                    /** @type {any} */ (new ArrayBuffer(2 ** 31 - 65536)).transfer(0);
-                }
-            }
-            catch {
-                // Refused near the tab's limit: the next ask comes.
-            }
             return;
         }
         const { id, storeVersion, frames } = data;

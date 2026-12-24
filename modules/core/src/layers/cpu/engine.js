@@ -415,11 +415,6 @@ export function engineContractProblem(engineModule, url){
  *     the host's loop or a tail call from another module, before it is let go and brought
  *     back from the store when asked for (0: never); an idle runtime ages nothing. Default
  *     10000.
- * @property {number} [bottleStep]  The bytes the run's memory grows by at least (`runMemoryOf`),
- *     0 by what is taken. Default 64 MiB on JavaScriptCore, else 0.
- * @property {number} [collectMs]  Milliseconds between two collections each thread asks of
- *     JavaScriptCore (`gc-nudge.js` `collectOften`), 2 s while code is made (0: none).
- *     Default 10000.
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
@@ -943,8 +938,6 @@ export function engineContractProblem(engineModule, url){
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
  *     back: it takes no batch from then on, and goes once the one it holds is answered.
- * @property {(times: number) => void} [collectTranslators]  Has every translator ask its engine
- *     for a collection (`gc-nudge.js` `collectOften`).
  * @property {() => number} [translatedHere]  The milliseconds emitted on the
  *     machine's own thread, ever, and the times work waited for a worker instead: a pool
  *     reads a rise as a process that wants one

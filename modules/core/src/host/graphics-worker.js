@@ -24,7 +24,7 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * fails or times out, detach the worker before drawing on the engine.
  *
  * @param {import('@bottlify/cellar').MemoryHandle} run
- * @param {DrawingOptions & { collectMs?: number }} [options]
+ * @param {DrawingOptions} [options]
  */
 export async function openGraphicsWorker(run, options = {}){
     const url = options.url ?? new URL('./graphics.worker.js', import.meta.url);
@@ -45,7 +45,6 @@ export async function openGraphicsWorker(run, options = {}){
         const opening = link.link.call('graphics', 'open', [{
             frames: options.frames ?? 'bitmap', software: options.software,
             capture: options.capture, watchBuffers: options.watchBuffers,
-            collectMs: options.collectMs,
         }]);
         const adapter = deadline === Infinity ? await opening : await Promise.race([
             opening,

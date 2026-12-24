@@ -216,6 +216,7 @@
   "core/src/layers/graphics/internal/guest-span.js",
   "core/src/layers/graphics/internal/held-by.js",
   "core/src/layers/graphics/internal/index-bounds.js",
+  "core/src/layers/graphics/internal/lost-rooms.js",
   "core/src/layers/graphics/internal/number-list.js",
   "core/src/layers/graphics/internal/sized-list.js",
   "core/src/layers/graphics/internal/span-words.js",
