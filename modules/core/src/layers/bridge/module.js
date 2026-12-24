@@ -1175,6 +1175,14 @@ export function createBridgeModule(){
                 callbackCaller: (thread, stack)=>(live() && thread
                     ? state.callbacks.callerOf(thread, stack >>> 0) : null),
 
+                /** Where a thread in a call the host has not answered goes on (`callback.js`). */
+                goesOnAt: (/** @type {any} */ thread)=>(live() && thread
+                    ? state.callbacks.goesOnAt(thread) : null),
+                /** @param {any} thread @param {any} where */
+                sendOn(thread, where){
+                    state.callbacks.sendOn(thread, where);
+                },
+
                 /**
                  * The recorded session: every event at this seam, in order.
                  *

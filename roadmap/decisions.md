@@ -3320,3 +3320,13 @@ translated, and the program is told of one processor (the registry's keys, the w
 name `cpu.cores` of them). An image with relocations is placed below 4 GiB and keeps its executors.
 It goes when each executor has a runtime for both blocks, their code in the shared record.
 *2026-12-24.*
+
+**A326. A run that names no cores has two at most, whatever the host has.** It had the host's
+processors less two, up to eight. On eight processors (Xeon at 2.2 GHz, NVIDIA L4, Chrome 159, dev
+3443f70e3), six against two: Call of Duty 4's demo in the player, two runs each, 17.0 and 17.0
+frames a second against 20.8 and 21.3 over 10 to 85 s of the level, level after it, the tab in its
+second minute 1937 and 1978 MB against 1553 and 1552; Crysis' CPU benchmark, 5.15 frames a second
+against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its second, the tab 4372 MB
+against 3543 and 3396. The program is told of two processors. One with three threads at work and
+more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
+thread waits is the general answer. *2026-12-24.*

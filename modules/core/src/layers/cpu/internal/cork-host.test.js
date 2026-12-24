@@ -504,6 +504,35 @@ test('readInto copies within the memory into a place of it seen through another 
         run.give(at);
     });
 
+test('readInto across frames into the run\'s memory is the program\'s bytes, wherever the source'
+    + ' and the destination begin in a dword', async()=>{
+    const run = await spaceRun();
+    const h = spaceHost({ run });
+    const line = 0x40010000;
+    backDisjoint(h, line);
+    const data = Uint8Array.from({ length: 0x200 }, (_, i)=>(i * 7 + 3) & 0xff);
+    h.writePhysical(line - 0x100, data);
+    const place = run.place(0x200);
+    const into = new Uint8Array(run.memory.buffer, place, 0x200);
+    for (let before = 0; before < 8; before++)
+    {
+        for (let to = 0; to < 4; to++)
+        {
+            for (const length of [21, 22, 23, 24, 0x80])
+            {
+                into.fill(0xee);
+                const from = 0x100 - 16 + before;
+                h.readInto(line - 0x100 + from, length, into, 8 + to);
+                const wanted = new Uint8Array(0x200).fill(0xee);
+                wanted.set(data.subarray(from, from + length), 8 + to);
+                assert.deepEqual([...into], [...wanted],
+                    `${16 - before} bytes before the line, ${length} to ${to} past a dword`);
+            }
+        }
+    }
+    run.give(place);
+});
+
 test('a short read into overlapping RAM preserves the source bytes', ()=>{
     const h = host();
     const at = 0x11000;

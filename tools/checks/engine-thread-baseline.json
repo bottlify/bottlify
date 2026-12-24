@@ -115,6 +115,7 @@
  "layers/graphics/webgpu/internal/object-cache.js",
  "layers/graphics/webgpu/internal/occlusion.js",
  "layers/graphics/webgpu/internal/pacer.js",
+ "layers/graphics/webgpu/internal/pipeline-waits.js",
  "layers/graphics/webgpu/internal/pipeline.js",
  "layers/graphics/webgpu/internal/presenter.js",
  "layers/graphics/webgpu/internal/programmable.js",
