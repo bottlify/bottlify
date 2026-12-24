@@ -2916,6 +2916,14 @@
    "question": "A program that reads a file by 4 KB into its heap and writes each piece to another, for ever",
    "command": "",
    "tests": []
+  },  {
+   "path": "tools/fixtures/load-rounds-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A game that loads: opens a file and reads it, asks for one that is not there, takes a heap block and gives it back, for ever",
+   "command": "",
+   "tests": []
   },
   {
    "category": "fixtures",

@@ -22,6 +22,7 @@ import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-l
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { FILE_CALLS } from '../fixtures/file-rounds-program.mjs';
+import { LOAD_CALLS } from '../fixtures/load-rounds-program.mjs';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
@@ -51,7 +52,7 @@ const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.
  * @type {Record<string, (app: any) => number>}
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS,
-    files: app=>hostCalls(app) / FILE_CALLS, sound: turns,
+    files: app=>hostCalls(app) / FILE_CALLS, load: app=>hostCalls(app) / LOAD_CALLS, sound: turns,
     'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, play: turns,
     'sound-stream': turns, gdi: pictures, 'gdi-depths': pictures, gl: frames,
     'gl-lists': frames, d3d8: frames, d3d9: frames, 'gl-high': frames, 'd3d8-high': frames,
