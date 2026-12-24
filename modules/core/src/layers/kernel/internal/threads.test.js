@@ -1684,9 +1684,8 @@ test('a shared turn is counted in the same interval it contributes to the total'
  * elsewhere (`HOST_BOUND`). A call it makes on the second executor stands until this one looks.
  *
  * @param {{ other: { work: number, wait: number }, home: number, alone?: boolean }} how
- *     What the other thread does, in ms, a `wait` of 0 for one that never waits; and the long
- *     thread's home. The other's is this executor. `alone`: the long one runs by itself for a
- *     ms first.
+ *     What the other thread does, in ms, a `wait` of 0 for one that never waits; and the long thread's home. The
+ *     other's is this executor. `alone`: the long one runs by itself for a ms first.
  */
 function besideLong({ other, home, alone = true }){
     const PER_MS = 800_000;
