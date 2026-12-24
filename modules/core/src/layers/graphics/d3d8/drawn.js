@@ -66,7 +66,7 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
 }
 
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
-const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
+export const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
 
 /** @param {(buffer: any, from: number, to: number) => void} drawsFrom @param {any} buffer @param {number} from @param {number} to */
 const reportClamped = (drawsFrom, buffer, from, to)=>{
