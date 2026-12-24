@@ -758,11 +758,9 @@ export function createDrawingFunctions(
         // address, so it is taken again rather than trusted. So it is where the
         // pixels' pages went to disk and came back elsewhere (`stands`): the old
         // ones are another block's.
-        if (dc.boundSurface && !standing(dc.boundSurface))
-        {
-            dc.boundSurface = null;
-        }
-        if (!dc.boundSurface)
+        // A new one is asked too: asked, its pixels stay where they are while
+        // this draws, and one gone between is taken once more.
+        for (let tries = 0; tries < 2 && !(dc.boundSurface && standing(dc.boundSurface)); tries++)
         {
             const surface = services.surfaceFor(dc, surfaceOf(dc));
             if (!surface)

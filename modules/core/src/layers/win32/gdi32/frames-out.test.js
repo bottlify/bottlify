@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMemory } from '@bottlify/cellar';
+import { createMemory, openFrames, openMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { createScreen } from '../../graphics/gdi/screen.js';
@@ -50,9 +50,10 @@ const pageFile = ()=>{
  */
 const short = async()=>{
     const run = await createMemory({ memory: { hot: RAM, limit: 3 * RAM } });
+    const file = pageFile();
     const h = createCorkHost({ memoryBudget: testAccount(), run, engine, space: 2 ** 31,
         memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000,
-        pageFile: pageFile(), cork: { sliceMs: Infinity, hashSlots: 1 << 16 } });
+        pageFile: file, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } });
     let next = 0x40000000;
     let other = 0x50000000;
     /** @type {[number, number][]} */
@@ -65,6 +66,8 @@ const short = async()=>{
     const lost = [];
     /** Whether a section's surface may stand, asked at each look. @type {(bits: number) => boolean} */
     let looking = ()=>true;
+    /** What happens once one was found to stand, before it is drawn on. */
+    let looked = ()=>{};
     const machine = painted(128, 128, { divergence: (api, detail, kind)=>{
         lost.push(`${api} ${kind}: ${detail}`);
     }, bits: { window,
@@ -84,9 +87,16 @@ const short = async()=>{
             }
             const bytes = window(bitmap.bits, FRAME);
             return Object.assign(surfaceForDibSection(bitmap, bytes, bitmap.bits) ?? {},
-                { stands: ()=>looking(bitmap.bits) && h.viewStands(bytes, bitmap.bits) });
+                { stands: ()=>{
+                    const stands = looking(bitmap.bits) && h.viewStands(bytes, bitmap.bits);
+                    stands && looked();
+                    return stands;
+                } });
         } } });
-    return { h, run, machine, lost,
+    return { h, run, machine, lost, file,
+        onLooked: (/** @type {() => void} */ what)=>{
+            looked = what;
+        },
         onSurface: (/** @type {(bits: number) => void} */ what)=>{
             making = what;
         },
@@ -95,13 +105,16 @@ const short = async()=>{
         },
         /** @param {number} at */
         putOut(at){
-            assert.equal(h.frames().evictNow(at, FRAME), 1);
-            h.frames().settle();
-            const bytes = (run.pages.free() - 4) * FRAME;
-            assert.equal(h.back(other, other + bytes), true);
-            h.fillData(other, 0xee, bytes);
-            taken.push([other, bytes]);
-            other += bytes;
+            // As where this thread waits for room, its section left meanwhile.
+            h.outsideFrames(()=>{
+                assert.equal(h.frames().evictNow(at, FRAME), 1);
+                h.frames().settle();
+                const bytes = (run.pages.free() - 4) * FRAME;
+                assert.equal(h.back(other, other + bytes), true);
+                h.fillData(other, 0xee, bytes);
+                taken.push([other, bytes]);
+                other += bytes;
+            });
         },
         foreign: ()=>taken.reduce((sum, [at, bytes])=>h.foldPhysical(at, bytes,
             (/** @type {number} */ n, /** @type {number} */ _, /** @type {Uint8Array} */ piece)=>
@@ -226,4 +239,36 @@ test('the screen\'s surfaces, and a window\'s context on one, are taken again on
         .surface.write(0, 0, 0x112233);
     assert.equal(foreign(), 0);
     assert.deepEqual(first(held.buffer), [0x33, 0x22, 0x11]);
+});
+
+test('a draw from the host\'s own event loop holds its pixels where they lie till the turn ends:'
+    + ' another thread that wants the page waits', async()=>{
+    const { run, machine, file, foreign, first, onLooked } = await short();
+    const { fns, dc, at } = machine;
+    pens(machine, 0, 0x332211);
+    fns.PatBlt.handler([dc, 0, 0, 128, 128, BLACKNESS]);
+    // Another thread of the process: its own identity, its own opening of the space.
+    const theirs = openMemory(run.memory);
+    const their = openFrames({ pages: theirs.pages, space: 0, pageFile: file });
+    let page = -1;
+    let once = true;
+    onLooked(()=>{
+        if (once)
+        {
+            once = false;
+            assert.equal(their.evictNow(at, FRAME), 1);
+            their.settle();
+            page = their.figures().evicting;
+        }
+    });
+    assert.equal(fns.PatBlt.handler([dc, 0, 0, 128, 128, PATCOPY]), 1);
+    assert.equal(once, false);
+    assert.equal(page, 1, 'on its way out, and not gone under the draw');
+    await new Promise(resolve=>setImmediate(resolve));
+    their.settle();
+    assert.equal(their.figures().evicting, 0, 'gone once the turn ended');
+    assert.deepEqual(first(at), [0x33, 0x22, 0x11]);
+    assert.equal(foreign(), 0);
+    their.close();
+    theirs.close();
 });

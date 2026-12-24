@@ -266,7 +266,8 @@ const UNMAPPED = -(2 ** 30);
  *
  * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
  *     single: () => boolean, leave: () => void,
- *     outside: <T>(work: () => T) => T, close: () => void }} Section
+ *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
+ *     endTurn: () => void, turnHeld: () => boolean }} Section
  */
 
 /** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
@@ -291,11 +292,32 @@ function sectionOf(memory, at, open){
     const quiet = open(at);
     const slot = quiet.join();
     let depth = 0;
+    /** Whether the section stands for this turn of the event loop alone (`holdTurn`). */
+    let turn = false;
+    const endTurn = ()=>{
+        if (turn)
+        {
+            turn = false;
+            section.leave();
+        }
+    };
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
         users: 1,
         single: ()=>depth === 1,
+        // The host's own code outside a call of the program - a control painted after an await -
+        // is in no section: one that uses a view on is, till its turn ends.
+        holdTurn: ()=>{
+            if (depth === 0)
+            {
+                turn = true;
+                section.enter();
+                queueMicrotask(endTurn);
+            }
+        },
+        endTurn,
+        turnHeld: ()=>turn,
         enter: ()=>{
             if (depth++ === 0)
             {
@@ -331,6 +353,7 @@ function sectionOf(memory, at, open){
         close: ()=>{
             if (--section.users === 0)
             {
+                endTurn();
                 byAt.delete(at);
                 quiet.close();
             }
@@ -1320,7 +1343,8 @@ export function createCorkHost(config){
      * @param {() => T} ask
      * @returns {T}
      */
-    const askOutside = ask=>(trapDepth === 1 && section?.single() ? section.outside(ask) : ask());
+    const askOutside = ask=>((trapDepth === 1 && section?.single())
+        || section?.turnHeld() ? /** @type {Section} */ (section).outside(ask) : ask());
     /**
      * Whether the guest access that faulted last found its frame not back yet and waits
      * for it outside its slice (`faultIn`), not here.
@@ -3832,6 +3856,7 @@ export function createCorkHost(config){
      */
     const runSlice = (maxInstructions, exact = false)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
+        section?.endTurn();
         frames?.settle();
         section?.enter();
         try
@@ -4568,7 +4593,8 @@ export function createCorkHost(config){
         /**
          * Whether a view `readPhysical` made of the bytes at `at` still lies where they do: a
          * frame that went out comes back wherever a page is free, and its old page is another's.
-         * Asked before a view kept from an earlier call is used again; makes nothing. A copy, of
+         * Asked before a view kept from an earlier call is used again, and holds it there till the
+         * turn of the event loop ends, or the call of the program it is asked in. A copy, of
          * frames apart, is its holder's own and stands.
          *
          * @param {Uint8Array} bytes @param {number} at
@@ -5639,6 +5665,12 @@ export function createCorkHost(config){
             };
             /** @type {any} */ (host)[name] = guarded;
         }
+        // Asked before a view is used on: where it stands it does till the turn ends.
+        const { viewStands } = host;
+        host.viewStands = (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>{
+            inside.holdTurn();
+            return viewStands(bytes, at);
+        };
     }
     return host;
 }
