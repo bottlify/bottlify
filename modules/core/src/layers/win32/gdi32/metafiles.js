@@ -1908,7 +1908,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(rect) === 0)
+                if (rect === 0)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
@@ -1944,20 +1944,19 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             sig: 'HENHMETAFILE SetEnhMetaFileBits(UINT nSize, const BYTE *pb)',
             /** @param {number[]} args */
             handler: ([size, data])=>{
-                if (wholeAddress(data) === 0 || (size >>> 0) === 0)
+                if (data === 0 || size === 0)
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // Checked in place; the metafile keeps its own copy of what it is.
-                const at = wholeAddress(data);
-                const view = guestFields(guest, at, Math.min(size >>> 0, 0x10000000));
+                const view = guestFields(guest, data, Math.min(size, 0x10000000));
                 const refusal = emfRefusal(view);
                 if (refusal)
                 {
                     return refusal === 'invalid-data' ? refuse(ERROR_INVALID_DATA) : 0;
                 }
                 const held = heldBytes('gdi enhanced metafile', view.getUint32(48, true));
-                return held ? openEnhanced(new HeldEmf(held), at) : 0;
+                return held ? openEnhanced(new HeldEmf(held), data) : 0;
             },
         },
 
@@ -1996,12 +1995,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                     return GDI_ERROR;
                 }
                 const entries = emfPalette(bits);
-                if (wholeAddress(out) === 0 || entries.length === 0)
+                if (out === 0 || entries.length === 0)
                 {
                     return entries.length;
                 }
-                const copied = entries.slice(0, count >>> 0);
-                guest.setBytes(wholeAddress(out), new Uint8Array(new Uint32Array(copied).buffer));
+                const copied = entries.slice(0, count);
+                guest.setBytes(out, new Uint8Array(new Uint32Array(copied).buffer));
                 return copied.length;
             },
         },
@@ -2021,14 +2020,14 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                if ((mapMode | 0) < MM_TEXT_MODE || (mapMode | 0) > MM_ANISOTROPIC)
+                if (mapMode < MM_TEXT_MODE || mapMode > MM_ANISOTROPIC)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 // The window is laid out on the reference device: the display
                 // every DC here answers for.
-                const wmf = emfToWmf(bits, mapMode | 0, encodeAnsi, reference());
-                if (wholeAddress(out) !== 0 && (size >>> 0) < wmf.length)
+                const wmf = emfToWmf(bits, mapMode, encodeAnsi, reference());
+                if (out !== 0 && size < wmf.length)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
@@ -2047,12 +2046,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 + 'HDC hdcRef, const METAFILEPICT *lpMFP)',
             /** @param {number[]} args */
             handler: ([size, data, referenceDc, picture])=>{
-                if (wholeAddress(data) === 0 || (size >>> 0) === 0)
+                if (data === 0 || size === 0)
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // A copy: an embedded EMF is kept as a view of it, and playing it calls on.
-                const wmf = guest.snapshot(wholeAddress(data), Math.min(size >>> 0, 0x10000000));
+                const wmf = guest.snapshot(data, Math.min(size, 0x10000000));
                 if (!isWmf(wmf))
                 {
                     return refuse(ERROR_INVALID_DATA);
@@ -2062,11 +2061,14 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return objects.create('enhmetafile', { bits: inner });
                 }
-                const pict = wholeAddress(picture) === 0 ? null : (()=>{
-                    const at = wholeAddress(picture);
-                    return { mm: guest.i32(at), xExt: guest.i32(at + 4), yExt: guest.i32(at + 8) };
+                const pict = picture === 0 ? null : (()=>{
+                    return {
+                        mm: guest.i32(picture),
+                        xExt: guest.i32(picture + 4),
+                        yExt: guest.i32(picture + 8),
+                    };
                 })();
-                return recordWmf(wmf, dcOf(referenceDc) ? referenceDc >>> 0 : 0, pict);
+                return recordWmf(wmf, dcOf(referenceDc) ? referenceDc : 0, pict);
             },
         },
 
@@ -2100,12 +2102,12 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             handler: ([size, data])=>{
                 const MEMORY_METAFILE = 1;
                 const VERSION_3 = 0x300;
-                if (wholeAddress(data) === 0 || (size >>> 0) < 18 || (size & 1) !== 0)
+                if (data === 0 || size < 18 || (size & 1) !== 0)
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // A copy: the metafile keeps these bits, its header changed.
-                const bits = guest.snapshot(wholeAddress(data), Math.min(size >>> 0,
+                const bits = guest.snapshot(data, Math.min(size,
                     0x10000000));
                 const header = viewOf(bits);
                 if (!isWmf(bits) || header.getUint16(0, true) !== MEMORY_METAFILE
