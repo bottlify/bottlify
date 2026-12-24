@@ -85,7 +85,7 @@ const URGENT = Object.freeze({ urgent: true });
  * @property {number} heldBytes  their bytes
  * @property {number} grows  rooms made larger
  * @property {number} refused  rooms the cache had no room for (`NoRoom`)
- * @property {Record<string, { held: number, bytes: number }>} byName  held now, by name
+ * @property {ByName} byName  held now, by name, and the most bytes each name came to
  */
 
 /**
@@ -183,6 +183,30 @@ export class NoRoom extends RangeError {
     }
 }
 
+/** @typedef {Record<string, { held: number, bytes: number, most: number }>} ByName */
+
+/**
+ * What several holders hold by name, the most bytes first: one line, which a report keeps where
+ * it drops a deeper structure.
+ *
+ * @param {ByName[]} holders
+ */
+export const heldLine = holders=>{
+    /** @type {ByName} */
+    const all = {};
+    for (const [name, { held, bytes, most }] of holders.flatMap(Object.entries))
+    {
+        const one = all[name] ??= { held: 0, bytes: 0, most: 0 };
+        one.held += held;
+        one.bytes += bytes;
+        one.most += most;
+    }
+    const mib = (/** @type {number} */ bytes)=>(bytes / (1 << 20)).toFixed(2);
+    return Object.entries(all).sort(([, one], [, two])=>two.bytes - one.bytes)
+        .map(([name, { held, bytes, most }])=>
+            `${name} ${held}: ${mib(bytes)} MiB (most ${mib(most)})`).join('; ') || 'nothing';
+};
+
 /**
  * The scratches of one holder of the run's cache, held through `hold`; with
  * none (no cache under the holder), every room refused.
@@ -193,7 +217,7 @@ export function createScratches(hold){
     const counts = { scratches: 0, holds: 0, held: 0, heldBytes: 0, grows: 0, refused: 0 };
     /** @type {SpareFigures} */
     const spare = { rooms: 0, bytes: 0, asked: {}, taken: {} };
-    /** Rooms held now by the name asked. @type {Map<string, { held: number, bytes: number }>} */
+    /** Rooms held now by the name asked. @type {Map<string, ByName[string]>} */
     const byName = new Map();
     /**
      * A room of `name` held (`sign` 1) or let go of (-1).
@@ -206,11 +230,12 @@ export function createScratches(hold){
         let one = byName.get(name);
         if (one === undefined)
         {
-            one = { held: 0, bytes: 0 };
+            one = { held: 0, bytes: 0, most: 0 };
             byName.set(name, one);
         }
         one.held += sign;
         one.bytes += sign * size;
+        one.most = Math.max(one.most, one.bytes);
     };
     /**
      * The scratches and holds holding a room now, for `releaseAll`.

@@ -23,7 +23,7 @@
 import { ChannelClosed, createReader, openClient, openKeeperClient, reserveFlags }
     from '@bottlify/cellar';
 import { cacheWrites, dropCommitted } from './writes.js';
-import { createScratches } from './scratch.js';
+import { createScratches, heldLine } from './scratch.js';
 
 /** @typedef {import('./scratch.js').Scratch} Scratch */
 /** @typedef {import('./scratch.js').Held} Held */
@@ -70,15 +70,6 @@ import { createScratches } from './scratch.js';
  * @typedef {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} Joined
  * `pageFile`: whether the run has one (`RunCache.pageFile`)
  */
-
-/**
- * What is held by name, the most bytes first.
- *
- * @param {import('./scratch.js').ScratchFigures['byName']} byName
- */
-const heldLine = byName=>Object.entries(byName).sort(([, one], [, two])=>two.bytes - one.bytes)
-    .map(([name, { held, bytes }])=>`${name} ${held}: ${(bytes / (1 << 20)).toFixed(2)} MiB`)
-    .join('; ') || 'nothing';
 
 /** Joins a thread to the run's cache: what it makes its reader over. @typedef {() => Joined | null} Join */
 
@@ -653,7 +644,7 @@ export function createCacheModule(){
                     scratch: scratches?.figures() ?? 'not built',
                     // The same by name on one line, which a report keeps where it drops
                     // a deeper structure.
-                    heldByName: heldLine(scratches?.figures().byName ?? {}),
+                    heldByName: heldLine([scratches?.figures().byName ?? {}]),
                 },
                 issues: [],
             };

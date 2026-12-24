@@ -390,6 +390,10 @@ Reading it:
   graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
   buffer is counted by whether it is DYNAMIC. `d3d9Shadows` beside it is what the side that draws
   keeps of the same buffers a second time.
+- Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
+  who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
+  program's thread's; each with the most it came to. `texelsHeld` is the texels a device keeps past
+  the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
   program's thread, which with a graphics worker records and holds a copy of its own.

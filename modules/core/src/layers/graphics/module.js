@@ -2032,6 +2032,11 @@ export function createGraphicsModule(){
                     // And what the backend keeps beside it, which nobody is owed.
                     d3d9Shadows: seam?.device?.shadows ?? null,
                     d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
+                    // The texels a device keeps past the call that gave them.
+                    texelsHeld: seam?.device?.texelsHeld ?? null,
+                    // And the rooms of the graphics worker by who asked for them, its roots' and
+                    // its backend's; the program's thread's are the cache's `heldByName`.
+                    workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker
