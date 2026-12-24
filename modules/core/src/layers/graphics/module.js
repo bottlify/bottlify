@@ -853,11 +853,7 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                writable: (address, length)=>{
-                    const region = memory.find(address >>> 0);
-                    return !!region && (address >>> 0) + length <= region.base + region.size
-                        && region.access.includes('w');
-                },
+                writable: (address, length)=>win32.writable(address, length),
                 /** How many bytes a surface of this size needs. */
                 allocate: (/** @type {number} */ bytes)=>new Uint8Array(bytes),
                 screen: config?.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
