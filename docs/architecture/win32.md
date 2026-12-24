@@ -281,8 +281,11 @@ sequenceDiagram
   A refusal releases the peer and clears the proposal before the next attempt.
   A type is partial if the major type or format type is GUID_NULL. A null subtype
   alone leaves the type complete. File Source accepts a parser's concrete subtype
-  even if it differs from the one inferred from the file. A pin that exhausts
-  the choices for a partial type
+  even if it differs from the one inferred from the file. An aligned read starting
+  at or beyond EOF sets the actual length to zero. An asynchronous request for
+  bytes there fails with ERROR_HANDLE_EOF and leaves no completion to collect.
+  A request that crosses EOF completes with the remaining bytes and their count.
+  A pin that exhausts the choices for a partial type
   returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
   A filter commits its output allocators before streaming. If one fails, the filter
   returns its error, decommits the previous outputs and stays stopped. If Pause or Run

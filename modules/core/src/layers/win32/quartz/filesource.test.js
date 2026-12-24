@@ -152,7 +152,7 @@ test('File Source streams short reads straight into the sample and reports their
         file.read = async()=>assert.fail('readInto available');
         file.readInto = async(offset, count, put)=>{
             assert.equal(offset, 3);
-            assert.equal(count, 7);
+            assert.equal(count, Math.min(7, file.size - offset));
             put(Uint8Array.of(9, 8), 0);
             await Promise.resolve();
             put(Uint8Array.of(7, 6), 2);
@@ -165,18 +165,25 @@ test('File Source streams short reads straight into the sample and reports their
         const sample = m.host.allocate(4);
         const methods = m.host.allocate(13 * 4);
         guest.setPtr(sample, methods);
-        for (const slot of [3, 4, 5, 12])
+        for (const slot of [1, 2, 3, 4, 5, 12])
         {
             guest.setPtr(methods + slot * 4, slot);
         }
         let actual = -1;
         let capacity = 8;
+        let start = 3;
+        let refs = 0;
         m.host.callGuest = async(slot, [, first, second])=>{
             switch (slot)
             {
                 case 3: guest.setPtr(first, target); break;
                 case 4: return capacity;
-                case 5: guest.set64(first, 30_000_000); guest.set64(second, 100_000_000); break;
+                case 1: refs++; break;
+                case 2: refs--; break;
+                case 5:
+                    guest.set64(first, start * 10000000);
+                    guest.set64(second, (start + 7) * 10000000);
+                    break;
                 case 12: actual = first; break;
                 default: assert.fail('unexpected sample method');
             }
@@ -186,6 +193,25 @@ test('File Source streams short reads straight into the sample and reports their
         assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncReadAligned', [sample]), 1);
         assert.equal(actual, 4);
         assert.deepEqual([...m.memory.subarray(target, target + 5)], [9, 8, 7, 6, 0xcc]);
+        start = file.size + 1;
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'Request', [sample, 17]) >>> 0,
+            0x80070026, 'there is no read to wait for');
+        assert.equal(refs, 0);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'WaitForNext', [0, out, out + 4])
+            >>> 0, 0x8004022e);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncReadAligned', [sample]), 0);
+        assert.equal(actual, 0);
+        start = 3;
+        const size = file.size;
+        file.size = 7;
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'Request', [sample, 42]), 0);
+        assert.equal(refs, 1);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'WaitForNext', [0, out, out + 4]), 0);
+        assert.equal(guest.ptr(out), sample);
+        assert.equal(guest.ptr(out + 4), 42);
+        assert.equal(actual, 4);
+        assert.equal(refs, 0);
+        file.size = size;
         capacity = 3;
         m.memory.fill(0xcc, target, target + 8);
         assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncReadAligned', [sample]),
