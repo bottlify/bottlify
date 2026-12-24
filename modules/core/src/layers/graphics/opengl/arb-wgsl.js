@@ -1064,6 +1064,14 @@ function createContext(ir, inputs, varyings, analysed, block, viewportHeight = 0
  */
 
 /**
+ * The vectors that carry the distances where the device clips by none, four in each: a second
+ * only where it is needed, as a fragment stage has sixteen inputs in all.
+ *
+ * @param {ClipState} clip
+ */
+const clipVectors = clip=>['clipLow: vec4f', ...(clip.count > 4 ? ['clipHigh: vec4f'] : [])];
+
+/**
  * The struct a vertex stage returns and the fragment stage reads: the position, `fields` each
  * at the location of its place, and the user clip planes' distances. The device's are a vertex
  * output only, never a fragment input: they lie in a struct of the vertex stage's own.
@@ -1075,7 +1083,7 @@ export function stageStruct(fields, clip = null){
     // data agree to the bit: a depth-equal pass drawn through a different
     // module than the pass before it would otherwise be free to fight it.
     const lines = ['    @builtin(position) @invariant position: vec4f,',
-        ...[...fields, ...(clip && !clip.distances ? ['clipLow: vec4f', 'clipHigh: vec4f'] : [])]
+        ...[...fields, ...(clip && !clip.distances ? clipVectors(clip) : [])]
             .map((field, k)=>`    @location(${k}) ${field},`)].join('\n');
     return `struct VertexOut {
 ${lines}

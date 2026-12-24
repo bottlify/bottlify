@@ -1123,7 +1123,8 @@ function clipDistances(clip, distance){
     }
     const four = (/** @type {number} */ from)=>[0, 1, 2, 3].map(k=>(from + k < clip.count
         ? distance(from + k) : '1.0')).join(', ');
-    return [`    out.clipLow = vec4f(${four(0)});`, `    out.clipHigh = vec4f(${four(4)});`];
+    return [`    out.clipLow = vec4f(${four(0)});`,
+        ...(clip.count > 4 ? [`    out.clipHigh = vec4f(${four(4)});`] : [])];
 }
 
 /**
@@ -1288,8 +1289,9 @@ function fixedFragment(state){
     }
     if (state.colourSum)
     {
-        fragmentBody.push('    current = vec4f(current.rgb'
-            + ' + input.secondary.rgb, current.a);');
+        // Clamped before the fog (2.1 section 3.9).
+        fragmentBody.push('    current = vec4f(clamp(current.rgb'
+            + ' + input.secondary.rgb, vec3f(0.0), vec3f(1.0)), current.a);');
     }
     if (state.fog)
     {
@@ -1358,7 +1360,8 @@ const sided = code=>(!/ backColor: vec4f/.test(code) ? code
  * @param {string} code
  */
 const cut = code=>(!/ clipLow: vec4f/.test(code) ? code : code.replace(FRAGMENT_ENTRY, entry=>
-    `${entry}    if (any(input.clipLow < vec4f(0.0)) || any(input.clipHigh < vec4f(0.0)))
+    `${entry}    if (any(input.clipLow < vec4f(0.0))${/ clipHigh: vec4f/.test(code)
+        ? ' || any(input.clipHigh < vec4f(0.0))' : ''})
     {
         discard;
     }
@@ -1852,20 +1855,16 @@ function generateProgramDraw(state){
     }
     // A program stage reads and writes any coordinate set up to what the
     // varyings carry, and a fragment program reads the raw fog coordinate;
-    // a fixed fragment reads only what its enabled units use. A vertex
-    // program that writes result.fogcoord needs the raw coordinate's varying
-    // even when the fragment stage is the fixed one.
+    // a fixed fragment reads only what its enabled units use, and the fog's
+    // factor, which the vertex stage computes.
     const vertexNeeds = state.vertexProgram ? needsOf(state.vertexProgram.ir) : null;
-    const vertexOnly = state.fragmentProgram ? null : vertexNeeds;
     const back = !!state.twoSide && vertexNeeds !== null && 'needs' in vertexNeeds
         && vertexNeeds.needs.writesBackColour;
     const varyings = state.fragmentProgram || state.vertexProgram
         ? {
             back,
             texcoords: Array.from({ length: VARYING_TEXCOORDS }, (unused, set)=>set),
-            fogCoord: state.fragmentProgram !== null
-                || (vertexOnly !== null && 'needs' in vertexOnly
-                    && vertexOnly.needs.writesFogCoord),
+            fogCoord: state.fragmentProgram !== null,
         }
         : { texcoords: state.units.map(unit=>unit.index), fogCoord: false };
     const inputs = state.attributes.map(attribute=>({
