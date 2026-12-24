@@ -274,7 +274,7 @@ function decoderOver(module){
         }
         const memory = new Uint8Array(wasm.memory.buffer);
         let end = pointer;
-        while (end < memory.length && memory[end] !== 0)
+        while (end < memory.byteLength && memory[end] !== 0)
         {
             end++;
         }

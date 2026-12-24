@@ -7,11 +7,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from './process/page-file.fixture.js';
+import { exitVolume, receivedVolume } from './host/exit-volume.js';
 import { PIECE_SIZE, piecesOf } from './layers/filesystem/internal/memory-store.js';
+import { createMemoryStore } from './layers/filesystem/internal/memory-store.fixture.js';
+import { createFilesystemModule } from './layers/filesystem/module.js';
 import {
-    coalescedSaver, inflateRaw,
+    coalescedSaver, inflateRaw, localStorageSession,
     normaliseSession, opfsSession, packSession, resolveStorage, unpackSession,
 } from './storage.js';
+import { FilesUnread } from './system/files-unread.js';
 import { logHost } from './layers/log/testing.fixture.js';
 
 /** @param {number} size @param {number} fill */
@@ -178,6 +182,145 @@ test('a file the volume keeps in pieces is saved a piece at a time and read back
     assert.equal(back.bytes.length, PIECE_SIZE * 2 + 2);
     assert.deepEqual([back.bytes[0], back.bytes[PIECE_SIZE - 1], back.bytes[PIECE_SIZE],
         back.bytes[PIECE_SIZE * 2 - 1], back.bytes[PIECE_SIZE * 2 + 1]], [1, 1, 0, 0, 3]);
+});
+
+/**
+ * A volume with `C:\\big.pak` of a bundle, not here until fetched, whose first piece the
+ * program wrote; `whole` as it reads now.
+ */
+async function partlyWritten(){
+    const whole = new Uint8Array(3 * PIECE_SIZE + 9).map((_, at)=>(at * 11) & 0xff);
+    const held = createMemoryStore({ 'big.pak': whole });
+    const state = { here: false, fetches: 0, offline: false };
+    const module = createFilesystemModule();
+    const volume = /** @type {any} */ (await module.create({ pageFile: await testPageFile(),
+        fetchBlocks: async()=>{
+            state.fetches++;
+            if (state.offline)
+            {
+                throw new Error('no connection');
+            }
+            state.here = true;
+        },
+        drives: { C: { source: { ...held,
+            /** @param {string} path @param {number} at @param {number} length @param {any} put */
+            readInto(path, at, length, put){
+                if (!state.here)
+                {
+                    throw Object.assign(new Error('absent'),
+                        { code: 'BLOCK_MISS', blocks: [{ index: 0 }] });
+                }
+                return held.readInto?.(path, at, length, put);
+            } } } } }, await logHost()));
+    const handle = volume.open('C:\\big.pak', { write: true });
+    volume.write(handle, new Uint8Array(PIECE_SIZE).fill(3));
+    volume.close(handle);
+    whole.fill(3, 0, PIECE_SIZE);
+    return { module, volume, whole, state };
+}
+
+test('a bundle\'s file a program wrote into is saved, packed and handed over whole, what is'
+    + ' missing of the bundle fetched', async()=>{
+    const { module, volume, whole, state } = await partlyWritten();
+    /** @param {Uint8Array} found */
+    const same = found=>assert.ok(Buffer.from(found).equals(whole));
+
+    const [file] = volume.export();
+    assert.throws(()=>file.bytes, { code: 'BLOCK_MISS' }, 'not all here');
+    const disk = fakeDirectory();
+    const store = opfsSession('bundle', async()=>disk.root);
+    await store.save({ files: [file], registry: null });
+    assert.equal(state.fetches, 1);
+    same((await store.load()).files[0].bytes);
+    state.here = false;
+    same((await unpackSession(await packSession([file]))).files[0].bytes);
+    state.here = false;
+    const { files, buffers } = await exitVolume(volume.export());
+    same(Buffer.concat(receivedVolume(files, buffers)[0].pieces.map(piece=>
+        /** @type {Uint8Array} */ (piece))));
+    assert.equal(state.fetches, 3);
+    await module.dispose();
+});
+
+test('one file that cannot be read whole costs a save nothing else, and goes with the next',
+    async()=>{
+        const { module, volume, whole, state } = await partlyWritten();
+        const disk = fakeDirectory();
+        const store = opfsSession('offline', async()=>disk.root);
+        const saved = async()=>{
+            const { files, registry } = await store.load();
+            return { registry, names: files.map(file=>file.path).sort(),
+                big: files.find(file=>file.path === 'C:\\big.pak')?.bytes };
+        };
+        const write = (/** @type {string} */ path, /** @type {number} */ byte)=>{
+            const handle = volume.open(path,
+                { write: true, disposition: volume.Disposition.OPEN_ALWAYS });
+            volume.write(handle, Uint8Array.of(byte));
+            volume.close(handle);
+        };
+        write('C:\\save.dat', 1);
+        state.offline = true;
+        const named = (/** @type {any} */ e)=>e instanceof FilesUnread
+            && e.files.length === 1 && e.files[0].path === 'C:\\big.pak';
+        // The first save writes everything: the file has no entry, and none is made.
+        await assert.rejects(store.save({ files: volume.export(), registry: { k: 1 } }), named);
+        assert.deepEqual(await saved(), { registry: { k: 1 }, names: ['C:\\save.dat'],
+            big: undefined });
+        assert.equal(disk.entries.get('offline.files').here.size, 2, 'no empty entry');
+        assert.equal(state.fetches, 1);
+
+        // One that has an entry keeps it, in a save of changes and in one of everything.
+        await store.save({ files: [...volume.export().filter((/** @type {any} */ file)=>
+            file.path !== 'C:\\big.pak'), { path: 'C:\\big.pak', bytes: Uint8Array.of(5) }],
+        registry: { k: 1 } });
+        write('C:\\later.dat', 2);
+        await assert.rejects(store.save({ files: volume.export(), registry: { k: 2 } },
+            [{ kind: 'written', path: 'C:\\big.pak' }, { kind: 'written', path: 'C:\\later.dat' },
+                { kind: 'registry' }]), named);
+        await assert.rejects(store.save({ files: volume.export(), registry: { k: 3 } }), named);
+        const kept = await saved();
+        assert.deepEqual([kept.registry, kept.names, [...kept.big ?? []]], [{ k: 3 },
+            ['C:\\big.pak', 'C:\\later.dat', 'C:\\save.dat'], [5]]);
+        assert.equal(state.fetches, 1, 'refused a moment ago, it is not asked again');
+
+        state.here = true;
+        await store.save({ files: volume.export(), registry: { k: 3 } },
+            [{ kind: 'written', path: 'C:\\big.pak' }]);
+        assert.ok(Buffer.from((await saved()).big ?? []).equals(whole));
+        await module.dispose();
+    });
+
+test('a session in local storage keeps what such a file was saved as last', async()=>{
+    const { module, volume, state } = await partlyWritten();
+    const was = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const items = new Map();
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: (/** @type {string} */ key)=>items.get(key) ?? null,
+        setItem: (/** @type {string} */ key, /** @type {string} */ text)=>items.set(key, text) } });
+    try
+    {
+        const store = localStorageSession('local');
+        await store.save({ files: [{ path: 'C:\\big.pak', bytes: Uint8Array.of(5) }],
+            registry: null });
+        state.offline = true;
+        await assert.rejects(store.save({ files: [...volume.export(),
+            { path: 'C:\\save.dat', bytes: Uint8Array.of(1) }], registry: { k: 1 } }), FilesUnread);
+        const { files, registry } = await store.load();
+        assert.deepEqual([registry, files.map(file=>[file.path, [...file.bytes]])],
+            [{ k: 1 }, [['C:\\big.pak', [5]], ['C:\\save.dat', [1]]]]);
+    }
+    finally
+    {
+        if (was)
+        {
+            Object.defineProperty(globalThis, 'localStorage', was);
+        }
+        else
+        {
+            delete (/** @type {any} */ (globalThis)).localStorage;
+        }
+        await module.dispose();
+    }
 });
 
 test('a session in the origin file system is kept a file to each file and read back', async()=>{

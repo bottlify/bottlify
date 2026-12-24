@@ -112,6 +112,18 @@ event, an error. Neither stops the program.
   buffer at Play, not as the cursor reaches it. A buffer whose last reference goes does not
   release its effects: a program's own DMO keeps one reference more than on Windows.
 - No capture: recording answers `DSERR_NODRIVER`.
+- PlaySound plays a WAVE file, resource or image in memory of PCM (8 to 32 bits, or 32-bit float),
+  A-law, mu-law, Microsoft or IMA ADPCM; GSM and MPEG audio, which Windows decodes through ACM
+  codecs this build does not have, answer FALSE. No system sound is defined: a name
+  (`SystemAsterisk`) is played only as a file of that name, one given by `SND_ALIAS_ID` not at all,
+  and the default sound never stands in for one not found. Each is said once.
+- MCI has two drivers: `waveaudio`, which plays a WAVE file (or a device named by the file, as
+  `play sound.wav` opens and closes one) from and to a position in milliseconds, bytes or samples,
+  with `notify` and `wait`; and the digital-video devices, for films. A play's notice waits through
+  a pause, on both. Every other type Windows
+  registers (`cdaudio`, `sequencer`, `mpegvideo`) fails to load its driver, as on a machine without
+  that hardware. With no capture device `record` answers `MCIERR_WAVE_INPUTSUNSUITABLE`; `save` and
+  `delete` are refused and said, and `sound` answers `MCIERR_HARDWARE`, as with no default sound.
 - WASAPI (`IMMDevice::Activate` for `IAudioClient`) plays in shared mode only, as XAudio2's
   redistributable and FMOD do on Vista and later: exclusive mode answers
   `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`, as on a machine whose user has not allowed it, and a

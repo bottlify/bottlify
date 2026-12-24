@@ -10,13 +10,14 @@
  * installation is not writable.
  *
  * The read-only layer, `source`, is the bundle, and a title owns the files in
- * it: writing one copies it up, and deleting one leaves a tombstone.
+ * it: writing one lays it over the bundle's, and deleting one leaves a tombstone.
  *
  * Three rules do all of the work:
  *
  * - A lookup finds the writable layer first, then the bundle.
- * - The first write to a file that exists only in the bundle copies it up, so
- *   the bundle is never modified and never has to be.
+ * - The first change to a file that exists only in the bundle lays it over the
+ *   bundle's: the writable layer holds what was written, a piece at a time, and
+ *   reads the rest where it lies, so the bundle is never modified.
  * - Deleting something that came from the bundle leaves a tombstone, because
  *   the bundle cannot forget it and would otherwise hand it back on the next
  *   enumeration.
@@ -38,7 +39,7 @@
 
 import { ErrorCode, fsError } from './errors.js';
 import { foldName, matchName } from './paths.js';
-import { PIECE_SIZE, bytesOf, readFromInto } from './memory-store.js';
+import { bytesOf, readFromInto } from './memory-store.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 
 /**
@@ -252,13 +253,6 @@ export function createOverlay({
      */
     const changed = (path, kind)=>onChanged?.({ path, kind });
     const root = makeNode(null, '');
-    /**
-     * A copy up a miss stopped, and the writable path it was copying to: the
-     * file there is as long as the copy had gone.
-     *
-     * @type {WeakMap<Node, string>}
-     */
-    const copying = new WeakMap();
     root.directory = true;
     root.inSource = source !== null;
     root.inWritable = true;
@@ -272,6 +266,8 @@ export function createOverlay({
      * @type {Map<number, Node>}
      */
     const numbered = new Map([[ROOT_ID, root]]);
+    /** Files a miss stopped as they were brought in whole (`layOver`). @type {WeakSet<Node>} */
+    const copying = new WeakSet();
     let nextId = FIRST_FILE_ID;
 
     /**
@@ -597,41 +593,66 @@ export function createOverlay({
     };
 
     /**
-     * Copy-on-write: the moment a source file is first written to, its bytes
-     * move into the writable layer and every later read comes from there.
-     * A piece at a time: a game's archive of a gigabyte read whole was the
-     * gigabyte held three times over at once -- read, decoded, written. The
-     * source hands a piece straight to the memory the writable layer keeps it in.
-     *
-     * A source that fetches what is not here stops the copy at the first
-     * piece it lacks (a miss), and the copy done again goes on where it
-     * stopped rather than from the start: a source that keeps what it read in
-     * a bounded cache (`session-source.js`) would otherwise have let go of the
-     * first pieces by the time it reached the last, and never finish.
+     * Whether a file is one its source keeps as its own, a session's: a save puts another
+     * in its place, so one laid over it may not go on reading there.
      *
      * @param {Node} node
      */
-    const copyUp = node=>{
+    const replaceable = node=>Boolean(source?.kept?.(node.sourcePath));
+
+    /**
+     * Has the writable layer hold the first `length` bytes of a file of the source's, which
+     * it reads there until they are written over: a game that writes into an archive of a
+     * gigabyte holds what it wrote and no more. A file a save may replace is brought in
+     * whole, a piece at a time: one a miss stopped goes on from there, or a source that
+     * keeps a few pieces at once would never be read to its end.
+     *
+     * @param {Node} node @param {number} length
+     */
+    const layOver = (node, length)=>{
         if (node.inWritable)
         {
             return;
         }
         materialise(/** @type {Node} */ (node.parent));
-        const size = source?.stat(node.sourcePath)?.size ?? 0;
-        let at = copying.get(node) === node.path ? writable.stat(node.path)?.size ?? 0 : 0;
-        if (at === 0)
+        const from = /** @type {import('./memory-store.js').SourceStore} */ (source);
+        const size = Math.min(from.stat(node.sourcePath)?.size ?? 0, length);
+        if (!copying.has(node) || writable.stat(node.path)?.size !== size)
         {
-            writable.truncate(node.path, 0);
+            writable.over(node.path, from, node.sourcePath, size);
         }
-        for (; at < size; at += PIECE_SIZE)
+        if (replaceable(node))
         {
-            copying.set(node, node.path);
-            const length = Math.min(PIECE_SIZE, size - at);
-            writable.append(node.path, length, put=>readFromInto(
-                /** @type {import('./memory-store.js').SourceStore} */ (source), node.sourcePath, at, length, put));
+            copying.add(node);
+            writable.bringIn(node.path);
+            copying.delete(node);
         }
-        copying.delete(node);
         node.inWritable = true;
+    };
+
+    /**
+     * `work` done to a file the writable layer holds, laid over the source's first where it
+     * is one. Where it fails - a full disk, a miss - the file is the source's again: one
+     * nobody changed is no part of a session. One brought in whole stays, for `work` again.
+     *
+     * @param {Node} node @param {() => void} work
+     * @param {number} [length]  how much of the source's file `work` leaves
+     */
+    const changeFile = (node, work, length = Infinity)=>{
+        const undone = !node.inWritable && !replaceable(node);
+        layOver(node, length);
+        try
+        {
+            work();
+        }
+        catch (e){
+            if (undone)
+            {
+                writable.remove(node.path);
+                node.inWritable = false;
+            }
+            throw e;
+        }
     };
 
     /**
@@ -671,13 +692,12 @@ export function createOverlay({
      * @param {Node} node
      */
     const forget = node=>{
-        copying.delete(node);
         passFile(node, null);
         if (node.body)
         {
             unname(node);
         }
-        else if (node.inWritable)
+        else if (node.inWritable || copying.delete(node))
         {
             writable.remove(node.path);
             node.inWritable = false;
@@ -733,15 +753,14 @@ export function createOverlay({
     };
 
     /**
-     * Gives an existing file one more name. The file is copied up first if
-     * the source holds it, as a write would: the names share bytes only the
-     * writable layer can keep.
+     * Gives an existing file one more name. A source's file is laid over it
+     * first, as a write would: the names share a file only the writable layer
+     * can keep.
      *
      * @param {Node} node @param {Node} parent @param {string} name
      */
     const addName = (node, parent, name)=>{
-        copyUp(node);
-        materialise(parent);
+        changeFile(node, ()=>materialise(parent));
         const body = node.body ?? { owner: node, names: new Set([node]) };
         node.body = body;
         const target = childFor(parent, name);
@@ -1059,8 +1078,7 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.IS_A_DIRECTORY, `"${node.path}" is a directory`);
             }
-            copyUp(node);
-            writable.write(storePath(node), offset, bytes, urgent);
+            changeFile(node, ()=>writable.write(storePath(node), offset, bytes, urgent));
             stamp(node, now());
             written(node);
         },
@@ -1073,18 +1091,7 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.IS_A_DIRECTORY, `"${node.path}" is a directory`);
             }
-            if (size === 0 && !node.inWritable)
-            {
-                // Nothing of the source file survives a truncation to nothing,
-                // so copying it up first would only be work.
-                materialise(/** @type {Node} */ (node.parent));
-            }
-            else
-            {
-                copyUp(node);
-            }
-            writable.truncate(storePath(node), size);
-            node.inWritable = true;
+            changeFile(node, ()=>writable.truncate(storePath(node), size), size);
             stamp(node, now());
             written(node);
         },
@@ -1149,7 +1156,7 @@ export function createOverlay({
         /**
          * Gives a file another name with its bytes where they are: what a
          * rename is for a file the writable layer holds. One the source holds
-         * is copied up first, as a write would, and its old name left a
+         * is laid over it first, as a write would, and its old name left a
          * tombstone - the source keeps the name whatever happens. False, with
          * nothing done, for a directory or a store that cannot move a file;
          * the caller copies it then.
@@ -1174,9 +1181,11 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.ALREADY_EXISTS, `"${existing.path}" already exists`);
             }
-            copyUp(node);
-            materialise(parent);
-            writable.move(node.path, joinPath(parent.path, name));
+            const move = /** @type {NonNullable<typeof writable.move>} */ (writable.move);
+            changeFile(node, ()=>{
+                materialise(parent);
+                move(node.path, joinPath(parent.path, name));
+            });
             const target = childFor(parent, name);
             target.directory = false;
             target.inWritable = true;

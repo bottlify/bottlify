@@ -48,7 +48,8 @@ export async function layerConfig(deps){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -241,6 +242,8 @@ export async function layerConfig(deps){
             // the first stands on the first one's, its writes and all, rather
             // than on a copy of it.
             volume: options.system?.volume,
+            // What a file read as it is saved misses of the bundle under it.
+            fetchBlocks: fetchBundleBlocks,
             watchReads: options.watchFileReads === true,
         },
         media: {
@@ -332,6 +335,10 @@ export async function layerConfig(deps){
             // The run's memory as this thread holds it: the output is placed
             // there, and its arena's spans opened through it.
             run: options.run,
+            // The rate the time-stamp counter runs at against `now`, for the cursors the guest
+            // answers itself; `soundRows: false` keeps every such call the host's.
+            timeStampMhz: CORK_TSC_MHZ,
+            soundRows: options.audio?.soundRows,
             // A 64-bit process's DirectSound structures and out pointers.
             ...long ? { pointerSize: 8 } : {},
             // Whose call a sound provider is answering, read before it awaits
@@ -709,6 +716,8 @@ export async function layerConfig(deps){
             trustedRoots: options.win32?.trustedRoots,
             // Off only for a gate's second path (`handleWords`).
             handleWords: options.win32?.handleWords,
+            // Off until asked for (`roadmap/trade-offs.md`).
+            userWords: options.win32?.userWords,
             // The Steam account the embedder signed in with and the games it
             // owns: the run's Steam client answers a game for it.
             steam: options.win32?.steam,
@@ -723,6 +732,7 @@ export async function layerConfig(deps){
                 systemCursor.value = cursor;
                 showCursor();
             },
+            releaseCursor,
             // Sound leaves through the audio layer's mixer, and win32 sits
             // below it. Handed down as a thunk and asked for only when a
             // program opens a device: audio is created after win32, and a build
@@ -832,6 +842,8 @@ export async function layerConfig(deps){
                 },
             },
             cursor: ()=>core().api('input')?.cursor?.() ?? { x: 0, y: 0 },
+            /** @param {(x: number, y: number) => void} listener */
+            whenCursorMoves: listener=>core().api('input')?.whenCursorMoves?.(listener),
             // The cursor space a program declares with ClipCursor: the input
             // layer scales pointer motion into it, so a menu built for a smaller
             // logical screen than the backbuffer tracks the pointer exactly.
@@ -990,7 +1002,8 @@ export async function layerConfig(deps){
                  * The image an address lies in, its base and size and its
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
-                 * directory, read off the image a module carries.
+                 * directory, read off the image a module carries. One of ours
+                 * carries none, and is one where its code is a leaf.
                  *
                  * @param {number} address
                  */
@@ -1000,12 +1013,17 @@ export async function layerConfig(deps){
                     const at = wholeAddress(address);
                     for (const module of modules.all())
                     {
-                        if (module.loaded === false || !module.image
+                        if (module.loaded === false
                             || at < module.base || at >= module.base + (module.size ?? 0))
                         {
                             continue;
                         }
-                        const directory = module.image.directories?.[DIR_EXCEPTION];
+                        if (!module.image && !module.leaves?.some(
+                            (/** @type {[number, number]} */ [from, to])=>at >= from && at < to))
+                        {
+                            return null;
+                        }
+                        const directory = module.image?.directories?.[DIR_EXCEPTION];
                         return {
                             base: module.base,
                             size: module.size ?? 0,
@@ -1114,6 +1132,13 @@ export async function layerConfig(deps){
                     module.place?.();
                     return borrowImage(/** @type {any} */ (memory()), module);
                 },
+                /**
+                 * Has the code a library's image is made of brought, where the image is not
+                 * made yet; null where nothing is to wait for.
+                 *
+                 * @param {string} name
+                 */
+                bringSystemImage: name=>modules.bring(modules.named(moduleKeyOf(name))),
                 /**
                  * A synthesised library's image, which its file holds where it
                  * stands in its folder (`withSystemLibraries`): read out of

@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, guestPut, lengthSet } from './vfs.js';
 import { createFileViews } from './file-views.js';
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -45,7 +45,6 @@ const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** What a read that failed after the caller was parked answers. */
-const ERROR_IO_DEVICE = 1117;
 const ERROR_INVALID_ADDRESS = 487;
 /** Where a view asked for at an address may start: on a 64 KB granule. */
 const ALLOCATION_GRANULARITY = 0x10000;
@@ -831,22 +830,13 @@ export function createMappingFunctions(host){
      * @param {Section} made @returns {SectionResult | Promise<SectionResult>}
      */
     const grownFor = made=>{
-        /** @param {unknown} error @returns {SectionResult} */
-        const refused = error=>{
-            if (!diskFull(error))
-            {
-                throw error;
-            }
-            return { status: STATUS.DISK_FULL };
-        };
-        try
-        {
-            const grown = host.files.grow?.(made.node, made.size);
-            return grown instanceof Promise ? grown.then(()=>made, refused) : made;
-        }
-        catch (e){
-            return refused(e);
-        }
+        /** @param {number} error @returns {SectionResult} */
+        const answer = error=>(error === 0 ? made : { status: error === ERROR_DISK_FULL
+            ? STATUS.DISK_FULL : STATUS.IO_DEVICE_ERROR });
+        const grown = lengthSet(()=>host.files.grow?.(made.node, made.size),
+            why=>host.divergence?.('NtCreateSection',
+                `a file not made ${made.size} bytes long: ${why}`, 'loss'));
+        return typeof grown === 'number' ? answer(grown) : grown.then(answer);
     };
 
     /**
@@ -1455,7 +1445,7 @@ export function createMappingFunctions(host){
                 // A copy-on-write section's view is written in memory alone:
                 // its pages are the process's own copies, never the file's.
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
-                    && ((access >>> 0) & (FILE_MAP_WRITE | FILE_MAP_ALL_ACCESS)) !== 0;
+                    && ((access >>> 0) & FILE_MAP_WRITE) !== 0;
                 const protection = viewProtection(access >>> 0);
                 const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;

@@ -3754,6 +3754,33 @@ test('a library standing in the system folder is held by its mapping past its ha
     assert.deepEqual(realCalls, [], 'none of it reached the volume');
 });
 
+test('a library whose code cannot be brought fails the read that waits for it, no other', async()=>{
+    // Opened and never read, it was a rejection nobody took.
+    const unhandled = /** @type {unknown[]} */ ([]);
+    const take = (/** @type {unknown} */ error)=>void unhandled.push(error);
+    process.on('unhandledRejection', take);
+    try
+    {
+        const real = /** @type {any} */ ({ stat: ()=>null, list: ()=>[], open: ()=>null });
+        const volume = withSystemLibraries(real, ()=>['KERNEL32.dll'], {
+            imageOf: ()=>null, bring: async()=>{
+                throw new Error('no such module');
+            } });
+        const path = 'C:\\WINDOWS\\system32\\kernel32.dll';
+        assert.ok(volume.open(path, { read: true }));
+        await new Promise(resolve=>{
+            setImmediate(resolve);
+        });
+        assert.deepEqual(unhandled, []);
+        await assert.rejects(async()=>volume.read(volume.open(path, { read: true }), 0, 2),
+            /no such module/);
+    }
+    finally
+    {
+        process.off('unhandledRejection', take);
+    }
+});
+
 test('a library standing in the system folder is replaced by a setup that writes it', ()=>{
     // A game's DXSETUP opened d3dx9_26.dll there to see whether it was in
     // use, was refused, and put its copy off to a restart. Written, the name

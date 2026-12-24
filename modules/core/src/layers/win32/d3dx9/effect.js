@@ -54,7 +54,7 @@ import { NO_ROOM } from '../kernel32/vfs.js';
 import { ImageBytes } from '../../media/internal/encoded-image.js';
 import { imageInput } from '../common/image-work.js';
 import { latin1, latinPart, sourceAt } from './source.js';
-import { compiledAt } from '../../../system/guest-code.js';
+import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SETTERS_IN_GUEST } from './effect-setters.calls.js';
 import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.calls.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -3777,14 +3777,12 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return known;
                     }
-                    const compiled = codeOf(built);
-                    const at = (heap().allocateCode ?? heap().allocate)(compiled.code.length);
-                    if (at === 0)
+                    const at = placeCompiled(codeOf(built), trap,
+                        { allocateCode: heap().allocateCode ?? heap().allocate, guest });
+                    if (at !== trap)
                     {
-                        return trap;
+                        placed.set(trap, at);
                     }
-                    guest.setBytes(at, compiledAt(compiled, at, trap));
-                    placed.set(trap, at);
                     return at;
                 }, { wide: true }) }));
         });

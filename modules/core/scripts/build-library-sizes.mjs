@@ -84,8 +84,9 @@ export async function measured(bits, windows, order = records=>records){
     };
     const executable = new Uint8Array(await readFile(
         new URL(`../test/fixtures/${PROGRAMS[bits]}`, import.meta.url)));
+    // With the code an option adds: a process that asks for it has the same places.
     const app = await createApp(/** @type {any} */ ({ executable, windows,
-        libraryPlaces: places }));
+        win32: { userWords: true }, libraryPlaces: places }));
     await app.dispose();
     return new Map(regions.map(region=>[region, took.get(region)]));
 }

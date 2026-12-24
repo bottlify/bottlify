@@ -796,6 +796,8 @@ export function serveGraphics(scope, deps){
         let memory = given;
         /** The views of it taken so far, and the mark the reading waits at for the next. */
         let memoryNumber = 0;
+        /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
+        let ramEnd = given?.byteLength ?? 0;
         let waitingFor = 0;
         const [{ device, backend: shared }] = await Promise.all([
             /** @type {Promise<any>} */ (opened), bring(api)]);
@@ -858,7 +860,7 @@ export function serveGraphics(scope, deps){
                 return -1;
             }
             const at = placeOf(memory, table, ramStart, address, length, entryBytes, frameCount);
-            return at >= 0 && at + length <= memory.length ? at : -1;
+            return at >= 0 && at + length <= ramEnd ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
@@ -884,7 +886,7 @@ export function serveGraphics(scope, deps){
          * @param {number} block @param {number} measurement @param {number} count
          */
         let words = memory
-            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.length / 4))
+            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.byteLength / 4))
             : null;
         /**
          * Whether the count the renderer settled last landed in its block:
@@ -1089,11 +1091,12 @@ export function serveGraphics(scope, deps){
             // the mark the sender placed wait for.
             memory: (grown, number)=>{
                 memory = grown ?? memory;
+                ramEnd = memory?.byteLength ?? 0;
                 ramStart = memory === null ? 0 : memory.byteOffset - countedFrom;
                 memoryNumber = Math.max(memoryNumber, number);
                 words = memory
                     ? new Int32Array(memory.buffer, memory.byteOffset,
-                        Math.floor(memory.length / 4))
+                        Math.floor(memory.byteLength / 4))
                     : null;
                 if (waitingFor > 0 && waitingFor <= memoryNumber)
                 {

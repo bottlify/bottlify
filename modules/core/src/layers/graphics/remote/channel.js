@@ -452,7 +452,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     const byMethod = new Map();
     const flush = ()=>{
         pending = false;
-        if (writer.empty())
+        if (ended || writer.empty())
         {
             return;
         }
@@ -689,9 +689,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         }
     }, run);
+    /** Settled once this side waits on the replies no more. @type {Promise<void> | null} */
+    let serving = null;
     if (serve)
     {
-        back.serve().then(()=>{
+        serving = back.serve().then(()=>{
             if (!ended && !failure)
             {
                 stop('the graphics worker closed its reply ring');
@@ -946,9 +948,20 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
             }
             this.close();
+            await serving;
         },
 
-        /** Ends both rings: the played side ends the root, and nothing more comes back. */
+        /** Whether it was closed here: nothing recorded from then on is played. */
+        ended: ()=>ended,
+        /** What the played side's diagnostics said last. */
+        reported: ()=>diagnostics,
+
+        /**
+         * Ends both rings: the played side ends the root, and nothing more comes back. The
+         * ring of calls once this side's wait on the other is over: the played side gives
+         * their places back as it finds that one closed, and a wait counted off in the next
+         * root's bell there left it asleep at an answer.
+         */
         close(){
             if (ended)
             {
@@ -964,6 +977,12 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             hear();
             lender?.close();
             back.close();
+            leaving?.();
+            if (serving)
+            {
+                serving.then(()=>out.close());
+                return;
+            }
             out.close();
         },
 

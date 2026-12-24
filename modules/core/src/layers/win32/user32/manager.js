@@ -112,11 +112,27 @@ export function createWindowManager({ cells }){
     const windows = new Map();
     /** The top-level windows, bottom to top. @type {number[]} */
     let order = [];
-    const words = openWords(cells);
+    const shared = openWords(cells);
     /** @param {number} at */
-    const cell = at=>words.load(at) >>> 0;
+    const cell = at=>shared.load(at) >>> 0;
+    /**
+     * The word of each process's own memory its guest code reads the foreground
+     * window from, by process: this one's, written with the run's.
+     *
+     * @type {Map<number, Int32Array>}
+     */
+    const mirrors = new Map();
     /** @param {number} at @param {number} hwnd */
-    const put = (at, hwnd)=>words.store(at, hwnd | 0);
+    const put = (at, hwnd)=>{
+        shared.store(at, hwnd | 0);
+        if (at === WINDOW_CELLS.foreground)
+        {
+            for (const words of mirrors.values())
+            {
+                Atomics.store(words, 0, hwnd | 0);
+            }
+        }
+    };
     // The window the keyboard goes to -- the foreground window or one inside
     // it, or none -- is one for the run, as Windows has one: a window that
     // takes it takes it from every other.
@@ -310,6 +326,23 @@ export function createWindowManager({ cells }){
             }
             emit('removed', hwnd);
         },
+
+        /**
+         * Keeps the foreground window in a process's word from now on.
+         *
+         * @param {number} processId @param {Int32Array} words
+         */
+        mirror(processId, words){
+            mirrors.set(processId, words);
+            Atomics.store(words, 0, cell(WINDOW_CELLS.foreground) | 0);
+        },
+
+        /**
+         * Writes a process's word no more: before its memory is given back.
+         *
+         * @param {number} processId
+         */
+        unmirror: processId=>void mirrors.delete(processId),
 
         /** Every window of a process that is gone. @param {number} processId */
         removeProcess(processId){

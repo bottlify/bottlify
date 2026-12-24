@@ -31,11 +31,10 @@ import { createComObject } from '../ole32/objects.js';
 import { BLOCK_BYTES, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
     DEFAULT_TWIN, HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_TAG,
     HANDLE_TWIN } from './constants-setters.js';
-import { compiledAt } from '../../../system/guest-code.js';
+import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED } from './constants-setters.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 
-/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 /** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
 
 const IID_ID3DXCONSTANTTABLE = '{AB3C758F-093E-4356-B762-4DB18F1B3A01}';
@@ -772,15 +771,12 @@ export function createConstantTableObjects(host){
                     return known;
                 }
                 const heap = /** @type {any} */ (host.heap);
-                const compiled = /** @type {CompiledGuestCode} */ (
-                    built.at(POINTER === 8 ? 64 : 32));
-                const at = heap ? (heap.allocateCode ?? heap.allocate)(compiled.code.length) : 0;
-                if (at === 0)
+                const at = !heap ? trap : placeCompiled(built.at(POINTER === 8 ? 64 : 32), trap,
+                    { allocateCode: heap.allocateCode ?? heap.allocate, guest });
+                if (at !== trap)
                 {
-                    return trap;
+                    placed.set(method.name, (placed.get(method.name) ?? new Map()).set(trap, at));
                 }
-                guest.setBytes(at, compiledAt(compiled, at, trap));
-                placed.set(method.name, (placed.get(method.name) ?? new Map()).set(trap, at));
                 return at;
             }, { wide: true }) });
         });

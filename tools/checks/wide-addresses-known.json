@@ -34,7 +34,6 @@
   "SHLWAPI.dll!CompareStringWrapW": "faults at one base only: argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
   "SHLWAPI.dll!CreateAcceleratorTableWrapW": "RAX differs: argument 1 a pointer: RAX 0x13c low, 0x140 high",
   "SHLWAPI.dll!GetClipboardFormatNameWrapW": "faults at one base only: argument 3 a pointer: threw GUEST_ACCESS low, nothing high",
-  "SHLWAPI.dll!GetDlgItemTextWrapW": "faults at one base only: argument 4 a pointer: threw GUEST_ACCESS low, nothing high",
   "SHLWAPI.dll!GetLocaleInfoWrapW": "faults at one base only: argument 4 a pointer: threw GUEST_ACCESS low, nothing high",
   "SHLWAPI.dll!GetMenuStringWrapW": "faults at one base only: argument 4 a pointer: threw GUEST_ACCESS low, nothing high",
   "SHLWAPI.dll!LoadStringWrapW": "faults at one base only: argument 4 a pointer: threw GUEST_ACCESS low, nothing high",

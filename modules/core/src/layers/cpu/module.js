@@ -331,33 +331,36 @@ export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
  * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, answered between its slices. One refused is said in the row
- * and counted (`executorReportsRefused`); one still out says since when it was asked and
- * whether a slice is out.
+ * the next report asked of it, unless one is out; it answers between its slices. One refused is
+ * said in the row and counted (`executorReportsRefused`); one still out says since when it was
+ * asked and whether a slice is out.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
  * @param {any} remote
  */
 export function executorRow(instance, remote){
-    instance.figures?.add(0, EXECUTOR_REPORTS, 1);
     const { remoteAsked } = instance;
-    // The first report out: an answer to any says it is reached.
     const asked = remoteAsked.get(remote.index);
-    remoteAsked.set(remote.index, asked ?? performance.now());
-    remote.diagnostics().then((/** @type {any} */ value)=>{
-        remoteAsked.delete(remote.index);
-        instance.remoteFigures.set(remote.index, value);
-        instance.remoteUnanswered.delete(remote.index);
-    }, (/** @type {any} */ e)=>{
-        remoteAsked.delete(remote.index);
-        // A report its link refused is that report's, said in its row:
-        // the executor and the run go on.
-        instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
-        // Its name and message: a stack says only where the answer was read.
-        instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
-            ? `${e.name}: ${e.message}` : String(e)}`);
-    });
+    // Asked again only once it answered: looks more frequent than its answers would queue.
+    if (asked === undefined)
+    {
+        instance.figures?.add(0, EXECUTOR_REPORTS, 1);
+        remoteAsked.set(remote.index, performance.now());
+        remote.diagnostics().then((/** @type {any} */ value)=>{
+            remoteAsked.delete(remote.index);
+            instance.remoteFigures.set(remote.index, value);
+            instance.remoteUnanswered.delete(remote.index);
+        }, (/** @type {any} */ e)=>{
+            remoteAsked.delete(remote.index);
+            // A report its link refused is that report's, said in its row:
+            // the executor and the run go on.
+            instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
+            // Its name and message: a stack says only where the answer was read.
+            instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
+                ? `${e.name}: ${e.message}` : String(e)}`);
+        });
+    }
     const figures = instance.remoteFigures.get(remote.index);
     const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
     // What its slices retired is the process's to say, now, and
