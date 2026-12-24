@@ -101,7 +101,15 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 /** What a picture is counted by. @param {any} surface */
 const labelOf = surface=>surface.holds ?? surface.label ?? 'surface';
 
-/** @param {NonNullable<Parameters<typeof import('./presenter.js').createPresenter>[0]>} options */
+/**
+ * As `createPresenter` takes them: `screen` is the canvas's WebGPU context.
+ *
+ * @param {{ device?: any, queue?: any, screen?: any, canvas?: any, now?: () => number,
+ *     onFrame?: (payload: any) => void, onPresented?: ((record: any) => void) | null,
+ *     frameClock?: { tick: (at: number) => void } | null, onPresentFailed?: (payload: any) => void,
+ *     presentTo?: (frame: any) => void, windows?: () => import('./compose.js').WindowOrder,
+ *     foreground?: () => number | null }} options
+ */
 export function createRunScreen(options){
     const gpu = options.device ?? null;
     const queue = options.queue ?? null;
