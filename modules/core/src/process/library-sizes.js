@@ -132,7 +132,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'ADVAPI32.dll': [[1, 0, 368], [1, 0, 368]],
     'GDI32.dll': [[1, 0, 331], [1, 0, 331]],
     'ole32.dll': [[1, 0, 239], [1, 0, 239]],
-    'RPCRT4.dll': [[1, 0, 97], [1, 0, 8]],
+    'RPCRT4.dll': [[1, 0, 105], [1, 0, 105]],
     'OLEAUT32.dll': [[1, 0, 361], [1, 0, 361]],
     'bottlify.dll': [[1, 0, 12], [1, 0, 12]],
     'SHFOLDER.dll': [[1, 0, 2], [1, 0, 2]],
