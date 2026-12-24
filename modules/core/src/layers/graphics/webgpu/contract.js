@@ -96,7 +96,8 @@
  */
 
 /**
- * What `presentTo` receives, and what `lastPresented()` returns.
+ * What `presentTo` receives, and what `lastPresented()` returns: one record, filled again by
+ * the next frame, so whoever keeps a frame copies it.
  *
  * @typedef {Object} PresentedFrame
  * @property {Surface} surface

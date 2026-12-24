@@ -61,7 +61,7 @@ function rig(services = {}, kept = false){
     const presented = [];
     const backend = createBackend({
         scratches: testScratch,
-        device: gpu.device, queue: gpu.queue, presentTo: frame=>presented.push(frame),
+        device: gpu.device, queue: gpu.queue, presentTo: frame=>presented.push({ ...frame }),
     });
     /** @type {string[]} */
     const divergences = [];

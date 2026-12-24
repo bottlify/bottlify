@@ -365,7 +365,6 @@
     "sites": {
      "(no JS caller)": 481,
      "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.37,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 109,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 12.7,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 31.6,
      "lookAsync cellar/src/bell.js": 12.4,
@@ -413,7 +412,6 @@
      "(no JS caller)": 352,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 138,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 135,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 124,
      "endSleep cellar/src/bell.js": 3.01,
      "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 165,
      "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 51.3,
@@ -463,7 +461,6 @@
      "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.71,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 144,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 129,
-     "end modules/core/src/layers/graphics/webgpu/backend.js": 125,
      "endSleep cellar/src/bell.js": 1.6,
      "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 177,
      "ensureViewport modules/core/src/layers/graphics/d3d8/render.js": 49.9,
