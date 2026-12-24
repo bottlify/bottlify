@@ -71,6 +71,13 @@ export function kindOfName(name){
             ? 'js' : null;
 }
 
+/** A helper's name as told, less what V8 puts round it: its place in the module, its compiler.
+ * @param {string} name */
+const helperName = name=>name.replace(/^\w+:/, '').replace(/-\d+-(liftoff|turbofan)$/, '');
+
+/** Code V8 lists nowhere. */
+const NOWHERE = Object.freeze({ kind: /** @type {const} */ ('other'), name: '' });
+
 /** How far past the last wasm function listed one that is not may lie. */
 const WASM_PAST = 1 << 24;
 
@@ -112,29 +119,33 @@ export function* linesOf(path){
  * @param {Iterable<string>} counted  the plugin's file's lines: a mark, a block's address, its
  *     instructions since the mark before and how many it has; `end` and the mark after each
  *     mark's blocks
- * @param {Iterable<string>} listed   V8's (`perf-PID.map`): an address, a size, a name
+ * @param {Iterable<string>} list   V8's (`perf-PID.map`): an address, a size, a name
  * @param {number} marks
+ * @param {Map<string, number[]>} [helpers]  filled with the `helpers` by the name of each, their
+ *     instructions up to each mark; a module's own functions have none but their place in it,
+ *     the same in every module made alike
  * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
  *     without symbols; `unlisted` what of it lies among the wasm code, which V8 never listed
  */
-export function namedCounts(counted, listed, marks){
-    /** @type {{ at: number, end: number, kind: keyof Kinds }[]} */
+export function namedCounts(counted, list, marks, helpers = new Map()){
+    /** @type {{ at: number, end: number, kind: keyof Kinds, name: string }[]} */
     const code = [];
-    for (const line of listed)
+    for (const line of list)
     {
         const [, at, size, name] = /^(\w+) (\w+) (.*)$/.exec(line) ?? [];
         const kind = name === undefined ? null : kindOfName(name);
         if (kind !== null)
         {
-            code.push({ at: parseInt(at, 16), end: parseInt(at, 16) + parseInt(size, 16), kind });
+            code.push({ at: parseInt(at, 16), end: parseInt(at, 16) + parseInt(size, 16), kind,
+                name: kind === 'helpers' ? helperName(name) : '' });
         }
     }
     code.sort((a, b)=>a.at - b.at);
     const wasm = code.filter(({ kind })=>kind === 'baseline' || kind === 'helpers');
     const sums = Array.from({ length: marks }, ()=>/** @type {Kinds & { unlisted: number }} */ (
         Object.fromEntries([...KINDS, 'unlisted'].map(kind=>[kind, 0]))));
-    /** @param {number} at @returns {keyof Kinds} */
-    const kindAt = at=>{
+    /** @param {number} at @returns {{ kind: keyof Kinds, name: string }} */
+    const listedAt = at=>{
         let lo = 0;
         for (let hi = code.length; lo < hi;)
         {
@@ -146,12 +157,12 @@ export function namedCounts(counted, listed, marks){
         {
             if (at < code[k].end)
             {
-                return code[k].kind;
+                return code[k];
             }
         }
-        return 'other';
+        return NOWHERE;
     };
-    /** @type {Map<number, keyof Kinds>} */
+    /** @type {Map<number, { kind: keyof Kinds, name: string }>} */
     const known = new Map();
     let ended = 0;
     for (const line of counted)
@@ -168,13 +179,24 @@ export function namedCounts(counted, listed, marks){
                 ended}`);
         }
         const place = parseInt(at, 16);
-        const listedAs = known.get(place) ?? kindAt(place);
-        known.set(place, listedAs);
+        const listed = known.get(place) ?? listedAt(place);
+        known.set(place, listed);
+        const { kind: listedAs } = listed;
         const lost = listedAs === 'other' && wasm.length > 0 && place >= wasm[0].at
             && place < /** @type {{ end: number }} */ (wasm.at(-1)).end + WASM_PAST;
         // A jump alone is a slot of a module's jump table, which V8 lists nowhere.
         const slot = lost && size === '1';
         sums[Number(mark)][slot ? 'helpers' : listedAs] += Number(count);
+        if (slot || listedAs === 'helpers')
+        {
+            const name = slot ? 'jump table' : listed.name;
+            const counts = helpers.get(name) ?? new Array(marks).fill(0);
+            helpers.set(name, counts);
+            for (let k = Number(mark); k < marks; k++)
+            {
+                counts[k] += Number(count);
+            }
+        }
         sums[Number(mark)].unlisted += lost && !slot ? Number(count) : 0;
     }
     if (ended !== marks)
@@ -341,7 +363,8 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {Target} [target]  the counted machine, this node's own unless given
  * @param {{ named?: boolean }} [how]  named: code V8 made is told by its names, else all of it
  *     counts as `other`: a run of hundreds of marks would write every block at each
- * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string }>}
+ * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string,
+ *     helpers: Map<string, number[]> }>}  helpers: `namedCounts`'
  */
 export function runCounted(dir, args, env = {}, target = {}, { named = false } = {}){
     const machine = target.arm64 === undefined ? 'x86_64' : 'aarch64';
@@ -386,6 +409,8 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
         });
     });
     const counting = counted.then(({ told, out })=>{
+        /** @type {Map<string, number[]>} */
+        const helpers = new Map();
         const list = readdirSync(dirOfRun).find(name=>/^perf-\d+\.map$/.test(name));
         if (named && list === undefined)
         {
@@ -394,11 +419,11 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
         const marks = list === undefined
             ? told.map(counts=>/** @type {Kinds & { unlisted: number }} */ (Object.fromEntries(
                 [...KINDS, 'unlisted'].map(kind=>[kind, kind === 'other' ? counts[4] : 0]))))
-            : namedCounts(linesOf(blocks), linesOf(join(dirOfRun, list)), told.length);
+            : namedCounts(linesOf(blocks), linesOf(join(dirOfRun, list)), told.length, helpers);
         told.forEach((counts, at)=>SYMBOLS.forEach((kind, k)=>{
             marks[at][kind] += counts[k];
         }));
-        return { marks, out };
+        return { marks, out, helpers };
     });
     return counting.finally(()=>rmSync(dirOfRun, { recursive: true, force: true }));
 }

@@ -88,6 +88,19 @@ test('counts by address land in the kind listed there, mark by mark, and what is
     assert.equal(work({ ...last, compile: 1000 }), 257);
 });
 
+test('the helpers are told by name up to each mark, a jump V8 lists nowhere as one', ()=>{
+    /** @type {Map<string, number[]>} */
+    const helpers = new Map();
+    const listed = file('1000 100 JS:r00401e80-22-liftoff',
+        '2000 40 JS:wasm-function[7]-7-turbofan', '3000 40 JS:wasm-function[7]-7-liftoff',
+        '4000 40 JS:runInteger-20-turbofan');
+    const [, last] = namedCounts(file('0 2010 6 3', '0 4000 8 8', 'end 0', '1 3000 4 4',
+        '1 1200 2 1', '1 1000 9 9', 'end 1'), listed, 2, helpers);
+    assert.deepEqual([...helpers], [['wasm-function[7]', [6, 10]], ['runInteger', [8, 8]],
+        ['jump table', [0, 2]]]);
+    assert.equal(last.helpers, 20, 'all of them together');
+});
+
 test('code is found under what was listed inside it and let go', ()=>{
     // Six pieces listed once within a function that lies there now, and end before the block.
     const [only] = namedCounts(file('0 1090 6 6', 'end 0'), file('1000 100 JS:r00401e80-22-liftoff',
