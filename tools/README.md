@@ -957,6 +957,24 @@ best of several executors: T=2 K=- H=- E=2  x1.53
 
 From `executor-sweep.mjs --threads 2 --executors 1,2 --host 0 --sync 0 --reps 3`. A row a point: the mean of its three fastest runs [each run], the ratio to one executor, MIPS, and the share run elsewhere. Here two threads ran 1.53 times as fast on two executors. Runs of one point that differ threefold (an earlier run of this sweep on the loaded machine gave 7.23 against 0.78 s) are the machine, not the engine: rerun on a quiet one.
 
+### What does the road to the guest's memory cost a program that lives in its heap: at a constant, where the bottle's memory is one run, or by the frame table?
+
+[`bench/memory-road.mjs`](bench/memory-road.mjs): `node tools/bench/memory-road.mjs [--memory 512,1024] [--heap 200] [--stretch 32] [--repeats 16] [--passes 6] [--rounds 6] [--walk scattered,ordered] [--page]`
+
+```
+node v24.24.0: a heap of 200 MB, 32 KB 16 times and on
+scattered, 40.3 G instructions an arm:
+512 MB               oneRun false  0.81 G/s (0.78-0.82)
+1024 MB              oneRun true  1.28 G/s (1.23-1.42)  x1.58 of the first, faster in 6 of 6
+1024 MB, run off     oneRun false  0.84 G/s (0.78-0.86)  x1.04 of the first, faster in 5 of 6
+ordered, 20.1 G instructions an arm:
+512 MB               oneRun false  4.98 G/s (4.45-6.74)
+1024 MB              oneRun true  6.81 G/s (6.31-8.59)  x1.38 of the first, faster in 6 of 6
+1024 MB, run off     oneRun false  5.16 G/s (4.23-6.26)  x0.98 of the first, faster in 3 of 6
+```
+
+From `memory-road.mjs --rounds 6, core at 42fd8ff3b with Cellar e1c50ba5, node 24.24.0, 4-core VM, 2026-12-24`. Each arm is a bottle size and says the road it was on; the last is the largest size with the run off, and what a size gains by its road alone that arm loses again: here all of it. Judge by the rounds won against the first, not by the medians, on a machine that swings. Scattered, each access is looked at by itself; in order the translator looks at a loop's together, and a game lies between. `not measured` is an arm that did not get the road it was given.
+
 ### Does the translator do here the work recorded, to the unit, and how fast is it on this machine -- or how fast is one checkout against another?
 
 [`bench/stand.mjs`](bench/stand.mjs): `node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--space GIB[,GIB...]] [--work] [--write]`
