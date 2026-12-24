@@ -265,7 +265,7 @@
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
  *           the process's own thread; 1 to 32. Unset, in a browser whose page can share
- *           memory two fewer than the host's processors, at most eight
+ *           memory two fewer than the host's processors, at most two
  *           (`automaticCores`); elsewhere, and in node unless `BOTTLIFY_CORES` names
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
