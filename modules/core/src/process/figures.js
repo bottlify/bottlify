@@ -176,7 +176,8 @@ export async function figuresOf(names, app, answerMs = ANSWER_MS){
         }
         catch (e){
             const failed = String(e instanceof Error ? e.message : e);
-            const counters = await app.debug.countersOf?.(id) ?? null;
+            // It can go as they are read, its memory another's then.
+            const counters = await Promise.resolve(app.debug.countersOf?.(id)).catch(()=>null);
             return counters ? { id, image, from: 'counters', figures: read(counters), failed }
                 : { id, image, figures: {}, failed };
         }

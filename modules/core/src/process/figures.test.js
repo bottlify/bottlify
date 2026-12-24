@@ -65,7 +65,8 @@ test('a process that never answers holds nobody up: its counters are read where 
                 { id: 3, image: 'beside.exe' }],
             diagnosticsOf: (/** @type {number} */ id)=>(id === 1 ? TABLES[1]
                 : new Promise(()=>{})),
-            countersOf: (/** @type {number} */ id)=>(id === 2 ? { cpu: { retired: 9 } } : null),
+            countersOf: (/** @type {number} */ id)=>(id === 2 ? { cpu: { retired: 9 } }
+                : Promise.reject(new Error('gone as it was read'))),
         } }, 250);
         assert.deepEqual(processes, [
             { id: 1, image: 'a.exe', from: 'process',
