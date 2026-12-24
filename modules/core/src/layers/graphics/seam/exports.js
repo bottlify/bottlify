@@ -20,7 +20,7 @@
 import { apiCode, DRAWING_LIBRARIES } from '../api-code.js';
 import { sharedServices } from './library-services.js';
 import { LIBRARIES_32 } from '../../../system/libraries-32.js';
-import { once } from './once.js';
+import { once } from '../../../system/once.js';
 import { createPresentedWindow } from './present-window.js';
 
 /**
