@@ -284,6 +284,8 @@ const EMITTED = {
     246: '4ba3de46c4c4c705',
     // An rdtsc's count is read from the state page, not given back by the host's import.
     247: 'fc6780efa43fa15e',
+    // Flat over a run, reads at the code's own addresses are looked at once, at the entry.
+    248: '3d56c5d423e3a5c1',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -435,6 +437,12 @@ function digest(){
             hash.update(`${name}:${ownWindows ? 'own:' : ''}`).update(rows.toBytes());
         }
     }
+    // Flat over a run, three reads at the code's own addresses, looked at once at the function's
+    // entry (`reaches`): mov eax, [0x20000]; add eax, [0x20004]; add eax, [0x20008]; hlt.
+    hash.update('own addresses:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8b, 0x05, 0, 0, 2, 0, 0x03, 0x05, 4, 0, 2, 0, 0x03, 0x05, 8, 0, 2, 0, 0xf4],
+    }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

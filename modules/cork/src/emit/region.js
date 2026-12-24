@@ -66,8 +66,8 @@ import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from '
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
     offsetPast, helperMemory, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
-import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, flatLayout, hashSlotsOf,
-    mechanismAt,
+import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blockSlot, flatLayout,
+    hashSlotsOf, mechanismAt,
     ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
@@ -1904,8 +1904,12 @@ export class RegionEmitter {
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
         this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
-        this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
-            && this.use.fixed;
+        /** Flat over a run, the end of what the code reads at addresses of its own, looked
+         * at once as the function is entered (`reaches`): 0 where it looks at each. */
+        this.fixedReach = 0;
+        this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
+            : this.layout.runBase !== undefined && this.use.fixedReads >= FIXED_READS
+                && readsWrapped(context));
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         this.stackProofs = u8Table(this.region.blocks.length);
@@ -2906,6 +2910,21 @@ export class RegionEmitter {
         this.close();
     }
 
+    /**
+     * Whether a read that ends at `end`, an address the code itself gives, is left to the look
+     * at the function's entry: flat over a run, whose end only rises.
+     * @param {number} end
+     */
+    reaches(end){
+        if (!this.hasFixedOperands || this.frames !== null
+            || end > /** @type {number} */ (this.layout.runSize))
+        {
+            return false;
+        }
+        this.fixedReach = Math.max(this.fixedReach, end);
+        return true;
+    }
+
     /** @param {number} [next] Guest PC when resuming inside the region.
      * @param {boolean} [called]  back from a guest call, this function's frame kept */
     checkFrameAssumptions(next, called = false){
@@ -2938,7 +2957,7 @@ export class RegionEmitter {
             this.missFrames(next, STACK_FRAME_MISS);
             this.close();
         }
-        if (this.hasFixedOperands)
+        if (this.hasFixedOperands && (this.frames !== null || next === undefined))
         {
             this.deferred.push(b.length, FIX_FIXED);
             this.openGuard('fixedFrameMiss', EMPTY);
@@ -3486,7 +3505,14 @@ export class RegionEmitter {
                     break;
                 case FIX_FIXED:
                     // Their entries' CHECK, kept when they were loaded (`fillFrames`).
-                    if (this.fixedFrames.size > 0)
+                    if (this.fixedReach > 0)
+                    {
+                        b.i32const(Math.max(0, this.fixedReach - WIDEST - NULL_RANGE));
+                        atState(this.context, b).loadAt('i32',
+                            /** @type {number} */ (this.layout.runTop));
+                        b.op(I32.geU);
+                    }
+                    else if (this.fixedFrames.size > 0)
                     {
                         b.localGet(this.lazyLocal(ValType.i32, 'fixedBits'));
                     }
@@ -8506,6 +8532,10 @@ const PAIRED_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
 /** Instructions that look at the budget before they charge it (`planCounts`). */
 const CARRY_STOPS = new Set(['ins', 'outs', 'in', 'out', 'int', 'int1', 'int3', 'into',
     'syscall', 'sysenter', 'hlt']);
+
+/** The reads at fixed addresses that pay for one look at the function's entry (`reaches`): its
+ * way out is some three looks long. */
+const FIXED_READS = 3;
 
 /** The entry tests a region's function keeps a local for, at most (`planTestedOnce`). */
 const TESTED_ONCE_MAX = 16;
