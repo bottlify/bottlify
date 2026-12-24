@@ -1236,9 +1236,6 @@ draws. *2026-11-07.*
 buffer's bytes when they change: textureSize is exact up to 8192 texels and counts whole rows
 past them, and what transform feedback wrote on the device is not seen (A129). *2026-11-07.*
 
-**A152. Temporary: an assembly program reads a swizzled texture unswizzled,** and says so each
-time. *2026-11-07.*
-
 **A153. GL_MAX_RECTANGLE_TEXTURE_SIZE is GL_MAX_TEXTURE_SIZE (2048), and
 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT is 4:** nothing here needs a coarser boundary. *2026-11-07.*
 
