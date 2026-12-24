@@ -36,5 +36,5 @@ const code = await app.run({ timeoutMs: 60000 });
 const [loaded, own] = await Promise.all([at, join(process.env.LOADED_AT ?? '', '0')]
     .map(async file=>(await readFile(file, 'utf8')).trim().split('\n')));
 await app.dispose();
-// A pipe takes a long answer in parts: ended before the last, the process cuts it.
-process.stdout.write(JSON.stringify({ code, loaded, own }), ()=>process.exit(0));
+process.stdout.write(JSON.stringify({ code, loaded, own }));
+process.exit(0);
