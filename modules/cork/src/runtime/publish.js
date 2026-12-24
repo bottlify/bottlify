@@ -130,7 +130,9 @@ export function createPublish(state, onPublished){
      *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
-     *     sites?: number[], waited?: boolean, moduleKey?: string }} one
+     *     sites?: number[], waited?: boolean, moduleKey?: string,
+     *     came?: 'instance' | 'module' | 'cut' }} one
+     *     came: what a store's hit was found in (`gone-regions.js`);
      *     moduleKey: the stored module its function is in;
      *     replaces: the region it is formed again from, with
      *     the callees of its indirect calls (`targets`), or with copies of the blocks inside
@@ -406,7 +408,7 @@ export function createPublish(state, onPublished){
         cameOf(keyOf(eip, one.entryTop));
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
-        if (goneRegions.cameBack(record) && record.held !== undefined)
+        if (goneRegions.cameBack(record, one.came) && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
