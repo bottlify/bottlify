@@ -1951,6 +1951,9 @@ export function createCpuModule(){
                  * from the start, before the others are made.
                  */
                 processors: ()=>processorsFor({ executors: settings.executors }),
+                /** `work` as one step beside the guest's split locks (`CorkHost.lockHeld`). */
+                lockHeld: (/** @type {() => any} */ work)=>(state.host?.lockHeld
+                    ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
                 /**
