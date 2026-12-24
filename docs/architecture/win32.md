@@ -279,7 +279,10 @@ sequenceDiagram
   first. The AVI allocator uses the negotiated sample size for fixed-size samples only.
   For a crop or a scale, the decompressor passes source and target rectangles through
   the extended codec calls. Preroll updates the decoder without displaying a frame.
-  After a gap, decoding resumes at a key frame.
+  If the codec refuses to start a new output format, the filter restarts the
+  previous format before decoding again. It reports a damaged frame as a loss,
+  keeps the stream running and waits for a key frame as after any other gap.
+  Allocation errors and downstream failures still reach the source.
   During ReceiveConnection the output pin reports its proposed peer and type.
   A refusal releases the peer and clears the proposal before the next attempt.
   A type is partial if the major type or format type is GUID_NULL. A null subtype
