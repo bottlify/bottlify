@@ -86,6 +86,46 @@ test('the host time told is of the thread that runs, and of none between turns',
     assert.match(sched.diagnostics().byThread, /first .* h3.*second .* h5/);
 });
 
+test('a woken thread\'s wait to run is counted where it ran, once a wake', ()=>{
+    const { cpu } = twoExecutors();
+    const [remote] = cpu.executors();
+    remote.step = ()=>{
+        if (remote.started === 0)
+        {
+            return null;
+        }
+        remote.started = 0;
+        return { instructions: 1000, fault: null };
+    };
+    let clock = 0;
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        wall: ()=>clock });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+    sched.block(worker, 'a job');
+    sched.runOnce();
+    assert.equal(sched.diagnostics().wakes.here.count, 0, 'a new thread is not a woken one');
+    // Woken in main's slice, a fifth of a millisecond before its end: given away in the next turn.
+    cpu.runSlice = (/** @type {number} */ max)=>{
+        if (sched.current() === main && worker.state === ThreadState.BLOCKED)
+        {
+            sched.wake(worker);
+            clock += 0.2;
+        }
+        return max;
+    };
+    sched.runOnce();
+    assert.equal(remote.started, 0);
+    sched.runOnce();
+    const { wakes } = sched.diagnostics();
+    assert.equal(wakes.here.count, 0);
+    assert.equal(wakes.elsewhere.count, 1);
+    assert.ok(Math.abs(wakes.elsewhere.ms - 0.2) < 1e-9);
+    assert.equal(wakes.elsewhere.under[wakes.boundsUs.indexOf(250)], 1);
+    sched.runOnce();
+    assert.equal(sched.diagnostics().wakes.elsewhere.count, 1, 'its next slice is no wake');
+});
+
 test('a slice that calls the host in a loop moves the guest clock as it goes', ()=>{
     // A program waiting for its next frame reads the clock between calls into
     // the host; moved only between slices, the clock stood still for a whole

@@ -83,13 +83,13 @@ const threadFields = slotLayout({
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
     answeredElsewhere: 'boolean', affinityMask: 'optional',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
-    'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
-    'had', 'readyMs', 'windowCpu', 'windowCrossed'], toldQueue('state', 'awaitingHost',
-    'suspendCount', 'priority', 'affinityMask'));
+    'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
+    'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed'],
+toldQueue('state', 'awaitingHost', 'suspendCount', 'priority', 'affinityMask'));
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
-    crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
-    blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD,
+    crossRate: CROSS, instructions: RETIRED, elsewhere: ELSEWHERE, hostTotal: HOST_TOTAL,
+    blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT, publishedAt: PUBLISHED_AT, had: HAD,
     readyMs: READY_MS, windowCpu: WINDOW_CPU,
     windowCrossed: WINDOW_CROSSED } = threadFields.index;
 
@@ -139,6 +139,9 @@ const LATE_GAP_MS = 40;
  * signalled rather than leaving its executor and waiting for the process's.
  */
 const BLOCKED_BOUNDS = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 5, 20];
+
+/** The bounds, in host microseconds, a woken thread's wait to run is counted by (`wakes`). */
+const WAKE_BOUNDS_US = Object.freeze([10, 25, 50, 100, 250, 500, 1000]);
 
 /**
  * Calls into the host an instruction past which a thread runs on the process's
@@ -1411,6 +1414,10 @@ export function createScheduler(options){
         times[LAST_END] = lastEnd > ended ? lastEnd : ended;
         row[LAST_RAN] = times[LAST_END];
         row[RETIRED] += instructions;
+        if (remote !== undefined)
+        {
+            row[ELSEWHERE] += instructions;
+        }
         // The processor time Windows reports (GetThreadTimes, GetProcessTimes):
         // a slice's own, so the process's adds up past the wall clock when its
         // threads run on several executors at once.
@@ -1576,6 +1583,26 @@ export function createScheduler(options){
         // and this executor's own turns.
         gapsUnder: { '0.05': 0, '0.2': 0, '1': 0, '5': 0, '20': 0, more: 0 },
         hereUnder: { '0.05': 0, '0.2': 0, '1': 0, '5': 0, '20': 0, more: 0 } };
+    /**
+     * How long a thread whose wait was ended stood before it ran: here to its first instruction,
+     * elsewhere until its slice was given to the other executor, whose own part is in its account
+     * (`takenAfter`). Counts by `WAKE_BOUNDS_US` and past the last.
+     */
+    const wakes = { here: { count: 0, ms: 0, under: new Array(WAKE_BOUNDS_US.length + 1).fill(0) },
+        elsewhere: { count: 0, ms: 0, under: new Array(WAKE_BOUNDS_US.length + 1).fill(0) } };
+    /** @param {any} thread @param {typeof wakes.here} into @param {number} at  it runs since */
+    const noteWoken = (thread, into, at)=>{
+        thread.stoodWoken = false;
+        const ms = at - threadFields.numbers(thread)[WOKEN_AT];
+        into.count++;
+        into.ms += ms;
+        let under = 0;
+        while (under < WAKE_BOUNDS_US.length && ms * 1000 >= WAKE_BOUNDS_US[under])
+        {
+            under++;
+        }
+        into.under[under]++;
+    };
     /** @param {Record<string, number>} buckets @param {number} ms */
     const bucket = (buckets, ms)=>{
         const key = ms < 0.05 ? '0.05' : ms < 0.2 ? '0.2' : ms < 1 ? '1' : ms < 5 ? '5'
@@ -2214,6 +2241,10 @@ export function createScheduler(options){
         record.rate = threadFields.numbers(next)[CROSS];
         record.seen = next.crossSeen === true;
         record.trade = null;
+        if (next.stoodWoken)
+        {
+            noteWoken(next, wakes.elsewhere, began);
+        }
         remote.start(quantum);
         executorSlices++;
         mostAtOnce = Math.max(mostAtOnce, placed.length + (inSlice ? 1 : 0));
@@ -2672,6 +2703,10 @@ export function createScheduler(options){
         const from = cpu.eip();
         const began = wall();
         times[BEGAN] = began;
+        if (next.stoodWoken)
+        {
+            noteWoken(next, wakes.here, began);
+        }
         // `next` runs by now, and is none of them.
         readyAtSlice = queue.standing();
         emptied(standing);
@@ -3356,6 +3391,8 @@ export function createScheduler(options){
                 crossRate: 0,
                 /** The mutex it waited for, for the report (`contention.js`). */
                 meeting: null,
+                /** What it retired on other executors. */
+                elsewhere: 0,
                 /** Host ms its calls took this executor (`noteHostTime`), a number from the start. */
                 hostTotal: 0,
                 /**
@@ -3387,6 +3424,10 @@ export function createScheduler(options){
                 /** When it last became ready without running: what starvation is measured from. */
                 readySince: now(),
                 blockedAt: 0,
+                /** When another thread or the host ended its wait, host ms, and whether it has
+                 * not run since. */
+                wokenAt: 0,
+                stoodWoken: false,
                 /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
                 quantumUsed: 0,
                 /** Host ms it has had of the processors, and no less than its equals when it began
@@ -3747,7 +3788,10 @@ export function createScheduler(options){
             thread.deadline = null;
             waits.remove(thread.waitId);
             thread.alertable = false;
-            const ms = wall() - threadFields.numbers(thread)[BLOCKED_AT];
+            const at = wall();
+            threadFields.numbers(thread)[WOKEN_AT] = at;
+            thread.stoodWoken = true;
+            const ms = at - threadFields.numbers(thread)[BLOCKED_AT];
             thread.blockedFor ??= new Array(BLOCKED_BOUNDS.length + 1).fill(0);
             let under = 0;
             while (under < BLOCKED_BOUNDS.length && ms >= BLOCKED_BOUNDS[under])
@@ -4269,6 +4313,9 @@ export function createScheduler(options){
                 recentPlacements: recentPlacements(),
                 mostAtOnce,
                 sharedTime: JSON.stringify(sharedTime),
+                wakes: { boundsUs: WAKE_BOUNDS_US,
+                    here: { ...wakes.here, under: [...wakes.here.under] },
+                    elsewhere: { ...wakes.elsewhere, under: [...wakes.elsewhere.under] } },
                 placement: JSON.stringify({ way: concentrated ? 'concentrate' : 'spread' }),
                 // The processor each executor plays, where a trade moved one
                 // (`playPinned`), and how many trades.
@@ -4336,12 +4383,13 @@ export function createScheduler(options){
                 // ms ready while others' slices ran here, ms its slices elsewhere
                 // waited for this executor's answers, its host calls' ms here,
                 // its crossings, its priority now, the times it was raised for having
-                // starved].
+                // starved, its instructions on other executors].
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
                         Math.round(thread.readyMs), Math.round(thread.waitedMs ?? 0),
                         Math.round(thread.hostTotal), thread.crossings ?? 0,
-                        absolutePriority(thread.priority), thread.boosts]]))),
+                        absolutePriority(thread.priority), thread.boosts,
+                        thread.elsewhere]]))),
                 current: current ? current.name : null,
                 // Where each thread that is not running stopped, as its saved
                 // registers say: eip, esp and ebp, the frame a loop that never
