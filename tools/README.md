@@ -271,6 +271,33 @@ quantum  1000003  100308575 instructions  exit 0, ^wrong (\d+): 0
 
 From `node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\Game\archive.iwd' --count '^wrong (\d+)' (the archive as repeatable-run.itest.js makes it)`. A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only.
 
+### What do threads of one priority cost one another: a frame, a wait's end, a lookup, a Sleep(0) loop beside threads that compute?
+
+[`run/threads-beside.mjs`](run/threads-beside.mjs): `node tools/run/threads-beside.mjs [--roots A,B] [--runs 5] [--only lookups,frame,wait,spin]`
+
+```
+Node 24.24.0, 4 cores (Intel(R) Xeon(R) Processor @ 2.10GHz), median of 1 runs (each)
+| | A | B |
+| --- | --- | --- |
+| lookups cut in half, the worst of four programs, of 3000, executors 3 | 17.0 (17.0) | 20.0 (20.0) |
+| a frame beside a computing thread, median ms, executors 1 | 5.8 (5.8) | 3.4 (3.4) |
+| of them over 25 ms, %, executors 1 | 0.1 (0.1) | 0.1 (0.1) |
+| that thread done in, s, executors 1 | 9.4 (9.4) | 11.1 (11.1) |
+| a frame beside a computing thread, median ms, executors 2 | 5.0 (5.0) | 5.1 (5.1) |
+| of them over 25 ms, %, executors 2 | 0.3 (0.3) | 0.3 (0.3) |
+| that thread done in, s, executors 2 | 4.0 (4.0) | 4.1 (4.1) |
+| a frame beside a computing thread, median ms, executors 3 | 4.9 (4.9) | 5.1 (5.1) |
+| of them over 25 ms, %, executors 3 | 0.3 (0.3) | 0.3 (0.3) |
+| that thread done in, s, executors 3 | 3.9 (3.9) | 4.0 (4.0) |
+| a frame of Sleep(10) beside seven, median ms, executors 1 | 10.3 (10.3) | 10.2 (10.2) |
+| its 95th percentile, ms, executors 1 | 44.0 (44.0) | 10.5 (10.5) |
+| its longest, ms, executors 1 | 52.3 (52.3) | 18.2 (18.2) |
+| calls of a Sleep(0) loop beside a computing thread, executors 1 | 77.0 (77.0) | 77.0 (77.0) |
+| the thread beside that loop done in, s, executors 1 | 0.4 (0.4) | 0.5 (0.5) |
+```
+
+From `node tools/run/threads-beside.mjs --roots A,B --runs 1, A f4471ddc4 and B 9c6da1e9e, Node 24.24.0, a 4-core Xeon VM at 2.10 GHz with test suites beside it: what the output looks like, not a measurement`. A row a figure, a column a checkout: the median of the runs and in brackets every one. The first row counts lookups that read another entry's header, the worst of four programs (32 and 64 bits, a critical section and an SRW lock). Then a thread that calls the host 8000 times a frame and sleeps 1 ms beside one that computes, and how soon that one is done; a frame of Sleep(10) beside seven that compute, whose 95th percentile is what a wait's end sent behind its equals costs; and how often a Sleep(0) loop came round. Differences inside the spread of the runs in brackets are none. It times, so nothing else is to run beside it.
+
 ### What is a game a person plays doing right now, on every worker of the run: console, phases, profile, memory, picture, sound?
 
 [`live/live.mjs`](live/live.mjs): `node tools/live/live.mjs help | <command> [args]`
@@ -1263,6 +1290,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
+- [`fixtures/beside-program.mjs`](fixtures/beside-program.mjs) - A program whose main thread calls the host and sleeps, frame after frame, beside threads of its priority that only compute, and prints when each frame and each thread ended (`node tools/fixtures/beside-program.mjs OUT.exe [CALLS] [WAIT] [EQUALS] [TURNS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
