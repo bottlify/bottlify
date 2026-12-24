@@ -399,8 +399,7 @@ export function createFileSource(base, host, files){
     };
 
     /**
-     * The stream's type, the one Load was given in its place, then the stream
-     * with no subtype, which any parser of the stream takes.
+     * The second offer leaves the choice of subtype to the parser.
      *
      * @param {SourceState} source
      */
@@ -414,9 +413,12 @@ export function createFileSource(base, host, files){
         name: 'Output',
         direction: 'output',
         types: pin=>offered(sourceOf(pin)),
-        // What the pin offers, by its major type and subtype.
-        accepts: (pin, type)=>offered(sourceOf(pin)).some(each=>each.major === type.major
-            && each.sub === type.sub),
+        // A byte reader need not recognise the format its parser understands.
+        accepts: (pin, type)=>{
+            const source = sourceOf(pin);
+            return type.major === (source.given?.major ?? MEDIATYPE_STREAM)
+                && (type.sub !== GUID_NULL || (source.given?.sub ?? source.subtype) === GUID_NULL);
+        },
         interfaces: [describe(IID_IASYNC_READER, IASYNC_READER_SLOTS, reader)],
     };
 

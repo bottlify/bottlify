@@ -611,8 +611,7 @@ export function createFilterBase(host){
         && (given.formatType === GUID_NULL || given.formatType === offered.formatType);
 
     /** @param {MediaType} type */
-    const partial = type=>type.major === GUID_NULL || type.sub === GUID_NULL
-        || type.formatType === GUID_NULL;
+    const partial = type=>type.major === GUID_NULL || type.formatType === GUID_NULL;
 
     /** @param {Pin} pin @param {MediaType} type */
     const pinAccepts = async(pin, type)=>(pin.spec.accepts ? pin.spec.accepts(pin, type)
