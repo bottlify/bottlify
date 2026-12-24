@@ -239,6 +239,14 @@ function blobRange(guest, at){
 }
 
 /**
+ * A file's name as a program hands it, whole up to the 32 767 characters a path may have: a
+ * name cut shorter names another file.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at
+ */
+export const fileNameAt = (guest, at)=>guest.wstr(at, 32767 * 2);
+
+/**
  * A blob's bytes, a copy the caller keeps; none for a count of 0.
  *
  * @param {import('../common/guest.js').Guest} guest @param {number} at
@@ -2163,7 +2171,7 @@ export function createCertificateFunctions(host){
                 };
                 if ((objectType >>> 0) === QUERY_OBJECT.FILE)
                 {
-                    return queryFile(guest.wstr(object, 1024 * 2), wanted, formats, finish);
+                    return queryFile(fileNameAt(guest, object), wanted, formats, finish);
                 }
                 if ((objectType >>> 0) !== QUERY_OBJECT.BLOB)
                 {
