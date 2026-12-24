@@ -163,11 +163,10 @@ export function createSListFunctions(host){
             if (fastPush === 0)
             {
                 const trap = builder.register('<slist-push-list>', {
-                    argBytes: 16,
+                    sig: 'void *PushList(void *header, void *first, void *last, DWORD count)',
                     /** @param {number[]} args */
                     handler: ([header, first, last, count])=>
-                        pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
-                            count >>> 0),
+                        pushList(header, first, last, count),
                 });
                 fastPush = (host.allocateCode ?? host.allocate)(FAST_PUSH_LENGTH);
                 const relative = (trap - (fastPush + FAST_PUSH_LENGTH)) | 0;
@@ -199,15 +198,15 @@ export function createSListFunctions(host){
             sig: 'USHORT QueryDepthSList(PSLIST_HEADER ListHead)',
             ...inGuest('QueryDepthSList'),
             /** @param {number[]} args */
-            handler: ([header])=>readHeader(wholeAddress(header)).depth,
+            handler: ([header])=>readHeader(header).depth,
         },
 
         InterlockedPushEntrySList: {
             sig: 'PSLIST_ENTRY InterlockedPushEntrySList(PSLIST_HEADER, PSLIST_ENTRY)',
             ...inGuest('InterlockedPushEntrySList'),
             /** @param {number[]} args */
-            handler: ([header, entry])=>pushList(wholeAddress(header), wholeAddress(entry),
-                wholeAddress(entry), 1),
+            handler: ([header, entry])=>pushList(header, entry,
+                entry, 1),
             natives: {
                 RtlInterlockedPushListSList: pushListFast,
                 /** The same push, as an ordinary stdcall. */
@@ -217,8 +216,8 @@ export function createSListFunctions(host){
                     ...inGuest('RtlInterlockedPushListSListEx'),
                     /** @param {number[]} args */
                     handler: ([header, first, last, count])=>
-                        pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
-                            count >>> 0),
+                        pushList(header, first, last,
+                            count),
                 },
             },
         },
@@ -227,7 +226,7 @@ export function createSListFunctions(host){
             sig: 'PSLIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER)',
             ...inGuest('InterlockedPopEntrySList'),
             /** @param {number[]} args */
-            handler: ([header])=>change(wholeAddress(header), now=>(now.next === 0
+            handler: ([header])=>change(header, now=>(now.next === 0
                 ? { answer: 0 }
                 : { header: [guest.ptr(now.next), now.depth - 1, now.sequence + 1],
                     answer: now.next })),
@@ -242,7 +241,7 @@ export function createSListFunctions(host){
             sig: 'PSLIST_ENTRY InterlockedFlushSList(PSLIST_HEADER)',
             ...inGuest('InterlockedFlushSList'),
             /** @param {number[]} args */
-            handler: ([header])=>change(wholeAddress(header),
+            handler: ([header])=>change(header,
                 now=>(now.next === 0 ? { answer: 0 } : {
                     header: [0, 0, now.sequence + 1], answer: now.next })),
         },

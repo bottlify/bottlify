@@ -573,12 +573,12 @@ export function createResourceUpdates(host){
         sig: 'HANDLE BeginUpdateResource(LPCSTR pFileName, BOOL bDeleteExistingResources)',
         /** @param {number[]} args */
         handler: ([name, dropExisting])=>{
-            if ((name >>> 0) === 0)
+            if (name === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const path = host.fullPath(wide ? guest.wstr(wholeAddress(name), 0x10000)
-                : guest.cstr(wholeAddress(name), 0x8000));
+            const path = host.fullPath(wide ? guest.wstr(name, 0x10000)
+                : guest.cstr(name, 0x8000));
             /** @param {Uint8Array} file */
             const open = file=>{
                 if (file.length === 0)
@@ -627,7 +627,7 @@ export function createResourceUpdates(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((data >>> 0) === 0 && (size >>> 0) !== 0)
+            if (data === 0 && size !== 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -639,24 +639,24 @@ export function createResourceUpdates(host){
             /** @type {HeldResource[]} */
             const kept = state.resources.filter((/** @type {HeldResource} */ resource)=>
                 !replaced(resource));
-            if ((data >>> 0) !== 0)
+            if (data !== 0)
             {
                 // A copy in the heap: kept until EndUpdateResource, the
                 // guest's buffer free to change.
-                const address = host.heap.allocate(size >>> 0);
+                const address = host.heap.allocate(size);
                 if (address === 0)
                 {
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
                 try
                 {
-                    guest.copy(address, wholeAddress(data), size >>> 0, true);
+                    guest.copy(address, data, size, true);
                 }
                 catch (e){
                     host.heap.free(address);
                     throw e;
                 }
-                kept.push({ ...wanted, address, size: size >>> 0, own: true });
+                kept.push({ ...wanted, address, size, own: true });
             }
             for (const resource of state.resources)
             {
@@ -691,7 +691,7 @@ export function createResourceUpdates(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            host.handles.close(handle >>> 0);
+            host.handles.close(handle);
             if ((discard >>> 0) !== 0)
             {
                 release(state);
@@ -834,11 +834,11 @@ export function createResourceUpdates(host){
             + 'PFILEMUIINFO pFileMUIInfo, DWORD *pcbFileMUIInfo)',
         /** @param {number[]} args */
         handler: ([flags, name, info, sizeAt])=>{
-            if ((name >>> 0) === 0 || (sizeAt >>> 0) === 0)
+            if (name === 0 || sizeAt === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const path = host.fullPath(guest.wstr(wholeAddress(name), 0x10000));
+            const path = host.fullPath(guest.wstr(name, 0x10000));
             /** @param {Uint8Array} file */
             const answer = file=>{
                 /** @type {Uint8Array | null} */
@@ -853,25 +853,25 @@ export function createResourceUpdates(host){
                     void e;
                     return fail(ERROR_BAD_EXE_FORMAT);
                 }
-                const known = muiInfoOf(resource, flags >>> 0);
+                const known = muiInfoOf(resource, flags);
                 if (known === 'bad format')
                 {
                     return fail(ERROR_BAD_EXE_FORMAT);
                 }
                 const needed = Math.max(FILEMUIINFO_SIZE, FILEMUIINFO_DATA + known.data.length);
-                if ((info >>> 0) === 0)
+                if (info === 0)
                 {
-                    guest.set32(wholeAddress(sizeAt), needed);
+                    guest.set32(sizeAt, needed);
                     return known.data.length === 0 ? 1 : fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                if (guest.u32(wholeAddress(info) + 4) !== MUI_FILEINFO_VERSION)
+                if (guest.u32(info + 4) !== MUI_FILEINFO_VERSION)
                 {
-                    guest.set32(wholeAddress(sizeAt), 0);
+                    guest.set32(sizeAt, 0);
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (guest.u32(wholeAddress(sizeAt)) < needed)
+                if (guest.u32(sizeAt) < needed)
                 {
-                    guest.set32(wholeAddress(sizeAt), needed);
+                    guest.set32(sizeAt, needed);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
                 const out = new Uint8Array(needed - 8);
@@ -883,8 +883,8 @@ export function createResourceUpdates(host){
                 }
                 known.fields.forEach((value, index)=>view.setUint32(36 + index * 4, value, true));
                 out.set(known.data, FILEMUIINFO_DATA - 8);
-                guest.setBytes(wholeAddress(info) + 8, out);
-                guest.set32(wholeAddress(sizeAt), needed);
+                guest.setBytes(info + 8, out);
+                guest.set32(sizeAt, needed);
                 return 1;
             };
             return withImage(path, answer);

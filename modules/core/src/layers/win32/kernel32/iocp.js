@@ -496,8 +496,8 @@ export function createIoCompletionPorts(host){
                 }
                 /** @type {CompletionOut} */
                 const out = {
-                    form: 'win32', bytes: wholeAddress(bytes), key: wholeAddress(key),
-                    overlapped: wholeAddress(overlapped),
+                    form: 'win32', bytes, key,
+                    overlapped: overlapped,
                 };
                 const queued = take(port);
                 if (queued)
@@ -509,8 +509,7 @@ export function createIoCompletionPorts(host){
                     return queued.error ? 0 : 1;
                 }
 
-                const wait = wholeAddress(timeout);
-                if (wait === 0)
+                if (timeout === 0)
                 {
                     // Zero is a poll, and the one case where not blocking is the
                     // documented behaviour rather than a shortcut. A caller reads
@@ -524,7 +523,7 @@ export function createIoCompletionPorts(host){
                 // the outs and the error are written as the wait ends in a
                 // timeout, not before it - a packet that arrives meanwhile
                 // writes its own.
-                return parkOn(port, out, false, wait, 0, thread=>{
+                return parkOn(port, out, false, timeout, 0, thread=>{
                     answer(out, null);
                     host.setLastErrorFor(thread, WAIT_TIMEOUT);
                 });
@@ -719,7 +718,7 @@ export function createIoCompletionPorts(host){
                 + 'ULONG NumberOfConcurrentThreads)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -739,7 +738,7 @@ export function createIoCompletionPorts(host){
                 }
                 const port = makePort();
                 host.namedObjects?.remember(named, 'iocp', port, false, ()=>{});
-                guest.setPtr(wholeAddress(out), port.handle);
+                guest.setPtr(out, port.handle);
                 return STATUS.SUCCESS;
             },
         },
@@ -747,7 +746,7 @@ export function createIoCompletionPorts(host){
             sig: 'NTSTATUS NtOpenIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -770,7 +769,7 @@ export function createIoCompletionPorts(host){
                     return STATUS.OBJECT_NAME_NOT_FOUND;
                 }
                 host.namedObjects?.reference(found);
-                guest.setPtr(wholeAddress(out), kernel.handles.open('iocp', found));
+                guest.setPtr(out, kernel.handles.open('iocp', found));
                 return STATUS.SUCCESS;
             },
         },
@@ -796,13 +795,13 @@ export function createIoCompletionPorts(host){
                 {
                     return port;
                 }
-                if (wholeAddress(key) === 0 || wholeAddress(apc) === 0 || wholeAddress(iosb) === 0)
+                if (key === 0 || apc === 0 || iosb === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
                 /** @type {CompletionOut} */
-                const out = { form: 'native', bytes: wholeAddress(iosb), key: wholeAddress(key),
-                    overlapped: wholeAddress(apc) };
+                const out = { form: 'native', bytes: iosb, key,
+                    overlapped: apc };
                 const queued = take(port);
                 if (queued)
                 {
@@ -842,16 +841,16 @@ export function createIoCompletionPorts(host){
                 {
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                if ((length >>> 0) < 4)
+                if (length < 4)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                if (wholeAddress(buffer) === 0)
+                if (buffer === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(wholeAddress(buffer), port.queue.length);
-                writeDwordIf(wholeAddress(returned), 4);
+                guest.set32(buffer, port.queue.length);
+                writeDwordIf(returned, 4);
                 return STATUS.SUCCESS;
             },
         },

@@ -406,7 +406,7 @@ export function createSyncNatives(host){
             sig: 'void RtlInitializeResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
-                resources.set(wholeAddress(address), { active: 0, owner: null, shared: [],
+                resources.set(address, { active: 0, owner: null, shared: [],
                     exclusive: [] });
                 return 0;
             },
@@ -415,7 +415,7 @@ export function createSyncNatives(host){
             sig: 'void RtlDeleteResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
-                resources.delete(wholeAddress(address));
+                resources.delete(address);
                 return 0;
             },
         },
@@ -625,12 +625,12 @@ export function createSyncNatives(host){
                 + 'LONG InitialCount, LONG MaximumCount)',
             /** @param {number[]} args */
             handler: ([out, , attributes, initial, maximum])=>{
-                if ((maximum | 0) <= 0 || (initial | 0) < 0 || (initial | 0) > (maximum | 0))
+                if (maximum <= 0 || initial < 0 || initial > maximum)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
                 return create('semaphore', out, attributes, (name, sd, inherit)=>
-                    host.creates.semaphore(name, initial | 0, maximum | 0, sd, inherit));
+                    host.creates.semaphore(name, initial, maximum, sd, inherit));
             },
         },
         NtOpenSemaphore: {
@@ -690,7 +690,7 @@ export function createSyncNatives(host){
                 + 'ULONG Flags)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, flags])=>{
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -762,25 +762,25 @@ export function createSyncNatives(host){
                 {
                     return timer;
                 }
-                if (wholeAddress(dueTime) === 0)
+                if (dueTime === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if ((period | 0) < 0)
+                if (period < 0)
                 {
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
                 const was = timer.signalled ? 1 : 0;
                 const due = kernel.timeNow() + dueInMs(
-                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
+                    guest.i64(dueTime), kernel.clock.wallClock());
                 const thread = host.currentThread();
-                const fired = wholeAddress(routine) === 0 || !host.queueApc ? null : ()=>{
+                const fired = routine === 0 || !host.queueApc ? null : ()=>{
                     const filetime = BigInt(Math.floor(kernel.clock.wallClock()
                         + FILETIME_EPOCH_MS)) * 10000n;
-                    host.queueApc?.(thread, wholeAddress(routine), [wholeAddress(context),
+                    host.queueApc?.(thread, routine, [context,
                         Number(filetime & 0xffffffffn), Number(filetime >> 32n & 0xffffffffn)]);
                 };
-                kernel.armTimer(timer, due, period | 0, fired);
+                kernel.armTimer(timer, due, period, fired);
                 writeByteIf(previous, was);
                 return STATUS.SUCCESS;
             },

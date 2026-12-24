@@ -23,11 +23,11 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2096,
-        "forwarded": 19,
+        ">>> 0": 1623,
+        "forwarded": 16,
         "lowDword": 4,
-        "pointerArg": 21,
-        "wholeAddress": 2972,
-        "| 0": 592
+        "pointerArg": 18,
+        "wholeAddress": 2087,
+        "| 0": 540
     }
 }

@@ -485,15 +485,14 @@ export function createModuleFunctions(host){
         /** @param {number[]} args */
         handler: ([process, address, buffer, size])=>{
             // Another process's memory is not this one's to read.
-            if ((process >>> 0) !== 0xffffffff)
+            if (process !== 0xffffffff)
             {
                 host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
-            const at = wholeAddress(address);
             const read = (/** @type {number} */ where)=>guest.u32(where);
-            const image = (host.list?.() ?? []).find(module=>at >= module.base
-                && at < module.base + read(module.base + read(module.base + 0x3c) + 24 + 56));
+            const image = (host.list?.() ?? []).find(module=>address >= module.base
+                && address < module.base + read(module.base + read(module.base + 0x3c) + 24 + 56));
             const path = image ? host.nativePath?.(fileNameOf(image)) ?? null : null;
             if (path === null)
             {
@@ -615,8 +614,8 @@ export function createModuleFunctions(host){
         LoadLibraryA: {
             sig: 'HMODULE LoadLibraryA(LPCSTR lpLibFileName)',
             /** @param {number[]} args */
-            handler: ([name])=>(wholeAddress(name) === 0 ? noName()
-                : load(guest.cstr(wholeAddress(name), WHOLE_NAME))),
+            handler: ([name])=>(name === 0 ? noName()
+                : load(guest.cstr(name, WHOLE_NAME))),
         },
 
         /**
@@ -628,22 +627,22 @@ export function createModuleFunctions(host){
             sig: 'HMODULE LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, file, flags])=>{
-                if ((file >>> 0) !== 0 || wholeAddress(name) === 0)
+                if (file !== 0 || name === 0)
                 {
                     return noName();
                 }
-                return load(guest.cstr(wholeAddress(name), WHOLE_NAME), flags >>> 0);
+                return load(guest.cstr(name, WHOLE_NAME), flags);
             },
         },
         LoadLibraryExW: {
             sig: 'HMODULE LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, file, flags])=>{
-                if ((file >>> 0) !== 0 || wholeAddress(name) === 0)
+                if (file !== 0 || name === 0)
                 {
                     return noName();
                 }
-                return load(guest.wstr(wholeAddress(name), WHOLE_NAME * 2), flags >>> 0);
+                return load(guest.wstr(name, WHOLE_NAME * 2), flags);
             },
         },
 
@@ -658,7 +657,7 @@ export function createModuleFunctions(host){
             sig: 'BOOL SetDllDirectoryA(LPCSTR lpPathName)',
             /** @param {number[]} args */
             handler: ([path])=>{
-                dllDirectory = (path >>> 0) === 0 ? null : guest.cstr(wholeAddress(path),
+                dllDirectory = path === 0 ? null : guest.cstr(path,
                     WHOLE_NAME);
                 return 1;
             },
@@ -674,12 +673,12 @@ export function createModuleFunctions(host){
             sig: 'BOOL SetDefaultDllDirectories(DWORD DirectoryFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
-                if ((flags >>> 0) === 0 || ((flags >>> 0) & ~DEFAULT_DLL_DIRECTORIES) !== 0)
+                if (flags === 0 || (flags & ~DEFAULT_DLL_DIRECTORIES) !== 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                defaultDirectories = flags >>> 0;
+                defaultDirectories = flags;
                 return 1;
             },
         },
@@ -717,7 +716,7 @@ export function createModuleFunctions(host){
             sig: 'BOOL RemoveDllDirectory(DLL_DIRECTORY_COOKIE Cookie)',
             /** @param {number[]} args */
             handler: ([cookie])=>{
-                if (!userDirectories.delete(cookie >>> 0))
+                if (!userDirectories.delete(cookie))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -730,20 +729,20 @@ export function createModuleFunctions(host){
             sig: 'BOOL SetDllDirectoryW(LPCSTR lpPathName)',
             /** @param {number[]} args */
             handler: ([path])=>{
-                dllDirectory = (path >>> 0) === 0 ? null
-                    : guest.wstr(wholeAddress(path), MAX_NAME * 2);
+                dllDirectory = path === 0 ? null
+                    : guest.wstr(path, MAX_NAME * 2);
                 return 1;
             },
         },
         GetDllDirectoryA: {
             sig: 'DWORD GetDllDirectoryA(DWORD nBufferLength, LPSTR lpBuffer)',
             /** @param {number[]} args */
-            handler: ([size, buffer])=>getDllDirectory(size >>> 0, wholeAddress(buffer), false),
+            handler: ([size, buffer])=>getDllDirectory(size, buffer, false),
         },
         GetDllDirectoryW: {
             sig: 'DWORD GetDllDirectoryW(DWORD nBufferLength, LPSTR lpBuffer)',
             /** @param {number[]} args */
-            handler: ([size, buffer])=>getDllDirectory(size >>> 0, wholeAddress(buffer), true),
+            handler: ([size, buffer])=>getDllDirectory(size, buffer, true),
         },
 
         FreeLibrary: {
@@ -772,7 +771,7 @@ export function createModuleFunctions(host){
                 const freed = freeLibrary(handle);
                 if (!(freed instanceof Promise))
                 {
-                    return host.exitThread?.(code >>> 0) ?? 0;
+                    return host.exitThread?.(code) ?? 0;
                 }
                 // Its call is no longer in flight to be parked; the answer it
                 // is suspended on only has to arrive, and a thread that has
@@ -780,7 +779,7 @@ export function createModuleFunctions(host){
                 // still loaded are told of its end on it, as ExitThread tells
                 // them: answered sooner, the call would resume the thread
                 // under its own detach.
-                return freed.then(()=>host.endThread?.(thread, code >>> 0) ?? 0);
+                return freed.then(()=>host.endThread?.(thread, code) ?? 0);
             },
         },
 
@@ -797,13 +796,13 @@ export function createModuleFunctions(host){
             sig: 'BOOL DisableThreadLibraryCalls(HMODULE hLibModule)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const module = host.byBase(wholeAddress(handle));
+                const module = host.byBase(handle);
                 if (!module)
                 {
                     host.setLastError(ERROR_MOD_NOT_FOUND);
                     return 0;
                 }
-                host.disableThreadCalls?.(wholeAddress(handle));
+                host.disableThreadCalls?.(handle);
                 return 1;
             },
         },
@@ -831,18 +830,18 @@ export function createModuleFunctions(host){
             handler: ([handle, name])=>{
                 // No module is the program's own, as GetModuleHandle(NULL)
                 // answers it: what it does not export is a procedure not found.
-                const module = wholeAddress(handle) === 0 ? host.find(null)
-                    : host.byBase(wholeAddress(handle));
+                const module = handle === 0 ? host.find(null)
+                    : host.byBase(handle);
                 if (!module)
                 {
-                    host.setLastError(wholeAddress(handle) === 0 ? ERROR_PROC_NOT_FOUND
+                    host.setLastError(handle === 0 ? ERROR_PROC_NOT_FOUND
                         : ERROR_MOD_NOT_FOUND);
                     return 0;
                 }
 
-                const ordinal = isOrdinal(wholeAddress(name)) ? wholeAddress(name) : null;
+                const ordinal = isOrdinal(name) ? name : null;
                 const wanted = ordinal !== null ? `#${ordinal}`
-                    : guest.cstr(wholeAddress(name), WHOLE_NAME);
+                    : guest.cstr(name, WHOLE_NAME);
                 /** @param {{ address: number } | { error: number }} found */
                 const answer = found=>{
                     const address = 'address' in found ? found.address : 0;
@@ -866,8 +865,8 @@ export function createModuleFunctions(host){
         LoadLibraryW: {
             sig: 'HMODULE LoadLibraryW(LPCWSTR lpLibFileName)',
             /** @param {number[]} args */
-            handler: ([name])=>(wholeAddress(name) === 0 ? noName()
-                : load(guest.wstr(wholeAddress(name), MAX_NAME * 2))),
+            handler: ([name])=>(name === 0 ? noName()
+                : load(guest.wstr(name, MAX_NAME * 2))),
         },
 
         /**
@@ -891,14 +890,14 @@ export function createModuleFunctions(host){
                 + 'LPMODULEINFO lpmodinfo, DWORD cb)',
             /** @param {number[]} args */
             handler: ([, handle, info, size])=>{
-                const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
+                const module = handle === 0 ? host.find(null) : host.byBase(handle);
                 if (!module)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
                 const fields = MODULEINFO.at(host.pointerSize);
-                if ((size >>> 0) < fields.SIZE)
+                if (size < fields.SIZE)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
@@ -906,10 +905,9 @@ export function createModuleFunctions(host){
                 const read = (/** @type {number} */ address)=>guest.u32(address);
                 const optional = module.base + read(module.base + 0x3c) + 24;
                 const entry = read(optional + 16);
-                const at = wholeAddress(info);
-                guest.setPtr(at + fields.lpBaseOfDll, module.base);
-                guest.set32(at + fields.SizeOfImage, read(optional + 56));
-                guest.setPtr(at + fields.EntryPoint, entry === 0 ? 0 : module.base + entry);
+                guest.setPtr(info + fields.lpBaseOfDll, module.base);
+                guest.set32(info + fields.SizeOfImage, read(optional + 56));
+                guest.setPtr(info + fields.EntryPoint, entry === 0 ? 0 : module.base + entry);
                 return 1;
             },
         },

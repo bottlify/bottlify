@@ -951,8 +951,7 @@ export function createProfileFunctions(host){
                         ? { value: '' }
                         : lookUp(lines, wanted.section, wanted.key, '');
                     const value = 'value' in found ? found.value : '';
-                    const length = size >>> 0;
-                    if (value.length !== (length + 1) * 2)
+                    if (value.length !== (size + 1) * 2)
                     {
                         host.setLastError?.(ERROR_BAD_LENGTH);
                         return 0;
@@ -962,15 +961,15 @@ export function createProfileFunctions(host){
                         host.setLastError?.(ERROR_INVALID_DATA);
                         return 0;
                     }
-                    const bytes = Uint8Array.from({ length: length + 1 },
+                    const bytes = Uint8Array.from({ length: size + 1 },
                         (_, at)=>parseInt(value.slice(at * 2, at * 2 + 2), 16));
-                    const data = bytes.subarray(0, length);
-                    if ((data.reduce((total, byte)=>total + byte, 0) & 0xff) !== bytes[length])
+                    const data = bytes.subarray(0, size);
+                    if ((data.reduce((total, byte)=>total + byte, 0) & 0xff) !== bytes[size])
                     {
                         host.setLastError?.(ERROR_INVALID_DATA);
                         return 0;
                     }
-                    guest.setBytes(wholeAddress(buffer), data);
+                    guest.setBytes(buffer, data);
                     return 1;
                 };
                 return withLines(path, answer);
@@ -983,11 +982,11 @@ export function createProfileFunctions(host){
                 + 'LPVOID lpStruct, UINT uSizeStruct, LPCSTR szFile)',
             /** @param {number[]} args */
             handler: ([section, key, structure, size, file])=>{
-                if (wholeAddress(structure) === 0)
+                if (structure === 0)
                 {
                     return put(pathOf(file), section, key, 0);
                 }
-                const value = structText(wholeAddress(structure), size >>> 0);
+                const value = structText(structure, size);
                 return putText(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME), value);
             },
         },

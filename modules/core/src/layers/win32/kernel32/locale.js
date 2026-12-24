@@ -16,7 +16,7 @@ import { textFromUtf8, utf8FromUnits } from './utf8.js';
 import { bestFit, codePages } from './codepages.js';
 import { ALTERNATE_SORTS, LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
 import { renderDate, renderTime } from './datetime-format.js';
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { compareText, isSymbol, sortKey } from './collation.js';
 import { isStringType, stringTypes } from './string-types.js';
 import { LCMAP_LINGUISTIC_CASING, LCMAP_SORTKEY, LCMAP_TITLECASE, mapText, validMapFlags }
@@ -1720,13 +1720,12 @@ export function createLocaleFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [proc, locale, calendar, type])=>{
-            const text = CALENDAR_INFO[(type >>> 0) & ~CAL_FLAGS];
-            if (!isOurLocale(locale >>> 0) || text === undefined)
+            const text = CALENDAR_INFO[type & ~CAL_FLAGS];
+            if (!isOurLocale(locale) || text === undefined)
             {
                 return refuse(ERROR_INVALID_FLAGS);
             }
-            const wanted = wholeAddress(calendar);
-            return wanted !== ENUM_ALL_CALENDARS && wanted !== CAL_GREGORIAN ? 1
+            return calendar !== ENUM_ALL_CALENDARS && calendar !== CAL_GREGORIAN ? 1
                 : enumerateFormats(proc, [text], wide, ex ? [CAL_GREGORIAN] : []);
         },
     });
@@ -1750,7 +1749,7 @@ export function createLocaleFunctions(host){
             const text = asked === MUI_LANGUAGE_NAME
                 ? /** @type {string} */ (LANGUAGE_NAMES.get(UI_LANGUAGE))
                 : UI_LANGUAGE.toString(16).toUpperCase().padStart(4, '0');
-            const parameter = /** @type {number} */ (forwarded(args, 2, true));
+            const parameter = /** @type {number} */ (args[2]);
             const ran = enumerateFormats(proc, [text], wide, [parameter]);
             // A number back means the callback was never run -- no bridge to
             // run it, or no memory for its text -- and the call says so.
@@ -1764,14 +1763,14 @@ export function createLocaleFunctions(host){
             + 'int cchData, LPDWORD lpValue)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [locale, calendar, type, buffer, count, value])=>{
-            const kind = (type >>> 0) & ~CAL_FLAGS;
+            const kind = type & ~CAL_FLAGS;
             // Every calendar Windows has answers its two-digit-year limit,
             // whatever calendars the locale uses; anything else only the
             // locale's own does.
             const limit = kind === CAL_ITWODIGITYEARMAX
-                ? TWO_DIGIT_YEAR_MAX.get(calendar >>> 0) : undefined;
-            if (!isOurLocale(locale >>> 0)
-                || ((calendar >>> 0) !== CAL_GREGORIAN && limit === undefined))
+                ? TWO_DIGIT_YEAR_MAX.get(calendar) : undefined;
+            if (!isOurLocale(locale)
+                || (calendar !== CAL_GREGORIAN && limit === undefined))
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
@@ -1780,19 +1779,19 @@ export function createLocaleFunctions(host){
             {
                 return refuse(ERROR_INVALID_FLAGS);
             }
-            if (((type >>> 0) & CAL_RETURN_NUMBER) === 0)
+            if ((type & CAL_RETURN_NUMBER) === 0)
             {
-                return writeAnswer(text, wholeAddress(buffer), count | 0, wide);
+                return writeAnswer(text, buffer, count, wide);
             }
             if (!CALENDAR_NUMBERS.includes(kind))
             {
                 return refuse(ERROR_INVALID_FLAGS);
             }
-            if ((value >>> 0) === 0)
+            if (value === 0)
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
-            guest.set32(wholeAddress(value), Number(text));
+            guest.set32(value, Number(text));
             return wide ? 2 : 4;
         },
     });
@@ -1808,27 +1807,26 @@ export function createLocaleFunctions(host){
             + 'LANGID LangId)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [location, type, buffer, count, language])=>{
-            const place = GEO_LOCATIONS.get(location | 0);
+            const place = GEO_LOCATIONS.get(location);
             if (!place)
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
-            const kind = type >>> 0;
-            if (kind === GEO_LATITUDE || kind === GEO_LONGITUDE)
+            if (type === GEO_LATITUDE || type === GEO_LONGITUDE)
             {
                 return noCoordinates.handler();
             }
-            if (kind === GEO_TIMEZONES || kind === GEO_OFFICIALLANGUAGES)
+            if (type === GEO_TIMEZONES || type === GEO_OFFICIALLANGUAGES)
             {
                 return 0;
             }
             const asked = (language & 0xffff) || LANGID_EN_US;
-            if ((kind === GEO_RFC1766 || kind === GEO_LCID) && asked !== LANGID_EN_US)
+            if ((type === GEO_RFC1766 || type === GEO_LCID) && asked !== LANGID_EN_US)
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
             const answers = {
-                [GEO_NATION]: String(location | 0),
+                [GEO_NATION]: String(location),
                 [GEO_ISO2]: place.iso2,
                 [GEO_ISO3]: place.iso3,
                 [GEO_RFC1766]: `en-${place.iso2}`.toLowerCase(),
@@ -1836,23 +1834,22 @@ export function createLocaleFunctions(host){
                 [GEO_FRIENDLYNAME]: place.name,
                 [GEO_OFFICIALNAME]: place.official,
             };
-            const text = /** @type {Record<number, string>} */ (answers)[kind];
+            const text = /** @type {Record<number, string>} */ (answers)[type];
             if (text === undefined)
             {
                 return refuse(ERROR_INVALID_FLAGS);
             }
             const needed = text.length + 1;
-            const room = count | 0;
-            if (room === 0)
+            if (count === 0)
             {
                 return needed;
             }
             // Cut, it is copied as far as it goes with no terminator.
-            if ((buffer >>> 0) !== 0)
+            if (buffer !== 0)
             {
-                guest.setText(wholeAddress(buffer), text, wide, room, needed <= room);
+                guest.setText(buffer, text, wide, count, needed <= count);
             }
-            if (needed > room || (buffer >>> 0) === 0)
+            if (needed > count || buffer === 0)
             {
                 return refuse(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -1878,42 +1875,41 @@ export function createLocaleFunctions(host){
             + 'int cchDest)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [flags, source, sourceChars, destination, room])=>{
-            const asked = flags >>> 0;
             const exclusive = [MAP_PRECOMPOSED, MAP_COMPOSITE, MAP_EXPAND_LIGATURES]
-                .filter(bit=>(asked & bit) !== 0).length;
-            if (asked === 0 || (asked & ~MAP_FLAGS) !== 0 || exclusive > 1)
+                .filter(bit=>(flags & bit) !== 0).length;
+            if (flags === 0 || (flags & ~MAP_FLAGS) !== 0 || exclusive > 1)
             {
                 return refuse(ERROR_INVALID_FLAGS);
             }
-            if ((source >>> 0) === 0 || (sourceChars | 0) === 0 || (room | 0) < 0
-                || wholeAddress(source) === wholeAddress(destination))
+            if (source === 0 || sourceChars === 0 || room < 0
+                || source === destination)
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
-            const span = sourceSpan(wholeAddress(source), sourceChars, wide ? 2 : 1);
-            const folded = fold(wide ? guest.text(wholeAddress(source), true, span.length * 2, true)
-                : guest.text(wholeAddress(source), false, span.length, true),
-            asked);
+            const span = sourceSpan(source, sourceChars, wide ? 2 : 1);
+            const folded = fold(wide ? guest.text(source, true, span.length * 2, true)
+                : guest.text(source, false, span.length, true),
+            flags);
             // Back to the ANSI page as WideCharToMultiByte with no flags writes
             // it: with best fit, so a decomposed accent is its spacing form.
             const bytes = wide ? null
                 : encodeSingleByte(folded, ANSI_CODE_PAGE, DEFAULT_CHAR, true).bytes;
             const length = bytes ? bytes.length : folded.length;
-            if ((room | 0) === 0)
+            if (room === 0)
             {
                 return length;
             }
-            if (length > (room | 0))
+            if (length > room)
             {
                 return refuse(ERROR_INSUFFICIENT_BUFFER);
             }
             if (bytes)
             {
-                guest.setBytes(wholeAddress(destination), bytes);
+                guest.setBytes(destination, bytes);
             }
             else
             {
-                guest.setText(wholeAddress(destination), folded, true, Infinity, false);
+                guest.setText(destination, folded, true, Infinity, false);
             }
             return length;
         },
@@ -1989,11 +1985,11 @@ export function createLocaleFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [locale, flags, time, format, buffer, count])=>{
-            const record = localeOf(locale >>> 0);
+            const record = localeOf(locale);
             return record === null ? refuse(ERROR_INVALID_PARAMETER)
-                : formatWhen(record, flags >>> 0, wholeAddress(time), wholeAddress(format),
-                    wholeAddress(buffer),
-                    count | 0, wide, date);
+                : formatWhen(record, flags, time, format,
+                    buffer,
+                    count, wide, date);
         },
     });
 
@@ -2093,21 +2089,21 @@ export function createLocaleFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [locale, flags, value, format, buffer, count])=>{
-            const record = localeOf(locale >>> 0);
-            if (record === null || ((buffer >>> 0) === 0 && (count | 0) !== 0))
+            const record = localeOf(locale);
+            if (record === null || (buffer === 0 && count !== 0))
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
-            if ((format >>> 0) !== 0 && (flags >>> 0) !== 0)
+            if (format !== 0 && flags !== 0)
             {
                 return refuse(ERROR_INVALID_FLAGS);
             }
-            const picture = numberPicture(wholeAddress(format), wide, currency, record,
-                flags >>> 0);
+            const picture = numberPicture(format, wide, currency, record,
+                flags);
             const text = picture && formatNumber(
-                (wide ? readWideSpan : readAnsiSpan)(wholeAddress(value), -1), picture, currency);
+                (wide ? readWideSpan : readAnsiSpan)(value, -1), picture, currency);
             return text === null ? refuse(ERROR_INVALID_PARAMETER)
-                : writeAnswer(text, wholeAddress(buffer), count | 0, wide,
+                : writeAnswer(text, buffer, count, wide,
                     record.ansi || ANSI_CODE_PAGE);
         },
     });
@@ -2130,7 +2126,7 @@ export function createLocaleFunctions(host){
             sig: 'GEOID GetUserGeoID(GEOCLASS GeoClass)',
             /** @param {number[]} args */
             handler: ([geoClass])=>
-                ((geoClass >>> 0) === GEOCLASS_NATION ? GEOID_UNITED_STATES : -1),
+                (geoClass === GEOCLASS_NATION ? GEOID_UNITED_STATES : -1),
         },
         GetSystemDefaultLCID: { sig: 'LCID GetSystemDefaultLCID(void)', handler: ()=>LCID_EN_US },
         GetThreadLocale: { sig: 'LCID GetThreadLocale(void)', handler: threadLocale },
@@ -2145,14 +2141,13 @@ export function createLocaleFunctions(host){
             sig: 'BOOL SetThreadLocale(LCID Locale)',
             /** @param {number[]} args */
             handler: ([locale])=>{
-                const asked = wholeAddress(locale);
-                if (localeOf(asked) === null)
+                if (localeOf(locale) === null)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const thread = host.callerThread?.() ?? null;
-                const value = isDefault(asked) ? LCID_EN_US : asked;
+                const value = isDefault(locale) ? LCID_EN_US : locale;
                 threadLocales.set(thread, value === LCID_EN_US ? undefined : value);
                 return 1;
             },
@@ -2167,13 +2162,12 @@ export function createLocaleFunctions(host){
             sig: 'LCID ConvertDefaultLocale(LCID Locale)',
             /** @param {number[]} args */
             handler: ([locale])=>{
-                const asked = wholeAddress(locale);
-                if (isDefault(asked))
+                if (isDefault(locale))
                 {
                     return LCID_EN_US;
                 }
-                const found = (asked >>> 16) === 0 ? localeByLcid(asked) : null;
-                return found !== null && found.neutral ? found.specific : asked;
+                const found = (locale >>> 16) === 0 ? localeByLcid(locale) : null;
+                return found !== null && found.neutral ? found.specific : locale;
             },
         },
 
@@ -2187,23 +2181,23 @@ export function createLocaleFunctions(host){
             sig: 'int LCIDToLocaleName(LCID Locale, LPWSTR lpName, int cchName, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([locale, buffer, room, flags])=>{
-                const name = localeTagOf(locale >>> 0,
-                    ((flags >>> 0) & LOCALE_ALLOW_NEUTRAL_NAMES) !== 0);
+                const name = localeTagOf(locale,
+                    (flags & LOCALE_ALLOW_NEUTRAL_NAMES) !== 0);
                 if (name === null)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                if ((room | 0) === 0)
+                if (room === 0)
                 {
                     return name.length + 1;
                 }
-                if ((room | 0) < name.length + 1 || wholeAddress(buffer) === 0)
+                if (room < name.length + 1 || buffer === 0)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setText(wholeAddress(buffer), name, true);
+                guest.setText(buffer, name, true);
                 return name.length + 1;
             },
         },
@@ -2216,12 +2210,12 @@ export function createLocaleFunctions(host){
             sig: 'LCID LocaleNameToLCID(LPCWSTR lpName, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([name, flags])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     return LCID_EN_US;
                 }
-                const asked = guest.text(wholeAddress(name), true,
-                    host.stringLength(wholeAddress(name), 2) * 2, true);
+                const asked = guest.text(name, true,
+                    host.stringLength(name, 2) * 2, true);
                 if (asked === '')
                 {
                     return LOCALE_INVARIANT;
@@ -2230,7 +2224,7 @@ export function createLocaleFunctions(host){
                 {
                     return LCID_EN_US;
                 }
-                const lcid = lcidOfName(asked, ((flags >>> 0) & LOCALE_ALLOW_NEUTRAL_NAMES) !== 0);
+                const lcid = lcidOfName(asked, (flags & LOCALE_ALLOW_NEUTRAL_NAMES) !== 0);
                 if (lcid === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
@@ -2247,12 +2241,12 @@ export function createLocaleFunctions(host){
             sig: 'BOOL IsValidLocaleName(LPCWSTR lpLocaleName)',
             /** @param {number[]} args */
             handler: ([name])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     return 0;
                 }
-                const asked = guest.text(wholeAddress(name), true,
-                    host.stringLength(wholeAddress(name), 2) * 2, true);
+                const asked = guest.text(name, true,
+                    host.stringLength(name, 2) * 2, true);
                 return asked === '' || lcidOfName(asked, true) !== 0 ? 1 : 0;
             },
         },
@@ -2350,20 +2344,19 @@ export function createLocaleFunctions(host){
                 + 'PCZZWSTR pwszLanguagesBuffer, PULONG pulNumLanguages)',
             /** @param {number[]} args */
             handler: ([flags, list, count])=>{
-                const asked = flags >>> 0;
-                if (!namingFlags(asked, MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | MUI_FILTERS))
+                if (!namingFlags(flags, MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | MUI_FILTERS))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const named = [];
-                for (let at = wholeAddress(list), length; at !== 0
+                for (let at = list, length; at !== 0
                     && (length = host.stringLength(at, 2)) !== 0; at += (length + 1) * 2)
                 {
                     named.push(guest.text(at, true, length * 2, true));
                 }
                 const state = languagesOf();
-                const known = [...new Set(named.map(text=>languageOf(text, asked)))]
+                const known = [...new Set(named.map(text=>languageOf(text, flags)))]
                     .filter(id=>id !== 0).slice(0, THREAD_LANGUAGE_LIMIT);
                 if (named.length !== 0 && known.length === 0)
                 {
@@ -2372,9 +2365,9 @@ export function createLocaleFunctions(host){
                 }
                 state.languages = known;
                 state.ui = 0;
-                if (known.length !== 0 && wholeAddress(count) !== 0)
+                if (known.length !== 0 && count !== 0)
                 {
-                    guest.set32(wholeAddress(count), known.length);
+                    guest.set32(count, known.length);
                 }
                 return 1;
             },
@@ -2427,7 +2420,7 @@ export function createLocaleFunctions(host){
         IsValidLocale: {
             sig: 'BOOL IsValidLocale(LCID Locale, DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([locale])=>isOurLocale(locale >>> 0) ? 1 : 0,
+            handler: ([locale])=>isOurLocale(locale) ? 1 : 0,
         },
 
         /**
@@ -2439,13 +2432,13 @@ export function createLocaleFunctions(host){
             sig: 'BOOL IsValidLanguageGroup(LGRPID LanguageGroup, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([id, flags])=>{
-                if ((flags >>> 0) !== LGRPID_INSTALLED && (flags >>> 0) !== LGRPID_SUPPORTED)
+                if (flags !== LGRPID_INSTALLED && flags !== LGRPID_SUPPORTED)
                 {
                     return refuse(ERROR_INVALID_FLAGS);
                 }
-                return (flags >>> 0) === LGRPID_INSTALLED
-                    ? Number((id >>> 0) === LGRPID_WESTERN_EUROPE)
-                    : Number((id >>> 0) >= 1 && (id >>> 0) <= LGRPID_ARMENIAN);
+                return flags === LGRPID_INSTALLED
+                    ? Number(id === LGRPID_WESTERN_EUROPE)
+                    : Number(id >= 1 && id <= LGRPID_ARMENIAN);
             },
         },
 
@@ -2469,15 +2462,15 @@ export function createLocaleFunctions(host){
             sig: 'int CompareStringA(LCID, DWORD dwCmpFlags, LPCSTR, int, LPCSTR, int)',
             /** @param {number[]} args */
             handler: ([locale, flags, first, firstLength, second, secondLength])=>{
-                const record = localeOf(locale >>> 0);
+                const record = localeOf(locale);
                 if (record === null)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
-                const page = ((flags >>> 0) & LOCALE_USE_CP_ACP) !== 0 ? ANSI_CODE_PAGE
+                const page = (flags & LOCALE_USE_CP_ACP) !== 0 ? ANSI_CODE_PAGE
                     : record.ansi || ANSI_CODE_PAGE;
-                return compareSpans(flags >>> 0, COMPARE_FLAGS & ~SORT_DIGITSASNUMBERS,
-                    wholeAddress(first), firstLength | 0, wholeAddress(second), secondLength | 0,
+                return compareSpans(flags, COMPARE_FLAGS & ~SORT_DIGITSASNUMBERS,
+                    first, firstLength, second, secondLength,
                     (address, length)=>readAnsiIn(address, length, page));
             },
         },
@@ -2486,9 +2479,9 @@ export function createLocaleFunctions(host){
             sig: 'int CompareStringW(LCID, DWORD, LPCWSTR, int, LPCWSTR, int)',
             /** @param {number[]} args */
             handler: ([locale, flags, first, firstLength, second, secondLength])=>(
-                localeOf(locale >>> 0) === null ? refuse(ERROR_INVALID_PARAMETER)
-                    : compareSpans(flags >>> 0, COMPARE_FLAGS, wholeAddress(first), firstLength | 0,
-                        wholeAddress(second), secondLength | 0, readWideCounted)),
+                localeOf(locale) === null ? refuse(ERROR_INVALID_PARAMETER)
+                    : compareSpans(flags, COMPARE_FLAGS, first, firstLength,
+                        second, secondLength, readWideCounted)),
         },
 
         CompareStringEx: {
@@ -2496,9 +2489,9 @@ export function createLocaleFunctions(host){
                 + 'LPCWCH, int, LPNLSVERSIONINFO, LPVOID lpReserved, LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([name, flags, first, firstLength, second, secondLength])=>(
-                localeOfName(wholeAddress(name)) === null ? refuse(ERROR_INVALID_PARAMETER)
-                    : compareSpans(flags >>> 0, COMPARE_FLAGS, wholeAddress(first), firstLength | 0,
-                        wholeAddress(second), secondLength | 0, readWideCounted)),
+                localeOfName(name) === null ? refuse(ERROR_INVALID_PARAMETER)
+                    : compareSpans(flags, COMPARE_FLAGS, first, firstLength,
+                        second, secondLength, readWideCounted)),
         },
 
         /**
@@ -2527,15 +2520,15 @@ export function createLocaleFunctions(host){
             },
             /** @param {number[]} args */
             handler: ([first, firstLength, second, secondLength, ignoreCase])=>{
-                if (wholeAddress(first) === 0 || wholeAddress(second) === 0
+                if (first === 0 || second === 0
                     || (ignoreCase >>> 0) > 1)
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 const upper = (/** @type {string} */ text)=>((ignoreCase >>> 0) === 0 ? text
                     : foldName(text));
-                const left = upper(readWideCounted(wholeAddress(first), firstLength | 0));
-                const right = upper(readWideCounted(wholeAddress(second), secondLength | 0));
+                const left = upper(readWideCounted(first, firstLength));
+                const right = upper(readWideCounted(second, secondLength));
                 for (let at = 0; at < Math.min(left.length, right.length); at++)
                 {
                     if (left.charCodeAt(at) !== right.charCodeAt(at))
@@ -2552,28 +2545,28 @@ export function createLocaleFunctions(host){
             sig: 'int GetLocaleInfoA(LCID Locale, LCTYPE LCType, LPSTR lpLCData, int cchData)',
             /** @param {number[]} args */
             handler: ([locale, type, buffer, count])=>localeInfo(
-                locale >>> 0, type >>> 0, wholeAddress(buffer), count | 0, false),
+                locale, type, buffer, count, false),
         },
 
         SetLocaleInfoA: {
             sig: 'BOOL SetLocaleInfoA(LCID Locale, LCTYPE LCType, LPCSTR lpLCData)',
             /** @param {number[]} args */
-            handler: ([locale, type, data])=>setLocaleInfo(locale >>> 0, type >>> 0,
-                wholeAddress(data) === 0 ? null : readAnsiSpan(wholeAddress(data), -1)),
+            handler: ([locale, type, data])=>setLocaleInfo(locale, type,
+                data === 0 ? null : readAnsiSpan(data, -1)),
         },
 
         SetLocaleInfoW: {
             sig: 'BOOL SetLocaleInfoW(LCID Locale, LCTYPE LCType, LPCWSTR lpLCData)',
             /** @param {number[]} args */
-            handler: ([locale, type, data])=>setLocaleInfo(locale >>> 0, type >>> 0,
-                wholeAddress(data) === 0 ? null : readWideSpan(wholeAddress(data), -1)),
+            handler: ([locale, type, data])=>setLocaleInfo(locale, type,
+                data === 0 ? null : readWideSpan(data, -1)),
         },
 
         GetLocaleInfoW: {
             sig: 'int GetLocaleInfoW(LCID Locale, LCTYPE LCType, LPWSTR lpLCData, int cchData)',
             /** @param {number[]} args */
             handler: ([locale, type, buffer, count])=>localeInfo(
-                locale >>> 0, type >>> 0, wholeAddress(buffer), count | 0, true),
+                locale, type, buffer, count, true),
         },
 
         /**
@@ -2602,13 +2595,13 @@ export function createLocaleFunctions(host){
             sig: 'BOOL EnumDateFormatsA/W(DATEFMT_ENUMPROCA/W lpDateFmtEnumProc, LCID Locale, '
                 + 'DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([proc, , flags])=>enumerateDateFormats(proc, flags >>> 0, false),
+            handler: ([proc, , flags])=>enumerateDateFormats(proc, flags, false),
         },
         EnumDateFormatsW: {
             sig: 'BOOL EnumDateFormatsA/W(DATEFMT_ENUMPROCA/W lpDateFmtEnumProc, LCID Locale, '
                 + 'DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([proc, , flags])=>enumerateDateFormats(proc, flags >>> 0, true),
+            handler: ([proc, , flags])=>enumerateDateFormats(proc, flags, true),
         },
 
         /**
@@ -2627,7 +2620,7 @@ export function createLocaleFunctions(host){
             sig: 'BOOL EnumTimeFormatsA/W(TIMEFMT_ENUMPROCA/W lpTimeFmtProc, LCID Locale, '
                 + 'DWORD dwFlags)',
             /** @param {number[]} args */
-            handler: ([proc, , flags])=>((flags >>> 0) & ~LOCALE_USE_CP_ACP) !== 0
+            handler: ([proc, , flags])=>(flags & ~LOCALE_USE_CP_ACP) !== 0
                 ? refuse(ERROR_INVALID_FLAGS) : enumerateFormats(proc, TIME_FORMATS, false),
         },
         EnumTimeFormatsW: {
@@ -2635,7 +2628,7 @@ export function createLocaleFunctions(host){
                 + 'DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([proc, , flags])=>{
-                const kind = (flags >>> 0) & ~LOCALE_USE_CP_ACP;
+                const kind = flags & ~LOCALE_USE_CP_ACP;
                 return kind !== 0 && kind !== TIME_NOSECONDS ? refuse(ERROR_INVALID_FLAGS)
                     : enumerateFormats(proc, kind === 0 ? TIME_FORMATS : SHORT_TIME_FORMATS, true);
             },
@@ -2678,7 +2671,7 @@ export function createLocaleFunctions(host){
         GetCPInfo: {
             sig: 'BOOL GetCPInfo(UINT CodePage, LPCPINFO lpCPInfo)',
             /** @param {number[]} args */
-            handler: ([page, info])=>pageInfo(page, wholeAddress(info), null),
+            handler: ([page, info])=>pageInfo(page, info, null),
         },
 
         /**
@@ -2688,12 +2681,12 @@ export function createLocaleFunctions(host){
         GetCPInfoExA: {
             sig: 'BOOL GetCPInfoExA/W(UINT CodePage, DWORD dwFlags, LPCPINFOEX lpCPInfoEx)',
             /** @param {number[]} args */
-            handler: ([page, , info])=>pageInfo(page, wholeAddress(info), false),
+            handler: ([page, , info])=>pageInfo(page, info, false),
         },
         GetCPInfoExW: {
             sig: 'BOOL GetCPInfoExA/W(UINT CodePage, DWORD dwFlags, LPCPINFOEX lpCPInfoEx)',
             /** @param {number[]} args */
-            handler: ([page, , info])=>pageInfo(page, wholeAddress(info), true),
+            handler: ([page, , info])=>pageInfo(page, info, true),
         },
 
         MultiByteToWideChar: {
@@ -2707,10 +2700,10 @@ export function createLocaleFunctions(host){
                 // Windows answers with an error code. A negative destination
                 // size is refused with it, before anything is written: unlike
                 // the source's, it has no "up to the terminator" meaning.
-                const span = wholeAddress(source) === 0
-                    ? { length: 0 } : sourceSpan(wholeAddress(source), anyNegative(sourceBytes), 1);
-                if (span.length === 0 || (destinationChars | 0) < 0 || resolved > 0xffff
-                    || (wholeAddress(destination) === 0 && (destinationChars | 0) !== 0))
+                const span = source === 0
+                    ? { length: 0 } : sourceSpan(source, anyNegative(sourceBytes), 1);
+                if (span.length === 0 || destinationChars < 0 || resolved > 0xffff
+                    || (destination === 0 && destinationChars !== 0))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -2721,7 +2714,7 @@ export function createLocaleFunctions(host){
                     return 0;
                 }
                 // Decoded whole before the text is written, an overlap included.
-                const raw = guestInput(guest, wholeAddress(source), span.length);
+                const raw = guestInput(guest, source, span.length);
                 let text;
                 let invalid = false;
                 if (resolved === CP_UTF8)
@@ -2751,7 +2744,7 @@ export function createLocaleFunctions(host){
                 }
 
                 // Zero is the measuring call, and it must not write.
-                if ((destinationChars | 0) === 0)
+                if (destinationChars === 0)
                 {
                     return invalid ? noTranslation() : text.length;
                 }
@@ -2761,14 +2754,14 @@ export function createLocaleFunctions(host){
                 // terminator -- a BSTR, whose own terminator sits past its
                 // length -- reads the converted text back after the failure,
                 // and nothing written leaves it holding an empty string.
-                if (text.length > (destinationChars | 0))
+                if (text.length > destinationChars)
                 {
-                    guest.setText(wholeAddress(destination), text, true, destinationChars | 0,
+                    guest.setText(destination, text, true, destinationChars,
                         false);
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setText(wholeAddress(destination), text, true, Infinity, false);
+                guest.setText(destination, text, true, Infinity, false);
                 return invalid ? noTranslation() : text.length;
             },
         },
@@ -2780,7 +2773,7 @@ export function createLocaleFunctions(host){
             /** @param {number[]} args */
             handler(args){
                 const [page, flags, source, sourceChars, destination, destinationBytes] = args;
-                const usedDefaultOut = wholeAddress(args[7]);
+                const usedDefaultOut = args[7];
                 const resolved = pageOf(page);
                 const span = (source >>> 0) === 0
                     ? { length: 0 } : sourceSpan(source >>> 0, anyNegative(sourceChars), 2);
@@ -2790,7 +2783,7 @@ export function createLocaleFunctions(host){
                 if (span.length === 0 || (destinationBytes | 0) < 0 || resolved > 0xffff
                     || ((destination >>> 0) === 0 && (destinationBytes | 0) !== 0)
                     || ((resolved === CP_UTF7 || resolved === CP_SYMBOL)
-                        && (wholeAddress(args[6]) !== 0 || usedDefaultOut !== 0)))
+                        && (args[6] !== 0 || usedDefaultOut !== 0)))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -2806,7 +2799,7 @@ export function createLocaleFunctions(host){
                 const invalid = resolved === CP_UTF8 && (flags & WC_ERR_INVALID_CHARS) !== 0
                     && utf8FromUnits(Array.from({ length: text.length },
                         (_, at)=>text.charCodeAt(at))).unmapped;
-                const encoded = encodeIn(resolved, text, flags, wholeAddress(args[6]));
+                const encoded = encodeIn(resolved, text, flags, args[6]);
                 const room = destinationBytes | 0;
                 const short = room !== 0 && encoded.bytes.length > room;
                 const written = short ? encoded.fit(room) : encoded.bytes.length;
@@ -2840,16 +2833,16 @@ export function createLocaleFunctions(host){
             /** @param {number[]} args */
             handler: ([locale, infoType, source, count, types])=>{
                 void locale;
-                if (!isStringType(infoType >>> 0) || wholeAddress(source) === 0
-                    || wholeAddress(types) === 0)
+                if (!isStringType(infoType) || source === 0
+                    || types === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const span = sourceSpan(wholeAddress(source), count, 1);
-                const text = guest.text(wholeAddress(source), false, span.length, true);
-                guest.setBytes(wholeAddress(types),
-                    bytesOfUnits(/** @type {Uint16Array} */ (stringType(infoType >>> 0, text))));
+                const span = sourceSpan(source, count, 1);
+                const text = guest.text(source, false, span.length, true);
+                guest.setBytes(types,
+                    bytesOfUnits(/** @type {Uint16Array} */ (stringType(infoType, text))));
                 return 1;
             },
         },
@@ -2863,16 +2856,16 @@ export function createLocaleFunctions(host){
                 + 'LPWORD lpCharType)',
             /** @param {number[]} args */
             handler: ([infoType, source, count, types])=>{
-                if (!isStringType(infoType >>> 0) || wholeAddress(source) === 0
-                    || wholeAddress(types) === 0)
+                if (!isStringType(infoType) || source === 0
+                    || types === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const span = sourceSpan(wholeAddress(source), count, 2);
-                const text = guest.text(wholeAddress(source), true, span.length * 2, true);
-                guest.setBytes(wholeAddress(types),
-                    bytesOfUnits(/** @type {Uint16Array} */ (stringType(infoType >>> 0, text))));
+                const span = sourceSpan(source, count, 2);
+                const text = guest.text(source, true, span.length * 2, true);
+                guest.setBytes(types,
+                    bytesOfUnits(/** @type {Uint16Array} */ (stringType(infoType, text))));
                 return 1;
             },
         },
@@ -2883,10 +2876,10 @@ export function createLocaleFunctions(host){
                 + 'LPSTR lpDestStr, int cchDest)',
             /** @param {number[]} args */
             handler: ([locale, flags, source, sourceChars, destination, destinationChars])=>{
-                const record = localeOf(locale >>> 0);
+                const record = localeOf(locale);
                 return record === null ? refuse(ERROR_INVALID_PARAMETER)
-                    : mapString(record, flags >>> 0, wholeAddress(source), sourceChars | 0,
-                        wholeAddress(destination), destinationChars | 0, false);
+                    : mapString(record, flags, source, sourceChars,
+                        destination, destinationChars, false);
             },
         },
 
@@ -2895,10 +2888,10 @@ export function createLocaleFunctions(host){
                 + 'LPWSTR lpDestStr, int cchDest)',
             /** @param {number[]} args */
             handler: ([locale, flags, source, sourceChars, destination, destinationChars])=>{
-                const record = localeOf(locale >>> 0);
+                const record = localeOf(locale);
                 return record === null ? refuse(ERROR_INVALID_PARAMETER)
-                    : mapString(record, flags >>> 0, wholeAddress(source), sourceChars | 0,
-                        wholeAddress(destination), destinationChars | 0, true);
+                    : mapString(record, flags, source, sourceChars,
+                        destination, destinationChars, true);
             },
         },
 
@@ -2910,11 +2903,11 @@ export function createLocaleFunctions(host){
             handler: ([name, flags, source, sourceChars, destination, destinationChars])=>{
                 // Only case and sort keys are a locale's; kana and widths are
                 // mapped whatever the name.
-                const record = localeOfName(wholeAddress(name))
+                const record = localeOfName(name)
                     ?? ((flags & (LCMAP_TITLECASE | LCMAP_SORTKEY)) === 0 ? MACHINE_LOCALE : null);
                 return record === null ? refuse(ERROR_INVALID_PARAMETER)
-                    : mapString(record, flags >>> 0, wholeAddress(source), sourceChars | 0,
-                        wholeAddress(destination), destinationChars | 0, true);
+                    : mapString(record, flags, source, sourceChars,
+                        destination, destinationChars, true);
             },
         },
 
@@ -2974,10 +2967,10 @@ export function createLocaleFunctions(host){
             sig: 'BOOL EnumDateFormatsExEx(DATEFMT_ENUMPROCEXEX lpDateFmtEnumProcExEx, '
                 + 'LPCWSTR lpLocaleName, DWORD dwFlags, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: args=>(localeOfName(wholeAddress(args[1])) === null
+            handler: args=>(localeOfName(args[1]) === null
                 ? refuse(ERROR_INVALID_PARAMETER)
-                : enumerateDateFormats(args[0], args[2] >>> 0, true,
-                    [CAL_GREGORIAN, /** @type {number} */ (forwarded(args, 3, true))])),
+                : enumerateDateFormats(args[0], args[2], true,
+                    [CAL_GREGORIAN, /** @type {number} */ (args[3])])),
         },
     };
 
@@ -3086,9 +3079,9 @@ export function createLocaleFunctions(host){
             sig: 'int GetLocaleInfoEx(LPCWSTR lpLocaleName, LCTYPE, LPWSTR lpLCData, int cchData)',
             /** @param {number[]} args */
             handler: ([name, type, buffer, count])=>{
-                const record = localeOfName(wholeAddress(name));
+                const record = localeOfName(name);
                 return record === null ? refuse(ERROR_INVALID_PARAMETER)
-                    : answerInfo(record, type >>> 0, wholeAddress(buffer), count | 0, true);
+                    : answerInfo(record, type, buffer, count, true);
             },
         },
 
@@ -3138,24 +3131,24 @@ export function createLocaleFunctions(host){
                 + 'int cchLocaleName)',
             /** @param {number[]} args */
             handler: ([name, buffer, room])=>{
-                const asked = wholeAddress(name) === 0 ? null : readWideSpan(wholeAddress(name),
+                const asked = name === 0 ? null : readWideSpan(name,
                     -1);
                 const resolved = asked === null
                     || asked.toLowerCase() === '!x-sys-default-locale'
                     ? MACHINE_LOCALE.name : resolvedName(asked);
-                if (wholeAddress(buffer) === 0)
+                if (buffer === 0)
                 {
                     return resolved.length + 1;
                 }
-                if ((room | 0) < resolved.length + 1)
+                if (room < resolved.length + 1)
                 {
-                    if ((room | 0) > 0)
+                    if (room > 0)
                     {
-                        guest.setText(wholeAddress(buffer), resolved, true, room | 0);
+                        guest.setText(buffer, resolved, true, room);
                     }
                     return refuse(ERROR_INSUFFICIENT_BUFFER);
                 }
-                guest.setText(wholeAddress(buffer), resolved, true);
+                guest.setText(buffer, resolved, true);
                 return resolved.length + 1;
             },
         },
@@ -3171,8 +3164,8 @@ export function createLocaleFunctions(host){
             sig: 'BOOL EnumSystemLocalesEx(LOCALE_ENUMPROCEX lpLocaleEnumProcEx, DWORD dwFlags, '
                 + 'LPARAM lParam, LPVOID lpReserved)',
             /** @param {number[]} args */
-            handler: args=>enumerateLocaleNames(args[0], args[1] >>> 0,
-                /** @type {number} */ (forwarded(args, 2, true))),
+            handler: args=>enumerateLocaleNames(args[0], args[1],
+                /** @type {number} */ (args[2])),
         },
         GetStringTypeExA: table.GetStringTypeA,
 

@@ -3151,7 +3151,7 @@ export function createNamedPipes(host){
             writeDwordIf(state, (pipe.readMessages ? PIPE_READMODE_MESSAGE : 0)
                 | (pipe.nowait ? PIPE_NOWAIT : 0));
             writeDwordIf(instances, pipe.instances);
-            if ((user >>> 0) !== 0 && (room >>> 0) > 0)
+            if (user !== 0 && room > 0)
             {
                 // The user the client runs as, asked of the server end: the one user.
                 const text = 'User';
@@ -3160,8 +3160,8 @@ export function createNamedPipes(host){
                 [...text].forEach((ch, at)=>{
                     bytes[wide ? at * 2 : at] = ch.charCodeAt(0);
                 });
-                guest.setBytes(wholeAddress(user), bytes.subarray(0,
-                    Math.min(bytes.length, (room >>> 0) * (wide ? 2 : 1))));
+                guest.setBytes(user, bytes.subarray(0,
+                    Math.min(bytes.length, room * (wide ? 2 : 1))));
             }
             return 1;
         },
@@ -3176,7 +3176,7 @@ export function createNamedPipes(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -3195,7 +3195,7 @@ export function createNamedPipes(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            return fail((length >>> 0) === 0 ? ERROR_INSUFFICIENT_BUFFER : ERROR_PIPE_LOCAL);
+            return fail(length === 0 ? ERROR_INSUFFICIENT_BUFFER : ERROR_PIPE_LOCAL);
         },
     });
 
@@ -3313,15 +3313,15 @@ export function createNamedPipes(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const made = anonymous(wholeAddress(attributes), (size >>> 0) || 4096);
+                const made = anonymous(attributes, size || 4096);
                 if (!made)
                 {
                     return 0;
                 }
                 try
                 {
-                    guest.setPtr(wholeAddress(readHandle), made.read);
-                    guest.setPtr(wholeAddress(writeHandle), made.write);
+                    guest.setPtr(readHandle, made.read);
+                    guest.setPtr(writeHandle, made.write);
                     return 1;
                 }
                 catch (e){
@@ -3384,17 +3384,17 @@ export function createNamedPipes(host){
                 const standIn = end ? null : standInOf(handle);
                 if (standIn)
                 {
-                    return connectAcross(standIn, handle >>> 0, overlapped);
+                    return connectAcross(standIn, handle, overlapped);
                 }
                 if (!end || end.side !== 'server')
                 {
                     return fail(end ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
                 }
                 begin(overlapped);
-                const answer = listen(end, handle >>> 0, { overlapped: wholeAddress(overlapped) });
+                const answer = listen(end, handle, { overlapped });
                 if (answer === STATUS.PENDING)
                 {
-                    overlappedResult(guest.set32, layout, wholeAddress(overlapped), STATUS.PENDING,
+                    overlappedResult(guest.set32, layout, overlapped, STATUS.PENDING,
                         0);
                     return fail(ERROR_IO_PENDING);
                 }
@@ -3489,11 +3489,11 @@ export function createNamedPipes(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(modePointer) === 0)
+                if (modePointer === 0)
                 {
                     return 1;
                 }
-                if (!allows(host.handles.access(handle >>> 0) ?? null, FILE_WRITE_ATTRIBUTES))
+                if (!allows(host.handles.access(handle) ?? null, FILE_WRITE_ATTRIBUTES))
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
@@ -3838,22 +3838,20 @@ export function createNamedPipes(host){
                 // Which way bytes go is what clients may share the pipe for:
                 // reading makes it outbound, writing inbound. The server
                 // handle's access is its rights only.
-                const sharing = wholeAddress(share);
-                if (sharing === 0 || (sharing & ~(FILE_SHARE_READ | FILE_SHARE_WRITE)) !== 0)
+                if (share === 0 || (share & ~(FILE_SHARE_READ | FILE_SHARE_WRITE)) !== 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
                 /** @type {Record<number, 'open' | 'create' | 'either'>} */
                 const dispositions = { [FILE_OPEN]: 'open', [FILE_CREATE]: 'create',
                     [FILE_OPEN_IF]: 'either' };
-                const asked = dispositions[disposition >>> 0];
+                const asked = dispositions[disposition];
                 if (asked === undefined)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const count = wholeAddress(maxInstances);
-                const due = wholeAddress(timeout) === 0 ? 0n
-                    : guest.i64(wholeAddress(timeout));
+                const due = timeout === 0 ? 0n
+                    : guest.i64(timeout);
                 // A pipe made with no name is one of its own: nothing opens
                 // it by a name, so asking to open one finds none.
                 if (pipeName === null && asked === 'open')
@@ -3865,30 +3863,31 @@ export function createNamedPipes(host){
                     // The process's id in it too: every process counts its own.
                     ...pipeName === null
                         ? { key: `unnamed:${host.processId ?? 0}:${++unnamedCount}` } : {},
-                    direction: ((sharing & FILE_SHARE_WRITE) !== 0 ? PIPE_ACCESS_INBOUND : 0)
-                        | ((sharing & FILE_SHARE_READ) !== 0 ? PIPE_ACCESS_OUTBOUND : 0),
-                    messages: (type >>> 0) !== 0,
-                    readMessages: (readMode >>> 0) !== 0,
-                    nowait: (completion >>> 0) !== 0,
-                    overlapped: ((options >>> 0) & FILE_SYNCHRONOUS_IO) === 0,
-                    alerts: ((options >>> 0) & FILE_SYNCHRONOUS_IO_ALERT) !== 0,
+                    direction: ((share & FILE_SHARE_WRITE) !== 0 ? PIPE_ACCESS_INBOUND : 0)
+                        | ((share & FILE_SHARE_READ) !== 0 ? PIPE_ACCESS_OUTBOUND : 0),
+                    messages: type !== 0,
+                    readMessages: readMode !== 0,
+                    nowait: completion !== 0,
+                    overlapped: (options & FILE_SYNCHRONOUS_IO) === 0,
+                    alerts: (options & FILE_SYNCHRONOUS_IO_ALERT) !== 0,
                     // Unlimited is -1 here and PIPE_UNLIMITED_INSTANCES to
                     // Win32, the count GetNamedPipeInfo answers.
-                    maxInstances: count === 0xffffffff ? PIPE_UNLIMITED_INSTANCES : count,
-                    outSize: outbound >>> 0, inSize: inbound >>> 0,
+                    maxInstances: maxInstances === 0xffffffff
+                        ? PIPE_UNLIMITED_INSTANCES : maxInstances,
+                    outSize: outbound, inSize: inbound,
                     timeoutMs: due < 0n ? Math.round(Number(-due) / 10000) : 0,
                     disposition: asked,
                     inherit: (given.attributes & OBJ_INHERIT) !== 0,
-                    access: access >>> 0,
+                    access: access,
                 });
                 if ('error' in made)
                 {
                     return NATIVE_REFUSALS.get(made.error) ?? STATUS.UNSUCCESSFUL;
                 }
                 guest.setPtr(out, made.handle);
-                if (wholeAddress(status) !== 0)
+                if (status !== 0)
                 {
-                    overlappedResult(guest.set32, layout, wholeAddress(status), STATUS.SUCCESS,
+                    overlappedResult(guest.set32, layout, status, STATUS.SUCCESS,
                         FILE_CREATED);
                 }
                 return STATUS.SUCCESS;

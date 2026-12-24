@@ -918,7 +918,7 @@ export function createMappingFunctions(host){
                 }
                 return host.handles.open('mapping', found);
             }
-            const anonymous = (file >>> 0) === INVALID_HANDLE_VALUE || file === 0;
+            const anonymous = file === INVALID_HANDLE_VALUE || file === 0;
             const opened = anonymous ? null : object(file, 'file');
             if (!anonymous && !opened)
             {
@@ -1115,12 +1115,12 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, , attributes, maximum, page, flags, file])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const opened = (file >>> 0) === 0 ? null : object(file, 'file');
-                if ((file >>> 0) !== 0 && !opened)
+                const opened = file === 0 ? null : object(file, 'file');
+                if (file !== 0 && !opened)
                 {
                     return STATUS.INVALID_HANDLE;
                 }
@@ -1129,21 +1129,21 @@ export function createMappingFunctions(host){
                     return STATUS.ACCESS_DENIED;
                 }
                 // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
-                if (wholeAddress(attributes) !== 0
-                    && guest.ptr(wholeAddress(attributes) + 2 * (host.pointerSize ?? 4)) !== 0)
+                if (attributes !== 0
+                    && guest.ptr(attributes + 2 * (host.pointerSize ?? 4)) !== 0)
                 {
                     host.divergence?.('NtCreateSection',
                         'a named section is made without its name');
                 }
-                const size = wholeAddress(maximum) === 0 ? [0, 0]
-                    : [guest.u32(wholeAddress(maximum) + 4), guest.u32(wholeAddress(maximum))];
+                const size = maximum === 0 ? [0, 0]
+                    : [guest.u32(maximum + 4), guest.u32(maximum)];
                 return settle(makeSection(opened ? opened.node : null, page & PAGE_MASK,
                     flags || SEC_COMMIT, size[0], size[1]), made=>{
                     if ('status' in made)
                     {
                         return made.status;
                     }
-                    guest.setPtr(wholeAddress(out), openSection(made));
+                    guest.setPtr(out, openSection(made));
                     return STATUS.SUCCESS;
                 });
             },
@@ -1163,7 +1163,7 @@ export function createMappingFunctions(host){
                 + 'POBJECT_ATTRIBUTES ObjectAttributes)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -1191,7 +1191,7 @@ export function createMappingFunctions(host){
                     }
                     if (found)
                     {
-                        guest.setPtr(wholeAddress(out), openNamed(found));
+                        guest.setPtr(out, openNamed(found));
                         return STATUS.SUCCESS;
                     }
                 }
@@ -1215,7 +1215,7 @@ export function createMappingFunctions(host){
                     return STATUS.INVALID_INFO_CLASS;
                 }
                 const size = kind === SECTION_BASIC_INFORMATION ? basic.SIZE : imageSize;
-                if (wholeAddress(length) < size)
+                if (length < size)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
@@ -1225,34 +1225,32 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.SECTION_NOT_IMAGE;
                 }
-                const at = wholeAddress(buffer);
-                const result = wholeAddress(returned);
-                if (at === 0)
+                if (buffer === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.assertRange?.(at, size, 'write');
-                if (result)
+                guest.assertRange?.(buffer, size, 'write');
+                if (returned)
                 {
-                    guest.assertRange?.(result, guest.pointerSize, 'write');
+                    guest.assertRange?.(returned, guest.pointerSize, 'write');
                 }
                 // A managed image's header lies in a section of it.
                 const managed = image && (image.image.directories[COM_DESCRIPTOR]?.size ?? 0) > 0;
                 return settle(managed ? image.capture(section.node) : undefined, ()=>{
                     if (image)
                     {
-                        writeImageInformation(guest, at, image);
+                        writeImageInformation(guest, buffer, image);
                     }
                     else
                     {
-                        guest.setPtr(at + basic.base, 0);
+                        guest.setPtr(buffer + basic.base, 0);
                         // The upper dword is padding in the 64-bit layout.
-                        guest.setPtr(at + basic.attributes, section.attributes >>> 0);
-                        guest.set64(at + basic.maximum, section.maximum ?? section.size);
+                        guest.setPtr(buffer + basic.attributes, section.attributes >>> 0);
+                        guest.set64(buffer + basic.maximum, section.maximum ?? section.size);
                     }
-                    if (result)
+                    if (returned)
                     {
-                        guest.setPtr(result, size);
+                        guest.setPtr(returned, size);
                     }
                     return STATUS.SUCCESS;
                 });
@@ -1286,19 +1284,19 @@ export function createMappingFunctions(host){
                         'a view maps into this process only, not a child\'s');
                     return STATUS.NOT_SUPPORTED;
                 }
-                if (wholeAddress(base) === 0 || wholeAddress(sizeAt) === 0)
+                if (base === 0 || sizeAt === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (guest.ptr(wholeAddress(base)) !== 0)
+                if (guest.ptr(base) !== 0)
                 {
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
                 }
-                const from = wholeAddress(offsetAt);
-                const [low, high] = from === 0 ? [0, 0] : [guest.u32(from), guest.u32(from + 4)];
+                const [low, high] = offsetAt === 0 ? [0, 0]
+                    : [guest.u32(offsetAt), guest.u32(offsetAt + 4)];
                 const { status, length } = windowOf(section, fileOffset(low, high),
-                    guest.ptr(wholeAddress(sizeAt)));
+                    guest.ptr(sizeAt));
                 if (status !== STATUS.SUCCESS)
                 {
                     return status;
@@ -1311,8 +1309,8 @@ export function createMappingFunctions(host){
                     {
                         return STATUS.NO_MEMORY;
                     }
-                    guest.setPtr(wholeAddress(base), address);
-                    guest.setPtr(wholeAddress(sizeAt), pageRound(length));
+                    guest.setPtr(base, address);
+                    guest.setPtr(sizeAt, pageRound(length));
                     return section.image && address !== section.image.image.imageBase
                         ? STATUS.IMAGE_NOT_AT_BASE : STATUS.SUCCESS;
                 });
@@ -1338,7 +1336,7 @@ export function createMappingFunctions(host){
                         currentThread: host.currentThread ?? (()=>null),
                         setLastErrorFor: host.setLastErrorFor ?? (()=>{}) },
                     target.child, { call: 'NtUnmapViewOfSection',
-                        args: [CURRENT_PROCESS, wholeAddress(address)] }, []);
+                        args: [CURRENT_PROCESS, address] }, []);
                     if (asked === null)
                     {
                         host.divergence?.('NtUnmapViewOfSection', 'a child the run cannot reach');
@@ -1346,7 +1344,7 @@ export function createMappingFunctions(host){
                     }
                     return asked;
                 }
-                const base = viewHolding(wholeAddress(address));
+                const base = viewHolding(address);
                 if (base === null)
                 {
                     return STATUS.NOT_MAPPED_VIEW;
@@ -1387,7 +1385,7 @@ export function createMappingFunctions(host){
                 }
                 // A view asks for no more than its section's protection allows
                 // and its handle was granted; asking for nothing is reading.
-                const needs = ((access >>> 0) & VIEW_RIGHTS) || FILE_MAP_READ;
+                const needs = (access & VIEW_RIGHTS) || FILE_MAP_READ;
                 const granted = host.handleAccess?.(handle) ?? FILE_MAP_ALL_ACCESS;
                 const rights = sectionRights(mapping.protect ?? 0x04)
                     & (granted | FILE_MAP_EXECUTE);
@@ -1650,7 +1648,7 @@ export function createMappingFunctions(host){
             handler: ([address])=>{
                 const owner = host.currentThread?.() ?? null;
                 let waited = false;
-                const answer = settle(unmap(wholeAddress(address)), status=>{
+                const answer = settle(unmap(address), status=>{
                     if (status === STATUS.SUCCESS)
                     {
                         return 1;
@@ -1676,17 +1674,16 @@ export function createMappingFunctions(host){
             sig: 'BOOL FlushViewOfFile(LPCVOID lpBaseAddress, SIZE_T dwNumberOfBytesToFlush)',
             /** @param {number[]} args */
             handler: ([address, given])=>{
-                const at = wholeAddress(address);
                 const count = sizeOf(given);
                 for (const [base, view] of views)
                 {
-                    if (at < base || at >= base + view.length)
+                    if (address < base || address >= base + view.length)
                     {
                         continue;
                     }
                     const end = count === 0 ? base + view.length
-                        : Math.min(base + view.length, at + count);
-                    return written(view, at, end, (done, tell)=>{
+                        : Math.min(base + view.length, address + count);
+                    return written(view, address, end, (done, tell)=>{
                         if (!done)
                         {
                             tell(ERROR_DISK_FULL);

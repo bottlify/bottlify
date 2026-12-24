@@ -453,9 +453,8 @@ export function createEnvironmentFunctions(host){
                     desktop: record?.desktop == null ? 0 : place(record.desktop, wide),
                     title: record?.title == null ? 0 : place(record.title, wide),
                 };
-                const at = wholeAddress(info);
                 const S = startupInfoLayout.at(guest.pointerSize);
-                writeStartupInfo(guest, at, record, strings);
+                writeStartupInfo(guest, info, record, strings);
                 // No standard handles were handed: the ANSI form answers
                 // INVALID_HANDLE_VALUE for each, the wide form leaves the
                 // caller's fields as they were (Wine's process.c
@@ -465,9 +464,9 @@ export function createEnvironmentFunctions(host){
                 {
                     return 0;
                 }
-                guest.setIptr(at + S.STD_INPUT, handed ? record.stdInput | 0 : -1);
-                guest.setIptr(at + S.STD_OUTPUT, handed ? record.stdOutput | 0 : -1);
-                guest.setIptr(at + S.STD_ERROR, handed ? record.stdError | 0 : -1);
+                guest.setIptr(info + S.STD_INPUT, handed ? record.stdInput | 0 : -1);
+                guest.setIptr(info + S.STD_OUTPUT, handed ? record.stdOutput | 0 : -1);
+                guest.setIptr(info + S.STD_ERROR, handed ? record.stdError | 0 : -1);
                 return 0;
             },
         };
@@ -520,13 +519,13 @@ export function createEnvironmentFunctions(host){
         FreeEnvironmentStringsA: {
             sig: 'BOOL FreeEnvironmentStringsA(LPCH penv)',
             /** @param {number[]} args */
-            handler: ([block])=>blocks.get('ansi') === wholeAddress(block) ? 1 : 0,
+            handler: ([block])=>blocks.get('ansi') === block ? 1 : 0,
         },
 
         FreeEnvironmentStringsW: {
             sig: 'BOOL FreeEnvironmentStringsW(LPWCH penv)',
             /** @param {number[]} args */
-            handler: ([block])=>blocks.get('wide') === wholeAddress(block) ? 1 : 0,
+            handler: ([block])=>blocks.get('wide') === block ? 1 : 0,
         },
 
         GetEnvironmentVariableA: {
@@ -534,8 +533,8 @@ export function createEnvironmentFunctions(host){
             /** @param {number[]} args */
             handler: ([name, buffer, size])=>{
                 // A NULL name names no variable.
-                const value = wholeAddress(name) === 0 ? undefined
-                    : variables.get(guest.cstr(wholeAddress(name), 0x400));
+                const value = name === 0 ? undefined
+                    : variables.get(guest.cstr(name, 0x400));
                 if (value === undefined)
                 {
                     host.setLastError(ERROR_ENVVAR_NOT_FOUND);
@@ -549,8 +548,8 @@ export function createEnvironmentFunctions(host){
             sig: 'DWORD GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([name, buffer, size])=>{
-                const value = wholeAddress(name) === 0 ? undefined
-                    : variables.get(guest.wstr(wholeAddress(name), 0x400 * 2));
+                const value = name === 0 ? undefined
+                    : variables.get(guest.wstr(name, 0x400 * 2));
                 if (value === undefined)
                 {
                     host.setLastError(ERROR_ENVVAR_NOT_FOUND);
@@ -564,19 +563,19 @@ export function createEnvironmentFunctions(host){
             sig: 'BOOL SetEnvironmentVariableA(LPCSTR lpName, LPCSTR lpValue)',
             /** @param {number[]} args */
             handler: ([name, value])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const wanted = guest.cstr(wholeAddress(name), 0x400);
-                if (wholeAddress(value) === 0)
+                const wanted = guest.cstr(name, 0x400);
+                if (value === 0)
                 {
                     variables.delete(wanted);
                 }
                 else
                 {
-                    variables.set(wanted, guest.cstr(wholeAddress(value), 0x2000));
+                    variables.set(wanted, guest.cstr(value, 0x2000));
                 }
                 // The cached blocks describe an environment that no longer
                 // exists. Dropping them means the next reader builds a fresh
@@ -600,17 +599,17 @@ export function createEnvironmentFunctions(host){
             sig: 'DWORD ExpandEnvironmentStringsA(LPCSTR lpSrc, LPSTR lpDst, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([source, destination, size])=>{
-                const expanded = encodeAnsi(wholeAddress(source) === 0 ? ''
-                    : expand(guest.cstr(wholeAddress(source), 0x8000)));
-                if ((size >>> 0) >= expanded.length + 2 && wholeAddress(destination) !== 0)
+                const expanded = encodeAnsi(source === 0 ? ''
+                    : expand(guest.cstr(source, 0x8000)));
+                if (size >= expanded.length + 2 && destination !== 0)
                 {
-                    guest.setBytes(wholeAddress(destination), expanded);
-                    guest.set8(wholeAddress(destination) + expanded.length, 0);
+                    guest.setBytes(destination, expanded);
+                    guest.set8(destination + expanded.length, 0);
                     return expanded.length + 1;
                 }
-                if (wholeAddress(destination) !== 0)
+                if (destination !== 0)
                 {
-                    guest.set8(wholeAddress(destination), 0);
+                    guest.set8(destination, 0);
                 }
                 return expanded.length + 2;
             },
@@ -627,16 +626,16 @@ export function createEnvironmentFunctions(host){
             sig: 'DWORD ExpandEnvironmentStringsW(LPCWSTR lpSrc, LPWSTR lpDst, DWORD nSize)',
             /** @param {number[]} args */
             handler: ([source, destination, size])=>{
-                const pieces = wholeAddress(source) === 0 ? []
-                    : expandPieces(guest.wstr(wholeAddress(source), 0x8000));
+                const pieces = source === 0 ? []
+                    : expandPieces(guest.wstr(source, 0x8000));
                 const length = pieces.reduce((sum, piece)=>sum + piece.text.length, 0);
-                if (wholeAddress(destination) !== 0)
+                if (destination !== 0)
                 {
-                    for (const { at, units } of placeExpansion(pieces, size >>> 0))
+                    for (const { at, units } of placeExpansion(pieces, size))
                     {
                         for (let unit = 0; unit < units.length; unit++)
                         {
-                            guest.set16(wholeAddress(destination) + (at + unit) * 2,
+                            guest.set16(destination + (at + unit) * 2,
                                 units.charCodeAt(unit));
                         }
                     }
@@ -661,19 +660,19 @@ export function createEnvironmentFunctions(host){
             sig: 'BOOL SetEnvironmentVariableW(LPCWSTR lpName, LPCWSTR lpValue)',
             /** @param {number[]} args */
             handler: ([name, value])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const wanted = guest.wstr(wholeAddress(name), 0x400 * 2);
-                if (wholeAddress(value) === 0)
+                const wanted = guest.wstr(name, 0x400 * 2);
+                if (value === 0)
                 {
                     variables.delete(wanted);
                 }
                 else
                 {
-                    variables.set(wanted, guest.wstr(wholeAddress(value), 0x2000));
+                    variables.set(wanted, guest.wstr(value, 0x2000));
                 }
                 blocks.clear();
                 return 1;
@@ -745,13 +744,13 @@ export function createUserenvFunctions(host){
             sig: 'BOOL CreateEnvironmentBlock(LPVOID *lpEnvironment, HANDLE hToken, BOOL bInherit)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     host.setLastError(87);
                     return 0;
                 }
                 const block = host.block() >>> 0;
-                guest.setPtr(wholeAddress(out), block);
+                guest.setPtr(out, block);
                 return block === 0 ? 0 : 1;
             },
         },
@@ -771,13 +770,13 @@ export function createUserenvFunctions(host){
                 + 'LPWSTR lpDest, DWORD dwSize)',
             /** @param {number[]} args */
             handler: ([, source, target, size])=>{
-                if (wholeAddress(source) === 0 || wholeAddress(target) === 0 || !host.expand)
+                if (source === 0 || target === 0 || !host.expand)
                 {
                     host.setLastError(87);
                     return 0;
                 }
                 const needed = host.expand(source, target, size) >>> 0;
-                if (needed === 0 || needed > (size >>> 0))
+                if (needed === 0 || needed > size)
                 {
                     host.setLastError(122);
                     return 0;

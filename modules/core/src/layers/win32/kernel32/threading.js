@@ -23,7 +23,6 @@ import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventState
 import { compiledAt } from '../../../system/guest-code.js';
 import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
-import { argBytesOf } from '../../../system/signature.js';
 
 /** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 
@@ -905,7 +904,7 @@ export function createThreadingFunctions(host){
     const createSemaphore = bothNamedForms('HANDLE CreateSemaphore(LPSECURITY_ATTRIBUTES, '
         + 'LONG lInitialCount, LONG lMaximumCount, '
         + 'LPCSTR/LPCWSTR lpName)', ([security, initial, maximum, namePointer], wide)=>
-        creates.semaphore(nameOf(namePointer, wide), initial | 0, maximum | 0,
+        creates.semaphore(nameOf(namePointer, wide), initial, maximum,
             descriptorOf(security), inherits(security)));
 
     // The Ex forms: what the plain ones take as BOOLs arrives as flags, and an
@@ -1049,7 +1048,7 @@ export function createThreadingFunctions(host){
             return done;
         }
         const trap = builder.register(`KERNEL32.dll!${name}`, {
-            argBytes: argBytesOf(table[name]),
+            sig: table[name].sig,
             /** @param {number[]} args */
             handler: args=>table[name].handler(args),
         });
@@ -1313,7 +1312,7 @@ export function createThreadingFunctions(host){
                 /** @param {number} offset */
                 const field = offset=>guest.u32((overlapped + offset) >>> 0);
                 const count = ()=>{
-                    guest.set32(wholeAddress(transferred), field(overlappedFields.internalHigh));
+                    guest.set32(transferred, field(overlappedFields.internalHigh));
                 };
                 let status = field(overlappedFields.internal);
                 if (status === STATUS.PENDING)
@@ -1324,7 +1323,7 @@ export function createThreadingFunctions(host){
                         return 0;
                     }
                     const eventHandle = (field(overlappedFields.event) & ~1) >>> 0;
-                    const target = object(eventHandle !== 0 ? eventHandle : file >>> 0);
+                    const target = object(eventHandle !== 0 ? eventHandle : file);
                     if (!target)
                     {
                         host.setLastError(ERROR_INVALID_HANDLE);
@@ -1395,7 +1394,7 @@ export function createThreadingFunctions(host){
                 {
                     return WAIT_OBJECT_0;
                 }
-                const target = object(handle >>> 0);
+                const target = object(handle);
                 if (!target)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
@@ -1406,10 +1405,9 @@ export function createThreadingFunctions(host){
                 {
                     return WAIT_FAILED;
                 }
-                const wait = wholeAddress(timeout);
                 const thread = host.currentThread();
 
-                if (kindOf(handle >>> 0) === 'process')
+                if (kindOf(handle) === 'process')
                 {
                     // The running process is signalled only when it ends, and
                     // that cannot happen while the waiter is still running: a
@@ -1419,13 +1417,13 @@ export function createThreadingFunctions(host){
                     // read this one, which carries no exit code, as finished.
                     if (target.current)
                     {
-                        if (wait === 0)
+                        if (timeout === 0)
                         {
                             return WAIT_TIMEOUT;
                         }
                         kernel.block(thread, `the current process "${target.imagePath}"`,
-                            wait === INFINITE ? undefined : {
-                                deadline: kernel.timeNow() + wait,
+                            timeout === INFINITE ? undefined : {
+                                deadline: kernel.timeNow() + timeout,
                                 result: WAIT_TIMEOUT,
                             });
                         return host.park(thread);
@@ -1433,27 +1431,27 @@ export function createThreadingFunctions(host){
                     // A child's exit is an event of its own: set when it
                     // ends, set already for one the engine answered for, and waited
                     // on as any other object is, timed or not.
-                    if (wait === 0)
+                    if (timeout === 0)
                     {
                         return kernel.poll(target.exited, thread) ?? WAIT_TIMEOUT;
                     }
-                    return settle(kernel.wait(target.exited, thread, wait === INFINITE
+                    return settle(kernel.wait(target.exited, thread, timeout === INFINITE
                         ? undefined
-                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + timeout, result: WAIT_TIMEOUT }));
                 }
 
                 // A child's thread ends where the child runs; the wait is on
                 // the event this process sets once the child says it has.
-                if (kindOf(handle >>> 0) === 'process-thread')
+                if (kindOf(handle) === 'process-thread')
                 {
                     const ended = threadEnd({ kernel, askChild: host.askChild }, target);
-                    if (wait === 0)
+                    if (timeout === 0)
                     {
                         return kernel.poll(ended, thread) ?? WAIT_TIMEOUT;
                     }
-                    return settle(kernel.wait(ended, thread, wait === INFINITE
+                    return settle(kernel.wait(ended, thread, timeout === INFINITE
                         ? undefined
-                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + timeout, result: WAIT_TIMEOUT }));
                 }
 
                 // A timer is ordinary here. Its signal is a property of the
@@ -1467,38 +1465,38 @@ export function createThreadingFunctions(host){
                 // deadline answered at once too, but left the thread queued on
                 // the object, and a later signal woke it out of whatever it
                 // was waiting on by then with an answer naming the wrong thing.
-                if (FILE_OBJECT_KINDS.has(kindOf(handle >>> 0) ?? ''))
+                if (FILE_OBJECT_KINDS.has(kindOf(handle) ?? ''))
                 {
                     return WAIT_OBJECT_0;
                 }
                 // A pipe end is waited on as a file object is: through the
                 // event its pending operations hold down.
-                if (kindOf(handle >>> 0) === 'pipe')
+                if (kindOf(handle) === 'pipe')
                 {
-                    const signal = host.pipes?.waitable?.(handle >>> 0) ?? null;
+                    const signal = host.pipes?.waitable?.(handle) ?? null;
                     if (!signal)
                     {
                         host.setLastError(ERROR_INVALID_HANDLE);
                         return WAIT_FAILED;
                     }
-                    if (wait === 0)
+                    if (timeout === 0)
                     {
                         return kernel.poll(signal, thread) ?? WAIT_TIMEOUT;
                     }
-                    return settle(kernel.wait(signal, thread, wait === INFINITE
+                    return settle(kernel.wait(signal, thread, timeout === INFINITE
                         ? undefined
-                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + timeout, result: WAIT_TIMEOUT }));
                 }
                 // An object the kernel does not wait on itself - a job - is
                 // waited on as the event it carries.
                 const signal = target.waitable ?? target;
-                if (wait === 0)
+                if (timeout === 0)
                 {
                     return kernel.poll(signal, thread) ?? WAIT_TIMEOUT;
                 }
-                return settle(kernel.wait(signal, thread, wait === INFINITE
+                return settle(kernel.wait(signal, thread, timeout === INFINITE
                     ? undefined
-                    : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
+                    : { deadline: kernel.timeNow() + timeout, result: WAIT_TIMEOUT }));
             },
         },
 
@@ -1529,7 +1527,7 @@ export function createThreadingFunctions(host){
             guestLong: true,
             /** @param {number[]} args */
             handler: ([handle, count, previous])=>{
-                const semaphore = object(handle >>> 0, 'semaphore');
+                const semaphore = object(handle, 'semaphore');
                 if (!semaphore)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
@@ -1539,17 +1537,17 @@ export function createThreadingFunctions(host){
                 {
                     return 0;
                 }
-                if ((count | 0) <= 0)
+                if (count <= 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 try
                 {
-                    const before = kernel.releaseSemaphore(semaphore, count | 0);
+                    const before = kernel.releaseSemaphore(semaphore, count);
                     if (previous !== 0)
                     {
-                        guest.set32(wholeAddress(previous), before);
+                        guest.set32(previous, before);
                     }
                     return 1;
                 }
@@ -1591,8 +1589,8 @@ export function createThreadingFunctions(host){
             sig: 'BOOL CompareObjectHandles(HANDLE hFirstObjectHandle, HANDLE hSecondObjectHandle)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                const one = object(first >>> 0);
-                return one && one === object(second >>> 0) ? 1 : 0;
+                const one = object(first);
+                return one && one === object(second) ? 1 : 0;
             },
         },
 
@@ -1640,12 +1638,12 @@ export function createThreadingFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const flags = flagsOf(handle);
-                if (flags === null || wholeAddress(out) === 0)
+                if (flags === null || out === 0)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                guest.set32(wholeAddress(out), flags);
+                guest.set32(out, flags);
                 return 1;
             },
         },
@@ -1680,12 +1678,12 @@ export function createThreadingFunctions(host){
                                 `information class ${infoClass >>> 0} is refused`);
                             return STATUS.INVALID_INFO_CLASS;
                         }
-                        if ((length >>> 0) < 2)
+                        if (length < 2)
                         {
                             return STATUS.INFO_LENGTH_MISMATCH;
                         }
-                        const inheritable = guest.u8(wholeAddress(information));
-                        const protect = guest.u8(wholeAddress(information) + 1);
+                        const inheritable = guest.u8(information);
+                        const protect = guest.u8(information + 1);
                         return setFlags(handle, (inheritable ? HANDLE_FLAG_INHERIT : 0)
                             | (protect ? HANDLE_FLAG_PROTECT_FROM_CLOSE : 0));
                     },
@@ -1710,7 +1708,7 @@ export function createThreadingFunctions(host){
                 (at, trap, words)=>releaseMutexCode(at, trap, words, wordValues())),
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const mutex = object(handle >>> 0, 'mutex');
+                const mutex = object(handle, 'mutex');
                 if (!mutex)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
@@ -1745,7 +1743,7 @@ export function createThreadingFunctions(host){
                 (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), true)),
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const event = object(handle >>> 0, 'event');
+                const event = object(handle, 'event');
                 if (!event || !permitted(handle, MODIFY_STATE))
                 {
                     return 0;
@@ -1765,7 +1763,7 @@ export function createThreadingFunctions(host){
             sig: 'BOOL PulseEvent(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const event = object(handle >>> 0, 'event');
+                const event = object(handle, 'event');
                 if (!event || !permitted(handle, MODIFY_STATE))
                 {
                     return 0;
@@ -1788,7 +1786,7 @@ export function createThreadingFunctions(host){
                 (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), false)),
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const event = object(handle >>> 0, 'event');
+                const event = object(handle, 'event');
                 if (!event || !permitted(handle, MODIFY_STATE))
                 {
                     return 0;
@@ -1826,30 +1824,30 @@ export function createThreadingFunctions(host){
                 + 'PTIMERAPCROUTINE, LPVOID, BOOL fResume)',
             /** @param {number[]} args */
             handler: ([handle, dueTime, period, routine, argument])=>{
-                const timer = object(handle >>> 0, 'timer');
-                if (!timer || (dueTime >>> 0) === 0)
+                const timer = object(handle, 'timer');
+                if (!timer || dueTime === 0)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
                 const due = kernel.timeNow() + dueInMs(
-                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
+                    guest.i64(dueTime), kernel.clock.wallClock());
                 // A completion routine is queued to the thread that set the
                 // timer, once per expiry, with the time it expired as a
                 // FILETIME; it runs when that thread next waits alertably.
                 const thread = host.currentThread();
-                const fired = wholeAddress(routine) === 0 || !host.queueApc
+                const fired = routine === 0 || !host.queueApc
                     ? null
                     : ()=>{
                         const filetime = BigInt(Math.floor(
                             kernel.clock.wallClock() + FILETIME_EPOCH_MS)) * 10000n;
-                        host.queueApc?.(thread, wholeAddress(routine), [
-                            wholeAddress(argument),
+                        host.queueApc?.(thread, routine, [
+                            argument,
                             Number(filetime & 0xffffffffn),
                             Number(filetime >> 32n & 0xffffffffn),
                         ]);
                     };
-                kernel.armTimer(timer, due, Math.max(0, period | 0), fired);
+                kernel.armTimer(timer, due, Math.max(0, period), fired);
                 return 1;
             },
         },
@@ -1858,7 +1856,7 @@ export function createThreadingFunctions(host){
             sig: 'BOOL CancelWaitableTimer(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const timer = object(handle >>> 0, 'timer');
+                const timer = object(handle, 'timer');
                 if (!timer)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
@@ -1880,10 +1878,10 @@ export function createThreadingFunctions(host){
                 const thread = host.currentThread();
                 if (!host.endThread)
                 {
-                    kernel.exitThread(thread, code >>> 0);
+                    kernel.exitThread(thread, code);
                     return host.park(thread);
                 }
-                return host.endThread(thread, code >>> 0) ?? host.park(thread);
+                return host.endThread(thread, code) ?? host.park(thread);
             },
         },
 
@@ -1956,17 +1954,16 @@ export function createThreadingFunctions(host){
             sig: 'BOOL K32EnumProcesses(DWORD *lpidProcess, DWORD cb, LPDWORD lpcbNeeded)',
             /** @param {number[]} args */
             handler: ([ids, size, needed])=>{
-                if (wholeAddress(needed) === 0)
+                if (needed === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const out = wholeAddress(ids);
-                const limit = out === 0 ? 0 : (size >>> 2);
+                const limit = ids === 0 ? 0 : (size >>> 2);
                 let count = 0;
                 if (limit > 0)
                 {
-                    guest.set32(out, (host.processId ?? 0x1000) >>> 0);
+                    guest.set32(ids, (host.processId ?? 0x1000) >>> 0);
                     count++;
                 }
                 if (limit > 1)
@@ -1975,7 +1972,7 @@ export function createThreadingFunctions(host){
                     {
                         if (!child.completed && child.exitCode === kernel.processes.STILL_ACTIVE)
                         {
-                            guest.set32(out + count * 4, child.id >>> 0);
+                            guest.set32(ids + count * 4, child.id >>> 0);
                             if (++count === limit)
                             {
                                 break;
@@ -1983,7 +1980,7 @@ export function createThreadingFunctions(host){
                         }
                     }
                 }
-                guest.set32(wholeAddress(needed), count * 4);
+                guest.set32(needed, count * 4);
                 return 1;
             },
         },
@@ -1998,10 +1995,9 @@ export function createThreadingFunctions(host){
             sig: 'HANDLE OpenThread(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId)',
             /** @param {number[]} args */
             handler: ([desired, inherit, id])=>{
-                const wanted = id >>> 0;
                 for (const own of kernel.threads('walk'))
                 {
-                    if ((own.id >>> 0) !== wanted || !threadObjectLives(kernel, own))
+                    if ((own.id >>> 0) !== id || !threadObjectLives(kernel, own))
                     {
                         continue;
                     }
@@ -2021,16 +2017,16 @@ export function createThreadingFunctions(host){
                 // grandchild's first thread, found in a snapshot of the run).
                 for (const child of kernel.processes.all('walk'))
                 {
-                    if ((child.threadId >>> 0) === wanted || child.threads?.has(wanted))
+                    if ((child.threadId >>> 0) === id || child.threads?.has(id))
                     {
-                        return kernel.handles.open('process-thread', childThread(child, wanted));
+                        return kernel.handles.open('process-thread', childThread(child, id));
                     }
                 }
                 for (const child of kernel.processes.run('walk'))
                 {
-                    if ((child.threadId >>> 0) === wanted || child.threads?.has(wanted))
+                    if ((child.threadId >>> 0) === id || child.threads?.has(id))
                     {
-                        return kernel.handles.open('process-thread', childThread(child, wanted));
+                        return kernel.handles.open('process-thread', childThread(child, id));
                     }
                 }
                 host.setLastError(ERROR_INVALID_PARAMETER);
@@ -2047,7 +2043,7 @@ export function createThreadingFunctions(host){
             sig: 'DWORD GetProcessId(HANDLE Process)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const found = object(handle >>> 0, 'process');
+                const found = object(handle, 'process');
                 if (!found)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
@@ -2066,8 +2062,8 @@ export function createThreadingFunctions(host){
             sig: 'DWORD GetThreadId(HANDLE Thread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const own = object(handle >>> 0, 'thread');
-                const child = own ? null : object(handle >>> 0, 'process-thread');
+                const own = object(handle, 'thread');
+                const child = own ? null : object(handle, 'process-thread');
                 if (!own && !child)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
@@ -2080,8 +2076,8 @@ export function createThreadingFunctions(host){
             sig: 'DWORD GetProcessIdOfThread(HANDLE Thread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const own = object(handle >>> 0, 'thread');
-                const child = own ? null : object(handle >>> 0, 'process-thread');
+                const own = object(handle, 'thread');
+                const child = own ? null : object(handle, 'process-thread');
                 if (!own && !child)
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
