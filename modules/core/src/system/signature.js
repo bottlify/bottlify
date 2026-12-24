@@ -782,12 +782,10 @@ function applyFields(derived, spec){
  * @returns {Partial<Shape>}
  */
 export function shapeOf(spec, form){
+    // Copied whole: a program's exports are thousands, and an object grown a field at a time
+    // keeps room for more.
     /** @type {Partial<Shape>} */
-    const derived = {};
-    if (spec.sig !== undefined)
-    {
-        applyFields(derived, declarationOf(spec.sig, form));
-    }
+    const derived = spec.sig === undefined ? {} : { ...declarationOf(spec.sig, form) };
     if (form?.thiscall)
     {
         // A decorated name with no signature beside it has its `this` all the same.
