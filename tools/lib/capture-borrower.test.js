@@ -272,15 +272,20 @@ async function live(seed, keeps){
     return { log, pieces, counts, failed };
 }
 
-/** The capture's calls played again on a device of the same kind: its log. @param {Uint8Array[]} pieces */
-async function replayed(pieces){
+/**
+ * The capture's calls played again on a device of the same kind: its log.
+ *
+ * @param {Uint8Array[]} pieces
+ * @param {(memory: any, base: number) => void} [more]  what the device reads beside at a call
+ */
+async function replayed(pieces, more){
     const { run } = await lendingOver(1 << 16);
     /** @type {any[]} */
     const log = [];
     /** @type {string[]} */
     const lost = [];
     const borrower = createCaptureBorrower(createWriteStamps(run),
-        detail=>void lost.push(detail));
+        detail=>void lost.push(detail), true);
     /** @type {any} */
     let played;
     for await (const record of capturedBatches(captureRecords(pieces)))
@@ -289,8 +294,13 @@ async function replayed(pieces){
         if (record.kind === CAPTURE.ROOT)
         {
             const { base, takesIn } = record.json.options;
-            played = playedInPlace(memory=>readingDevice({ ...memory, base }, log),
-                { write: ()=>{}, borrower: /** @type {any} */ (borrower), takesIn });
+            played = playedInPlace(memory=>{
+                const device = readingDevice({ ...memory, base }, log);
+                return { ...device, step(/** @type {string} */ said){
+                    device.step(said);
+                    more?.(memory, base);
+                } };
+            }, { write: ()=>{}, borrower: /** @type {any} */ (borrower), takesIn });
         }
         else if (record.kind === CAPTURE.CALLS)
         {
@@ -300,9 +310,10 @@ async function replayed(pieces){
             });
         }
     }
+    const missing = { ...borrower.missing() };
     borrower.close();
     run.close();
-    return { log, lost };
+    return { log, lost, missing };
 }
 
 /**
@@ -331,7 +342,7 @@ test('a capture that keeps the program\'s memory plays again the bytes the devic
         sameLog(kept.log, plain.log, `seed ${seed}: the device reads what it did`);
         const again = await replayed(kept.pieces);
         sameLog(again.log, plain.log, `seed ${seed}: played again`);
-        assert.deepEqual(again.lost, [], `seed ${seed}`);
+        assert.deepEqual([again.lost, again.missing.reads], [[], 0], `seed ${seed}`);
         for (const kind of /** @type {const} */ (['stashed', 'inPlace', 'ahead', 'twice',
             'freed']))
         {
@@ -344,3 +355,20 @@ test('a capture that keeps the program\'s memory plays again the bytes the devic
         assert.ok(count > 100, `${kind} ${count}: too few to say anything`);
     }
 });
+
+test('a read the capture has no bytes for is counted, beside ones it has as well as far from any',
+    async()=>{
+        const { pieces } = await live(4, true);
+        const { log, missing } = await replayed(pieces, ({ guest }, base)=>{
+            guest.u32(base + RAM + 64 * FRAME);
+        });
+        const steps = log.filter(entry=>typeof entry[0] === 'number' || entry.length === 0).length;
+        assert.ok(missing.reads > 0 && missing.reads <= steps, `${missing.reads} of ${steps}`);
+        assert.match(missing.first ?? '', /^4 bytes at 0x/);
+
+        // All of the memory, of which each call read a little: near, so nothing else says it.
+        const near = await replayed(pieces, ({ guest }, base)=>{
+            guest.view(base, RAM);
+        });
+        assert.equal(near.missing.reads, missing.reads, 'once a call');
+    });

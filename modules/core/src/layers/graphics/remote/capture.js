@@ -326,6 +326,22 @@ export function createCapture({ out, memory = false, limit = LIMIT, commit = 'no
 }
 
 /**
+ * A piece of the capture handed to the driver's server, which answers once it has written it
+ * down: this thread waits, so what it is ahead of the disk by is one piece.
+ *
+ * @param {string} to @param {Uint8Array} piece
+ */
+export const postPiece = (to, piece)=>{
+    const ask = new XMLHttpRequest();
+    ask.open('POST', to, false);
+    ask.send(/** @type {any} */ (piece));
+    if (ask.status !== 200)
+    {
+        throw new Error(`${ask.status} from where the capture goes: ${ask.responseText}`);
+    }
+};
+
+/**
  * The records of a capture, read as its bytes come: only a record at a time
  * is held. A record is yielded once all of it has come.
  *

@@ -275,8 +275,11 @@ function replayBorrower(run){
     };
 }
 
-/** @param {boolean} profiled */
-const play = async profiled=>{
+/**
+ * @param {boolean} profiled
+ * @param {boolean} [checked]  its reads are held to what the capture has: not to be timed
+ */
+const play = async(profiled, checked = false)=>{
     const gpu = createFakeDevice({ quiet: digestOut === '' && !constants });
     const digest = digestOut === '' ? null : createDigest();
     if (digest)
@@ -299,6 +302,11 @@ const play = async profiled=>{
     let about = /** @type {any} */ ({});
     /** @type {ReturnType<typeof createCaptureBorrower> | null} */
     let borrower = null;
+    /** @type {ReturnType<typeof createCaptureBorrower>[]} */
+    const borrowers = [];
+    /** The reads with no bytes so far, over every root. */
+    const missed = ()=>borrowers.reduce((sum, one)=>sum + (one.missing()?.reads ?? 0), 0);
+    let missedBefore = 0;
     const borrow = ()=>{
         if (!about.memory)
         {
@@ -307,7 +315,8 @@ const play = async profiled=>{
         borrower = createCaptureBorrower(createWriteStamps(machine), detail=>{
             console.error(`not in the capture: ${detail}`);
             process.exitCode = 1;
-        });
+        }, checked);
+        borrowers.push(borrower);
         return borrower;
     };
     /**
@@ -479,6 +488,7 @@ const play = async profiled=>{
         else if (record.kind === CAPTURE.MARK)
         {
             measuring = true;
+            missedBefore = missed();
             before = { ...gpu.stats };
             if (profiled && (profileOut !== '' || heapOut !== ''))
             {
@@ -531,7 +541,10 @@ const play = async profiled=>{
     served.close();
     run.close();
     machine.close();
-    return { about, frames, told, digests, changes: changes?.counts() ?? null };
+    const looked = borrowers.length > 0 && borrowers.every(one=>one.missing() !== null);
+    const missing = looked ? { reads: missed(), measured: missed() - missedBefore,
+        first: borrowers.map(one=>one.missing()?.first).find(Boolean) ?? '' } : null;
+    return { about, missing, frames, told, digests, changes: changes?.counts() ?? null };
 };
 
 /**
@@ -572,9 +585,27 @@ const uploadsBetween = (from, to)=>{
     };
 };
 
+/** What the capture says of itself, its first record. */
+const opening = async()=>{
+    for await (const record of records())
+    {
+        return record.json ?? {};
+    }
+    return {};
+};
+
 const results = [];
 /** What the capture says of itself: a word of its commit, its memory and its device. */
 let about = /** @type {any} */ ({});
+/**
+ * A play of its own first, not timed, where the capture has the memory: how many reads it had
+ * nothing for, as a checkout that reads more than the one captured makes. Null, not measured.
+ */
+const { missing } = (await opening()).memory ? await play(false, true) : { missing: null };
+if (missing && missing.reads > 0)
+{
+    process.exitCode = 1;
+}
 for (let rep = 0; rep < reps; rep++)
 {
     const { frames, told, digests, changes, about: said } = await play(rep === reps - 1);
@@ -614,7 +645,7 @@ for (let rep = 0; rep < reps; rep++)
 }
 if (json)
 {
-    console.log(JSON.stringify({ file, root, about, results }));
+    console.log(JSON.stringify({ file, root, about, missing, results }));
 }
 else
 {
@@ -657,5 +688,14 @@ else
     if (profileOut)
     {
         console.log(`profile of the measured frames: ${profileOut}`);
+    }
+    if (about.memory)
+    {
+        console.log(!missing ? 'reads the capture has no bytes for: not measured (the checkout'
+            + ' played has no place to look from)'
+            : missing.reads === 0 ? 'every read had its bytes in the capture'
+                : `${missing.reads} reads had no bytes in the capture and read zeros,`
+                    + ` ${missing.measured} of them in the measured frames, the first`
+                    + ` ${missing.first}: the times above are not of the program's frames`);
     }
 }

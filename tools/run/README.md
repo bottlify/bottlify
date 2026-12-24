@@ -521,7 +521,7 @@ times, each on a fresh worker; `--profile OUT` writes a CPU profile of the last 
 frames and `--heap OUT` a sampling heap profile of what they allocated, by the function that made
 it (collected objects included); `--all` measures every frame of a capture that was never marked; `--uploads` prints what
 each dynamic buffer and the uniform ring moved over the measured frames (writes, bytes written,
-bytes marked by unlocks and draws), from the device's diagnostics the run asked for in them. A capture made with `--capture-memory` gives the devices the memory they read in the run; of one without it they read zeros, which cost what the program's did to move, by its size. The first line says which it is, and the commit captured. A read the capture has no bytes for (a checkout that reads more than the one captured) is said, and the tool fails. What a device does
+bytes marked by unlocks and draws), from the device's diagnostics the run asked for in them. A capture made with `--capture-memory` gives the devices the memory they read in the run; of one without it they read zeros, which cost what the program's did to move, by its size. The first line says which it is, and the commit captured. Such a capture is played once more first, untimed, to hold every read to what it has: the reads with no bytes in it (a checkout that reads more than the one captured), and how many of them in the measured frames, are the last line, and the tool fails. What a device does
 with what it is handed (a real GPU's encoding, its copies) is not here. `--digest OUT` writes one
 line for every batch that presents: a digest of all the device was asked meanwhile (each call,
 the objects it names by the order they were made, the bytes it wrote by their content). Two

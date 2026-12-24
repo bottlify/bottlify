@@ -14,7 +14,9 @@
  * Address space alone, taken as it is written: the pages no read reached cost nothing.
  */
 
-import { NOT_LENT } from '../../modules/core/src/layers/graphics/remote/capture-memory.js';
+import { NOT_LENT, coveredBy, readsKept }
+    from '../../modules/core/src/layers/graphics/remote/capture-memory.js';
+import { wholeAddress } from '../../modules/core/src/system/address.js';
 
 /** A frame of the program's memory: what `in-place.js` reads together. */
 const FRAME = 0x10000;
@@ -36,9 +38,11 @@ const ALIGNED = 16;
 
 /**
  * @param {any} stamps  the engine's own (`createWriteStamps`), of the checkout played
- * @param {(detail: string) => void} lost  told of a read the capture has no bytes for
+ * @param {(detail: string) => void} lost  told of a read with no memory near it, once a root
+ * @param {boolean} [checked]  every read is held to what the capture has for its call
+ *     (`missing`): it costs time, so not in a play that is timed
  */
-export function createCaptureBorrower(stamps, lost){
+export function createCaptureBorrower(stamps, lost, checked = false){
     const memory = new Uint8Array(new SharedArrayBuffer(LENDS_AT + LENDS_ROOM));
     /** The window at each place, and the place of each window. @type {Map<number, number>} */
     const windows = new Map();
@@ -119,6 +123,38 @@ export function createCaptureBorrower(stamps, lost){
             known.add(frame);
         }
     };
+    /** What the capture has for the call being played: a start and an end each. */
+    const has = /** @type {number[]} */ ([]);
+    /** The batch's reads in order, and how many are of calls up to this one. */
+    let all = /** @type {CapturedRead[]} */ ([]);
+    let looked = 0;
+    let checks = false;
+    /** @type {{ reads: number, first: string }} */
+    const missing = { reads: 0, first: '' };
+    const lookUp = ()=>{
+        has.length = 0;
+        for (; looked < all.length && all[looked].call <= played; looked++)
+        {
+            const { address, bytes } = all[looked];
+            has.push(address, address + bytes.length);
+        }
+    };
+    /** The place a capture's own list has in a run (`readsKept`), counting in its stead. */
+    const check = {
+        keep(){},
+        ahead(){},
+        forget(){},
+        callPlayed(){},
+        /** @param {any} _ @param {number} signed @param {number} length */
+        reads(_, signed, length){
+            const address = wholeAddress(signed);
+            if (!coveredBy(has, has.length, address, length))
+            {
+                missing.reads++;
+                missing.first ||= `${length} bytes at 0x${address.toString(16)}`;
+            }
+        },
+    };
     /** What the call about to be played reads, laid where it lies. */
     const lay = ()=>{
         for (; laid < reads.length && reads[laid].call <= played; laid++)
@@ -174,8 +210,10 @@ export function createCaptureBorrower(stamps, lost){
         }
     };
     return {
-        /** The next batch's reads, before it is played. @param {CapturedRead[]} all */
-        prepare(all){
+        /** The next batch's reads, before it is played. @param {CapturedRead[]} batch */
+        prepare(batch){
+            all = batch;
+            looked = 0;
             given.clear();
             coming.clear();
             reads = [];
@@ -202,6 +240,18 @@ export function createCaptureBorrower(stamps, lost){
                 }
             }
             lay();
+            lookUp();
+        },
+        /**
+         * The reads the capture had nothing or not all for, which read zeros there, and the
+         * first; null where they were not looked at: not `checked`, or a checkout played from
+         * before a device read through anything (`Borrower`).
+         */
+        missing: ()=>(checks ? missing : null),
+        /** @param {any} inPlace */
+        reading(inPlace){
+            checks = checked;
+            return checked ? readsKept(inPlace, ()=>check) : inPlace;
         },
         stamps, placed, lost,
         memory: ()=>memory,
@@ -245,6 +295,7 @@ export function createCaptureBorrower(stamps, lost){
                 begun.length = 0;
                 played++;
                 lay();
+                lookUp();
             },
             release: end,
             done: end,

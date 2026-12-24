@@ -94,7 +94,6 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
-import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -123,22 +122,6 @@ const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: 
  * @property {number} [limit]  the most bytes it may be, before compression
  * @property {string} [commit]  the engine's, written into it
  */
-
-/**
- * A piece of the capture handed to the driver's server, which answers once it has written it
- * down: this thread waits, so what it is ahead of the disk by is one piece.
- *
- * @param {string} to @param {Uint8Array} piece
- */
-const postPiece = (to, piece)=>{
-    const ask = new XMLHttpRequest();
-    ask.open('POST', to, false);
-    ask.send(/** @type {any} */ (piece));
-    if (ask.status !== 200)
-    {
-        throw new Error(`${ask.status} from where the capture goes: ${ask.responseText}`);
-    }
-};
 
 /**
  * This side's options of the run's link (`joined`'s `calls`): a frame is told as numbers of a
@@ -266,7 +249,7 @@ export function serveGraphics(scope, deps){
      * What this worker is sent, written down when it was opened to (`capture`):
      * every root made after that and every batch played.
      *
-     * @type {ReturnType<typeof createCapture> | null}
+     * @type {ReturnType<typeof import('./capture.js').createCapture> | null}
      */
     let capture = null;
     /** Whether it was said that the capture stopped before its end. */
@@ -1258,8 +1241,14 @@ export function serveGraphics(scope, deps){
             if (data.capture && capture === null)
             {
                 const { to, ...asked } = /** @type {CaptureAsked} */ (data.capture);
-                capture = createCapture({ ...asked, out: piece=>postPiece(to, piece) });
-                capture.open(frames, device);
+                // An instrument of the tools: a run that asks for none does not load it.
+                const { createCapture, postPiece } = await import('./capture.js');
+                // Another open may have made it meanwhile.
+                if (capture === null)
+                {
+                    capture = createCapture({ ...asked, out: piece=>postPiece(to, piece) });
+                    capture.open(frames, device);
+                }
             }
             // SwiftShader cannot back the canvas texture without Vulkan.
             if (frames === 'bitmap' && /swiftshader/i.test(

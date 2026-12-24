@@ -104,6 +104,31 @@ export function createRanges(put){
  */
 
 /**
+ * Whether ranges, a start and an end each in the first `count` numbers, hold all of
+ * `[address, address + length)` between them.
+ *
+ * @param {number[]} ranges @param {number} count @param {number} address
+ * @param {number} length
+ */
+export const coveredBy = (ranges, count, address, length)=>{
+    // Each range that holds the next byte not yet found carries it on.
+    let at = address;
+    for (let moved = true; moved && at < address + length;)
+    {
+        moved = false;
+        for (let k = 0; k < count; k += 2)
+        {
+            if (ranges[k] <= at && ranges[k + 1] > at)
+            {
+                at = ranges[k + 1];
+                moved = true;
+            }
+        }
+    }
+    return at >= address + length;
+};
+
+/**
  * What the calls of one batch of a root read, the batch being played.
  *
  * @param {ReturnType<typeof createRanges>} ranges
@@ -116,24 +141,6 @@ export function createReads(ranges, fail){
     /** What is written down since the last call: a start and an end each. @type {number[]} */
     const held = [];
     let heldCount = 0;
-    /** @param {number} address @param {number} length */
-    const holds = (address, length)=>{
-        // Each range that holds the next byte not yet found carries it on.
-        let at = address;
-        for (let moved = true; moved && at < address + length;)
-        {
-            moved = false;
-            for (let k = 0; k < heldCount; k += 2)
-            {
-                if (held[k] <= at && held[k + 1] > at)
-                {
-                    at = held[k + 1];
-                    moved = true;
-                }
-            }
-        }
-        return at >= address + length;
-    };
     /**
      * @param {number} lend @param {number} address @param {number} length
      * @param {number} range
@@ -180,7 +187,7 @@ export function createReads(ranges, fail){
          * @param {ReadMemory} memory @param {number} signed @param {number} length
          */
         reads(memory, signed, length){
-            if (!holds(wholeAddress(signed), length))
+            if (!coveredBy(held, heldCount, wholeAddress(signed), length))
             {
                 keep(memory, NOT_LENT, signed, length);
             }
@@ -218,7 +225,8 @@ export function createReads(ranges, fail){
  *
  * @template {ReadMemory} M
  * @param {M} memory
- * @param {() => ReturnType<typeof createReads> | null} readsOf  where, now; null, nowhere
+ * @param {() => Pick<ReturnType<typeof createReads>, 'keep' | 'ahead' | 'reads' | 'forget'
+ *     | 'callPlayed'> | null} readsOf  where, now; null, nowhere
  * @returns {M}
  */
 export function readsKept(memory, readsOf){
