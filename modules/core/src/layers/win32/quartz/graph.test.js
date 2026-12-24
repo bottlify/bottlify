@@ -1115,3 +1115,16 @@ test('the graph attenuates decoded stereo in place and leaves the louder side at
     assert.equal(tick(1000)?.audio[0], samples);
     assert.deepEqual([...samples], [200, -2000]);
 });
+
+test('GetEvent waits for a new notification and leaves no waiting consumer behind', async()=>{
+    const { object, host } = createObject();
+    const pending = call(object, IID_IMEDIA_EVENT_EX, 'GetEvent', [OUT, OUT + 4, OUT + 8, 1000]);
+    const sink = '{56A868A2-0AD4-11CE-B03A-0020AF0BA770}';
+    assert.equal(call(object, sink, 'Notify', [2, 0, 0]), 0);
+    assert.equal(await pending, 0);
+    assert.equal(host.i32(OUT), 2);
+    assert.equal(await call(object, IID_IMEDIA_EVENT_EX, 'GetEvent',
+        [OUT, OUT + 4, OUT + 8, 1]) >>> 0, 0x80004004);
+    assert.equal(call(object, sink, 'Notify', [2, 0, 0]), 0);
+    assert.equal(call(object, IID_IMEDIA_EVENT_EX, 'GetEvent', [OUT, OUT + 4, OUT + 8, 0]), 0);
+});
