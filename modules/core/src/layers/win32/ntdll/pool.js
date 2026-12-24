@@ -21,7 +21,7 @@
  */
 
 import { STATUS } from './status.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /** The kernel32 calls these are made of. */
@@ -73,8 +73,9 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
      *
      * @param {'work' | 'timer' | 'wait'} kind
      */
-    const alloc = kind=>fn(16, ([out, callback, context, environment])=>{
-        const made = objects.create(kind, callback, context, environment);
+    const alloc = kind=>fn(16, args=>{
+        const [out, callback, , environment] = args;
+        const made = objects.create(kind, callback, forwarded(args, 2), environment);
         if (typeof made !== 'number')
         {
             return statusOf(made.error);
@@ -145,8 +146,8 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         TpReleaseCleanupGroupMembers: signed(
             'VOID TpReleaseCleanupGroupMembers(TP_CLEANUP_GROUP *, '
                 + 'BOOL cancel, PVOID userdata)',
-            fn(12, ([group, cancel, userdata])=>
-                objects.releaseMembers(group, cancel, userdata))),
+            fn(12, args=>
+                objects.releaseMembers(args[0], args[1], forwarded(args, 2)))),
 
         /** NTSTATUS TpAllocWork(TP_WORK **, PTP_WORK_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *) */
         TpAllocWork: signed(
@@ -167,8 +168,8 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         TpSimpleTryPost: signed(
             'NTSTATUS TpSimpleTryPost(PTP_SIMPLE_CALLBACK, PVOID, '
                 + 'TP_CALLBACK_ENVIRON *)',
-            fn(12, ([callback, context, environment])=>
-                statusOf(objects.simple(callback, context, environment)))),
+            fn(12, args=>
+                statusOf(objects.simple(args[0], forwarded(args, 1), args[2])))),
 
         /** NTSTATUS TpAllocTimer(TP_TIMER **, PTP_TIMER_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *) */
         TpAllocTimer: signed(
@@ -228,8 +229,10 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         TpAllocIoCompletion: signed(
             'NTSTATUS TpAllocIoCompletion(TP_IO **, HANDLE, '
                 + 'PTP_IO_CALLBACK, PVOID, TP_CALLBACK_ENVIRON *)',
-            fn(20, ([out, file, callback, context, environment])=>{
-                const made = objects.createIo(file, callback, context, environment, true);
+            fn(20, args=>{
+                const [out, file, callback, , environment] = args;
+                const made = objects.createIo(file, callback, forwarded(args, 3), environment,
+                    true);
                 if (typeof made !== 'number')
                 {
                     return statusOf(made.error);
@@ -363,8 +366,11 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
             sig: 'NTSTATUS RtlCreateTimer(HANDLE TimerQueue, PHANDLE NewTimer, '
                 + 'RTL_WAITORTIMERCALLBACKFUNC Callback, PVOID Parameter, DWORD DueTime, '
                 + 'DWORD Period, ULONG Flags)',
-            handler: (/** @type {number[]} */ [queue, out, ...rest])=>
-                call('CreateTimerQueueTimer', [out, queue, ...rest]),
+            handler: (/** @type {number[] & { high?: number[] }} */ args)=>{
+                const swapped = (/** @type {number[]} */ [queue, out, ...rest])=>[out, queue, ...rest];
+                return call('CreateTimerQueueTimer', Object.assign(swapped(args),
+                    args.high ? { high: swapped(args.high) } : {}));
+            },
         },
 
         RtlUpdateTimer: {

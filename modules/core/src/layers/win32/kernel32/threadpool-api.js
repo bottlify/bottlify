@@ -5,7 +5,7 @@
  */
 
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 
@@ -82,7 +82,7 @@ const COMPLETION_ORDER = Object.freeze(['LeaveCriticalSection', 'ReleaseMutex',
  * @property {(owner: Owner, event: number, own: number) => any} complete
  * @property {() => Job | null} running  the calling pool thread's callback
  * @property {(instance: number) => Worker | null} instanceOf
- * @property {(object: number, callback: number, context: number, timeout: number,
+ * @property {(object: number, callback: number, context: number | bigint, timeout: number,
  *     flags: number) => Wait | number} registerWait
  * @property {(wait: Wait) => void} cancelWait
  * @property {(pointer: number) => number} dueIn  a FILETIME's due time, in ms from now
@@ -109,7 +109,7 @@ const COMPLETION_ORDER = Object.freeze(['LeaveCriticalSection', 'ReleaseMutex',
  *
  * @typedef {Owner & {
  *     kind: 'work' | 'simple' | 'timer' | 'wait' | 'io',
- *     handle: number, callback: number, context: number,
+ *     handle: number, callback: number, context: number | bigint,
  *     pool: Pool, group: Group | null, cancel: number,
  *     closed: boolean, armed: boolean, clock: any, registered: Wait | null,
  *     io?: { file: number, native: boolean, expected: number, started: number },
@@ -228,7 +228,7 @@ export function createThreadpoolApi(core){
     };
 
     /**
-     * @param {Item['kind']} kind @param {number} callback @param {number} context
+     * @param {Item['kind']} kind @param {number} callback @param {number | bigint} context
      * @param {number} environment
      * @returns {Item | number}  the object, or the Win32 error that refused it
      */
@@ -268,7 +268,7 @@ export function createThreadpoolApi(core){
         return item && item.kind === kind ? item : null;
     };
 
-    /** @param {Item} item @param {number[]} args */
+    /** @param {Item} item @param {(number | bigint)[]} args */
     const run = (item, args)=>core.dispatch({ entry: item.callback, args, instanced: true,
         owner: item }, item.pool.lane);
 
@@ -547,7 +547,7 @@ export function createThreadpoolApi(core){
          * more. One of the members' own callbacks asking does not wait for
          * itself.
          *
-         * @param {number} handle @param {number} cancel @param {number} userdata
+         * @param {number} handle @param {number} cancel @param {number | bigint} userdata
          * @returns {0 | Promise<number>}
          */
         releaseMembers: (handle, cancel, userdata)=>{
@@ -600,7 +600,7 @@ export function createThreadpoolApi(core){
                     if (host.callGuest)
                     {
                         await host.callGuest({ entry: item.cancel,
-                            args: [item.context, userdata >>> 0], thread });
+                            args: [item.context, userdata], thread });
                     }
                     else
                     {
@@ -614,7 +614,7 @@ export function createThreadpoolApi(core){
         },
 
         /**
-         * @param {Item['kind']} kind @param {number} callback @param {number} context
+         * @param {Item['kind']} kind @param {number} callback @param {number | bigint} context
          * @param {number} environment
          * @returns {number | { error: number }}  the object's handle
          */
@@ -626,7 +626,7 @@ export function createThreadpoolApi(core){
         /**
          * One callback on the pool, handed its instance and context.
          *
-         * @param {number} callback @param {number} context @param {number} environment
+         * @param {number} callback @param {number | bigint} context @param {number} environment
          * @returns {number}  0, or the Win32 error that refused it
          */
         simple: (callback, context, environment)=>{
@@ -752,7 +752,7 @@ export function createThreadpoolApi(core){
          * value, an IO_STATUS_BLOCK and the object. One not expected is not
          * delivered, as CancelThreadpoolIo says.
          *
-         * @param {number} file @param {number} callback @param {number} context
+         * @param {number} file @param {number} callback @param {number | bigint} context
          * @param {number} environment @param {boolean} native
          * @returns {number | { error: number }}  the object's handle
          */
@@ -896,8 +896,8 @@ export function createThreadpoolApi(core){
     };
 
     /** @param {Item['kind']} kind @param {number[]} args */
-    const created = (kind, [callback, context, environment])=>{
-        const made = objects.create(kind, callback, context, environment);
+    const created = (kind, args)=>{
+        const made = objects.create(kind, args[0], forwarded(args, 1), args[2]);
         return typeof made === 'number' ? made : fail(made.error);
     };
 
@@ -950,8 +950,8 @@ export function createThreadpoolApi(core){
         CloseThreadpoolCleanupGroupMembers: signed(
             'VOID CloseThreadpoolCleanupGroupMembers(PTP_CLEANUP_GROUP, '
                 + 'BOOL, PVOID)',
-            fn(12, ([group, cancel, userdata])=>
-                objects.releaseMembers(group, cancel, userdata))),
+            fn(12, args=>
+                objects.releaseMembers(args[0], args[1], forwarded(args, 2)))),
 
         CreateThreadpoolWork: {
             sig: 'PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK, PVOID, '
@@ -977,8 +977,8 @@ export function createThreadpoolApi(core){
         TrySubmitThreadpoolCallback: signed(
             'BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK, '
                 + 'PVOID, PTP_CALLBACK_ENVIRON)',
-            fn(12, ([callback, context, environment])=>{
-                const error = objects.simple(callback, context, environment);
+            fn(12, args=>{
+                const error = objects.simple(args[0], forwarded(args, 1), args[2]);
                 return error === 0 ? 1 : fail(error);
             })),
 
@@ -1046,8 +1046,8 @@ export function createThreadpoolApi(core){
 
         CreateThreadpoolIo: { sig: 'PTP_IO CreateThreadpoolIo(HANDLE, PTP_WIN32_IO_CALLBACK, '
                                   + 'PVOID, PTP_CALLBACK_ENVIRON)',
-        ...fn(16, ([file, callback, context, environment])=>{
-            const made = objects.createIo(file, callback, context, environment, false);
+        ...fn(16, args=>{
+            const made = objects.createIo(args[0], args[1], forwarded(args, 2), args[3], false);
             return typeof made === 'number' ? made : fail(made.error);
         }) },
         StartThreadpoolIo: signed(
