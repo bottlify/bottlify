@@ -4228,7 +4228,10 @@ export function createRenderer(services){
      */
     const keptBuffer = resource=>mappable(resource)
         || (resource.desc.BindFlags & D3D10_BIND.CONSTANT_BUFFER) !== 0
-        || ((resource.desc.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS) !== 0;
+        || holdsArguments(resource);
+    /** Whether a buffer was made to hold an indirect call's arguments. @param {any} resource */
+    const holdsArguments = ({ desc })=>
+        ((desc.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS) !== 0;
 
     /**
      * Whether a copy is the played device's alone, on the recorded one: a staging resource that is
@@ -6522,7 +6525,9 @@ export function createRenderer(services){
          * @param {any} resource
          */
         gpuArguments(resource){
-            return !!backend && gpuWritten(resource) && !!backingOf(resource).gpu;
+            // WebGPU takes them only out of a buffer made for them, or refuses the whole frame.
+            return !!backend && gpuWritten(resource) && !!backingOf(resource).gpu
+                && holdsArguments(resource);
         },
 
         /**
@@ -6530,12 +6535,17 @@ export function createRenderer(services){
          * them: what an indirect call's arguments are read from.
          *
          * @param {any} resource
-         * @returns {Uint8Array | null}  null where there is no room for them
+         * @returns {Uint8Array | null}  null where they are not here: said where it draws
          */
         bufferBytes(resource){
             const backing = backingOf(resource);
-            if (backing.unkept)
+            if (backing.unkept || (backing.gpu && gpuWritten(resource)))
             {
+                if (backend)
+                {
+                    lose('an indirect call does nothing: its arguments are in a buffer made'
+                        + ' without DRAWINDIRECT_ARGS, whose bytes only the GPU has');
+                }
                 return null;
             }
             if (backing.guest && backing.shared && hasBytes(resource, 'an indirect call'))
