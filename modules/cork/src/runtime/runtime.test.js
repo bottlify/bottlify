@@ -546,6 +546,16 @@ test('a translated loop counts past a word without boxing the total on each run'
     assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a run`);
 });
 
+test('the slice counters say the wasm held, which a process that ends has collected', async()=>{
+    const m = machine();
+    assert.equal(m.runtime.counters().heldBytes, 0);
+    m.write(CODE, COUNTDOWN);
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    assert.ok(Number(m.runtime.counters().heldBytes) > 0);
+    assert.equal(m.runtime.counters().heldBytes, m.runtime.diagnostics().heldBytes);
+});
+
 test('the slice counters are one record filled in place', async()=>{
     // Asked at every slice and twice a turn: a record a time was 88 bytes
     // (node) of an engine thread's garbage.

@@ -584,6 +584,8 @@ export function createDiagnostics(state){
         get regions(){ return rt.regions.size; },
         get modules(){ return counts.modules; },
         get invalidations(){ return counts.invalidations; },
+        // Read as a process ends, for a collection of its code (`releasedCode`).
+        get heldBytes(){ return rt.heldBytes; },
         get translatedShare(){ return translatedShare(); },
         get retired(){ return rt.corkRetired; },
         // Whether the milliseconds below were measured (`timings`): 0 otherwise.
