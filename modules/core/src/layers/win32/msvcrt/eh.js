@@ -706,11 +706,10 @@ export function createCxxExceptions(host){
         sig: 'void __CxxLongjmpUnwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
-            const at = wholeAddress(buffer);
             const entry = host.registers();
-            const frame = guest.u32(at + 24);
-            const info = funcInfo(guest.u32(at + 40));
-            return unwindTo(frame, info, guest.i32(at + 28), {
+            const frame = guest.u32(buffer + 24);
+            const info = funcInfo(guest.u32(buffer + 40));
+            return unwindTo(frame, info, guest.i32(buffer + 28), {
                 thread: host.currentThread(),
                 stackAtRest: (entry.esp - 0x10 & ~0xf) >>> 0,
             }).then(()=>0);
@@ -725,7 +724,7 @@ export function createCxxExceptions(host){
         handler: ([handler])=>{
             const slot = threadData(host.currentThread()) + THREAD.TRANSLATOR;
             const previous = ptr(slot);
-            setPtr(slot, wholeAddress(handler));
+            setPtr(slot, handler);
             return previous;
         },
     };
@@ -775,8 +774,8 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([object, throwInfo])=>{
                     const thread = host.currentThread();
-                    let thrown = wholeAddress(object);
-                    let info = wholeAddress(throwInfo);
+                    let thrown = object;
+                    let info = throwInfo;
                     if (info === 0)
                     {
                         const list = caught(thread);
@@ -812,15 +811,15 @@ export function createCxxExceptions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([record])=>{
-                    const at = wholeAddress(record);
-                    if (at === 0 || guest.u32(at + RECORD.CODE) !== EH_EXCEPTION_NUMBER
-                        || guest.u32(at + RECORD.PARAMETER_COUNT) !== 3
-                        || !knownMagic(guest.u32(at + RECORD.INFORMATION)))
+                    if (record === 0 || guest.u32(record + RECORD.CODE) !== EH_EXCEPTION_NUMBER
+                        || guest.u32(record + RECORD.PARAMETER_COUNT) !== 3
+                        || !knownMagic(guest.u32(record + RECORD.INFORMATION)))
                     {
                         return 0;
                     }
-                    return destroy(guest.u32(at + RECORD.INFORMATION + 4),
-                        guest.u32(at + RECORD.INFORMATION + 8), { thread: host.currentThread() })
+                    return destroy(guest.u32(record + RECORD.INFORMATION + 4),
+                        guest.u32(record + RECORD.INFORMATION + 8),
+                        { thread: host.currentThread() })
                         .then(()=>0);
                 },
             },
@@ -838,7 +837,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
-                    terminateHandler = handler >>> 0;
+                    terminateHandler = handler;
                     return previous;
                 },
             },
@@ -849,7 +848,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
-                    unexpectedHandler = handler >>> 0;
+                    unexpectedHandler = handler;
                     return previous;
                 },
             },
@@ -888,7 +887,7 @@ export function createCxxExceptions(host){
                 handler: ([message, file, line])=>{
                     const text = guest.cstr(message, 1024);
                     host.abort(`Assertion failed: ${text}, file ${
-                        guest.cstr(file, 260)}, line ${line >>> 0}`);
+                        guest.cstr(file, 260)}, line ${line}`);
                     return host.park();
                 },
             },

@@ -469,10 +469,9 @@ export function createCrtSeh(host){
         sig: 'void _seh_longjmp_unwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
-            const at = wholeAddress(buffer);
             const asked = host.currentThread?.();
-            return localUnwind(guest.u32(at + JMP_BUF.REGISTRATION),
-                guest.u32(at + JMP_BUF.TRY_LEVEL), {
+            return localUnwind(guest.u32(buffer + JMP_BUF.REGISTRATION),
+                guest.u32(buffer + JMP_BUF.TRY_LEVEL), {
                     thread: asked,
                     stackAtRest: (host.registers().esp - 0x10 & ~0xf) >>> 0,
                 }).then(()=>0);
@@ -506,7 +505,7 @@ export function createCrtSeh(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([cookie, , record, frame, context, dispatcher])=>exceptHandler3(
-                    [record, frame, context, dispatcher], eh4(guest.u32(wholeAddress(cookie)))),
+                    [record, frame, context, dispatcher], eh4(guest.u32(cookie))),
             },
 
             /**
@@ -520,7 +519,7 @@ export function createCrtSeh(host){
                 /** @param {number[]} args */
                 handler: ([frame, stop])=>{
                     const asked = host.currentThread?.();
-                    return localUnwind(wholeAddress(frame), stop >>> 0, {
+                    return localUnwind(frame, stop >>> 0, {
                         thread: asked,
                         stackAtRest: (host.registers().esp - 0x10 & ~0xf) >>> 0,
                     }).then(()=>0);
@@ -606,25 +605,24 @@ export function createCrtSeh(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([buffer, value])=>{
-                    const at = wholeAddress(buffer);
                     const target = {
-                        ebp: guest.u32(at + JMP_BUF.EBP),
-                        ebx: guest.u32(at + JMP_BUF.EBX),
-                        edi: guest.u32(at + JMP_BUF.EDI),
-                        esi: guest.u32(at + JMP_BUF.ESI),
-                        esp: guest.u32(at + JMP_BUF.ESP),
-                        eip: guest.u32(at + JMP_BUF.EIP),
+                        ebp: guest.u32(buffer + JMP_BUF.EBP),
+                        ebx: guest.u32(buffer + JMP_BUF.EBX),
+                        edi: guest.u32(buffer + JMP_BUF.EDI),
+                        esi: guest.u32(buffer + JMP_BUF.ESI),
+                        esp: guest.u32(buffer + JMP_BUF.ESP),
+                        eip: guest.u32(buffer + JMP_BUF.EIP),
                         // What setjmp appears to return the second time. Never
                         // zero, or the program cannot tell the arrivals apart
                         // and takes the first branch for ever.
-                        eax: ((value | 0) === 0 ? 1 : value | 0) >>> 0,
+                        eax: (value === 0 ? 1 : value) >>> 0,
                     };
-                    const registration = guest.u32(at + JMP_BUF.REGISTRATION);
+                    const registration = guest.u32(buffer + JMP_BUF.REGISTRATION);
                     const teb = host.teb?.() ?? 0;
                     const across = teb !== 0 && registration !== 0
                         && guest.u32(teb) !== registration;
-                    const own = guest.u32(at + JMP_BUF.COOKIE) === JMP_COOKIE
-                        ? guest.u32(at + JMP_BUF.UNWIND_FUNC) : 0;
+                    const own = guest.u32(buffer + JMP_BUF.COOKIE) === JMP_COOKIE
+                        ? guest.u32(buffer + JMP_BUF.UNWIND_FUNC) : 0;
                     if (!across && own === 0)
                     {
                         host.setRegisters(target);
@@ -637,14 +635,14 @@ export function createCrtSeh(host){
                         : Promise.resolve())
                         .then(()=>(own !== 0 && host.isMapped(own)
                             ? host.callGuest({
-                                entry: own, args: [at], thread: asked, stackAtRest: stack,
+                                entry: own, args: [buffer], thread: asked, stackAtRest: stack,
                             })
                             : 0))
                         // The function that set the mark stands above the
                         // arguments it gave setjmp, and everything it has
                         // called since is below that.
                         .then(()=>host.continueAt(target, {
-                            below: standing.get(at) ?? target.esp + 4,
+                            below: standing.get(buffer) ?? target.esp + 4,
                         }));
                 },
             },

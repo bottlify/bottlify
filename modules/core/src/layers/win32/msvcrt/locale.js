@@ -214,23 +214,21 @@ export function createLocaleFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([, flags, source, sourceCount, destination, destinationCount])=>{
-                const asked = flags >>> 0;
                 const length = lengthOf(source, sourceCount);
-                const key = (asked & LCMAP_SORTKEY) !== 0;
-                const map = key ? null : (asked & LCMAP_LOWERCASE) !== 0 ? LOWER
-                    : (asked & LCMAP_UPPERCASE) !== 0 ? UPPER : null;
-                if (!map && !key && asked !== 0)
+                const key = (flags & LCMAP_SORTKEY) !== 0;
+                const map = key ? null : (flags & LCMAP_LOWERCASE) !== 0 ? LOWER
+                    : (flags & LCMAP_UPPERCASE) !== 0 ? UPPER : null;
+                if (!map && !key && flags !== 0)
                 {
                     host.divergence?.('__crtLCMapStringA',
-                        `mapping 0x${asked.toString(16)} is not carried; the text is copied`);
+                        `mapping 0x${flags.toString(16)} is not carried; the text is copied`);
                 }
-                const room = destinationCount | 0;
-                const count = length + Number(key || (sourceCount | 0) < 0);
-                if (room === 0)
+                const count = length + Number(key || sourceCount < 0);
+                if (destinationCount === 0)
                 {
                     return count;
                 }
-                if (count > room)
+                if (count > destinationCount)
                 {
                     return 0;
                 }
@@ -240,7 +238,7 @@ export function createLocaleFunctions(host){
                 }
                 if (map)
                 {
-                    transformBytes(guest, wholeAddress(destination), wholeAddress(source),
+                    transformBytes(guest, destination, source,
                         length, map);
                 }
                 else if (length)
@@ -249,7 +247,7 @@ export function createLocaleFunctions(host){
                 }
                 if (count > length)
                 {
-                    guest.set8(wholeAddress(destination) + length, 0);
+                    guest.set8(destination + length, 0);
                 }
                 return count;
             },
@@ -283,7 +281,7 @@ export function createLocaleFunctions(host){
             sig: 'void _lock(int lockNumber)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([number])=>take(number | 0),
+            handler: ([number])=>take(number),
         },
 
         /**
@@ -295,7 +293,7 @@ export function createLocaleFunctions(host){
             sig: 'void _unlock(int lockNumber)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([number])=>release(number | 0),
+            handler: ([number])=>release(number),
         },
 
         /**

@@ -468,20 +468,18 @@ export function createMathFunctions(host){
         ...setRegisters ? {
             /** @param {number[]} args */
             handler: ([numerator, denominator])=>{
-                const n = numerator | 0;
-                const d = denominator | 0;
                 // What `idiv` raises: a divide fault for zero, and the same
                 // fault for INT_MIN by -1, which Windows reports as overflow.
-                if (d === 0)
+                if (denominator === 0)
                 {
                     throw guestException(STATUS_INTEGER_DIVIDE_BY_ZERO);
                 }
-                if (n === -0x80000000 && d === -1)
+                if (numerator === -0x80000000 && denominator === -1)
                 {
                     throw guestException(STATUS_INTEGER_OVERFLOW);
                 }
-                const quotient = Math.trunc(n / d);
-                setRegisters({ edx: (n - quotient * d) >>> 0 });
+                const quotient = Math.trunc(numerator / denominator);
+                setRegisters({ edx: (numerator - quotient * denominator) >>> 0 });
                 return wholeAddress(quotient);
             },
         } : {},
