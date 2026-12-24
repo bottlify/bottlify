@@ -146,6 +146,9 @@ function nanFirst(view, layout){
     return out;
 }
 
+/** The most a turn of the engine's thread is to spend on translation: a fifth of a frame. */
+const HELD_MS = 3;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -208,7 +211,7 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, askedAgain: 0,
+        formedApart: 0, formedOther: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
@@ -289,6 +292,9 @@ export function createDiagnostics(state){
      * @type {{ at: number, ms: number, what: string }[]}
      */
     const stalls = [];
+    /** Of translation alone, and from `HELD_MS` on: by what it was, how often and the longest.
+     * @type {Record<string, { times: number, longestMs: number }>} */
+    const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
      * @param {number} address */
     const standingOf = address=>{
@@ -320,6 +326,18 @@ export function createDiagnostics(state){
             stalls.shift();
         }
         stalls.push({ at: Math.round(since), ms: Math.round(ms), what });
+    };
+    /** The translator had the engine's thread since then. @param {string} what
+     * @param {number} since */
+    const noteHeld = (what, since)=>{
+        noteStall(what, since);
+        const ms = settings.timings === true ? performance.now() - since : 0;
+        if (ms >= HELD_MS)
+        {
+            const of = heldBy[what] ??= { times: 0, longestMs: 0 };
+            of.times++;
+            of.longestMs = Math.max(of.longestMs, ms);
+        }
     };
     /** @type {Record<ExitKind, number>} */
     const exits = { untranslated: 0, budget: 0, trap: 0, halt: 0, fault: 0, stale: 0,
@@ -802,12 +820,13 @@ export function createDiagnostics(state){
             // With `checkStale`, the regions still published whose bytes no
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
-                .filter(record=>formRegion(read, record.entry, { ...formHere,
-                    translatable: rt.formableFrom(record.entry), ...formedWith(record) }).hash
-                    !== record.hash)
+                .filter(record=>rt.formAt(record.entry, record).hash !== record.hash)
                 .map(record=>`0x${record.entry.toString(16)}`) } : {}),
             ...nanFirst(view(), layout),
             stalls: [...stalls],
+            ...settings.timings === true
+                ? { heldOver: HELD_MS, held: Object.fromEntries(
+                    Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
@@ -830,7 +849,7 @@ export function createDiagnostics(state){
             queueDrops: counts.queueDrops,
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
-            askedAgain: counts.askedAgain,
+            formedOther: counts.formedOther,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.
@@ -931,6 +950,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
+        noteHeld,
         exits,
         untranslatedBy,
         refused,

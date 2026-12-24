@@ -86,7 +86,7 @@
   "src/layers/cpu/internal/cork-host.js": {
    "block copied (.slice)": 1,
    "block into a JS array (Array.from)": 1,
-   "block into block (.set)": 11,
+   "block into block (.set)": 10,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/cpu/internal/executor.js": {
@@ -667,7 +667,6 @@
   },
   "src/layers/win32/advapi32/registry.js": {
    "block copied (.slice)": 2,
-   "block into a JS array ([...])": 1,
    "block into block (.set)": 1
   },
   "src/layers/win32/advapi32/security.js": {

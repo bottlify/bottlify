@@ -604,6 +604,7 @@ export function createCorkRuntime(env){
         async flush(){
             try
             {
+                rt.keepWaiting();
                 await flushStore();
             }
             finally
