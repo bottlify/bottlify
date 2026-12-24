@@ -28,10 +28,8 @@ import { writeRecords } from '../../../system/records.js';
  * upstream pin -- no Receive overlaps another, a flush is not overtaken by the
  * sample before it -- and one queue gives it for nothing.
  *
- * The samples carry no time stamps and the renderer is given no clock, so it
- * shows each one as it arrives; the pace is kept here instead, by the film's
- * own rate against the host clock, which is the same pace a clocked renderer
- * would keep.
+ * The decoded source sends untimed samples, paced by the film's frame rate
+ * against the host clock. A renderer presents each one as it arrives.
  */
 
 import { createComObject } from '../ole32/objects.js';
@@ -45,7 +43,7 @@ import {
     CLSID_ASYNC_READER, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
     IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS,
-    FILTER_INFO, MAX_NAME, PIN_INFO, VTABLE,
+    FILTER_INFO, IID_IREFERENCE_CLOCK, MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -201,12 +199,21 @@ export function createStreaming(host){
     /** @param {any} thread @param {number} self @param {string} iid @returns {Promise<number>} */
     const queryInterface = async(thread, self, iid)=>{
         const scratch = host.allocate(16 + guest.pointerSize);
-        guest.setGuid(scratch, iid);
-        guest.setPtr(scratch + 16, 0);
-        const result = await call(thread, self, VTABLE.QueryInterface, [scratch, scratch + 16]);
-        const pointer = guest.ptr(scratch + 16);
-        host.free(scratch);
-        return failed(result) ? 0 : pointer;
+        if (!scratch)
+        {
+            return 0;
+        }
+        try
+        {
+            guest.setGuid(scratch, iid);
+            guest.setPtr(scratch + 16, 0);
+            const result = await call(thread, self, VTABLE.QueryInterface, [scratch, scratch + 16]);
+            return failed(result) ? 0 : guest.ptr(scratch + 16);
+        }
+        finally
+        {
+            host.free(scratch);
+        }
     };
 
     /** The media type a connection is offered, written where the renderer can read it. @param {Source} source */
@@ -429,8 +436,7 @@ export function createStreaming(host){
         const sample = {
             GetPointer: (s, [out])=>answerPointer(out, s.buffer),
             GetSize: s=>s.size,
-            // No time stamps: the renderer, which has no clock either, shows a
-            // sample as it arrives, and the pace is kept on this side.
+            // The source paces delivery so the renderer can show each sample on arrival.
             GetTime: ()=>VFW_E_SAMPLE_TIME_NOT_SET,
             SetTime: ()=>S_OK,
             IsSyncPoint: ()=>S_OK,
@@ -681,6 +687,70 @@ export function createStreaming(host){
         return result;
     };
 
+    /**
+     * A filter can supply the graph's time base only while connected.
+     * @param {any} thread @param {number[]} filters
+     */
+    const connectedClock = async(thread, filters)=>{
+        for (let i = filters.length - 1; i >= 0; --i)
+        {
+            const filter = filters[i];
+            const clock = await queryInterface(thread, filter, IID_IREFERENCE_CLOCK);
+            if (!clock)
+            {
+                continue;
+            }
+            const out = host.allocate(guest.pointerSize);
+            let connected = false;
+            let selected = false;
+            try
+            {
+                if (out)
+                {
+                    await connections(thread, filter, out, async()=>{ connected = true; });
+                    selected = connected;
+                }
+            }
+            finally
+            {
+                if (out)
+                {
+                    host.free(out);
+                }
+                if (!selected)
+                {
+                    await call(thread, clock, VTABLE.Release);
+                }
+            }
+            if (connected)
+            {
+                return clock;
+            }
+        }
+        return 0;
+    };
+
+    /**
+     * Keep the old source alive until every filter has accepted the new one.
+     * @param {any} thread @param {number[]} filters @param {number} clock
+     * @param {number} before
+     */
+    const setClock = async(thread, filters, clock, before)=>{
+        for (let i = 0; i < filters.length; i++)
+        {
+            const hr = await call(thread, filters[i], VTABLE.FilterSetSyncSource, [clock]);
+            if (failed(hr))
+            {
+                for (let j = i - 1; j >= 0; j--)
+                {
+                    await call(thread, filters[j], VTABLE.FilterSetSyncSource, [before]);
+                }
+                return hr;
+            }
+        }
+        return S_OK;
+    };
+
     const filterInfo = FILTER_INFO.at(guest.pointerSize);
 
     /** QueryFilterInfo hands out a graph reference along with the name.
@@ -780,9 +850,9 @@ export function createStreaming(host){
 
     /**
      * @param {number[]} filters @param {Source | null} source @param {number} filter
-     * @param {number} graph @param {number} name
+     * @param {number} graph @param {number} name @param {number} clock
      */
-    const join = async(filters, source, filter, graph, name)=>{
+    const join = async(filters, source, filter, graph, name, clock)=>{
         const thread = host.currentThread();
         const scratch = host.allocate(filterInfo.SIZE * 2);
         if (!scratch)
@@ -837,8 +907,21 @@ export function createStreaming(host){
             try
             {
                 const joined = await call(thread, filter, VTABLE.FilterJoinGraph, [graph, label]);
-                accepted = !failed(joined);
-                return accepted && name && occupied ? VFW_S_DUPLICATE_NAME : joined;
+                if (failed(joined))
+                {
+                    return joined;
+                }
+                if (clock)
+                {
+                    const sync = await call(thread, filter, VTABLE.FilterSetSyncSource, [clock]);
+                    if (failed(sync))
+                    {
+                        await call(thread, filter, VTABLE.FilterJoinGraph, [0, 0]);
+                        return sync;
+                    }
+                }
+                accepted = true;
+                return name && occupied ? VFW_S_DUPLICATE_NAME : joined;
             }
             finally
             {
@@ -938,10 +1021,14 @@ export function createStreaming(host){
         }
     };
 
-    /** The same, on the calling thread. @param {number} filter */
-    const remove = async filter=>{
+    /** @param {number} filter @param {number} clock */
+    const remove = async(filter, clock)=>{
         const thread = host.currentThread();
         await disconnectPins(thread, filter);
+        if (clock)
+        {
+            await call(thread, filter, VTABLE.FilterSetSyncSource, [0]);
+        }
         await call(thread, filter, VTABLE.FilterJoinGraph, [0, 0]);
         await call(thread, filter, VTABLE.Release);
         return S_OK;
@@ -955,8 +1042,9 @@ export function createStreaming(host){
      * left for later -- by then the program has freed what it was for.
      *
      * @param {Source | null} source @param {number[]} filters @param {boolean} running
+     * @param {number} clock
      */
-    const teardown = async(source, filters, running)=>{
+    const teardown = async(source, filters, running, clock)=>{
         const thread = host.currentThread();
         if (source)
         {
@@ -997,12 +1085,19 @@ export function createStreaming(host){
         }
         for (const filter of filters)
         {
+            if (clock)
+            {
+                await call(thread, filter, VTABLE.FilterSetSyncSource, [0]);
+            }
             await call(thread, filter, VTABLE.FilterJoinGraph, [0, 0]);
             await call(thread, filter, VTABLE.Release);
+        }
+        if (clock)
+        {
+            await call(thread, clock, VTABLE.Release);
         }
     };
 
     return { createSource, connect, feed, restart, close, each, states, join, findByName,
-        leave, remove,
-        teardown };
+        leave, remove, teardown, connectedClock, setClock, call, later };
 }

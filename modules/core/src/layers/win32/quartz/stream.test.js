@@ -13,6 +13,7 @@ import { IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
+    CLSID_SYSTEM_CLOCK, IID_IMEDIA_FILTER, IID_IREFERENCE_CLOCK,
     FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN, PIN_INFO,
 } from './interfaces.js';
@@ -843,4 +844,62 @@ testAtWidths('the graph finds the name it assigned and releases each FILTER_INFO
             assert.equal(guest.ptr(out), 0);
         }
         await releaseAll(object);
+    });
+
+testAtWidths('Pause chooses one clock for the graph unless the caller disabled it',
+    async width=>{
+        const m = machine(width);
+        const { stream, guest } = m.host;
+        const registry = createComRegistry();
+        const ignored = ()=>0x80004001;
+        let refs = 0;
+        const clock = m.guestObject([ignored, ()=>++refs, ()=>--refs]);
+        const filters = {
+            ...stream,
+            /** @param {string} clsid @param {string} iid */
+            createInstance(clsid, iid){
+                assert.equal(clsid, CLSID_SYSTEM_CLOCK);
+                assert.equal(iid, IID_IREFERENCE_CLOCK);
+                refs++;
+                return clock;
+            },
+        };
+        registerQuartzClasses(registry, /** @type {any} */ ({ ...m.host, filters }));
+        const object = registry.create(CLSID_FILTER_GRAPH);
+        assert.ok(object);
+        const graph = stream.publish(object, IID_IGRAPH_BUILDER);
+        const media = stream.publish(object, IID_IMEDIA_FILTER);
+        const control = stream.publish(object, IID_IMEDIA_CONTROL);
+        let held = 0;
+        let current = 0;
+        let atPause = -1;
+        const filter = m.guestObject([()=>E_NOINTERFACE, ()=>++held, ()=>--held, ignored,
+            ()=>S_OK, ()=>(atPause = current, S_OK), ()=>S_OK, ignored,
+            ([, value])=>{
+                refs += Number(!!value) - Number(!!current);
+                current = value;
+                return S_OK;
+            }, ignored, ignored, ignored, ignored, ()=>S_OK]);
+        const out = m.allocate(width);
+        assert.equal(await m.invoke(graph, 'AddFilter', [filter, 0]), S_OK);
+        assert.equal(await m.invoke(media, 'GetSyncSource', [out]), S_FALSE);
+        assert.equal(await m.invoke(control, 'Pause'), S_OK);
+        assert.equal(atPause, clock);
+        assert.equal(refs, 2);
+        assert.equal(await m.invoke(media, 'GetSyncSource', [out]), S_OK);
+        assert.equal(guest.ptr(out), clock);
+        assert.equal(refs, 3);
+        await stream.callGuest(guest.method(clock, 2), [clock]);
+        assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        assert.equal(await m.invoke(media, 'SetSyncSource', [0]), S_OK);
+        assert.equal(refs, 0);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        assert.equal(atPause, 0);
+        assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        assert.equal(await m.invoke(graph, 'SetDefaultSyncSource'), S_OK);
+        assert.equal(current, clock);
+        assert.equal(refs, 2);
+        await releaseAll(object);
+        assert.equal(refs, 0);
+        assert.equal(held, 0);
     });

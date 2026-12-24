@@ -39,7 +39,9 @@ import { CLSID_SEEKING_PASS_THRU, createPassThru } from './passthru.js';
 import {
     CLSID_SYSTEM_DEVICE_ENUM, CLSID_DEVICE_MONIKER, createDeviceEnumeration,
 } from '../devenum/devenum.js';
-import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK } from './interfaces.js';
+import {
+    CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK,
+} from './interfaces.js';
 import { createFilterBase, IID_IENUM_FILTERS } from './filter.js';
 import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { dispatch } from './automation.js';
@@ -205,6 +207,7 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  * @property {number} eventHandle  The kernel event GetEventHandle hands out, made with the
  *           graph's first ask; zero until then.
  * @property {number} version   IGraphVersion's: one more each time a filter joins or leaves.
+ * @property {boolean} autoClock
  * @property {number} syncSource  The reference clock IMediaFilter was given, one reference held.
  * @property {number} site        The site IObjectWithSite was given, one reference held.
  * @property {number} sourceAt  Where the decoded source joined the list.
@@ -295,7 +298,7 @@ function newGraphState(){
         source: null,
         version: 0,
         eventHandle: 0,
-        syncSource: 0,
+        syncSource: 0, autoClock: true,
         site: 0,
     };
 }
@@ -540,12 +543,69 @@ function createQuartz(host, base){
     };
 
     /**
+     * SetSyncSource(NULL) explicitly disables scheduling. Only a graph left
+     * on automatic selection can pick a clock on the way out of Stopped.
+     * @param {FilterGraphState} graph @param {any} thread @param {number} [given]
+     */
+    const selectClock = async(graph, thread, given)=>{
+        if (!streaming)
+        {
+            return E_NOTIMPL;
+        }
+        let clock = given;
+        if (clock === undefined)
+        {
+            clock = await streaming.connectedClock(thread, graph.filters);
+            if (!clock && host.filters)
+            {
+                clock = await host.filters.createInstance(CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK);
+            }
+            if (!clock)
+            {
+                return E_FAIL;
+            }
+        }
+        else if (clock)
+        {
+            await streaming.call(thread, clock, VTABLE.AddRef);
+        }
+        const before = graph.syncSource;
+        let release = clock;
+        try
+        {
+            const result = await streaming.setClock(thread, graph.filters, clock, before);
+            if ((result | 0) >= 0)
+            {
+                graph.syncSource = clock;
+                graph.autoClock = given === undefined;
+                release = before;
+            }
+            return result;
+        }
+        finally
+        {
+            if (release)
+            {
+                await streaming.call(thread, release, VTABLE.Release);
+            }
+        }
+    };
+
+    /**
      * @param {FilterGraphState} graph @param {number} slot @param {number} state
      * @param {any} [thread]
      */
     const moveFilters = async(graph, slot, state, thread = host.stream?.currentThread())=>{
         playing.delete(graph);
         const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
+        if (slot === VTABLE.FilterPause && graph.autoClock && !graph.syncSource && host.filters)
+        {
+            const selected = await selectClock(graph, thread);
+            if ((selected | 0) < 0)
+            {
+                return selected;
+            }
+        }
         const result = await filters.each(thread, graph.filters, slot,
             slot === VTABLE.FilterRun ? [0, 0] : undefined);
         if ((result | 0) < 0 && state !== STATE_STOPPED)
@@ -1108,7 +1168,7 @@ function createQuartz(host, base){
                 return S_OK;
             }
             return streaming.join(graph.filters, graph.source, filter,
-                stream.publish(self, IID_IFILTER_GRAPH2), name)
+                stream.publish(self, IID_IFILTER_GRAPH2), name, graph.syncSource)
                 .then(result=>{
                     if ((result | 0) >= 0)
                     {
@@ -1132,7 +1192,7 @@ function createQuartz(host, base){
             }
             graph.filters.splice(at, 1);
             graph.version++;
-            return streaming.remove(filter);
+            return streaming.remove(filter, graph.syncSource);
         },
 
         /** HRESULT ConnectDirect(IPin *ppinOut, IPin *ppinIn, const AM_MEDIA_TYPE *pmt) */
@@ -1187,7 +1247,7 @@ function createQuartz(host, base){
             : refuse(out, VFW_E_NOT_FOUND),
 
         /** HRESULT SetDefaultSyncSource(void) */
-        SetDefaultSyncSource: ()=>S_OK,
+        SetDefaultSyncSource: graph=>selectClock(graph, host.stream?.currentThread()),
 
         /** HRESULT Connect(IPin *ppinOut, IPin *ppinIn) */
         Connect: (graph, [out, into])=>connectPins(graph, out, into),
@@ -1877,19 +1937,7 @@ function createQuartz(host, base){
         Run: (graph, args)=>mediaControl.Run(graph, args),
         GetState: (graph, [timeout, out])=>(out === 0 ? E_POINTER
             : mediaControl.GetState(graph, [timeout, out])),
-        SetSyncSource: async(graph, [clock])=>{
-            if (clock !== 0)
-            {
-                await callObject(clock, ADD_REF);
-            }
-            const before = graph.syncSource;
-            graph.syncSource = clock;
-            if (before)
-            {
-                await callObject(before, RELEASE);
-            }
-            return S_OK;
-        },
+        SetSyncSource: (graph, [clock])=>selectClock(graph, host.stream?.currentThread(), clock),
         GetSyncSource: async(graph, [out])=>{
             if (out === 0)
             {
@@ -1996,21 +2044,28 @@ function createQuartz(host, base){
                         streaming.leave(filter, state.state !== STATE_STOPPED);
                     }
                     state.filters = [];
+                    if (state.syncSource)
+                    {
+                        streaming.later(state.syncSource, VTABLE.Release);
+                        state.syncSource = 0;
+                    }
                 }
             },
             // The program's own filters are told the graph is gone inside the
             // Release that ends it, as quartz tells them: the program frees them
             // right after, and anything left for later would reach freed memory.
             lastRelease: ()=>{
-                if (!streaming || (state.filters.length === 0 && !state.source))
+                if (!streaming || (!state.filters.length && !state.source && !state.syncSource))
                 {
                     return;
                 }
                 playing.delete(state);
-                const { source, filters } = state;
+                const { source, filters, syncSource } = state;
+                state.syncSource = 0;
                 state.source = null;
                 state.filters = [];
-                return streaming.teardown(source, filters, state.state !== STATE_STOPPED);
+                return streaming.teardown(source, filters, state.state !== STATE_STOPPED,
+                    syncSource);
             },
             interfaces: [
                 describe(IID_IFILTER_GRAPH, IFILTER_GRAPH_SLOTS,

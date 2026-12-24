@@ -247,7 +247,10 @@ sequenceDiagram
   FindFilterByName reads the live names and returns one filter reference.
   The graph follows connected pins to pause, run and stop downstream filters
   first. A producer can send a segment and samples before Pause returns.
-  Both passes of Run stay on the calling thread.
+  Both passes of Run stay on the calling thread. Before pausing its filters
+  the graph selects a connected filter's reference clock or the system clock.
+  An explicit SetSyncSource(NULL) disables that choice until SetDefaultSyncSource.
+  The graph and each filter hold their own references.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects
   allocation only. For 32-bit RGB it offers ARGB32 first, then RGB32.
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own
