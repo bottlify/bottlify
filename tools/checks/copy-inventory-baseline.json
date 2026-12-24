@@ -343,7 +343,7 @@
    "block into a JS array ([...])": 2
   },
   "src/layers/graphics/opengl/context-textures.js": {
-   "block copied (.slice)": 5,
+   "block copied (.slice)": 4,
    "block into block (.set)": 7,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
@@ -379,6 +379,9 @@
   },
   "src/layers/graphics/opengl/pixelformat.js": {
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/graphics/opengl/texel-digests.js": {
+   "block copied (.slice)": 1
   },
   "src/layers/graphics/opengl/texture-copy.js": {
    "block into block (.set)": 3

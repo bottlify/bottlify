@@ -409,7 +409,8 @@ export async function buildSystemHost(deps){
     const tellAll = method=>{
         for (const process of across())
         {
-            if (process.link !== null)
+            // None before its worker joined, and none after it never did.
+            if (process.link)
             {
                 tellOpen(process.link, 'control', method, []);
             }
@@ -427,6 +428,13 @@ export async function buildSystemHost(deps){
      * @type {any[]}
      */
     let programTables = [];
+    /**
+     * The process whose tables are being asked for. It is asked again only once it answered:
+     * looks more frequent than its answers would queue at it, each answer older than the last.
+     *
+     * @type {any}
+     */
+    let tablesAsked = null;
     /**
      * The tables this thread keeps for the run -- its journal, its sound
      * output, the window manager -- under the names a program's own tables
@@ -630,18 +638,28 @@ export async function buildSystemHost(deps){
         readImage: (path, worker = false)=>readProgramImage(filesystem, blocks, path,
             options.layout ?? options.machine, worker, reader, options.run),
         /**
-         * The program's tables as it last answered -- asked again now, for the
-         * next reader -- with the journal and the sound output this thread
-         * keeps for the run.
+         * The program's tables as it last answered - asked again for the next
+         * reader, unless an answer is still awaited - with the journal and the
+         * sound output this thread keeps for the run.
          */
         diagnostics: ()=>{
-            // A process still joining its worker answers null.
-            first()?.diagnostics().then(tables=>{
-                if (Array.isArray(tables))
-                {
-                    programTables = tables;
-                }
-            }, ()=>{});
+            const process = first();
+            if (process && process !== tablesAsked)
+            {
+                tablesAsked = process;
+                // A process still joining its worker answers null, a gone one refuses.
+                process.diagnostics().catch(()=>null).then(tables=>{
+                    if (tablesAsked !== process)
+                    {
+                        return;
+                    }
+                    tablesAsked = null;
+                    if (Array.isArray(tables))
+                    {
+                        programTables = tables;
+                    }
+                });
+            }
             const own = [...core.diagnostics(),
                 { name: 'audio', status: 'ready', metrics: output?.diagnostics() ?? {} },
                 { name: 'windows', status: 'ready',
@@ -663,6 +681,8 @@ export async function buildSystemHost(deps){
         },
         /** The program's tables as it ended. @param {any[] | undefined} tables */
         ended: tables=>{
+            // An answer still on its way is older than these.
+            tablesAsked = null;
             if (Array.isArray(tables))
             {
                 programTables = tables;
